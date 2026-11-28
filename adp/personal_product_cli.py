@@ -17,9 +17,10 @@ def commands(stages, *, codex=False):
         if codex:
             p.add_argument("--personal", action="store_true", required=True)
         if action in ("pr-preview", "pr-create"):
-            p.add_argument("--title", required=True)
-            p.add_argument("--body", required=True, help="Exact product PR text, without closing directives")
+            p.add_argument("--title", required=action == "pr-preview")
+            p.add_argument("--body", required=action == "pr-preview", help="Exact product PR text, without closing directives")
         if action in ("pr-create", "merge"):
+            p.add_argument("--reconcile-only", action="store_true", help="Account the original effect only; no dispatch or renewed consent")
             p.add_argument("--authorize-pr" if action == "pr-create" else "--authorize-merge", action="store_true")
             p.add_argument("--authorize-memory-write", action="store_true", help="Explicit accepted product-flow migration/intent writes")
             p.add_argument("--assume-administrative-quiescence", action="store_true")
@@ -58,7 +59,7 @@ def dispatch(args, personal, *, runtime=None, clock=None, transport=None):
             confirm_rules=args.confirm_project_rules, title=getattr(args, "title", None), body=getattr(args, "body", None),
             method=getattr(args, "merge_method", None), delegate=getattr(args, "delegate_merge", False),
             accept_envelope=getattr(args, "accept_head_atomic_base_observed", False),
-            accept_plan_unavailable=getattr(args, "accept_plan_unavailable", False))
+            accept_plan_unavailable=getattr(args, "accept_plan_unavailable", False), reconcile_only=getattr(args, "reconcile_only", False))
         return {"status": result["status"], "result": result}
     if action == "product-status":
         result = f.status(manual_method=args.merge_method)

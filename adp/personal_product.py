@@ -14,7 +14,7 @@ from .personal_read_frame import qualified as historical_operation
 from .config import Config
 from .discovery_schema import digest, typed
 from .errors import ADPError
-from .execution_memory import ExecutionJournal, invocation_lock
+from .execution_memory import ExecutionJournal, EffectReceiptError, invocation_lock
 from .execution_policy import ReservedSafety
 from .execution_types import ExternalObservation
 from .github_product import DelegationProfile, GitHubProductForge, delegation_subject
@@ -39,7 +39,7 @@ from .project_validation_github import GitHubEvidenceSource
 from .project_validation_types import EvidenceGate, EvidencePolicy, Phase, PullIdentity, RequiredCheck
 from .schema import encode, fields, key, require, string
 from .storage import atomic
-from .runtime_limits import bind_consent, consent_limits, consent_scope, current_budget, measured, network_operation, reached
+from .runtime_limits import BudgetRefusal, bind_consent, consent_limits, consent_scope, current_budget, measured, network_operation, reached
 
 TOKEN = re.compile(r"product[12]\.([0-9]{1,12})\.([0-9]{1,12})\.([0-9a-f]{32})\.([0-9a-f]{64})\Z")
 ASSENT = "I reviewed the current supplied project governance and approve this exact operation without waiving any project requirement."
@@ -51,14 +51,14 @@ class PersonalProduct:
         self.c, self.personal, self.clock = coordinator, coordinator.personal, coordinator.clock
         self.publication = PersonalPublication(coordinator, transport=transport) if transport is not None else PersonalPublication(coordinator)
         self.target = self.publication.target
-        self.journal = ExecutionJournal(self.c.memory)
+        self.journal = ExecutionJournal(self.c.memory, clock=self.clock)
         self.path = self.personal.state / "product.json"
         self._writing = None
         self.active = None
         self.transport = transport or PersonalProductTransport(self.target,
             protected_roots=(self.personal.feature, Path(self.personal.plan["checkout"]["path"]),
                 self.personal.directory, Path(__file__).resolve().parents[1]), authorize_write=self.write_authorized)
-        self.service = GitHubCAS(self.target, self.transport)
+        self.service = GitHubCAS(self.target, self.transport, clock=self.clock)
         self.service.bind_control(self.c.memory.control)
         self.read = PersonalProjectRead(self.service)
         self.c.transport = self.read
@@ -474,16 +474,30 @@ class PersonalProduct:
     @network_operation("product.intent")
     @historical_operation
     def intent(self, operation, *, reviewed, authorized, authorize_memory, assume_quiescence, confirm_rules,
-               title=None, body=None, method=None, delegate=False, accept_envelope=False, accept_plan_unavailable=False):
-        require(authorized is True and authorize_memory is True and assume_quiescence is True and confirm_rules is True,
+               title=None, body=None, method=None, delegate=False, accept_envelope=False, accept_plan_unavailable=False,
+               reconcile_only=False):
+        require(reconcile_only is True and authorize_memory is True
+                or not reconcile_only and authorized is True and authorize_memory is True and assume_quiescence is True and confirm_rules is True,
                 "Separate exact operator effect, memory migration, project rules and quiescence approvals required")
-        require(operation != "MERGE" or delegate is True and accept_envelope is True,
+        require(reconcile_only or operation != "MERGE" or delegate is True and accept_envelope is True,
                 "Merge defaults MANUAL; separately delegate the observed-base envelope")
         with invocation_lock(self.c.memory.control):
             original = {}
             row = self.record()
-            require(not self.c.episode or row is None or row["schema_version"] == 2, "Legacy Product effects are observation-only")
             old = next((r for r in row["intents"] if r["approval"] == reviewed), None) if row else None
+            if old is not None:
+                require(old["view"]["operation"] == operation and title in (None, old["view"]["title"])
+                        and body in (None, old["view"]["body"]) and method in (None, old["view"]["method"]),
+                        "Resume cannot change approved effect operands")
+            if old is not None and old["action"] in self.journal.inspect()["state"]["execution"]["actions"]:
+                require(reconcile_only or self.clock() < old["view"]["expires_at"],
+                        "Expired effect needs explicit observation-only local accounting authorization")
+                require(old["view"]["operation"] == operation, "Original effect operation changed")
+                self.active = old
+                bind_consent(old["view"])
+                return self.reconcile(old)
+            require(not reconcile_only, "Observation-only reconciliation cannot create an intent")
+            require(not self.c.episode or row is None or row["schema_version"] == 2, "Legacy Product effects are observation-only")
             previous = [r for r in row["intents"] if r["view"]["operation"] == operation] if row else []
             if old is None and previous:
                 require(operation == "MERGE" and all(r["action"] not in self.journal.inspect()["state"]["execution"]["actions"] for r in previous)
@@ -501,9 +515,6 @@ class PersonalProduct:
                 row["intents"].append(old); self.save(row)
             else:
                 require(old["approval"] == reviewed, "Only observation of the original intent is supported")
-            require(old["view"]["operation"] == operation and title in (None, old["view"]["title"])
-                    and body in (None, old["view"]["body"]) and method in (None, old["view"]["method"]),
-                    "Resume cannot change approved effect operands")
             self.active = old
             bind_consent(old["view"])
             with self.service.bounded():
@@ -524,10 +535,8 @@ class PersonalProduct:
                 else:
                     old["requirement"] = self.c.requirement("develop")
                 self.save_intent(old)
-            action = self.journal.inspect()["state"]["execution"]["actions"].get(old["action"])
-            if action is not None:
-                with self.service.bounded():
-                    return self.settle(self.forge.observe(old["action"], operation, action["payload"], attempted=True))
+            require(old["action"] not in self.journal.inspect()["state"]["execution"]["actions"],
+                    "An original action appeared before preparation; observe only")
             if old["reservation"] is None:
                 if operation == "MERGE":
                     permit = self.c.reserve("personal-merge:" + old["action"])
@@ -589,14 +598,17 @@ class PersonalProduct:
             try:
                 # Accepted forge owns its unchanged dispatch bound.
                 observation = self.forge.submit(old["action"], Operation(operation), payload, authorization=effect,
-                    plan_digest=digest(plan), dispatch=dispatch, validate=lambda: self.final_boundary(_original=original or None))
+                    plan_digest=digest(plan), dispatch=dispatch, validate=lambda: self.final_boundary(_original=original or None),
+                    baseline=permit.decision.baseline, on_observation=self.retain_observation)
+            except (BudgetRefusal, EffectReceiptError):
+                raise
             except (ADPError, OSError):
                 observation = None
             finally:
                 self._writing = None
             with self.service.bounded():
                 if observation is None:
-                    observation = self.forge.observe(old["action"], operation, payload, attempted=True)
+                    observation = self.forge.observe(old["action"], operation, payload, attempted=True, on_observation=self.retain_observation)
                 return self.settle(observation)
 
     def save_intent(self, intent):
@@ -610,37 +622,93 @@ class PersonalProduct:
         intent, v = self.active, self.active["view"]
         require(observation.status == "PRESENT" and not self.service.unconfirmed_contexts(),
                 "UNKNOWN_PRODUCT_EFFECT: observe only; never retry the write")
-        reached("effect.observed")
-        if v["operation"] == "PR":
-            require(self.facts() == v["facts"], "Base/policy changed after PR creation")
-            match = re.fullmatch(r"https://github\.com/[^/]+/[^/]+/pull/([1-9][0-9]*)", observation.reference or "")
-            require(match is not None, "Invalid observed PR URL")
-            item = self.service.request("GET", self.target.api + "/pulls/" + match[1])
-            require(type(item.get("id")) is int and item["id"] > 0 and type(item.get("node_id")) is str and 0 < len(item["node_id"]) <= 256, "Both actual PR identities required")
-            identity = {"id": str(item["id"]), "node_id": item["node_id"], "number": int(match[1]),
-                "repository_id": self.personal.repository_id, "url": observation.reference}
-            row = self.record()
-            require(row["pull"] in (None, identity), "Original PR identity changed")
-            row["pull"] = identity; self.save(row)
-            self.pull(expected_base=v["facts"]["base_sha"])
-        self.journal.change(lambda e, s, t: e["actions"][intent["action"]].update(status="OBSERVED", observation=data(observation)))
+        action = self.journal.inspect()["state"]["execution"]["actions"][intent["action"]]
+        require(action["status"] == "OBSERVED" and action["observation"] == data(observation),
+                "Retain the independently qualified native effect before accounting")
         permit = typed(Permit, intent["reservation"])
+        binding = self.effect_binding(intent, action)
+        receipt = self.journal.response(intent["action"], action, binding[1], binding[2], target=self.target, baseline=permit.decision.baseline)
         if v["operation"] == "MERGE":
-            if self.c.record()["coordination"] is not None:
-                self.c.conclude(permit, "personal:merge:" + observation.revision)
+            measured, decision = self.account_coordination(intent, action, observation, permit, receipt,
+                "personal:merge:" + observation.revision)
         else:
-            _, _, item = self.guard._snapshot(self.c.task_id, intent["requirement"])
-            measured = Observation(Outcome.PASS, ("personal:pr:" + intent["action"],), tuple(item["unresolved"]))
-            if item["active"] is not None:
-                self.guard.observe(self.c.task_id, intent["requirement"], permit, measured)
-            else:
-                require(item["last"] is not None and item["last"]["observation"] == data(measured), "Original PR accounting missing")
-        intent["observation"] = data(observation); self.save_intent(intent)
-        reached("effect.settled")
-        disposition = self.guard.inspect(self.c.task_id, intent["requirement"]).kind
-        return {"status": ("PR_PRESENT" if disposition == DecisionKind.ALLOW else "PR_PRESENT_GUARD_STOPPED") if v["operation"] == "PR" else "MERGED_DELEGATED_VERIFIED",
+            measured, decision = self.journal.account_effect(intent["action"], action, observation, self.guard, permit,
+                "personal:pr:" + intent["action"], receipt, binding=binding)
+        if measured is not None:
+            reached("effect.settled")
+        disposition = decision.kind
+        return {"status": ("PR_PRESENT" if disposition == DecisionKind.ALLOW else "PR_PRESENT_GUARD_STOPPED") if v["operation"] == "PR" else
+                ("MERGED_DELEGATED_VERIFIED" if disposition == DecisionKind.ALLOW else "MERGE_PRESENT_GUARD_STOPPED"),
             "progress_guard": disposition,
-            "pull": self.record()["pull"], "revision": observation.revision, "next_issue": "NOT_AUTHORIZED", "runtime_qualification": "NOTRUN"}
+            "pull": self.record()["pull"], "revision": observation.revision, "next_issue": "NOT_AUTHORIZED", "runtime_qualification": "NOTRUN",
+            "product_acceptance": "NOT_ASSESSED", "accounting": "RECORDED" if measured is not None else "UNRESOLVED_TERMINAL",
+            "accounted_outcome": str(measured.outcome) if measured is not None else "UNKNOWN",
+            "accounted_risk": measured.risk if measured is not None else None}
+
+    def effect_binding(self, intent, action):
+        claim = {"intent": intent["action"], "generation": action["generation"], "payload": digest(action["payload"]),
+            "operation": action["operation"], "repository": self.forge.repository_id}
+        return self.target, self.forge._claim_path(intent["action"]), claim
+
+    def retain_observation(self, observation, witness):
+        intent = self.active
+        action = self.journal.inspect()["state"]["execution"]["actions"][intent["action"]]
+        permit = typed(Permit, intent["reservation"])
+        row = self.record()
+        expected = read_private(self.path)
+        if intent["view"]["operation"] == "PR":
+            identity = {"id": str(witness["id"]), "node_id": witness["node_id"], "number": witness["number"],
+                "repository_id": self.personal.repository_id, "url": observation.reference}
+            require(row["pull"] in (None, identity), "Original observed PR identity changed")
+            row["pull"] = identity
+        selected = next(i for i in row["intents"] if i["action"] == intent["action"])
+        require(selected["observation"] in (None, data(observation)), "Original native observation changed")
+        selected["observation"] = data(observation)
+        def persist():
+            require(read_private(self.path) == expected, "Product evidence changed before native handoff")
+            atomic(self.path, encode(row, LIMIT))
+        self.journal.observe_effect(intent["action"], action, observation, permit.decision.baseline,
+            binding=self.effect_binding(intent, action), witness=witness, persist=persist)
+        self.active = selected
+
+    def account_coordination(self, intent, action, observation, permit, receipt, reference):
+        row = self.c.record()
+        coordination = row["coordination"]
+        binding = self.effect_binding(intent, action)
+        if coordination is not None:
+            require(coordination["permit"] == data(permit)
+                    and coordination["label"] == "personal-" + intent["view"]["operation"].lower() + ":" + intent["action"],
+                    "Original coordinator accounting reservation differs")
+        def pending(value):
+            require(self.c.record() == row, "Coordinator changed before accounting handoff")
+            coordination["observation"] = value
+            atomic(self.c.path, encode(row, LIMIT))
+        result = self.journal.account_effect(intent["action"], action, observation, self.c.guard, permit, reference, receipt,
+            pending=coordination["observation"] if coordination else None,
+            persist_pending=pending if coordination else None, expected_action=coordination["action"] if coordination else None,
+            binding=binding)
+        if result[0] is not None and coordination is not None:
+            expected = read_private(self.c.path)
+            require(self.c.record() == row, "Coordinator changed after accounting")
+            row["coordination"] = None
+            def complete():
+                require(read_private(self.c.path) == expected, "Original coordinator accounting changed")
+                atomic(self.c.path, encode(row, LIMIT))
+            self.journal.update_effect(intent["action"], action, observation, permit.decision.baseline, complete, binding=binding)
+        return result
+
+    def reconcile(self, intent):
+        self.c.check_administration(self.c.record())
+        from .personal_read_frame import source_checkout
+        source_checkout(self, intent["view"], intent["view"]["source_tree"])
+        action = self.journal.inspect()["state"]["execution"]["actions"][intent["action"]]
+        require(action["status"] in ("SUBMITTED", "OBSERVED"), "Only the original submitted effect can reconcile")
+        if action["status"] == "OBSERVED" and intent["observation"] is not None and (intent["view"]["operation"] != "PR" or self.record()["pull"] is not None):
+            observation = typed(ExternalObservation, action["observation"])
+        else:
+            observation = self.forge.observe(intent["action"], intent["view"]["operation"], action["payload"],
+                attempted=True, on_observation=self.retain_observation)
+        return self.settle(observation)
 
     def ci_identity(self, *, _observed=None):
         pull = self.record(_observed=_observed)["pull"]
@@ -1145,14 +1213,23 @@ class PersonalProduct:
                 require(observed.status == "PRESENT" and type(actor) is int and actor > 0, "External merge result/actor is UNKNOWN")
                 unresolved = intent is not None and (intent["observation"] is None or actions[intent["action"]]["status"] != "OBSERVED")
                 qualified = intent is not None
+                guard_kind = None
+                if intent is not None:
+                    permit = typed(Permit, intent["reservation"])
+                    _, _, item_guard = self.guard._snapshot(self.c.task_id, intent["requirement"])
+                    unresolved = unresolved or item_guard["active"] is not None
+                    guard_kind = self.guard.inspect(self.c.task_id, intent["requirement"]).kind
                 if intent is None:
                     try:
                         self.qualified(); self.verify_review()
                         qualified = True
                     except (ADPError, OSError, KeyError, TypeError, ValueError):
                         qualified = False
-                return {"status": "MERGED_WITH_UNRESOLVED_DELEGATED_INTENT" if unresolved else "MERGED_DELEGATED_VERIFIED" if intent else "MERGED_EXTERNALLY_VERIFIED" if qualified else "EXTERNAL_MERGE_OBSERVED_UNQUALIFIED",
-                    "qualification": "CURRENT_BOUND_RECEIPTS" if qualified else "UNKNOWN",
+                return {"status": "MERGED_WITH_UNRESOLVED_DELEGATED_INTENT" if unresolved else
+                        "MERGE_PRESENT_GUARD_STOPPED" if intent and guard_kind != DecisionKind.ALLOW else
+                        "MERGED_DELEGATED_VERIFIED" if intent else "MERGED_EXTERNALLY_VERIFIED" if qualified else "EXTERNAL_MERGE_OBSERVED_UNQUALIFIED",
+                    "qualification": "ORIGINAL_EFFECT_ACCOUNTING_ONLY" if intent else "CURRENT_BOUND_RECEIPTS" if qualified else "UNKNOWN",
+                    "accounting": "PENDING" if unresolved else "RECORDED", "progress_guard": guard_kind, "product_acceptance": "NOT_ASSESSED",
                     "attribution": "UNKNOWN" if unresolved else "RECORDED_DELEGATED_EFFECT" if intent else "EXTERNAL_EFFECT",
                     "actor": "github-user:" + str(actor), "physical_human_identity": "NOT_ASSERTED", "revision": observed.revision,
                     "pull": row["pull"], "next_issue": "NOT_AUTHORIZED", "runtime_qualification": "NOTRUN"}

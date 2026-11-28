@@ -120,14 +120,20 @@ def current_source(owner, consent, *, product=False):
     from .personal_history_product_git import administration
     view, c = consent["view"], owner.c
     root = c.personal.feature
-    require(owner.port._value("rev-parse", "HEAD") == view["revision"] == c.revision()
-            and owner.port._value("--no-replace-objects", "rev-parse", "HEAD^{tree}") == view["source_tree" if product else "tree"]
-            and owner.port._value("symbolic-ref", "HEAD") == view["source_ref"] == "refs/heads/" + c.personal.plan["feature"]["branch"]
-            and not owner.port._value("status", "--porcelain", "--untracked-files=all")
-            and digest(administration(root)) == view["administration"]
+    source_checkout(owner, view, view["source_tree" if product else "tree"])
+    require(digest(administration(root)) == view["administration"]
             and digest(governance(root)) == c.personal.plan["governance_digest"]
             and owner.transport.credential_binding == consent["binding" if product else "credential_binding"],
             "Current source, administration, governance or credential differs from consent")
+
+
+def source_checkout(owner, view, tree):
+    """Exact original local source, without future mutation-policy authority."""
+    require(owner.port._value("rev-parse", "HEAD") == view["revision"] == owner.c.revision()
+            and owner.port._value("--no-replace-objects", "rev-parse", "HEAD^{tree}") == tree
+            and owner.port._value("symbolic-ref", "HEAD") == view["source_ref"] == "refs/heads/" + owner.c.personal.plan["feature"]["branch"]
+            and not owner.port._value("status", "--porcelain", "--untracked-files=all"),
+            "Current source/ref/tree/worktree differs from original consent")
     for option in ("-v", "-f"):
         require(all(row.startswith(b"H ") for row in owner.port._git("ls-files", option, "-z").split(b"\0") if row),
                 "Unsupported hidden index flags")

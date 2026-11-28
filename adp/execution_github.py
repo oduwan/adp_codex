@@ -112,7 +112,7 @@ class GitHubForgeBackend:
         return None
 
     @read_operation("forge.observe")
-    def observe(self, key, operation, payload, *, attempted=False):
+    def observe(self, key, operation, payload, *, attempted=False, on_observation=None):
         rows = self.inventory(operation, payload)
         if rows is None:
             return ExternalObservation("UNKNOWN")
@@ -149,10 +149,14 @@ class GitHubForgeBackend:
         reference = item.get("html_url")
         if type(reference) is not str or not reference.startswith("https://github.com/" + self.repository + "/"):
             return ExternalObservation("UNKNOWN")
-        return ExternalObservation("PRESENT", reference, revision, digest(payload["body"]))
+        result = ExternalObservation("PRESENT", reference, revision, digest(payload["body"]))
+        if on_observation is not None:
+            on_observation(result, detail.body if operation == Operation.PR else item)
+        return result
 
     @read_operation("forge.submit")
-    def submit(self, key, operation, payload, *, authorization=None, plan_digest=None, before_mutation=None):
+    def submit(self, key, operation, payload, *, authorization=None, plan_digest=None, before_mutation=None,
+               response_handoff=None, on_observation=None):
         subject = digest({"id": key, "plan": plan_digest, "payload": payload})
         require(authorization is not None and self.authority is not None
                 and self.authority.verify(authorization, purpose="execution/effect", subject=subject) is True,
@@ -169,7 +173,10 @@ class GitHubForgeBackend:
             before_mutation()
         from .runtime_limits import reached
         reached("effect.dispatch_requested")
-        response = self.transport.request("POST", route, request)
-        reached("effect.acknowledged")
+        response = (self.transport.request("POST", route, request) if response_handoff is None else
+                    self.transport.request("POST", route, request, receipt=response_handoff))
+        if response_handoff is None and response.status in (200, 201):
+            reached("effect.acknowledged")
         # A response alone is not sufficient: observe actual source/body/HEAD.
-        return self.observe(key, operation, payload, attempted=True)
+        return self.observe(key, operation, payload, attempted=True,
+            **({"on_observation": on_observation} if on_observation is not None else {}))

@@ -102,6 +102,8 @@ def publication_commands(stages, *, codex=False):
             parser.add_argument("--personal", action="store_true", required=True)
         if action == "publish":
             parser.add_argument("--reviewed", required=True)
+            parser.add_argument("--reconcile-only", action="store_true", help="Observe/account only the original effect; never dispatch")
+            parser.add_argument("--authorize-memory-write", action="store_true", help="Explicit local accounting approval; no renewed GitHub authority")
             parser.add_argument("--authorize-publication", action="store_true")
             parser.add_argument("--assume-administrative-quiescence", action="store_true")
             parser.add_argument("--confirm-project-publication-rules", action="store_true")
@@ -205,7 +207,8 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
         boundaries = {"transport.entered", "transport.stop_confirmed", "transport.stop_unconfirmed", "response.validated", "http.supervision_requested", "http.supervision_returned",
             "object.requested", "object.acknowledged", "cas.requested", "cas.acknowledged",
             "intent.prepared", "intent.submitted", "dispatch.claimed", "target.present", "effect.settled",
-            "effect.prepared", "effect.submitted", "effect.dispatch_requested", "effect.acknowledged", "effect.observed"}
+            "effect.prepared", "effect.submitted", "effect.dispatch_requested", "effect.acknowledged", "effect.observed",
+            "effect.response_retained", "effect.accounted"}
         reasons = BUDGET_REFUSALS
         configuration = {"MISSING_FILE", "CONFIGURATION_FAILURE", "INVALID_VALUE"}
         def number(value):
@@ -325,7 +328,8 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                 result = publication.publish(reviewed=args.reviewed, authorized=args.authorize_publication,
                     assume_quiescence=args.assume_administrative_quiescence,
                     confirm_project_rules=args.confirm_project_publication_rules,
-                    accept_plan_unavailable=args.accept_plan_unavailable)
+                    accept_plan_unavailable=args.accept_plan_unavailable,
+                    reconcile_only=getattr(args, "reconcile_only", False), authorize_memory=getattr(args, "authorize_memory_write", False))
                 report.update(status=result["status"], result=result)
             assert_public(report)
             return report, 0 if report["status"] in ("PUBLICATION_PROPOSED", "PUBLISHED_UNACCEPTED", "PUBLICATION_PRESENT", "NOT_DELEGATED") else 4

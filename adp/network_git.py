@@ -18,7 +18,7 @@ from urllib.parse import quote
 from .config import Config, load_json, remote_identity, safe_path
 from .discovery_schema import digest
 from .errors import ADPError, GitError
-from .execution_memory import ExecutionJournal
+from .execution_memory import ExecutionJournal, EffectReceiptError
 from .execution_ports import GitExecutionPort, UnconfirmedValidation
 from .execution_types import ExternalObservation
 from .git import value
@@ -92,11 +92,12 @@ class NetworkUncertain(OSError):
 
 class GitHubCAS:
     """Authenticated observations and immutable upload; rights remain external."""
-    def __init__(self, target: GitHubTarget, transport: HTTPTransport, *, personal=False, runtime_settings=None):
+    def __init__(self, target: GitHubTarget, transport: HTTPTransport, *, personal=False, runtime_settings=None, clock=None):
         require(type(target) is GitHubTarget, "Select a typed pinned GitHub target")
         require(callable(getattr(transport, "bind_repository", None)), "A repository-ID-confined authenticated transport is required")
         transport.bind_repository(target.node_id, target.database_id)
         self.target, self.transport = target, transport
+        self.clock = clock or (lambda: int(time.time()))
         self.runtime_settings = settings_for(transport, runtime_settings)
         self.limits = self.runtime_settings.limits
         self.measurements = measurements_for(self)
@@ -162,13 +163,13 @@ class GitHubCAS:
             finally:
                 self._budget.reset(token)
 
-    def request(self, method, path, payload=None, *, missing=False, seconds=None):
+    def request(self, method, path, payload=None, *, missing=False, seconds=None, receipt=None):
         if self._budget.get() is None and current_budget() is None:
             with self.bounded(name="network.request"):
-                return self._request(method, path, payload, missing=missing, seconds=seconds)
-        return self._request(method, path, payload, missing=missing, seconds=seconds)
+                return self._request(method, path, payload, missing=missing, seconds=seconds, receipt=receipt)
+        return self._request(method, path, payload, missing=missing, seconds=seconds, receipt=receipt)
 
-    def _request(self, method, path, payload=None, *, missing=False, seconds=None):
+    def _request(self, method, path, payload=None, *, missing=False, seconds=None, receipt=None):
         from .personal_read_frame import forbid_writes
         forbid_writes()
         self._check_stop()
@@ -176,6 +177,22 @@ class GitHubCAS:
         budget.tighten(self.limits)
         started = time.monotonic()
         deadline = budget.request_deadline(seconds)
+        require(receipt is None or callable(receipt) and method in ("POST", "PUT"), "Only a final native effect may retain a response")
+        def retain(value, confirmed):
+            now = time.monotonic()
+            if receipt is not None:
+                from .codex_runtime import _host_identity
+                try:
+                    receipt(value, {"confirmed": confirmed, "request_timely": confirmed and now <= deadline,
+                        "operation_timely": confirmed and now <= budget.end, "observed_at": self.clock(),
+                        "elapsed_ms": max(0, int((now - budget.started) * 1000)), "domain": digest(_host_identity()),
+                        "started_ns": int(budget.started * 1000000000), "observed_ns": int(now * 1000000000),
+                        "request_deadline_ns": int(deadline * 1000000000), "operation_deadline_ns": int(budget.end * 1000000000)})
+                except EffectReceiptError:
+                    # Retention failure is not transport failure; an already
+                    # exhausted original budget remains the terminal cause.
+                    budget.check_request(deadline); budget.check()
+                    raise
         left = budget.end - time.monotonic()
         self._start_request()
         transports = budget.transport_calls
@@ -200,6 +217,7 @@ class GitHubCAS:
             # The qualified transport raises this only after confirmed stop or
             # before launch. UnconfirmedValidation has a separate durable path.
             self._confirmed_stop()
+            retain(None, True)  # Qualified stopped delivery uncertainty, not ACK.
             raise NetworkUncertain("UNKNOWN: stopped trusted transport did not confirm delivery") from None
         except Exception:
             reached("transport.stop_unconfirmed")
@@ -207,9 +225,34 @@ class GitHubCAS:
             raise NetworkUncertain("UNKNOWN: trusted network transport did not confirm a response") from None
         finally:
             budget.latencies.append(time.monotonic() - started)
-        self._confirmed_stop()
+        try:
+            self._confirmed_stop()
+        except (ADPError, OSError):
+            if receipt is not None:
+                try:
+                    value = self._response(response, missing=missing)
+                except (ADPError, OSError):
+                    value = None
+                retain(value, False)
+            raise
+        if receipt is not None:
+            try:
+                value = self._response(response, missing=missing)
+            except (ADPError, OSError):
+                retain(None, True)
+                budget.check_request(deadline); budget.check()
+                raise
+            retain(value, True)  # Before post-response resource refusal.
         budget.check_request(deadline)
         budget.check()
+        if receipt is None:
+            value = self._response(response, missing=missing)
+        budget.check_request(deadline)
+        reached("response.validated")
+        return value
+
+    @staticmethod
+    def _response(response, *, missing=False):
         require(type(response.status) is int and type(response.body) is bytes and len(response.body) <= 1048576,
                 "UNKNOWN: malformed or oversized network response")
         if missing and response.status == 404:
@@ -221,8 +264,6 @@ class GitHubCAS:
             require(set(wrapped) == {"value"}, "Invalid response envelope")
         except ADPError:
             raise NetworkUncertain("UNKNOWN: malformed GitHub JSON response") from None
-        budget.check_request(deadline)
-        reached("response.validated")
         return wrapped["value"]
 
     def _repository(self, query, variables):
@@ -314,17 +355,24 @@ class GitHubCAS:
                     "UNSUPPORTED_ATOMIC_REF: provider changed immutable object identity")
             reached("object.acknowledged")
 
-    def cas(self, expected, revision, intent_id):
+    def cas(self, expected, revision, intent_id, *, receipt=None):
         reached("cas.requested")
         payload = {"repositoryId": self.target.node_id, "clientMutationId": intent_id,
                    "refUpdates": [{"name": self.target.ref, "beforeOid": expected or ZERO,
                                    "afterOid": oid(revision), "force": False}]}
-        raw = self.request("POST", "/graphql", {"query": UPDATE_REFS_MUTATION, "variables": {"input": payload}})
+        def qualify(raw, stop):
+            known = (type(raw) is dict and not raw.get("errors") and type(raw.get("data")) is dict
+                and type(raw["data"].get("updateRefs")) is dict
+                and raw["data"]["updateRefs"].get("clientMutationId") == intent_id)
+            if receipt is not None:
+                receipt({"acknowledged": known, "digest": digest(raw)}, stop)
+            if known:
+                reached("cas.acknowledged")
+        raw = self.request("POST", "/graphql", {"query": UPDATE_REFS_MUTATION, "variables": {"input": payload}}, receipt=qualify)
         require(type(raw) is dict and not raw.get("errors") and type(raw.get("data")) is dict
                 and type(raw["data"].get("updateRefs")) is dict
                 and raw["data"]["updateRefs"].get("clientMutationId") == intent_id,
                 "UNKNOWN: GraphQL CAS acknowledgement incomplete")
-        reached("cas.acknowledged")
 
 
 @contextmanager
@@ -454,9 +502,10 @@ class GitHubGitExecutionPort(GitExecutionPort):
         _endpoint(self.config, self.service.target)
         return self.service.inspect_ref()
 
-    def observe(self, action):
+    def observe(self, action, *, on_observation=None):
         if action["operation"] != Operation.PUSH:
             return super().observe(action)
+        result = ExternalObservation("UNKNOWN")
         try:
             self.service._check_stop()
             _endpoint(self.config, self.service.target)
@@ -467,14 +516,16 @@ class GitHubGitExecutionPort(GitExecutionPort):
             _, action_id, row = self._intent(action)
             remote = self.service.inspect_ref()
             if remote == action["revision"]:
-                return ExternalObservation("PRESENT", action["target"], remote)
+                result = ExternalObservation("PRESENT", action["target"], remote)
             if row["status"] == "PREPARED" and not self._claim_path(action_id).exists() and remote == action["expected_target"]:
                 return ExternalObservation("ABSENT")
         except (ADPError, OSError, KeyError):
             pass
-        return ExternalObservation("UNKNOWN")
+        if result.status == "PRESENT" and on_observation is not None:
+            on_observation(result)
+        return result
 
-    def submit(self, action, provider, plan, authorization, *, dispatch=None, validate=None, admit_objects=None):
+    def submit(self, action, provider, plan, authorization, *, dispatch=None, validate=None, admit_objects=None, on_observation=None):
         if action["operation"] != Operation.PUSH:
             return super().submit(action, provider, plan, authorization)
         require(dispatch in self._dispatches, "Fresh one-use network dispatch capability required")
@@ -511,7 +562,11 @@ class GitHubGitExecutionPort(GitExecutionPort):
             require(self._authorize(action, provider, plan, authorization) == action_id, "Network intent changed before CAS")
             checked_ref()
             try:
-                self.service.cas(action["expected_target"], action["revision"], action_id)
+                self.service.cas(action["expected_target"], action["revision"], action_id,
+                    receipt=lambda summary, stop: self.journal.retain_response(action_id, action,
+                        self._claim_path(action_id), claim, summary, stop, plan.safety.guard.baseline, target=self.service.target))
+            except (BudgetRefusal, EffectReceiptError):
+                raise
             except (ADPError, OSError):
-                return self.observe(action)
-            return self.observe(action)
+                return self.observe(action, on_observation=on_observation)
+            return self.observe(action, on_observation=on_observation)

@@ -17,6 +17,7 @@ from .discovery_schema import digest, typed
 from .errors import ADPError
 from .enrollment import local_checkout
 from .execution_memory import ExecutionJournal, invocation_lock
+from .execution_types import ExternalObservation
 from .execution_policy import ReservedSafety
 from .guard import ProgressGuard
 from .guard_types import Action, ActionKind, Attestation, DecisionKind, Observation, Outcome, Permit, Requirement, data
@@ -80,7 +81,7 @@ class PersonalPublication:
         p = self.personal.plan
         self.target = GitHubTarget(self.personal.repository_id, p["repository"]["node_id"],
             p["repository"]["database_id"], *p["repository"]["name"].split("/"), p["feature"]["branch"])
-        self.journal = ExecutionJournal(self.c.memory)
+        self.journal = ExecutionJournal(self.c.memory, clock=self.clock)
         self.path = self.personal.state / "publication.json"
         self.evidence = self.personal.state / "publication-evidence"
         self._dispatching = False
@@ -88,7 +89,7 @@ class PersonalPublication:
         self.transport = transport or PersonalGitHubTransport(self.target,
             protected_roots=(self.personal.feature, Path(p["checkout"]["path"]), self.personal.directory, Path(__file__).resolve().parents[1]),
             authorize_write=self.write_authorized)
-        self.service = GitHubCAS(self.target, self.transport, personal=True)
+        self.service = GitHubCAS(self.target, self.transport, personal=True, clock=self.clock)
         self.service.personal_context = (p["repository"], p["owner"])
         self.service.bind_control(self.c.memory.control)
         self.read = PersonalDiscoveryRead(self.service)
@@ -640,40 +641,73 @@ class PersonalPublication:
 
     def settle(self, observation):
         require(not self._dispatching, "Settlement cannot carry a mutation capability")
-        row = self.live()
-        require(self.remote() == row["view"]["revision"], "Current repository or branch role changed after publication")
+        row = self.record()
         require(observation.status == "PRESENT" and observation.revision == row["view"]["revision"] and not self.service.unconfirmed_contexts(),
                 "Publication outcome is uncertain; never retry the write")
-        self.journal.change(lambda execution, state, tasks: execution["actions"][row["action_id"]].update(status="OBSERVED", observation=data(observation)))
-        reached("target.present")
+        action = self.journal.inspect()["state"]["execution"]["actions"][row["action_id"]]
         permit = typed(Permit, row["reservation"]["permit"])
-        _, _, item = self.guard._snapshot(self.c.task_id, row["requirement"])
-        if row["pending_observation"] is None:
-            reference = "personal:published:" + row["action_id"]
-            # Native ref presence is an observed effect, not a new independent
-            # review of that effect. Keep every M2 criterion unresolved.
-            measured = Observation(Outcome.PASS, (reference,), tuple(item["unresolved"]))
-            row["pending_observation"] = data(measured)
-            self.save(row)
-        measured = typed(Observation, row["pending_observation"])
-        if item["active"] is not None:
-            decision = self.guard.observe(self.c.task_id, row["requirement"], permit, measured)
-        else:
-            require(item["last"] is not None and item["last"]["observation"] == row["pending_observation"], "Original publication accounting missing")
-            decision = self.guard.inspect(self.c.task_id, row["requirement"])
-        reached("effect.settled")
+        binding = self.effect_binding(row, action)
+        if action["status"] != "OBSERVED":
+            self.retain_observation(observation)
+        reached("target.present")
+        receipt = self.journal.response(row["action_id"], action, binding[1], binding[2], target=self.target, baseline=permit.decision.baseline)
+        def pending(value):
+            require(read_private(self.path) == row, "Original publication changed before accounting")
+            row["pending_observation"] = value
+            atomic(self.path, encode(row, LIMIT))
+        measured, decision = self.journal.account_effect(row["action_id"], action, observation, self.guard, permit,
+            "personal:published:" + row["action_id"], receipt, pending=row["pending_observation"], persist_pending=pending,
+            expected_action=row["reservation"]["action"], binding=binding)
+        if measured is not None:
+            reached("effect.settled")
         return {"status": "PUBLISHED_UNACCEPTED" if decision.kind == DecisionKind.ALLOW else "PUBLISHED_GUARD_STOPPED",
             "progress_guard": decision.kind, "independent_publication_progress": "NOT_CLAIMED", "repository_id": self.personal.repository_id,
-            "ref": self.target.ref, "revision": observation.revision, "product_acceptance": "NOT_ACCEPTED", "other_external_rights": "NOT_DELEGATED"}
+            "ref": self.target.ref, "revision": observation.revision, "product_acceptance": "NOT_ACCEPTED", "other_external_rights": "NOT_DELEGATED",
+            "accounting": "RECORDED" if measured is not None else "UNRESOLVED_TERMINAL",
+            "accounted_outcome": str(measured.outcome) if measured is not None else "UNKNOWN",
+            "accounted_risk": measured.risk if measured is not None else None,
+            "acknowledgement": "KNOWN" if receipt is not None and receipt["response"]["acknowledged"] else "UNKNOWN"}
+
+    def effect_binding(self, row, action):
+        return self.target, self.port._claim_path(row["action_id"]), self.port._claim(row["action_id"], action)
+
+    def retain_observation(self, observation):
+        row = self.record()
+        action = self.journal.inspect()["state"]["execution"]["actions"][row["action_id"]]
+        permit = typed(Permit, row["reservation"]["permit"])
+        self.journal.observe_effect(row["action_id"], action, observation, permit.decision.baseline,
+            binding=self.effect_binding(row, action))
+
+    def reconcile(self, row):
+        """Original effect only; no live consent, policy, reservation or dispatch."""
+        self.c.check_administration(self.c.record())
+        from .personal_read_frame import source_checkout
+        source_checkout(self, row["view"], row["view"]["tree"])
+        action = self.journal.inspect()["state"]["execution"]["actions"].get(row["action_id"])
+        require(action is not None and action["status"] in ("SUBMITTED", "OBSERVED"), "No submitted original publication to reconcile")
+        observation = (typed(ExternalObservation, action["observation"]) if action["status"] == "OBSERVED" else
+                       self.port.observe(action, on_observation=self.retain_observation))
+        return self.settle(observation)
 
     @network_operation("publication.publish")
     @historical_operation
-    def publish(self, *, reviewed, authorized, assume_quiescence, confirm_project_rules, accept_plan_unavailable=False):
-        require(authorized is True and assume_quiescence is True and confirm_project_rules is True,
+    def publish(self, *, reviewed, authorized, assume_quiescence, confirm_project_rules, accept_plan_unavailable=False,
+                reconcile_only=False, authorize_memory=False):
+        require(reconcile_only is True and authorize_memory is True
+                or not reconcile_only and authorized is True and assume_quiescence is True and confirm_project_rules is True,
                 "Separately confirm the exact publication, project rules and finite quiescence warrant")
         with invocation_lock(self.c.memory.control):
             qualification = {}
             existing = self.record()
+            if existing is not None:
+                require(existing["approval"] == reviewed, "Use the exact original publication intent")
+                original = self.journal.inspect()["state"]["execution"]["actions"].get(existing["action_id"])
+                if original is not None:
+                    require(reconcile_only or self.clock() < existing["view"]["expires_at"],
+                            "Expired publication needs explicit observation-only local accounting authorization")
+                    bind_consent(existing["view"])
+                    return self.reconcile(existing)
+            require(not reconcile_only, "Observation-only reconciliation cannot create an intent")
             if existing is None:
                 # The operator token seals this entire fresh view and actual
                 # credential. A second pre-lock full proposal added no gate.
@@ -692,11 +726,8 @@ class PersonalPublication:
                 self.live()
             permit = self.initialize()
             row = self.record()
-            action = self.journal.inspect()["state"]["execution"]["actions"].get(row["action_id"])
-            if action is not None:
-                # Recovery is observation only, even PREPARED without a claim.
-                with self.service.bounded():
-                    return self.settle(self.port.observe(action))
+            require(row["action_id"] not in self.journal.inspect()["state"]["execution"]["actions"],
+                    "An original action appeared before preparation; observe only")
             with self.service.bounded():
                 provider, plan, authorization = self.provider(permit)
                 action = {"task_key": key(self.c.task_id), "generation": row["view"]["generation"], "operation": Operation.PUSH,
@@ -719,7 +750,7 @@ class PersonalPublication:
                     row["view"]["revision"], row["view"]["canonical_review_binding"], qualification)
                 result = self.port.submit(action, provider, plan, authorization, dispatch=dispatch,
                     validate=lambda: self.validate_dispatch(_entry=entry),
-                    admit_objects=admission)
+                    admit_objects=admission, on_observation=self.retain_observation)
             except OSError:
                 result = None  # Observe only after clearing mutation authority.
             finally:
@@ -740,12 +771,12 @@ class PersonalPublication:
         action = self.journal.inspect()["state"]["execution"]["actions"].get(row["action_id"])
         with self.service.bounded():
             self.c.check_administration(self.c.record())
-            self.c.verify_local_review()
-            self.remote()
             observation = self.port.observe(action) if action is not None else None
         guard = self.guard.inspect(self.c.task_id, row["requirement"]).kind if row["requirement"] is not None else None
         present = observation is not None and observation.status == "PRESENT"
         return {"status": ("PUBLICATION_PRESENT" if guard == DecisionKind.ALLOW else "PUBLICATION_PRESENT_GUARD_STOPPED") if present else "UNKNOWN_PUBLICATION",
             "canonical_status": action["status"] if action is not None else "NOT_SUBMITTED", "ref": self.target.ref,
             "revision": row["view"]["revision"], "product_acceptance": "NOT_ACCEPTED", "mutation_retry": "NOT_AUTHORIZED",
-            "progress_guard": guard, "unconfirmed_transport": bool(self.service.unconfirmed_contexts()), "expires_at": row["view"]["expires_at"]}
+            "progress_guard": guard, "unconfirmed_transport": bool(self.service.unconfirmed_contexts()), "expires_at": row["view"]["expires_at"],
+            "external_observation": observation.status if observation is not None else "UNKNOWN",
+            "accounting": "PENDING" if row["requirement"] is not None and self.guard._snapshot(self.c.task_id, row["requirement"])[2]["active"] is not None else "RECORDED_OR_TERMINAL"}

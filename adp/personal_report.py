@@ -12,8 +12,9 @@ from .discovery_github import API, _author, _id, _issue_revision, inferred
 from .discovery_schema import digest, typed
 from .discovery_types import Identity, Issue
 from .errors import ADPError
-from .execution_memory import invocation_lock
-from .guard_types import Permit, data
+from .execution_memory import EffectReceiptError, invocation_lock
+from .execution_types import ExternalObservation
+from .guard_types import DecisionKind, Permit, data
 from .personal_github import owned_repository
 from .personal_product import PersonalProduct, ASSENT, ENVELOPE, TOKEN
 from .github_product import DelegationProfile, delegation_subject
@@ -27,7 +28,7 @@ from .network_git import GitHubTarget
 from .policy_types import Effect, Operation, Request
 from .schema import encode, fields, key, require
 from .storage import atomic
-from .runtime_limits import bind_consent, network_operation, reached
+from .runtime_limits import BudgetRefusal, bind_consent, network_operation, reached
 
 
 class PersonalReportTransport(PersonalProductTransport):
@@ -159,11 +160,13 @@ class PersonalReport(PersonalProduct):
 
     @network_operation("product.report_observation")
     @historical_operation
-    def observed_report(self, row):
+    def observed_report(self, row, *, on_observation=None):
         bind_consent(row["view"])
         metadata = {}
         owner = owned_repository(self.read, self.forge.repository, self.personal.repository_id, _repository=metadata)
-        require(owner == self.personal.plan["owner"] and type(metadata) is dict and metadata.get("node_id") == self.target.node_id,
+        require(owner["account_id"] == self.personal.plan["owner"]["account_id"]
+                and owner["repository_id"] == self.personal.repository_id and owner["read_access"] is True
+                and type(metadata) is dict and metadata.get("node_id") == self.target.node_id,
                 "Current report repository/account identity or permissions changed")
         action = self.journal.inspect()["state"]["execution"]["actions"].get(row["action"])
         require(action is not None, "Durable canonical report intent required")
@@ -192,17 +195,43 @@ class PersonalReport(PersonalProduct):
             require(all(comment.get(name) == before.get(name) for name in
                 ("id", "node_id", "html_url", "issue_url", "body", "created_at", "updated_at"))
                 and _author(comment) == _author(before), "Accepted own report identity or metadata changed")
+        if on_observation is not None:
+            on_observation(observed, comment)
         return observed, comment
+
+    def retain_report(self, observed, comment):
+        row = self.report_record()
+        expected = read_private(self.report_path)
+        action = self.journal.inspect()["state"]["execution"]["actions"][row["action"]]
+        permit = typed(Permit, row["reservation"])
+        require(row["observation"] in (None, data(observed)), "Original report observation differs")
+        row.update(observation=data(observed), comment=comment)
+        def persist():
+            require(read_private(self.report_path) == expected, "Report evidence changed before handoff")
+            atomic(self.report_path, encode(row, LIMIT))
+        self.journal.observe_effect(row["action"], action, observed, permit.decision.baseline,
+            binding=self.effect_binding(row, action), witness={"comment": comment, "actor": self.personal.plan["owner"]["account_id"]},
+            persist=persist)
+        self.active = row
 
     @network_operation("product.report")
     @historical_operation
-    def report(self, *, reviewed, authorized, authorize_memory, assume_quiescence, confirm_rules):
-        require(authorized is True and authorize_memory is True and assume_quiescence is True and confirm_rules is True,
+    def report(self, *, reviewed, authorized, authorize_memory, assume_quiescence, confirm_rules, reconcile_only=False):
+        require(reconcile_only is True and authorize_memory is True
+                or not reconcile_only and authorized is True and authorize_memory is True and assume_quiescence is True and confirm_rules is True,
                 "Separate exact REPORT, memory, rules and administrative-quiescence approvals required")
-        self.c.live()
+        if not reconcile_only:
+            self.c.live()
         with invocation_lock(self.c.memory.control):
             row = self.report_record()
             retained = row is not None
+            if row is not None and row["action"] in self.journal.inspect()["state"]["execution"]["actions"]:
+                require(row["approval"] == reviewed, "Only the exact original report may reconcile")
+                require(reconcile_only or self.clock() < row["view"]["expires_at"], "Expired REPORT needs explicit local accounting authorization")
+                self.active = row
+                bind_consent(row["view"])
+                return self.reconcile_report(row)
+            require(not reconcile_only, "Observation-only reconciliation cannot create a report")
             if row is None:
                 observation = []
                 proposal = self.report_preview(approved=reviewed, _observation=observation)
@@ -265,39 +294,66 @@ class PersonalReport(PersonalProduct):
                 self._writing = (row["action"], {**action, "status": "SUBMITTED"}, self.c.memory.inspect())
                 try:
                     self.forge.submit(row["action"], Operation.REPORT, payload, authorization=effect,
-                        plan_digest=digest(plan), dispatch=dispatch, validate=self.final_boundary)
+                        plan_digest=digest(plan), dispatch=dispatch, validate=self.final_boundary,
+                        baseline=typed(Permit, row["reservation"]).decision.baseline)
+                except (BudgetRefusal, EffectReceiptError):
+                    raise
                 except (ADPError, OSError):
                     pass
                 finally:
                     self._writing = None
-            with self.service.bounded():
-                observed, comment = self.observed_report(row)
-                reached("effect.observed")
-                canonical = self.journal.inspect()["state"]["execution"]
-                publication = {"action": row["action"], "body_digest": digest(row["view"]["body"]), "reference": observed.reference}
-                if (row["after"] is not None and row["observation"] == data(observed)
-                        and canonical["actions"][row["action"]]["status"] == "OBSERVED"
-                        and canonical["publications"].get(row["action"]) == publication
-                        and self.c.record()["coordination"] is None):
-                    self.c.allowed(row["requirement"])
-                    return {"status": "REPORTED", "reference": observed.reference, "revision": self.c.revision(),
-                        "accounting": "ALREADY_RECONCILED", "runtime_qualification": "NOTRUN"}
-                self.journal.change(lambda e, s, t: e["actions"][row["action"]].update(status="OBSERVED", observation=data(observed)))
-                # Reconcile only this authenticated own comment addition.
-                p = self.personal.plan
-                issues = []
-                self.publication.current_original(_issues=issues, _prerequisites=())
-                matches = [i for i in issues if data(i.identity) == self.c.track.link["identity"]]
-                require(len(matches) == 1, "Exact original report Issue identity required")
-                after = matches[0]
-                owner = owned_repository(self.read, p["repository"]["name"], self.personal.repository_id)
-                raw = self.service.request("GET", self.target.api + "/issues/" + str(p["issue"]))
-                require(owner == p["owner"], "Current report account/permission changed")
-                own_report_delta(typed(Issue, row["before"]), after, comment, raw)
-                row.update(observation=data(observed), comment=comment, after=data(after)); self.save_report(row)
-                self.journal.change(lambda e, s, t: e["publications"].update({row["action"]:
-                    {"action": row["action"], "body_digest": digest(row["view"]["body"]), "reference": observed.reference}}))
-                if self.c.record()["coordination"] is not None:
-                    self.c.conclude(typed(Permit, row["reservation"]), "personal:report:" + row["action"])
+            return self.reconcile_report(row)
+
+    def reconcile_report(self, row):
+        """Exact comment observation/accounting is not new REPORT permission."""
+        self.c.check_administration(self.c.record())
+        from .personal_read_frame import source_checkout
+        source_checkout(self, row["view"], row["view"]["source_tree"])
+        with self.service.bounded():
+            action = self.journal.inspect()["state"]["execution"]["actions"][row["action"]]
+            if action["status"] == "OBSERVED" and row["comment"] is not None and row["observation"] == action["observation"]:
+                observed, comment = typed(ExternalObservation, action["observation"]), row["comment"]
+            else:
+                observed, comment = self.observed_report(row, on_observation=self.retain_report)
+            row = self.report_record()
+            action = self.journal.inspect()["state"]["execution"]["actions"][row["action"]]
+            permit = typed(Permit, row["reservation"])
+            binding = self.effect_binding(row, action)
+            receipt = self.journal.response(row["action"], action, binding[1], binding[2], target=self.target, baseline=permit.decision.baseline)
+            measured, decision = self.account_coordination(row, action, observed, permit, receipt,
+                "personal:report:" + row["action"])
+            canonical = self.journal.inspect()["state"]["execution"]
+            publication = {"action": row["action"], "body_digest": digest(row["view"]["body"]), "reference": observed.reference}
+            if (row["after"] is not None and row["observation"] == data(observed)
+                    and canonical["actions"][row["action"]]["status"] == "OBSERVED"
+                    and canonical["publications"].get(row["action"]) == publication
+                    and self.c.record()["coordination"] is None):
+                return {"status": "REPORTED" if decision.kind == DecisionKind.ALLOW else "REPORT_PRESENT_GUARD_STOPPED", "reference": observed.reference, "revision": self.c.revision(),
+                    "accounting": "ALREADY_RECONCILED", "runtime_qualification": "NOTRUN"}
+            # Reconcile only this authenticated own comment addition.
+            p = self.personal.plan
+            issues = []
+            self.publication.current_original(_issues=issues, _prerequisites=())
+            matches = [i for i in issues if data(i.identity) == self.c.track.link["identity"]]
+            require(len(matches) == 1, "Exact original report Issue identity required")
+            after = matches[0]
+            owner = owned_repository(self.read, p["repository"]["name"], self.personal.repository_id)
+            raw = self.service.request("GET", self.target.api + "/issues/" + str(p["issue"]))
+            require(owner["account_id"] == p["owner"]["account_id"] and owner["repository_id"] == self.personal.repository_id
+                    and owner["read_access"] is True, "Current report read identity changed")
+            own_report_delta(typed(Issue, row["before"]), after, comment, raw)
+            expected = read_private(self.report_path)
+            row.update(observation=data(observed), comment=comment, after=data(after))
+            def persist():
+                require(read_private(self.report_path) == expected, "Report accounting evidence changed")
+                atomic(self.report_path, encode(row, LIMIT))
+            self.journal.update_effect(row["action"], action, observed, permit.decision.baseline, persist, binding=binding)
+            self.journal.change(lambda e, s, t: e["publications"].update({row["action"]:
+                {"action": row["action"], "body_digest": digest(row["view"]["body"]), "reference": observed.reference}}))
+            if measured is not None:
                 reached("effect.settled")
-                return {"status": "REPORTED", "reference": observed.reference, "revision": self.c.revision(), "runtime_qualification": "NOTRUN"}
+            return {"status": "REPORTED" if decision.kind == DecisionKind.ALLOW else "REPORT_PRESENT_GUARD_STOPPED",
+                "reference": observed.reference, "revision": self.c.revision(), "runtime_qualification": "NOTRUN",
+                "progress_guard": decision.kind, "accounting": "RECORDED" if measured is not None else "UNRESOLVED_TERMINAL",
+                "accounted_outcome": str(measured.outcome) if measured is not None else "UNKNOWN",
+                "accounted_risk": measured.risk if measured is not None else None}

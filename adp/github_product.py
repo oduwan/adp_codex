@@ -10,7 +10,7 @@ from .discovery_github import Response
 from .discovery_schema import digest, typed
 from .errors import ADPError
 from .execution_github import GitHubForgeBackend
-from .execution_memory import ExecutionJournal
+from .execution_memory import ExecutionJournal, EffectReceiptError
 from .execution_privacy import credential_shaped
 from .execution_types import ExternalObservation
 from .forge_http_child import validate_request
@@ -72,10 +72,11 @@ class _Responses:
         self.service = service
         self.runtime_settings = service.runtime_settings
 
-    def request(self, method, path, payload=None):
+    def request(self, method, path, payload=None, *, receipt=None):
         try:
-            return Response(200, self.service.request(method, path, payload))
-        except BudgetRefusal:
+            return Response(200, self.service.request(method, path, payload,
+                **({"receipt": receipt} if receipt is not None else {})))
+        except (BudgetRefusal, EffectReceiptError):
             raise
         except (ADPError, OSError):
             return Response(0, None)
@@ -183,12 +184,12 @@ class GitHubProductForge(GitHubForgeBackend):
         return None
 
     @network_operation("product_forge.observe")
-    def observe(self, key, operation, payload, *, attempted=False):
+    def observe(self, key, operation, payload, *, attempted=False, on_observation=None):
         self.service._check_stop()
         if operation != Operation.MERGE:
             # A recovered PREPARED intent with a private claim is uncertain too.
             attempted = attempted or self._claim_path(key).exists()
-            return super().observe(key, operation, payload, attempted=attempted)
+            return super().observe(key, operation, payload, attempted=attempted, on_observation=on_observation)
         item = self.pull(payload["pull"], revision=payload["revision"], source_ref=payload["head_ref"], base_ref=payload["base_ref"])
         if item is None:
             return ExternalObservation("UNKNOWN")
@@ -202,14 +203,18 @@ class GitHubProductForge(GitHubForgeBackend):
             require(commit["sha"] == result and commit["tree"]["sha"] == payload["source_tree"], "Merged source differs")
             expected = [payload["expected_base"], payload["revision"]] if payload["method"] == "merge" else [payload["expected_base"]]
             require(parents == expected, "Merged ancestry differs from observed base and reviewed source")
-            return ExternalObservation("PRESENT", payload["pull"]["url"], result)
+            result = ExternalObservation("PRESENT", payload["pull"]["url"], result)
         except BudgetRefusal:
             raise
         except (ADPError, OSError, KeyError, TypeError):
             return ExternalObservation("UNKNOWN")
+        if on_observation is not None:
+            on_observation(result, {"pull": item, "commit": commit})
+        return result
 
     @network_operation("product_forge.submit")
-    def submit(self, key, operation, payload, *, authorization=None, plan_digest=None, dispatch=None, validate=None):
+    def submit(self, key, operation, payload, *, authorization=None, plan_digest=None, dispatch=None, validate=None,
+               on_observation=None, baseline=None):
         require(callable(validate), "Fresh final M1/M2/M3 validation callback required")
         require(dispatch in self._dispatches, "Fresh one-use forge dispatch required")
         canonical_key, claim = self._dispatches.pop(dispatch)
@@ -221,10 +226,33 @@ class GitHubProductForge(GitHubForgeBackend):
         require(type(authorization) is Attestation and self.authority.verify(authorization,
             purpose="execution/effect", subject=subject) is True, "Explicit exact-effect authority required")
         require(not credential_shaped(payload), "Sensitive forge payload refused")
+        from .guard import ProgressGuard
+        context = baseline or ProgressGuard._context(observed["state"], observed["tasks"][row["task_key"]])
+        def response_handoff(raw, stop):
+            known = type(raw) is dict
+            if operation == Operation.MERGE:
+                known = (known and raw.get("merged") is True and type(raw.get("sha")) is str
+                    and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", raw["sha"]) is not None)
+            else:
+                known = (known and type(raw.get("id")) is int and raw["id"] > 0
+                    and raw.get("body") == payload["body"] + "\n\n" + self.marker(key)
+                    and type(raw.get("html_url")) is str and raw["html_url"].startswith("https://github.com/" + self.repository + "/"))
+                if known and operation == Operation.PR:
+                    known = (type(raw.get("number")) is int and raw["number"] > 0
+                        and raw["html_url"] == "https://github.com/" + self.repository + "/pull/" + str(raw["number"])
+                        and raw.get("title") == payload["title"] and type(raw.get("head")) is dict
+                        and raw["head"].get("sha") == payload["revision"])
+                elif known:
+                    known = (raw["html_url"] == payload["target"] + "#issuecomment-" + str(raw["id"])
+                        and raw.get("issue_url") == "https://api.github.com/repos/" + self.repository + "/issues/" + payload["target"].rsplit("/", 1)[1])
+            self.journal.retain_response(key, row, self._claim_path(key), claim,
+                {"acknowledged": known, "digest": digest(raw)}, stop, context, target=self.service.target)
+            if known:
+                reached("effect.acknowledged")
         with self.service.bounded():
             if operation != Operation.MERGE:
                 return super().submit(key, operation, payload, authorization=authorization, plan_digest=plan_digest,
-                    before_mutation=validate)
+                    before_mutation=validate, response_handoff=response_handoff, on_observation=on_observation)
             require(payload["method"] in ("merge", "squash") and payload["envelope"] == "HEAD_ATOMIC_BASE_OBSERVED",
                     "UNSUPPORTED: provider merge method/base envelope")
             item = self.pull(payload["pull"], revision=payload["revision"], source_ref=payload["head_ref"],
@@ -236,8 +264,9 @@ class GitHubProductForge(GitHubForgeBackend):
             try:
                 reached("effect.dispatch_requested")
                 self.service.request("PUT", f"/repos/{self.repository}/pulls/{payload['pull']['number']}/merge",
-                    {"sha": payload["revision"], "merge_method": payload["method"]})
-                reached("effect.acknowledged")
+                    {"sha": payload["revision"], "merge_method": payload["method"]}, receipt=response_handoff)
+            except (BudgetRefusal, EffectReceiptError):
+                raise
             except (ADPError, OSError):
                 pass
-            return self.observe(key, operation, payload, attempted=True)
+            return self.observe(key, operation, payload, attempted=True, on_observation=on_observation)
