@@ -308,7 +308,7 @@ class RuntimeLimitsTests(unittest.TestCase):
 
     def test_actual_personal_transport_does_not_restart_deadline_after_authorization(self):
         from adp.personal_network import PersonalGitHubTransport
-        from adp.network_http import NetworkTransportError
+        from adp.runtime_limits import BudgetRefusal
         client = service(); transport = PersonalGitHubTransport(client.target)
         transport.bind_repository(client.target.node_id, client.target.database_id)
         clock = Clock()
@@ -316,8 +316,10 @@ class RuntimeLimitsTests(unittest.TestCase):
         transport.authorize_write = slow
         with patch("time.monotonic", clock), patch("adp.personal_network._supported", return_value=True), \
                 patch.object(transport,"_credential") as credential, patch("adp.personal_network.supervised_output") as child:
-            with self.assertRaises(NetworkTransportError):
+            with self.assertRaises(BudgetRefusal) as caught:
                 transport.request("POST", client.target.api + "/git/blobs", {"content":"YQ==","encoding":"base64"}, seconds=1)
+            self.assertEqual(caught.exception.reason, "REQUEST_DEADLINE_EXHAUSTED")
+            self.assertTrue(caught.exception.transport_stopped)
             credential.assert_not_called(); child.assert_not_called()
 
     def test_read_only_http_ports_consume_the_same_effective_request_profile(self):
