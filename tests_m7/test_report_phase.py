@@ -9,13 +9,13 @@ import unittest
 from unittest.mock import Mock, patch
 
 from adp.codex_runtime import CodexExecRuntime
-from adp.discovery_schema import digest
+from adp.discovery_schema import digest, typed
 from adp.discovery_types import Identity, Issue
 from adp.errors import ADPError
 from adp.execution_memory import ExecutionJournal
 from adp.github_product import GitHubProductForge
 from adp.guard import ProgressGuard
-from adp.guard_types import Attestation, data
+from adp.guard_types import Attestation, Permit, data
 from adp.network_http import NetworkTransportError
 from adp.personal_history import _anchor
 from adp.personal_report_child import validate_report
@@ -132,6 +132,11 @@ class ReportPhaseTests(unittest.TestCase):
                 p.c.runtime = None
                 journal = ExecutionJournal.__new__(ExecutionJournal)
                 journal.memory, journal.inspect = p.c.memory, p.c.memory.inspect
+                # This unit deliberately supplies a partial canonical action,
+                # not a real M1 checkpoint. Keep that seam explicit at the new
+                # response handoff; Issue85's real-Memory tests qualify storage
+                # and accounting. Do not relax the production journal schema.
+                journal.retain_response = Mock()
                 authority = SimpleNamespace(verify=lambda proof, **kw: proof.subject == kw["subject"])
                 forge = GitHubProductForge(f.service, journal, authority, personal=True)
                 p.forge = forge
@@ -171,7 +176,8 @@ class ReportPhaseTests(unittest.TestCase):
                 effect = Attestation("fixture:operator", "fixture:effect", digest({"id": f.identifier, "plan": "exact", "payload": payload}))
                 with f.service.bounded():
                     observed = forge.submit(f.identifier, "REPORT", payload, authorization=effect,
-                        plan_digest="exact", dispatch=dispatch, validate=p.final_boundary)
+                        plan_digest="exact", dispatch=dispatch, validate=p.final_boundary,
+                        baseline=typed(Permit, p.active["reservation"]).decision.baseline)
                     self.assertEqual(observed.status, "UNKNOWN" if loss == "before" else "PRESENT")
                     with self.assertRaisesRegex(ADPError, "one-use"):
                         forge.submit(f.identifier, "REPORT", payload, authorization=effect,
@@ -181,6 +187,18 @@ class ReportPhaseTests(unittest.TestCase):
                 self.assertEqual(len(comments), 0 if loss == "before" else 1)
                 self.assertFalse(f.service.unconfirmed_contexts())
                 p._policy_final.assert_called_once_with()
+                journal.retain_response.assert_called_once()
+                receipt = journal.retain_response.call_args
+                self.assertEqual(receipt.args[0], f.identifier)
+                self.assertEqual(receipt.args[2], forge._claim_path(f.identifier))
+                self.assertEqual(receipt.args[3], {"intent": f.identifier, "generation": action["generation"],
+                    "payload": digest(payload), "operation": "REPORT", "repository": forge.repository_id})
+                self.assertEqual(receipt.args[4], {"acknowledged": False,
+                    "digest": digest(comments[-1] if loss is None else None)})
+                self.assertTrue(receipt.args[5]["confirmed"])
+                self.assertTrue(receipt.args[5]["request_timely"])
+                self.assertTrue(receipt.args[5]["operation_timely"])
+                self.assertEqual(receipt.kwargs["target"], f.target)
 
 
 class ActivationAvailabilityTests(unittest.TestCase):
