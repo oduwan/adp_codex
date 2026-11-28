@@ -71,13 +71,14 @@ class EffectProgressionTests(unittest.TestCase):
               patch.object(p.c.workers, "execute", side_effect=AssertionError("No Worker on refusal")),
               self.assertRaises(ADPError) as caught):
             call()
-        if predicate.startswith("PERSONAL_"):
+        if predicate.startswith(("PERSONAL_", "PROGRESS_GUARD_")):
             self.assertEqual(caught.exception.reason, predicate)
         else:
             self.assertRegex(str(caught.exception), predicate)
         print("REFUSED_PROGRESSION " + predicate, flush=True)
         self.assertEqual(self.sealed(p), before)
         self.assertEqual((p.transport.effects, p.transport.server.mutations), effects)
+        return caught.exception
 
     def blocked_product_entries(self, p, disposition):
         for operation in ("CI", "REVIEW", "CORRECT"):
@@ -394,9 +395,10 @@ class LateEffectProgressionTests(unittest.TestCase):
             with self.assertRaises(EffectReceiptError):self.merge(p, proposal)
         self.assertEqual(self.merge(p, proposal, reconcile=True)["status"], "MERGE_PRESENT_GUARD_STOPPED")
         self.assertGreater(f.personal.plan["window"]["expires_at"], f.c.clock())
-        self.refuse(p, "Waiting/manual/unqualified merge cannot complete", lambda: f.c.track.completion_preview(p))
-        self.refuse(p, "Waiting/manual/unqualified merge cannot complete", lambda: f.c.track.complete(p,
-            reviewed="unspent-completion", authorized=True, confirm_acceptance=True))
+        for call in (lambda: f.c.track.completion_preview(p), lambda: f.c.track.complete(p,
+                reviewed="unspent-completion", authorized=True, confirm_acceptance=True)):
+            refusal = self.refuse(p, "PROGRESS_GUARD_STOPPED", call)
+            self.assertEqual(refusal.subreason, "STOP_UNSAFE")
         self.assertEqual(len([r for r in f.http.effects if r[0] == "PUT"]), 1)
 
     def test_terminal_report_is_not_an_accepted_predecessor_or_next_authority(self):
