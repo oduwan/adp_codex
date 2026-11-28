@@ -16,7 +16,7 @@ from .discovery_types import Issue, Snapshot
 from .execution_memory import invocation_lock
 from .execution_types import RuntimeObservation, RuntimeStatus, WorkerRequest
 from .git import git, value
-from .guard_types import Outcome, data
+from .guard_types import Outcome, Permit, data
 from .personal_enrollment import PersonalChoices, apply_personal, plan_personal, selection
 from .personal_storage import (LIMIT, PersonalBlocked, approval, create_private, load_state,
     read_private)
@@ -329,6 +329,7 @@ class PersonalTrack:
                     and digest(read_private(personal.state / relative)) == hashed, "Historical private check/policy proof missing")
         run = read_private(personal.state / "run.json")
         product_record = read_private(personal.state / "product.json")
+        own_report = None
         if digest(run) != receipt["run"]:
             # A REPORT is a new, independently authorized action after accepted
             # completion. Only its actual live submitted reservation may overlay
@@ -345,7 +346,10 @@ class PersonalTrack:
                     and coordination["permit"] == intent["reservation"]
                     and coordination["requirement"] == intent["requirement"]
                     and report._submitted_authorized(_observed=now) is True, "Unqualified REPORT reservation overlay")
+            own_report = (intent["requirement"], typed(Permit, intent["reservation"]).token)
             run = {**run, "coordination": None}
+        if not settled_guards(personal, now["state"], _active=own_report):
+            raise PersonalBlocked("PERSONAL_HISTORY_GUARD_UNSETTLED", "Current predecessor accounting is not settled.", subreason="UNSETTLED_GUARD")
         require(digest(run) == receipt["run"] and digest(product_record) == receipt["product"]
                 and product_record["gates"][-1] == receipt["ci"], "Accepted product/source ledger changed")
         from .codex_runtime import CodexExecRuntime

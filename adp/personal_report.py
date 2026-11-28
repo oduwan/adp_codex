@@ -94,6 +94,7 @@ class PersonalReport(PersonalProduct):
     @network_operation("product.report_preview")
     @historical_operation
     def report_preview(self, *, approved=None, _observation=None):
+        self.predecessors()
         now = self.clock()
         if approved is None:
             issued, expires, nonce = now, min(now + 300, self.personal.plan["window"]["expires_at"]), secrets.token_hex(16)
@@ -357,3 +358,27 @@ class PersonalReport(PersonalProduct):
                 "progress_guard": decision.kind, "accounting": "RECORDED" if measured is not None else "UNRESOLVED_TERMINAL",
                 "accounted_outcome": str(measured.outcome) if measured is not None else "UNKNOWN",
                 "accounted_risk": measured.risk if measured is not None else None}
+
+    @network_operation("product.report_status")
+    @historical_operation
+    def report_status(self):
+        row = self.report_record()
+        if row is None:
+            return {"status": "NOT_DELEGATED", "result": {"report": "NOT_DELEGATED"}}
+        observed, _ = self.observed_report(row)  # Read only; never reconcile.
+        subject = self.journal.inspect()
+        execution = subject["state"]["execution"]
+        action = execution["actions"][row["action"]]
+        accounting, decision = self.effect_state(row, observed=subject)
+        projection = (row["after"] is not None and row["comment"] is not None and row["observation"] == data(observed)
+            and action["status"] == "OBSERVED" and action["observation"] == data(observed)
+            and execution["publications"].get(row["action"]) == {"action": row["action"],
+                "body_digest": digest(row["view"]["body"]), "reference": observed.reference}
+            and self.c.record()["coordination"] is None)
+        status = "REPORTED" if projection and accounting == "RECORDED" and decision == DecisionKind.ALLOW else (
+            "REPORT_PRESENT_GUARD_STOPPED" if accounting == "UNRESOLVED_TERMINAL" or accounting == "RECORDED" and decision != DecisionKind.ALLOW
+            else "REPORT_OBSERVED_UNACCOUNTED")
+        return {"status": status, "result": {"reference": observed.reference, "revision": observed.revision,
+            "external_observation": "PRESENT", "canonical_status": action["status"], "accounting": accounting,
+            "publication_recording": "RECORDED" if projection else "PENDING", "progress_guard": decision,
+            "retry": "NOT_AUTHORIZED", "subsequent_operations": "NOT_AUTHORIZED", "product_acceptance": "NOT_ASSESSED"}}

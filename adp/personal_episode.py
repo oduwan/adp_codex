@@ -519,12 +519,15 @@ def effective(personal):
     return personal
 
 
-def settled_guards(personal, state):
+def settled_guards(personal, state, *, _active=None):
+    def inactive(identifier, guard):
+        return guard["active"] is None or (_active is not None and identifier == _active[0]
+            and guard["active"]["id"] == _active[1])
     relation = entry(state)
     if relation is None:
-        return all(g["active"] is None and g["mode"] == "normal" for g in state["progress_guard"]["requirements"].values())
+        return all(inactive(i, g) and g["mode"] == "normal" for i, g in state["progress_guard"]["requirements"].items())
     require(isinstance(personal, EpisodeState), "Historical terminal needs its qualified episode")
     actual, _ = personal.active()
     require({k: v for k, v in actual.items() if k != "usage"} == {k: v for k, v in relation.items() if k != "usage"}, "Historical episode relation differs")
-    return all(g["active"] is None and (digest(g) == relation["parent_guard"] if identifier == relation["parent_requirement"]
+    return all(inactive(identifier, g) and (digest(g) == relation["parent_guard"] if identifier == relation["parent_requirement"]
                 else g["mode"] == "normal") for identifier, g in state["progress_guard"]["requirements"].items())

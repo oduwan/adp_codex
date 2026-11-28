@@ -101,8 +101,8 @@ class PersonalPublication:
             bound_git_directory=Path(administration(self.personal.feature)["directory"]["path"]))
         self.c.publication = self  # Existing admitted port, never an ALLOW or stored snapshot.
 
-    def record(self, *, _observed=None):
-        row = read_private(self.path, optional=True)
+    def record(self, *, _observed=None, _path=None):
+        row = read_private(self.path if _path is None else _path, optional=True)
         if row is None:
             require(not any(a["task_key"] == key(self.c.task_id) and a["operation"] == Operation.PUSH
                 for a in self.journal.inspect()["state"]["execution"]["actions"].values()),

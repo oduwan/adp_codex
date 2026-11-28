@@ -394,6 +394,53 @@ class ExecutionJournal:
         return self.account_effect(identifier, expected, observed, guard, permit, reference, receipt,
             pending=data(measured), expected_action=expected_action, binding=binding, witness=witness)
 
+    def effect_accounting(self, identifier, guard, permit, reference, *, observed=None, current=None, expected_action=None):
+        """Read original accounting, never observe, reserve or grant progress.
+
+        A corrected source may retain an older effect. Its last result must bind
+        the ORIGINAL permit context; source iteration is not a product counter.
+        The sole active exception is the exact next owning permit on this same
+        requirement, before it has replaced that predecessor's last result.
+        """
+        from .guard_types import DecisionKind
+        from .guard import ProgressGuard
+        observed = self.inspect() if observed is None else observed
+        state, baseline = observed["state"], permit.decision.baseline
+        task = observed["tasks"][baseline.task_key]
+        item = guard._get(state, task, baseline.requirement_id)
+        decision = guard._decision(baseline.requirement_id, state, task, item).kind
+        if item["mode"] in ("unsafe", "operator"):
+            return "UNRESOLVED_TERMINAL", decision
+        own = item["active"] is not None and current is not None and current.decision.baseline.requirement_id == baseline.requirement_id
+        if own:
+            active = guard._active(state, task, item, current.token)
+            own = (item["mode"] == "normal" and item["sequence"] == current.decision.baseline.sequence
+                and current.decision.baseline.sequence == baseline.sequence + 2
+                and active["started"] <= guard._now() <= active["deadline"])
+        if item["active"] is not None and not own:
+            return "PENDING", decision
+        action = state["execution"]["actions"].get(identifier)
+        if action is None or action["status"] != "OBSERVED":
+            return "PENDING", decision
+        context = {name: getattr(baseline, name) for name in ProgressGuard._context(state, task)}
+        last = item["last"]
+        valid = (action["task_key"] == baseline.task_key and action["generation"] == baseline.generation == state["generation"]
+            and action["revision"] == baseline.revision
+            and state["progress_guard"]["task_epochs"][task["key"]] == baseline.task_epoch
+            and action["observation"] is not None and action["observation"]["status"] == "PRESENT"
+            and last is not None and last["context"] == context
+            and last["observation"]["evidence"] == [reference] and last["observation"]["outcome"] == "PASS"
+            and last["observation"]["risk"] is None and last["observation"]["progress"] is None
+            and last["observation"]["finding"] is None and last["observation"]["unresolved"] == list(baseline.unresolved)
+            and (last["action"] == expected_action if expected_action is not None else
+                last["action"]["actor"] == "personal:coordinator" and last["action"]["kind"] == "CHECK"
+                and last["action"]["hypothesis"] == {"PR": identifier,
+                    "REPORT": "personal:personal-report:" + identifier}.get(action["operation"]))
+            and (item["sequence"] == baseline.sequence + 1 if not own else True))
+        if not valid:
+            return "UNKNOWN", decision
+        return "RECORDED", DecisionKind.ALLOW if own else decision
+
     def upgrade(self, *, authorized=False):
         if not authorized:
             raise AuthorityError("Execution migration requires explicit memory-write authorization")

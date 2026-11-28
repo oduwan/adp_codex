@@ -156,6 +156,110 @@ class PersonalProduct:
                 "Accepted canonical source and run revision differ")
         return self.review_seal(_observed=observed)
 
+    def effect_state(self, intent, *, publication=False, observed=None, current=None):
+        """Original external accounting is neither presence nor new authority."""
+        observed = self.journal.inspect() if observed is None else observed
+        identifier = intent["action_id" if publication else "action"]
+        action = observed["state"]["execution"]["actions"].get(identifier)
+        reservation = intent["reservation"]
+        if reservation is None:
+            return "PENDING", None
+        permit = typed(Permit, reservation["permit"] if publication else reservation)
+        if action is not None:
+            require(action["revision"] == intent["view"]["revision"] and action["source_ref"] == intent["view"]["source_ref"]
+                    and action["operation"] == intent["view"]["operation"], "Original predecessor source/operation differs")
+            if action["status"] == "OBSERVED":
+                binding = self.publication.effect_binding(intent, action) if publication else self.effect_binding(intent, action)
+                self.journal._claim(identifier, action, binding)
+                native = action["observation"]
+                expected = {"status": "PRESENT", "revision": action["revision"],
+                    "reference": action["target"] if publication else native["reference"],
+                    "body_digest": None if publication else digest(action["payload"]["body"])}
+                if native != expected or not publication and intent["observation"] not in (None, native):
+                    return "UNKNOWN", None
+                if not publication:
+                    row = self.report_record() if action["operation"] == "REPORT" else self.record(_observed=observed)
+                    identity = row["comment"] if action["operation"] == "REPORT" else row["pull"]
+                    if identity is None or native["reference"] != (identity["html_url"] if action["operation"] == "REPORT" else identity["url"]):
+                        return "UNKNOWN", None
+        return self.journal.effect_accounting(identifier, self.guard, permit,
+            "personal:published:" + identifier if publication else "personal:" + ("report" if intent["view"]["operation"] == "REPORT" else "pr") + ":" + identifier,
+            observed=observed, current=current, expected_action=reservation["action"] if publication else None)
+
+    def predecessors(self, *, current=None, _observed=None):
+        """One forward boundary over known PUSH/PR attempts, never a writer.
+
+        Current dispatch is excluded only by its exact original id/permit.
+        Historical source contexts remain valid for an ordinary correction.
+        Missing legacy attempts are not invented; known incomplete attempts stop.
+        """
+        observed = self.journal.inspect() if _observed is None else _observed
+        require(observed["local_owner"], "Current predecessor owner required")
+        row, pubs = self.record(_observed=observed), []
+        path = self.personal.state / "publication.json"
+        if path.exists():
+            pubs.append(self.publication.record(_observed=observed, _path=path))
+        for ref in row["publications"] if row else ():
+            path = self.personal.state / ("publication.json" if ref["legacy"] else "publication-revisions/" + ref["revision"] + ".json")
+            receipt = self.publication.record(_observed=observed, _path=path)
+            require(receipt is not None and receipt["action_id"] == ref["action"] and receipt["view"]["revision"] == ref["revision"],
+                    "PREDECESSOR_EVIDENCE_UNVERIFIED: publication history changed")
+            if not any(p["action_id"] == receipt["action_id"] for p in pubs):pubs.append(receipt)
+        actions = observed["state"]["execution"]["actions"]
+        require(all(a["operation"] != "PUSH" or a["task_key"] != key(self.c.task_id)
+                    or any(p["action_id"] == identifier for p in pubs) for identifier, a in actions.items()),
+                "PREDECESSOR_EVIDENCE_UNVERIFIED: retain original PUSH intent")
+        current_id, permit = current if current is not None else (None, None)
+        intents = row["intents"] if row else []
+        require(all(a["operation"] != "PR" or a["task_key"] != key(self.c.task_id)
+                    or any(i["action"] == identifier for i in intents) for identifier, a in actions.items()),
+                "PREDECESSOR_EVIDENCE_UNVERIFIED: retain original PR intent")
+        for spec, receipts in ((self.publication.specification, pubs),
+                (self.specification, [i for i in intents if i["view"]["operation"] == "PR"])):
+            identifier = requirement_id(spec.contract, spec.gate)
+            item = observed["state"]["progress_guard"]["requirements"].get(identifier)
+            require(item is None or key(self.c.task_id) not in item["tasks"] or receipts
+                    or item["mode"] == "normal" and item["active"] is None and item["last"] is None,
+                    "PREDECESSOR_EVIDENCE_UNVERIFIED: retain original effect reservation")
+        if current is not None:
+            matches = [(p["action_id"], p["reservation"]["permit"] if p["reservation"] else None) for p in pubs]
+            matches += [(p["action"], p["reservation"]) for p in intents]
+            require((current_id, data(permit) if permit else None) in matches, "Current operation is not its exact original reservation")
+            if permit is None:
+                original = next((p for p in pubs if p["action_id"] == current_id), None)
+                publication = original is not None
+                original = original or next(p for p in intents if p["action"] == current_id)
+                if original["requirement"] is not None:
+                    task = observed["tasks"][key(self.c.task_id)]
+                    item = self.guard._get(observed["state"], task, original["requirement"])
+                    require(item["mode"] == "normal" and (item["active"] is not None
+                            or self.guard._decision(original["requirement"], observed["state"], task, item).kind == DecisionKind.ALLOW),
+                            "Current effect reservation stopped or expired")
+                    if item["active"] is not None:
+                        active = item["active"]
+                        reservation = original["reservation"]
+                        require((publication and reservation is not None and active["context"] == reservation["context"]
+                                and active["action"] == reservation["action"] and item["sequence"] == reservation["sequence"] + 1)
+                                or (not publication and active["action"]["hypothesis"] == current_id
+                                    and active["action"]["actor"] == "personal:coordinator" and active["action"]["kind"] == "CHECK"),
+                                "Unrelated original effect reservation")
+                        permit = Permit(active["id"], self.guard._decision(original["requirement"], observed["state"], task, item))
+            if permit is not None:
+                baseline = permit.decision.baseline
+                task = observed["tasks"][baseline.task_key]
+                item = self.guard._get(observed["state"], task, baseline.requirement_id)
+                active = self.guard._active(observed["state"], task, item, permit.token)
+                require(item["mode"] == "normal" and item["sequence"] == baseline.sequence
+                        and active["started"] <= self.clock() <= active["deadline"], "Current effect reservation stopped or expired")
+            require(current_id not in actions or actions[current_id]["status"] == "SUBMITTED", "Only the current submitted effect may be excluded")
+        selected = [(p, True) for p in pubs if p["action_id"] != current_id][-1:]
+        selected += [(p, False) for p in intents if p["view"]["operation"] == "PR" and p["action"] != current_id]
+        for intent, publication in selected:
+            disposition, decision = self.effect_state(intent, publication=publication, observed=observed, current=permit)
+            require(disposition == "RECORDED" and decision == DecisionKind.ALLOW,
+                    "PREDECESSOR_ACCOUNTING_" + (disposition if disposition != "RECORDED" else str(decision)) + ": " + intent["view"]["operation"])
+        return observed
+
     def history_binding(self, *, capture=None, view=None, _observed=None):
         if not getattr(self.c, "episode", False):
             return {}
@@ -258,6 +362,7 @@ class PersonalProduct:
     @historical_operation
     def proposed(self, operation, *, approved=None, title=None, body=None, method=None, delegate=False, _original=None):
         require(operation in ("PR", "MERGE"), "Unsupported product operation")
+        self.predecessors()
         now = self.clock()
         if approved is None:
             issued, expires, nonce = now, min(now + 300, self.personal.plan["window"]["expires_at"]), secrets.token_hex(16)
@@ -456,6 +561,7 @@ class PersonalProduct:
             {"plan": data(plan), "qualifications": data(qualifications)}), qualifications)
 
     def final_boundary(self, *, _original=None):
+        self.predecessors(current=(self.active["action"], typed(Permit, self.active["reservation"])))
         v = self.live()
         require(self.original(_qualified=_original) == v["original_observation"]
                 and self.facts(merge=v["operation"] == "MERGE") == v["facts"], "Current original ticket/project policy/head/base changed")
@@ -497,6 +603,7 @@ class PersonalProduct:
                 bind_consent(old["view"])
                 return self.reconcile(old)
             require(not reconcile_only, "Observation-only reconciliation cannot create an intent")
+            self.predecessors(current=(old["action"], typed(Permit, old["reservation"]) if old["reservation"] else None) if old else None)
             require(not self.c.episode or row is None or row["schema_version"] == 2, "Legacy Product effects are observation-only")
             previous = [r for r in row["intents"] if r["view"]["operation"] == operation] if row else []
             if old is None and previous:
@@ -723,6 +830,7 @@ class PersonalProduct:
     @historical_operation
     def execution_preview(self, operation, *, approved=None, accept_native=False, confirm_no_checks=False):
         require(operation in ("CI", "REVIEW", "CORRECT"), "Unsupported one-issue execution")
+        self.predecessors()
         now = self.clock()
         if approved:
             m = TOKEN.fullmatch(approved)
@@ -785,6 +893,7 @@ class PersonalProduct:
                 return {"status": "RETAINED_OBSERVATION", "observation": entry["result"],
                     "freshness": "NOT_REOBSERVED", "observed_revision": entry["view"]["revision"],
                     "execution": "NOT_REPEATED"}
+            self.predecessors()
             self.history_binding(view=entry["view"])
             require(entry["view"]["issued_at"] <= self.clock() < entry["view"]["expires_at"], "Original execution consent expired")
             with consent_scope(entry["view"]):
@@ -1120,6 +1229,7 @@ class PersonalProduct:
         return None
 
     def correct(self, entry):
+        self.predecessors()
         row = self.record()
         if row["correction"] is None:
             feedback = self.correction_feedback()
@@ -1234,6 +1344,14 @@ class PersonalProduct:
                     "actor": "github-user:" + str(actor), "physical_human_identity": "NOT_ASSERTED", "revision": observed.revision,
                     "pull": row["pull"], "next_issue": "NOT_AUTHORIZED", "runtime_qualification": "NOTRUN"}
             state = "PR_DRAFT" if item["draft"] else "WAITING_HUMAN_APPROVAL"
-            return {"status": state, "pull": row["pull"], "revision": self.c.revision(),
+            intent = next(i for i in row["intents"] if i["view"]["operation"] == "PR")
+            observed = self.journal.inspect()
+            accounting, decision = self.effect_state(intent, observed=observed)
+            action = observed["state"]["execution"]["actions"].get(intent["action"])
+            status = state if accounting == "RECORDED" and decision == DecisionKind.ALLOW else (
+                "PR_PRESENT_GUARD_STOPPED" if accounting == "UNRESOLVED_TERMINAL" or accounting == "RECORDED" else "PRODUCT_EFFECT_UNCERTAIN")
+            return {"status": status, "native_state": state, "pull": row["pull"], "revision": self.c.revision(),
+                "external_observation": "PRESENT", "canonical_status": action["status"] if action else "NOT_SUBMITTED",
+                "accounting": accounting, "progress_guard": decision, "subsequent_operations": "NOT_AUTHORIZED", "product_acceptance": "NOT_ASSESSED",
                 "ci": row["gates"][-1]["status"] if row["gates"] else "NOTRUN", "merge": "MANUAL",
                 "mutation_retry": "NOT_AUTHORIZED", "runtime_qualification": "NOTRUN"}

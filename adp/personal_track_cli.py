@@ -87,18 +87,7 @@ def dispatch(args, personal, *, transport=None, ci_transport=None, publication_t
             reconcile_only=getattr(args, "reconcile_only", False))
         return {"status": result["status"], "result": result}
     if action == "report-status":
-        row = f.report_record()
-        if row is None:
-            return {"status": "NOT_DELEGATED", "result": {"report": "NOT_DELEGATED"}}
-        with f.service.bounded():
-            observed, _ = f.observed_report(row)
-        from .guard_types import DecisionKind
-        guard = f.guard.inspect(c.task_id, row["requirement"]).kind
-        return {"status": ("REPORTED" if guard == DecisionKind.ALLOW else "REPORT_PRESENT_GUARD_STOPPED")
-                if row["after"] is not None else "REPORT_OBSERVED_UNACCOUNTED",
-            "result": {"reference": observed.reference, "revision": observed.revision, "retry": "NOT_AUTHORIZED",
-                "canonical_status": f.journal.inspect()["state"]["execution"]["actions"][row["action"]]["status"],
-                "progress_guard": guard, "product_acceptance": "NOT_ASSESSED"}}
+        return f.report_status()
     require(action in ("next-preview", "next"), "Unsupported track command")
     selected = [i for i, o in c.track.originals.items() if o.issue.number == args.next_issue]
     require(len(selected) == 1, "Next Issue must be in the frozen original inventory")

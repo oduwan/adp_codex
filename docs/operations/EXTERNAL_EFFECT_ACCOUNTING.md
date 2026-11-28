@@ -102,3 +102,68 @@ is still required if canonical health is not SYNCED. No GitHub write is repeated
 REPORT authenticates the exact own comment before later scope-delta normalization;
 a scope/policy refusal after this boundary cannot erase its observed/accounted
 fact. Completion and NEXT retain independent current checks and original approval.
+
+## Residual review: predecessor admission (F1)
+
+Presence, canonical OBSERVED, original accounting and eligibility are separate.
+The read-only `ExecutionJournal.effect_accounting()` projection binds the original
+permit context, sequence, action, evidence reference and actual Guard result.
+`PersonalProduct.predecessors()` consumes that projection at forward admission
+and final effect boundaries. It neither observes nor reserves. A known incomplete
+PUSH or PR blocks a new requirement, consent, worker or external effect. Missing
+original private evidence cannot turn an existing canonical action or attempted
+effect Guard into an unattempted legacy state.
+
+| Forward boundary | Required predecessor | Retained independent gate |
+| --- | --- | --- |
+| PUSH → PR | Exact retained PUSH, OBSERVED and timely PASS accounting, normal ALLOW | Current scope, code Reviewer, source, permissions and M3 |
+| PR → CI / Product Reviewer / MERGE | Same exact settled PR and PUSH | Project CI provenance, exact-SHA independent review and current merge authority |
+| Correction / corrected publication | Previous exact settled PUSH and PR; original contexts, not the corrected SHA | Existing correction feedback, fresh code review and exact CAS |
+| MERGE → completion | Existing verified merge status plus current settled Guards and OBSERVED actions | Actual CI, reviews and explicit product acceptance |
+| REPORT → NEXT / native prerequisite | Exact canonical report publication and current settled Guards | Actual accepted original, current native closure, new scope review and enrollment |
+
+An exact current in-flight effect is not its own predecessor. Only its original
+id, stored permit (or exact existing write-ahead adoption prefix), context, action,
+sequence and live bounds may be excluded. A subsequent publication on the same
+requirement can retain the immediately preceding accounted result while that
+exact next reservation is active. No old ALLOW decision is reused. The transport
+still checks the actual current canonical checkpoint before dispatch.
+
+The historical accepted-completion checkpoint alone cannot qualify a prerequisite
+after a newer terminal REPORT. `PersonalTrack.accepted()` also checks current
+canonical Guards. Its only active exception is the already authenticated exact
+REPORT overlay used by the existing pre-effect proof; other Guards, protected
+historical episode identity and terminal latches remain mandatory. Owner release
+and historical expiry do not renew authority.
+
+Status and original-effect reconciliation are outside forward admission. The
+separately approved original reconcile branch remains available after expiry or
+STOP_UNSAFE under its own identity, source, stop and owner conditions. It cannot
+allocate a replacement effect or restore progression rights.
+
+## Residual review: factual status (F2)
+
+Unmerged PR status reports remote draft/readiness separately from canonical
+status, original accounting and Guard disposition. Pending accounting projects
+`PRODUCT_EFFECT_UNCERTAIN`; terminal accounting projects
+`PR_PRESENT_GUARD_STOPPED`. Neither grants subsequent operations.
+
+`report-status` independently observes the original comment without writing. The
+prefixes SUBMITTED, OBSERVED-before-accounting, accounted-before-private-delta,
+and private-delta-before-canonical-publication cannot project REPORTED. REPORTED
+requires the same native/private/canonical observation, exact canonical publication
+tuple, cleared coordination, original recorded accounting and ALLOW. Otherwise
+the result is `REPORT_OBSERVED_UNACCOUNTED` or `REPORT_PRESENT_GUARD_STOPPED`.
+Reading status never settles or updates either canonical or private evidence.
+
+## Deferred overlap (F3; no optimization in this correction)
+
+`PersonalReport.report()` submits through `GitHubProductForge.submit()` and the
+base forge's post-response `observe()`/comment inventory. `reconcile_report()`
+may then call `observed_report()`, which performs another forge observation and
+an explicit inventory to bind the exact comment. These are source-supported
+overlapping inventory paths, not measured redundant request counts. Subsequent
+`current_original()` and `own_report_delta()` make a distinct scope judgment.
+Reassessment belongs to #75/#77/#79/#78. This correction does not remove those
+calls or claim a performance improvement; #85's prior code growth and inspections
+remain part of that future baseline.

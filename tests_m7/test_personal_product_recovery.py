@@ -24,6 +24,9 @@ class PersonalProductRecoveryTests(unittest.TestCase):
         entry = {"view": view, "approval": token, "binding": "c" * 64, "phase": "PREPARED", "checks": [], "result": None, "reservation": None}
         row = {"pull": {"number": 10}, "execution": [entry], "review": None}
         f.record, f.local, f.review_context, f.save = lambda: row, lambda: None, lambda: {}, lambda row: None
+        # This partial unit fixture isolates Worker cleanup/source refusal.
+        # Real predecessor accounting is exercised by test_effect_progression.
+        f.predecessors = lambda **kwargs: None
         f.service = SimpleNamespace(bounded=lambda **kw: nullcontext())
         f.original = Mock(return_value={"synthetic": "admitted-original"})
         f.facts = lambda: {}

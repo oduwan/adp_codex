@@ -207,27 +207,16 @@ class ResidualStageFixture(ProductFixture):
             "issue_digest": self.personal.plan["original_digest"], "revision": revision, "source_ref": target.ref,
             "product_iteration": task["iteration"], "kind": "PRODUCT", "stage": "PUBLISH", "jobs": {}, "review": None}
         p.journal.change(lambda e, s, t: p.publication.admit_task(e, key(c.task_id), admitted))
-        # A previously created, exact Draft PR is an explicitly seeded external
-        # prerequisite. PR creation itself is NOT measured/qualified here.
-        number = 9 + self.personal.plan["issue"]
-        body = "Refs #" + str(self.personal.plan["issue"])
-        proposed = p.proposed("PR", title="Original candidate", body=body)
-        row = p.initialize()
-        action = digest({"personal-product": proposed["result"]})
-        repo = {"id": 17, "node_id": p.target.node_id, "full_name": self.name}
-        pull = {"id": 2000+number, "node_id": "PR_seeded_"+str(number), "number": number,
-            "html_url": "https://github.com/" + self.name + "/pull/"+str(number),
-            "url": "https://api.github.com" + self.prefix + "/pulls/"+str(number), "updated_at": "2026-11-09T08:00:00Z", "user": {"id": 91},
-            "title": "Original candidate", "body": body + "\n\n" + p.forge.marker(action), "draft": False,
-            "state": "open", "merged": False, "mergeable": True, "mergeable_state": "clean",
-            "head": {"ref": p.target.branch, "sha": self.c.revision(), "repo": repo},
-            "base": {"ref": "trunk", "sha": proposed["result"]["facts"]["base_sha"], "repo": repo}}
-        self.all_pulls.append(pull)
-        row["pull"] = {"id": str(pull["id"]), "node_id": pull["node_id"], "number": number,
-            "repository_id": self.rid, "url": pull["html_url"]}
-        row["intents"].append({"view": proposed["result"], "approval": proposed["approval"], "binding": proposed["binding"],
-            "action": action, "requirement": None, "reservation": None, "observation": None})
-        p.save(row)
+        # Real bounded native PR prerequisite, not a fake completed operation.
+        # The earlier fixture had only a private intent/pull and no canonical
+        # action or M2 result. F1 correctly treats that as unaccounted work.
+        # No Worker is launched; this setup is not a live GitHub qualification.
+        proposed = p.proposed("PR", title="Original candidate", body="Refs #" + str(self.personal.plan["issue"]))
+        created = p.intent("PR", reviewed=proposed["approval"], authorized=True, authorize_memory=True,
+            assume_quiescence=True, confirm_rules=True, title="Original candidate",
+            body="Refs #" + str(self.personal.plan["issue"]), accept_plan_unavailable=getattr(self, "private_free", False))
+        self.assertEqual(created["status"], "PR_PRESENT")
+        self.all_pulls[-1]["draft"] = False  # A separately authorized external actor marks it ready.
         self.assertEqual(self.execute_product("CI", accept_native=True)["status"], "PASS")
         worker = self.seed_worker("product", self.personal.feature)
         row = p.record(); row["review"] = worker["request"]["id"]; p.save(row)

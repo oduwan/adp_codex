@@ -13,12 +13,24 @@ class RevisionPublication(PersonalPublication):
         self.path = self.personal.state / "publication-revisions" / (self.c.revision() + ".json")
 
     def local(self, *, _history_capture=None, _qualification=None):
+        from .discovery_schema import typed
+        from .guard_types import Permit
+        receipt = super().record() if self.path.exists() else None
+        self.product.predecessors(current=(receipt["action_id"], typed(Permit, receipt["reservation"]["permit"])
+            if receipt["reservation"] and receipt["reservation"]["permit"] else None) if receipt else None)
         correction = self.product.record()["correction"]
         if self.c.episode:
             require(correction is not None, "Exact correction intent required")
             execution = next(e for e in self.product.record()["execution"] if e["approval"] == correction["approval"])
             self.product.history_binding(view=execution["view"])
         return super().local(_history_capture=_history_capture, _qualification=_qualification)
+
+    def validate_dispatch(self, *, _entry=None):
+        from .discovery_schema import typed
+        from .guard_types import Permit
+        receipt = self.record()
+        self.product.predecessors(current=(receipt["action_id"], typed(Permit, receipt["reservation"]["permit"])))
+        return super().validate_dispatch(_entry=_entry)
 
     def history(self):
         row = self.product.record()
