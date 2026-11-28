@@ -20,11 +20,14 @@ from .git import value
 from .personal_github import PersonalGitHubRead
 from .personal_runner import PersonalCoordinator
 from .personal_storage import PersonalBlocked, approval, assert_public, load_state, read_private
+from .personal_storage import REFUSALS
 from .project_validation_github import GitHubValidationHTTP
 from .schema import require
-from .runtime_limits import BUDGET_REFUSALS, BudgetRefusal, capture_measurements, load_runtime_limits
+from .runtime_limits import (BUDGET_REFUSALS, DIAGNOSTIC_REASONS, REQUEST_STAGES, ROUTE_CATEGORIES,
+    PARAMETERS, BudgetRefusal, capture_measurements, load_runtime_limits)
 
 ACTIONS = ("inspect", "plan", "apply", "status", "doctor", "preview", "reconnect", "run", "resume", "handoff")
+STATUSES = ("status", "track-status", "publication-status", "pr-status", "report-status")
 
 
 def _read_transports(token):
@@ -172,7 +175,7 @@ def _measured_run(args, capture, *, transport, ci_transport, runtime, clock, pub
         diagnostic = _retain_measurements(personal, capture, time.monotonic() - started, command=args.enroll_command)
         # Diagnostics cannot change the ordinary result/exit code or authorize
         # anything. Unexpected product exceptions still propagate unchanged.
-        if "result" in locals() and args.enroll_command in PUBLICATION + PRODUCT + TRACK:
+        if "result" in locals() and args.enroll_command in PUBLICATION + PRODUCT + TRACK + STATUSES:
             result[0]["runtime_diagnostics"] = diagnostic
 
 
@@ -191,11 +194,11 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
         from .storage import atomic
         # Only source-owned labels are retained; arbitrary exception/config
         # strings, endpoints, Worker content and credentials are never copied.
-        names = {"network", "network.request", "network.inspect_ref", "network.upload", "http.request", "discovery",
+        names = {"network", "network.request", "network.inspect_ref", "network.upload", "http.request", "discovery", "enrollment.selection",
             "forge.inventory", "forge.observe", "forge.submit", "project.validation_observation"}
         names.update("publication." + n for n in ("proposed", "preview", "publish", "status"))
         names.update("product." + n for n in ("proposed", "intent", "execution_preview", "execute_ci", "status",
-            "report_preview", "report_observation", "report"))
+            "report_preview", "report_observation", "report", "report_status"))
         names.update("product_forge." + n for n in ("pull", "reviews", "observe", "submit"))
         names.update("track." + n for n in ("registration", "register", "status", "completion_preview", "complete", "next_preview", "next"))
         work = {"git.native", "memory.inspect", "configuration.load", "project.governance", "network.transport",
@@ -209,11 +212,23 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
             "intent.prepared", "intent.submitted", "dispatch.claimed", "target.present", "effect.settled",
             "effect.prepared", "effect.submitted", "effect.dispatch_requested", "effect.acknowledged", "effect.observed",
             "effect.response_retained", "effect.accounted"}
-        reasons = BUDGET_REFUSALS
+        boundaries |= REQUEST_STAGES
+        reasons = DIAGNOSTIC_REASONS
         configuration = {"MISSING_FILE", "CONFIGURATION_FAILURE", "INVALID_VALUE"}
         def number(value):
             require(type(value) in (int, float) and math.isfinite(value), "Invalid diagnostic measurement")
             return value
+        def request(row):
+            events = [{"stage": e["stage"] if e["stage"] in REQUEST_STAGES else "UNKNOWN",
+                **{k: number(e[k]) if e.get(k) is not None else None for k in
+                    ("elapsed_seconds", "operation_remaining_seconds", "request_remaining_seconds")},
+                **({"reason": e["reason"] if e["reason"] in reasons else "UNKNOWN"} if "reason" in e else {})} for e in row["events"][-16:]]
+            return {"ordinal": number(row["ordinal"]) if row.get("ordinal") is not None else None,
+                "cause_ordinal": number(row["cause_ordinal"]) if row.get("cause_ordinal") is not None else None,
+                "method": row["method"] if row["method"] in ("GET", "POST", "PUT") else "UNKNOWN",
+                "route_category": row["route_category"] if row["route_category"] in ROUTE_CATEGORIES else "UNKNOWN",
+                "clock": "OPERATION_MONOTONIC", "deadline_seconds": number(row["deadline_seconds"]) if row.get("deadline_seconds") is not None else None,
+                "events": events, "events_dropped": number(row["events_dropped"])}
         records, truncated = [], bool(capture["dropped"] or capture["errors"])
         for raw in capture["rows"]:
             row = {k: number(raw[k]) for k in ("wall_seconds", "request_attempts", "transport_calls", "parent_cpu_seconds",
@@ -224,11 +239,17 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
                 outcome=raw["outcome"] if raw["outcome"] in ("RETURNED", "ERROR") else "UNKNOWN",
                 failure_stage=raw["failure_stage"] if raw["failure_stage"] in work else None,
                 final_refusal=raw["final_refusal"] if raw["final_refusal"] in reasons else None,
+                failure_stage_role="FIRST_OBSERVED_EXCEPTION_SPAN",
+                terminal_request_ordinal=number(raw["terminal_request_ordinal"]) if raw.get("terminal_request_ordinal") is not None else None,
+                terminal_last_reached_stage=raw.get("terminal_last_reached_stage") if raw.get("terminal_last_reached_stage") in REQUEST_STAGES else None,
                 observed_refusals=[v if v in reasons else "UNKNOWN" for v in raw["observed_refusals"][-16:]],
                 configuration_events=[v if v in configuration else "UNKNOWN" for v in raw["configuration_events"][:3]])
             row["work"] = {k: {"calls": number(v["calls"]), "seconds": number(v["seconds"])} for k, v in raw["work"].items() if k in work}
             row["boundaries"] = {k: number(v) for k, v in raw["boundaries"].items() if k in boundaries}
             row["request_latencies_seconds"] = [number(v) for v in raw["request_latencies_seconds"][-256:]]
+            row["requests"] = [request(r) for r in raw.get("requests", ())[-16:]]
+            row["request_records_dropped"] = number(raw.get("request_records_dropped", 0))
+            truncated |= bool(row["request_records_dropped"] or any(r["events_dropped"] for r in row["requests"]))
             truncated |= len(raw["request_latencies_seconds"]) > 256 or len(row["work"]) != len(raw["work"])
             truncated |= bool(raw["refusals_dropped"])
             records.append(row)
@@ -247,9 +268,18 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
                 records.pop(0); body["truncated"] = True
                 body["operations_dropped"] += 1
         private_directory(personal.state)
-        atomic(safe_path(personal.state / "runtime-diagnostics.json"), payload)
-        return {"status": "RETAINED", "sha256": hashlib.sha256(payload).hexdigest(),
+        if command not in STATUSES:
+            atomic(safe_path(personal.state / "runtime-diagnostics.json"), payload)
+        result = {"status": "OBSERVED_NOT_PERSISTED" if command in STATUSES else "RETAINED", "sha256": hashlib.sha256(payload).hexdigest(),
             "operations": len(records), "truncated": body["truncated"]}
+        if records:
+            last = records[-1]
+            result["last_operation"] = {k: last[k] for k in ("name", "outcome", "final_refusal", "observed_refusals",
+                "terminal_request_ordinal", "terminal_last_reached_stage", "request_attempts", "transport_calls",
+                "requests_remaining", "operation_remaining_seconds")}
+            result["last_operation"]["stop_observations"] = {k: last["boundaries"].get(k, 0)
+                for k in ("transport.stop_confirmed", "transport.stop_unconfirmed")}
+        return result
     except Exception:
         # Only this diagnostic projection is best effort; never catch or
         # reinterpret the surrounding product operation's exceptions.
@@ -362,7 +392,8 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                     if action == "apply":
                         personal = apply_personal(p, original, docs, approved=args.approve,
                             authorized=args.authorize_memory_write, transport=transport, ci_transport=ci_transport, clock=clock)
-                        report.update(status="ENROLLED", result={"directory": str(personal.directory),
+                        report.update(status="ENROLLED", plan=None, result={"directory": str(personal.directory),
+                            "repository_id": personal.repository_id, "issue": p["issue"], "source": p["checkout"]["head"],
                             "feature_preparation": "DEFERRED_UNTIL_SEPARATE_RUN_AND_INDEPENDENT_POLICY_REVIEW", "execution": "NOT_STARTED"})
         else:
             personal = retained(args)
@@ -391,15 +422,37 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
         report.update(status=exc.status, blockers=[blocker])
     except BudgetRefusal as exc:
         report.update(status="BLOCKED", blockers=[{"code": exc.reason,
-            "action": "Preserve the original limits and intent. Observe uncertain effects only; do not repeat or renew the operation."}])
-    except (ADPError, OSError, ValueError, TypeError, KeyError):
+            "action": "Preserve the original limits and intent. Observe uncertain effects only; do not repeat or renew the operation.",
+            **_cause_fields(exc)}])
+    except PermissionError:
+        report.update(status="BLOCKED", blockers=[{"code": "LOCAL_PERMISSION_REFUSED",
+            "action": "Use the original owning account and protected paths; do not change permissions automatically."}])
+    except (ADPError, OSError, ValueError, TypeError, KeyError) as error:
         # Never disclose raw transport, policy, filesystem or worker exceptions.
         report.update(status="BLOCKED", blockers=[{"code": "PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED",
             "subreason": "UNKNOWN", "operation": action if action in ACTIONS + PUBLICATION + PRODUCT + TRACK + ARCHIVAL + RECOVERY else "UNKNOWN",
             "action": "Reconcile the exact original plan, source, private state, permissions and retained receipts; do not reset or retry unknown effects."}])
+        reason = getattr(error, "reason", None)
+        if type(reason) is str and reason in DIAGNOSTIC_REASONS:
+            report["blockers"] = [{"code": reason,
+                "action": "Preserve the original intent and limits. Inspect the original stop/delivery evidence; do not repeat an uncertain effect.",
+                **_cause_fields(error)}]
+            detail = getattr(error, "subreason", None)
+            if type(detail) is str and detail in REFUSALS:
+                report["blockers"][0].update(subreason=detail, action=REFUSALS[detail])
+        elif action in ("status", "track-status", "publication-status", "pr-status", "report-status"):
+            report["blockers"][0]["action"] = "Observation is unavailable; its cause and foreground liveness are UNKNOWN. Do not cancel foreground work or dispatch replacements from this status alone."
     try:
         assert_public(report)
     except (ADPError, ValueError, TypeError):
         report.update(status="BLOCKED", plan=None, approval=None, result=None,
             blockers=[{"code": "PRIVATE_OR_OVERSIZED_OUTPUT", "action": "Inspect bounded private evidence locally; do not publish raw data."}])
     return report, 0 if report["status"] in ("OBSERVED", "PROPOSED", "ENROLLED", "RECONNECTED", "PREVIEW", "LOCAL_DRAFT_CODE_REVIEWED", "HANDED_OFF") else 4
+
+
+def _cause_fields(error):
+    ordinal, stage = getattr(error, "request_ordinal", None), getattr(error, "last_reached_stage", None)
+    status = getattr(error, "http_status", None)
+    return {"request_ordinal": ordinal if type(ordinal) is int and 0 < ordinal <= PARAMETERS["request_limit"].maximum + 1 else None,
+        "last_reached_stage": stage if type(stage) is str and stage in REQUEST_STAGES else None,
+        "http_status": status if type(status) is int and 100 <= status <= 599 else None}

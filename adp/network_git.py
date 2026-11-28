@@ -10,7 +10,7 @@ import hashlib
 import os
 import re
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
@@ -31,7 +31,8 @@ from .policy_schema import branch
 from .policy_types import Effect, Operation, Ref
 from .schema import decode, encode, require, string
 from .runtime_limits import (Budget as _Budget, BudgetRefusal, current_budget, operation_scope,
-                            measurements_for, network_operation, settings_for, work_span, reached)
+                            measurements_for, network_operation, settings_for, work_span, reached,
+                            DIAGNOSTIC_REASONS, current_request, request_observation)
 
 ZERO = "0" * 40
 REF_QUERY = """query ADPRef($id: ID!, $ref: String!) {
@@ -88,6 +89,14 @@ class GitHubTarget:
 
 class NetworkUncertain(OSError):
     """No response text, URL, credential or arbitrary external exception escapes."""
+
+    def __init__(self, message, *, reason="UNKNOWN", cause=None, status=None):
+        super().__init__(message)
+        self.reason = reason if type(reason) is str and reason in DIAGNOSTIC_REASONS else "UNKNOWN"
+        self.request_ordinal = getattr(cause, "request_ordinal", (current_request() or {}).get("ordinal"))
+        self.subreason = getattr(cause, "subreason", None)
+        self.last_reached_stage = getattr(cause, "last_reached_stage", None)
+        self.http_status = status
 
 
 class GitHubCAS:
@@ -164,10 +173,9 @@ class GitHubCAS:
                 self._budget.reset(token)
 
     def request(self, method, path, payload=None, *, missing=False, seconds=None, receipt=None):
-        if self._budget.get() is None and current_budget() is None:
-            with self.bounded(name="network.request"):
-                return self._request(method, path, payload, missing=missing, seconds=seconds, receipt=receipt)
-        return self._request(method, path, payload, missing=missing, seconds=seconds, receipt=receipt)
+        scope = self.bounded(name="network.request") if self._budget.get() is None and current_budget() is None else nullcontext()
+        with scope, request_observation(method, path):
+            return self._request(method, path, payload, missing=missing, seconds=seconds, receipt=receipt)
 
     def _request(self, method, path, payload=None, *, missing=False, seconds=None, receipt=None):
         from .personal_read_frame import forbid_writes
@@ -204,21 +212,33 @@ class GitHubCAS:
             reached("transport.entered")
             with work_span("network.transport"):
                 response = self.transport.request(method, path, payload, seconds=remaining)
-        except BudgetRefusal:
-            if budget.transport_calls == transports:
-                self._confirmed_stop()  # No transport was entered.
+        except BudgetRefusal as error:
+            if budget.transport_calls == transports or getattr(error, "transport_stopped", False) is True:
+                self._confirmed_stop()  # Native no-launch or confirmed-stop evidence.
             else:
                 reached("transport.stop_unconfirmed")
             raise
         except UnconfirmedValidation as exc:
             reached("transport.stop_unconfirmed")
-            raise ADPError("UNKNOWN: unconfirmed network transport stop requires operator reconciliation") from None
-        except NetworkTransportError:
+            error = ADPError("UNKNOWN: unconfirmed network transport stop requires operator reconciliation")
+            error.reason, error.request_ordinal = "TRANSPORT_STOP_UNCONFIRMED", (current_request() or {}).get("ordinal")
+            raise error from None
+        except NetworkTransportError as error:
             # The qualified transport raises this only after confirmed stop or
             # before launch. UnconfirmedValidation has a separate durable path.
             self._confirmed_stop()
             retain(None, True)  # Qualified stopped delivery uncertainty, not ACK.
-            raise NetworkUncertain("UNKNOWN: stopped trusted transport did not confirm delivery") from None
+            raise NetworkUncertain("UNKNOWN: stopped trusted transport did not confirm delivery", reason=error.reason, cause=error) from None
+        except ADPError as error:
+            if getattr(error, "transport_stopped", False) is True:
+                self._confirmed_stop()
+                raise
+            reached("transport.stop_unconfirmed")
+            raise NetworkUncertain("UNKNOWN: trusted network transport did not confirm a response",
+                reason=getattr(error, "reason", "UNKNOWN"), cause=error) from None
+        except NetworkUncertain:
+            reached("transport.stop_unconfirmed")
+            raise  # A nested original cause is not a fresh outer UNKNOWN.
         except Exception:
             reached("transport.stop_unconfirmed")
             # An arbitrary transport exception does not prove a process stopped.
@@ -258,7 +278,8 @@ class GitHubCAS:
         if missing and response.status == 404:
             return None
         if response.status not in (200, 201):
-            raise NetworkUncertain("UNKNOWN: GitHub request refused (HTTP " + str(response.status) + ")")
+            raise NetworkUncertain("UNKNOWN: GitHub request refused (HTTP " + str(response.status) + ")",
+                reason="GITHUB_RESPONSE_REFUSED", status=response.status)
         try:
             wrapped = decode(b'{"value":' + response.body + b'}', 1048600)
             require(set(wrapped) == {"value"}, "Invalid response envelope")

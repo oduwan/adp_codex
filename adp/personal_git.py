@@ -9,14 +9,15 @@ import stat
 from .config import safe_path
 from .git import value
 from .schema import require
+from .personal_storage import PersonalBlocked
 
 
 def administration(root: Path, *, _paths=None):
     def identity(path):
         safe_path(path)
         info = path.lstat()
-        require(info.st_uid == os.getuid() and not info.st_mode & 0o022,
-                "Product administration must be owned and protected from foreign writers")
+        if not (info.st_uid == os.getuid() and not info.st_mode & 0o022):
+            raise PersonalBlocked("LOCAL_PATH_PROTECTION_UNVERIFIED", "", subreason="UNSAFE_PERMISSIONS")
         require(stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode), "Unsafe product administration entry")
         row = {"path": str(path), "device": info.st_dev, "inode": info.st_ino, "uid": info.st_uid, "mode": info.st_mode}
         if stat.S_ISREG(info.st_mode):

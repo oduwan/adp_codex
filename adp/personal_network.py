@@ -19,13 +19,14 @@ from types import SimpleNamespace
 
 from .discovery_github import ENROLLMENT_PATH, PATH, Response as ReadResponse
 from .errors import ADPError
-from .network_git import GitHubTarget, REF_QUERY, REFS_QUERY, UPDATE_REFS_MUTATION
+from .network_git import GitHubTarget, NetworkUncertain, REF_QUERY, REFS_QUERY, UPDATE_REFS_MUTATION
 from .network_http import NetworkTransportError, Response, _supported, supervised_output
 from .execution_ports import UnconfirmedValidation
 from .personal_network_child import context, validate_personal
 from .schema import decode, fields, require
 from .github_rules import checked, retained_error
-from .runtime_limits import BudgetRefusal, request_allowance, settings_for
+from .runtime_limits import BudgetRefusal, reached, request_allowance, request_remaining, settings_for
+from .personal_storage import PersonalBlocked
 from .personal_rules import PERSONAL_REF_QUERY
 
 
@@ -69,9 +70,8 @@ class PersonalGitHubTransport:
         if self._token is None:
             payload = json.dumps({"kind": "credential", "context": actor}, separators=(",", ":")).encode()
             environment = {name: os.environ[name] for name in ("LANG", "LC_ALL", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR") if name in os.environ}
-            remaining = deadline - time.monotonic()
-            require(remaining > 0, "Credential context exhausted request budget")
-            reply = decode(supervised_output(payload, remaining, child="personal_network_child.py", environment=environment), 16384)
+            remaining = request_remaining(deadline, no_transport=True)
+            reply = decode(supervised_output(payload, remaining, child="personal_network_child.py", environment=environment, role="credential"), 16384)
             fields(reply, "context token version")
             token = reply["token"]
             require(reply["context"] == actor and type(token) is str and 0 < len(token) <= 4096
@@ -83,7 +83,8 @@ class PersonalGitHubTransport:
 
     @property
     def credential_binding(self):
-        require(self._token is not None and self._actor() == self._context, "Observe the actual gh account first")
+        if self._token is None or self._actor() != self._context:
+            raise NetworkTransportError("Observe the actual gh account first", reason="CREDENTIAL_UNAVAILABLE")
         # Private only; never part of public output or portable state.
         return hashlib.sha256(json.dumps(self._context, sort_keys=True).encode() + b"\0" + self._token.encode()).hexdigest()
 
@@ -96,10 +97,12 @@ class PersonalGitHubTransport:
     def request(self, method, path, body, *, seconds):
         self.last_response = None
         started = time.monotonic()
+        reason = "REQUEST_INVALID"
         try:
             request_allowance(seconds)
             deadline = started + min(seconds, self.runtime_settings.limits.request_timeout_seconds)
             self.validator(method, path, body, seconds)
+            reason = "RECIPIENT_UNVERIFIED"
             require(self._binding == (self.target.node_id, self.target.database_id), "Bind the personal recipient first")
             require(path == "/user" or path == "/graphql" or path.partition("?")[0] == self.target.api
                     or path.startswith(self.target.api + "/"), "Personal route targets another repository")
@@ -109,20 +112,29 @@ class PersonalGitHubTransport:
                 require(identity == self.target.node_id, "Personal GraphQL recipient differs")
             mutation = method == "PUT" or method == "POST" and (path != "/graphql" or body["query"] == UPDATE_REFS_MUTATION)
             if mutation:
-                require(callable(self.authorize_write) and self.authorize_write() is True,
-                        "Separate current publication/quiescence approval is required")
+                reason = "AUTHORIZATION_UNVERIFIED"
+                require(callable(self.authorize_write), "Separate current publication/quiescence approval is required")
+                try:
+                    authorized = self.authorize_write()
+                except (BudgetRefusal, PersonalBlocked, NetworkUncertain, UnconfirmedValidation):
+                    raise
+                except (ADPError, OSError) as error:
+                    # A nested operation can have unknown containment even
+                    # though this HTTP command has not launched.
+                    raise NetworkUncertain("Current authorization did not complete", reason=reason, cause=error) from None
+                require(authorized is True, "Separate current publication/quiescence approval is required")
+                reached("http.authorization_checked")
+            reason = "TRANSPORT_UNSUPPORTED"
             require(_supported(), "Bounded Linux credential/HTTP supervision unavailable")
-            remaining = deadline - time.monotonic()
-            require(remaining > 0, "Authorization exhausted request budget")
+            remaining = request_remaining(deadline, no_transport=True)
+            reason = "CREDENTIAL_UNAVAILABLE"
             token = self._credential(remaining)
-            remaining = deadline - time.monotonic()
-            require(remaining > 0, "Credential lookup exhausted request budget")
+            remaining = request_remaining(deadline, no_transport=True)
             payload = json.dumps({"kind": "http", "method": method, "path": path, "body": body,
                 "seconds": remaining, "token": token}, separators=(",", ":"), allow_nan=False).encode()
-            from .runtime_limits import reached
-            reached("http.supervision_requested")
             raw_reply = supervised_output(payload, remaining, child=self.http_child)
             reached("http.supervision_returned")
+            reason = "RESPONSE_UNVERIFIED"
             reply = decode(raw_reply, 2097152)
             fields(reply, "status body_base64 headers")
             require(type(reply["status"]) is int and 100 <= reply["status"] <= 599 and not 300 <= reply["status"] <= 399
@@ -139,16 +151,22 @@ class PersonalGitHubTransport:
                 or ENROLLMENT_PATH.fullmatch(path)) and "/rules/branches/" not in path)
             validated = checked(SimpleNamespace(get=lambda _: native), self.target.owner + "/" + self.target.name,
                 path, retain_final_response=ordinary_read)
+            reason = "GITHUB_CONTROL_UNVERIFIED"
             require(validated.status == reply["status"], "Unknown native control headers or exhausted rate budget")
             require(not (method == "GET" and reply["status"] == 200 and "/rules/branches/" in path
                     and "?" not in path and any(k == "link" for k, _ in headers)), "Ambiguous nonpaginated rules response")
             # Rejected responses cannot be resurfaced through the read adapter.
             self.last_response = (reply["status"], raw, headers)
+            reached("http.response_validated")
             return Response(reply["status"], raw)
         except UnconfirmedValidation:
             raise  # The shared M7 service must retain its durable stop hazard.
+        except (BudgetRefusal, PersonalBlocked):
+            raise
+        except (NetworkTransportError, NetworkUncertain):
+            raise
         except (ADPError, ValueError, TypeError, KeyError, OSError):
-            raise NetworkTransportError("UNKNOWN_PERSONAL_HTTP: verify normal-user gh login, exact approval and supported bounded transport") from None
+            raise NetworkTransportError("UNKNOWN_PERSONAL_HTTP: verify normal-user gh login, exact approval and supported bounded transport", reason=reason) from None
 
 
 class PersonalDiscoveryRead:

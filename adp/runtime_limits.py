@@ -149,8 +149,20 @@ def request_allowance(seconds):
 _CURRENT = ContextVar("adp_runtime_operation", default=None)
 _CONSENT_CAPS = ContextVar("adp_runtime_consent_caps", default=())
 _MEASUREMENTS = ContextVar("adp_runtime_measurements", default=None)
+_REQUEST = ContextVar("adp_runtime_request_observation", default=None)
 BUDGET_REFUSALS = frozenset({"OPERATION_AND_REQUEST_COUNT_EXHAUSTED", "OPERATION_TIME_EXHAUSTED",
     "REQUEST_COUNT_EXHAUSTED", "REQUEST_DEADLINE_EXHAUSTED", "CONSENT_EXPIRED"})
+DIAGNOSTIC_REASONS = BUDGET_REFUSALS | {"REQUEST_INVALID", "RECIPIENT_UNVERIFIED", "AUTHORIZATION_UNVERIFIED",
+    "CREDENTIAL_UNAVAILABLE", "TRANSPORT_UNSUPPORTED", "TRANSPORT_LAUNCH_FAILED", "TRANSPORT_STOP_UNCONFIRMED",
+    "RESPONSE_UNVERIFIED", "GITHUB_RESPONSE_REFUSED", "GITHUB_CONTROL_UNVERIFIED",
+    "PROGRESS_GUARD_STOPPED", "PERSONAL_FORENSIC_RECOVERY_UNSUPPORTED"}
+REQUEST_STAGES = frozenset({"request.admitted", "request.refused", "transport.entered", "response.validated",
+    "http.authorization_checked", "supervisor.probe_requested", "supervisor.probe_returned",
+    "transport.stop_confirmed", "transport.stop_unconfirmed",
+    *(role + "." + stage for role in ("http", "credential") for stage in
+        ("supervision_requested", "supervisor_launched", "child_exit_observed", "stop_confirmed", "stop_unconfirmed", "response_validated")),
+    "effect.dispatch_requested", "effect.acknowledged", "effect.response_retained", "effect.observed", "effect.accounted"})
+ROUTE_CATEGORIES = frozenset({"GRAPHQL", "ACCOUNT", "GIT_OBJECT", "COMMENT", "PULL", "ISSUE", "RULE", "REF", "CHECK", "REPOSITORY", "UNKNOWN"})
 
 
 class BudgetRefusal(ADPError):
@@ -159,12 +171,14 @@ class BudgetRefusal(ADPError):
     def __init__(self, code, message):
         super().__init__(message)
         self.reason = code if type(code) is str and code in BUDGET_REFUSALS else "UNKNOWN"
+        self.request_ordinal = (current_request() or {}).get("ordinal")
 
 
-def _refuse(budget, code, message):
+def _refuse(budget, code, message, *, transport_stopped=None):
     error = BudgetRefusal(code, message)
-    budget.refusals.append(code)
-    budget.refusal_count += 1
+    if transport_stopped is not None:
+        error.transport_stopped = transport_stopped
+    observe_refusal(error, budget=budget)
     raise error
 
 
@@ -199,6 +213,10 @@ class Budget:
     cpu_started: float = field(default_factory=time.process_time)
     failure_stage: str | None = None
     final_refusal: str | None = None
+    requests: deque = field(default_factory=lambda: deque(maxlen=16))
+    request_records: int = 0
+    terminal_request_ordinal: int | None = None
+    terminal_last_reached_stage: str | None = None
 
     def __post_init__(self):
         if self.request_seconds is None:
@@ -214,17 +232,22 @@ class Budget:
                     "OPERATION_TIME_EXHAUSTED" if time_exhausted else "REQUEST_COUNT_EXHAUSTED")
             _refuse(self, code, "Network operation exhausted its fixed budget")
 
-    def check_request(self, deadline, *, now=None):
+    def check_request(self, deadline, *, now=None, transport_stopped=None):
         now = time.monotonic() if now is None else now
         if now >= deadline:
             code = "OPERATION_TIME_EXHAUSTED" if now >= self.end else "REQUEST_DEADLINE_EXHAUSTED"
-            _refuse(self, code, "Network request exhausted its fixed budget")
+            _refuse(self, code, "Network request exhausted its fixed budget", transport_stopped=transport_stopped)
 
     def request_deadline(self, seconds=None):
         self.calls += 1
+        row = current_request()
+        if row is not None:
+            row["ordinal"] = self.calls
         self.check()
         allowance = self.request_seconds if seconds is None else min(self.request_seconds, request_allowance(seconds))
-        return min(self.end, time.monotonic() + allowance)
+        deadline = min(self.end, time.monotonic() + allowance)
+        reached("request.admitted", deadline=deadline)
+        return deadline
 
     def tighten(self, limits=None, seconds=None):
         from .schema import require
@@ -251,7 +274,11 @@ class Budget:
                 "observed_refusals": tuple(self.refusals),
                 "refusals_dropped": max(0, self.refusal_count - len(self.refusals)),
                 "final_refusal": self.final_refusal, "failure_stage": self.failure_stage,
+                "failure_stage_role": "FIRST_OBSERVED_EXCEPTION_SPAN",
+                "terminal_request_ordinal": self.terminal_request_ordinal,
+                "terminal_last_reached_stage": self.terminal_last_reached_stage,
                 "boundaries": dict(self.boundaries),
+                "requests": tuple(self.requests), "request_records_dropped": max(0, self.request_records - len(self.requests)),
                 "request_latencies_seconds": tuple(self.latencies),
                 "configuration_loading_seconds": self.work.get("configuration.load", {}).get("seconds", 0.0),
                 "profile_initial_loading_seconds": self.settings.loading_seconds,
@@ -263,6 +290,67 @@ class Budget:
 
 def current_budget():
     return _CURRENT.get()
+
+
+def current_request():
+    value = _REQUEST.get()
+    return value[1] if value is not None and value[0] is current_budget() else None
+
+
+def observe_refusal(error, *, budget=None):
+    """An observed typed cause is not necessarily the terminal operation cause."""
+    budget = current_budget() if budget is None else budget
+    reason = getattr(error, "reason", None)
+    if budget is not None and type(reason) is str and reason in DIAGNOSTIC_REASONS and getattr(error, "_diagnostic_budget", None) is not budget:
+        budget.refusals.append(reason); budget.refusal_count += 1
+        error._diagnostic_budget = budget
+    if budget is current_budget():
+        reached("request.refused", reason=reason)
+
+
+@contextmanager
+def request_observation(method, path):
+    """Existing Budget evidence only; no payload, route text, rights or store."""
+    budget = current_budget()
+    if budget is None:
+        yield
+        return
+    path = path if type(path) is str else ""
+    category = ("GRAPHQL" if path == "/graphql" else "ACCOUNT" if path == "/user" else
+        next((name for part, name in (("/git/", "GIT_OBJECT"), ("/comments", "COMMENT"), ("/pulls", "PULL"),
+            ("/issues", "ISSUE"), ("/rules", "RULE"), ("/protection", "RULE"), ("/branches", "REF"),
+            ("/check-", "CHECK"), ("/actions", "CHECK")) if part in path), "REPOSITORY" if path.startswith("/repos/") else "UNKNOWN"))
+    row = {"ordinal": None, "method": method if method in ("GET", "POST", "PUT") else "UNKNOWN",
+        "route_category": category, "clock": "OPERATION_MONOTONIC", "deadline_seconds": None, "events": [], "events_dropped": 0}
+    budget.requests.append(row); budget.request_records += 1
+    token = _REQUEST.set((budget, row))
+    try:
+        yield
+    except (ADPError, OSError) as error:
+        row["cause_ordinal"] = getattr(error, "request_ordinal", row["ordinal"])
+        if (getattr(error, "last_reached_stage", None) is None
+                and getattr(error, "request_ordinal", row["ordinal"]) == row["ordinal"]):
+            error.last_reached_stage = row["events"][-1]["stage"] if row["events"] else None
+        observe_refusal(error)
+        raise
+    finally:
+        _REQUEST.reset(token)
+
+
+def request_remaining(deadline, *, no_transport=False):
+    """Use the original same-clock request/operation deadline, never renew it."""
+    budget, row = current_budget(), current_request()
+    if budget is not None:
+        deadline = min(deadline, budget.end,
+            budget.started + row["deadline_seconds"] if row is not None and row["deadline_seconds"] is not None else deadline)
+    now = time.monotonic()
+    if budget is not None:
+        budget.check_request(deadline, now=now, transport_stopped=True if no_transport else None)
+    if now >= deadline:
+        error = BudgetRefusal("REQUEST_DEADLINE_EXHAUSTED", "Original request allowance exhausted before launch")
+        if no_transport:error.transport_stopped = True
+        raise error
+    return deadline - now
 
 
 def measurements_for(owner):
@@ -288,11 +376,24 @@ def capture_measurements():
         _MEASUREMENTS.reset(token)
 
 
-def reached(name):
+def reached(name, *, deadline=None, reason=None):
     """Count an actually reached internal boundary, never infer a remote effect."""
     current = current_budget()
     if current is not None:
         current.boundaries[name] = current.boundaries.get(name, 0) + 1
+        row = current_request()
+        if row is not None and name in REQUEST_STAGES:
+            if deadline is not None:
+                row["deadline_seconds"] = deadline - current.started
+            now = time.monotonic()
+            event = {"stage": name, "elapsed_seconds": now - current.started,
+                "operation_remaining_seconds": current.end - now,
+                "request_remaining_seconds": None if row["deadline_seconds"] is None else current.started + row["deadline_seconds"] - now}
+            if type(reason) is str and reason in DIAGNOSTIC_REASONS:
+                event["reason"] = reason
+            if len(row["events"]) == 16:
+                row["events"].pop(0); row["events_dropped"] += 1
+            row["events"].append(event)
 
 
 @contextmanager
@@ -313,9 +414,12 @@ def operation_scope(settings, *, name="network", seconds=None, budget=None, meas
         yield current
         current.check()
         outcome = "RETURNED"
-    except BudgetRefusal as error:
-        if root:
+    except (ADPError, OSError) as error:
+        if root and type(getattr(error, "reason", None)) is str and error.reason in DIAGNOSTIC_REASONS:
             current.final_refusal = error.reason
+        if root:
+            current.terminal_request_ordinal = getattr(error, "request_ordinal", None)
+            current.terminal_last_reached_stage = getattr(error, "last_reached_stage", None)
         raise
     finally:
         _CURRENT.reset(token)
@@ -366,15 +470,22 @@ def http_request(function):
     @wraps(function)
     def wrapped(self, *args, seconds=None, **kwargs):
         with operation_scope(self.runtime_settings, name="http.request", measurements=measurements_for(self)) as budget:
-            deadline = budget.request_deadline(seconds)
-            started = time.monotonic()
-            budget.transport_calls += 1
-            try:
-                result = function(self, *args, seconds=deadline - time.monotonic(), **kwargs)
-                budget.check_request(deadline)
-                return result
-            finally:
-                budget.latencies.append(time.monotonic() - started)
+            # Existing ports expose get(path) and request(method, path, body).
+            # Observe their actual signature without changing dispatch arguments.
+            mutation = function.__name__ == "request"
+            method = (args[0] if args else kwargs.get("method")) if mutation else "GET"
+            path = (args[1] if len(args) > 1 else kwargs.get("path")) if mutation else (args[0] if args else kwargs.get("path"))
+            with request_observation(method, path):
+                deadline = budget.request_deadline(seconds)
+                started = time.monotonic()
+                budget.transport_calls += 1
+                try:
+                    reached("transport.entered")
+                    result = function(self, *args, seconds=request_remaining(deadline), **kwargs)
+                    budget.check_request(deadline)
+                    return result
+                finally:
+                    budget.latencies.append(time.monotonic() - started)
     return wrapped
 
 

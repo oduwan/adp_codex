@@ -35,6 +35,11 @@ performs the accepted guard/execution migration. It creates no product branch
 and launches no model. A small private pointer in the original Git common
 directory prevents silently renewing the same issue in another directory.
 
+Routine output is compact JSON; `adp --pretty ...` retains the full indented
+proposal. Successful apply returns `plan: null` without changing its exact
+approval or protected stored plan. See [causal diagnostics and status](CAUSAL_DIAGNOSTICS.md)
+for read-only liveness and refusal semantics.
+
 Keep the returned directory. Use `status`, `doctor` or `reconnect` with it.
 These commands preserve counters and ownership. `doctor --check-runtime` on
 the `personal` entry point additionally checks capabilities without a worker.

@@ -152,3 +152,6 @@ allowances remain independent existing contracts, not additional configurable
 runtime parameters. CI fixtures declare deterministic resource defaults; their
 directly affected old five-second assertions are updated to the approved model
 while route, scope, stop, CAS and authority assertions remain intact.
+
+For request correlation, known causal refusals, truthful launch/stop boundaries
+and read-only status projections, see [causal diagnostics](CAUSAL_DIAGNOSTICS.md).

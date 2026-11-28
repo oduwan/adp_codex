@@ -607,10 +607,17 @@ class PersonalTrack:
             personal = load_state(Path(link["directory"]))
             state = qualified[identity][1] if accepted is not None else personal.memory().inspect()
             require(state["health"] == "SYNCED", "Track M1 history is not synchronized")
-            require(all(a["status"] == "OBSERVED" for a in state["state"]["execution"]["actions"].values())
-                    and settled_guards(personal, state["state"])
-                    and not list(personal.memory().control.glob("network-stop-*.json")),
-                    "A previous window has an unfinished/uncertain effect or reservation")
+            if list(personal.memory().control.glob("network-stop-*.json")):
+                raise PersonalBlocked("TRACK_NETWORK_BOUNDARY_UNRESOLVED", "", status="UNKNOWN", subreason="NETWORK_BOUNDARY_UNRESOLVED")
+            if not all(a["status"] == "OBSERVED" for a in state["state"]["execution"]["actions"].values()):
+                raise PersonalBlocked("TRACK_EFFECT_UNSETTLED", "", status="PENDING", subreason="UNSETTLED_EFFECT")
+            if not settled_guards(personal, state["state"]):
+                from .personal_storage import guard_observation
+                task_id = personal.task_id if personal.intent["kind"] == "ACCOUNTING_EPISODE" else "personal:" + digest({"repository": personal.repository_id, "issue": personal.plan["issue_id"]})
+                dispositions = {guard_observation(g, self.c.clock())["disposition"] for g in state["state"]["progress_guard"]["requirements"].values() if key(task_id) in g["tasks"]}
+                detail = next((d for d in ("STOP_UNSAFE", "OPERATOR_DECISION_REQUIRED", "EXPIRED_RESERVATION", "FORENSIC_REQUIRED",
+                    "ACTIVE_CAMPAIGN", "ACTIVE_RESERVATION") if d in dispositions), "UNSETTLED_GUARD")
+                raise PersonalBlocked("TRACK_GUARD_UNSETTLED", "", status="PENDING" if detail in ("ACTIVE_RESERVATION", "ACTIVE_CAMPAIGN") else "BLOCKED", subreason=detail)
             if accepted is not None:
                 completed[identity] = accepted
             else:

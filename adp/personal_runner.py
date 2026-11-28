@@ -230,9 +230,9 @@ class PersonalCoordinator:
             {"task_id": self.task_id, "requirement": data(spec)})
         return self.guard.register(self.task_id, spec, proof)
 
-    def review_requirement(self):
+    def review_requirement(self, *, _observation_only=False):
         """Verification cannot admit/repair a missing episode baseline."""
-        if not self.episode:
+        if not self.episode and not _observation_only:
             return self.requirement("develop")
         from .guard_schema import requirement_id
         spec = self.specification("develop")
@@ -980,17 +980,19 @@ class PersonalCoordinator:
         self.fresh()
         self.verify_local_review()
 
-    def verify_local_review(self):
+    def verify_local_review(self, *, _observation_only=False):
         self.check_administration(self.record())
         row = self.record()
         review = self.worker(row["code_review"])
-        require(review["purpose"] == "code" and review["request"]["revision"] == row["revision"]
+        valid = (review["purpose"] == "code" and review["request"]["revision"] == row["revision"]
                 and value(self.personal.feature, "rev-parse", "HEAD") == row["revision"]
                 and value(self.personal.feature, "symbolic-ref", "HEAD") == "refs/heads/" + self.personal.plan["feature"]["branch"]
-                and not value(self.personal.feature, "status", "--porcelain", "--untracked-files=all"),
-                "Local draft or exact-SHA review is stale")
+                and not value(self.personal.feature, "status", "--porcelain", "--untracked-files=all"))
+        if not valid:
+            raise PersonalBlocked("LOCAL_SOURCE_OR_REVIEW_CHANGED", "", subreason="STALE_SOURCE_OR_REVIEW")
         self.workers.actual(review, approval=True, accounted=True)
-        self.guard.require_approval(self.task_id, self.review_requirement())
+        requirement = self.review_requirement(_observation_only=True) if _observation_only else self.review_requirement()
+        self.guard.require_approval(self.task_id, requirement)
 
     @historical_operation
     def invocation(self, operation="run"):
@@ -1069,33 +1071,57 @@ class PersonalCoordinator:
 
     @historical_operation
     def status(self):
+        from .personal_storage import guard_observation
         observed = self.memory.inspect()
+        if observed["health"] != "SYNCED":
+            return {"mode": "PERSONAL", "status": "OBSERVATION_UNAVAILABLE", "memory_health": observed["health"],
+                "foreground": "UNKNOWN", "status_authority": "NO_REPLACEMENT_OR_CANCELLATION_FROM_STATUS"}
         row = self.record()
         require(row is None or row["generation"] == observed["state"]["generation"], "Retained generation differs; preserve historical receipts")
         phase = row["phase"] if row else "ENROLLED"
         decisions = []
+        guards = []
         task = observed["tasks"].get(key(self.task_id))
         if task is not None:
             decisions = [self.guard._decision(identifier, observed["state"], task, item).kind
                 for identifier, item in observed["state"]["progress_guard"]["requirements"].items() if key(self.task_id) in item["tasks"]]
+            guards = [{"requirement": identifier, **guard_observation(item, self.clock())}
+                for identifier, item in observed["state"]["progress_guard"]["requirements"].items() if key(self.task_id) in item["tasks"]]
+        dispositions = {g["disposition"] for g in guards}
         status = ("OWNER_NOT_ACTIVE" if not observed["local_owner"] else "BLOCKED_PROGRESS_GUARD"
                   if any(d != DecisionKind.ALLOW for d in decisions) else phase)
+        if observed["local_owner"] and dispositions and dispositions <= {"ACTIVE_RESERVATION", "NO_ACTIVE_RESERVATION"}:
+            status = "ACTIVE_RESERVATION" if "ACTIVE_RESERVATION" in dispositions else status
+        if self.clock() >= self.personal.plan["window"]["expires_at"] and status not in ("OWNER_NOT_ACTIVE", "BLOCKED_PROGRESS_GUARD"):
+            status = "WINDOW_EXPIRED"
         code_review = "NOT_RECORDED"
         if phase == "LOCAL_DRAFT_CODE_REVIEWED":
             try:
-                self.verify_local_review()
+                PersonalCoordinator.verify_local_review(self, _observation_only=True)
                 code_review = "CURRENT_LOCAL_SOURCE"
             except (ADPError, OSError, ValueError, TypeError, KeyError):
                 code_review = "UNVERIFIED_OR_HISTORICAL"
                 if status == phase:
                     status = "BLOCKED_CODE_REVIEW"
-        return {"mode": "PERSONAL", "status": status, "phase": phase, "progress_guard": decisions,
+        workers = []
+        for r in self.workers.records():
+            actual = self.runtime.observe(r["request"]["id"])
+            bound = actual.request_id == r["request"]["id"] and actual.request_digest == digest(r["request"]) and actual.host == r["host"] == self.runtime.host
+            assignment = task["assignments"].get(r["assignment"]["assignment_id"]) if task else None
+            running = (bound and actual.status == RuntimeStatus.RUNNING and actual.stopped is False and assignment is not None
+                and assignment["status"] == "pending" and assignment["generation"] == observed["state"]["generation"]
+                and assignment["worker"] == "worker:" + r["request"]["id"]
+                and r["request"]["generation"] == assignment["generation"]
+                and task["source_revision"] == assignment["source_revision"] == r["request"]["revision"])
+            workers.append({"role": r["purpose"], "phase": r["phase"], "request_id": r["request"]["id"],
+                "runtime_status": str(actual.status) if bound else "UNKNOWN", "stopped": actual.stopped if bound else None})
+            if running and status == "ACTIVE_RESERVATION":status = "RUNNING"
+        return {"mode": "PERSONAL", "status": status, "phase": phase, "progress_guard": decisions, "guard_observations": guards,
             "code_review": code_review, "remote_scope": "NOT_REOBSERVED_BY_STATUS",
             "repository_id": self.personal.repository_id, "issue": self.personal.plan["issue"],
             "local_owner": observed["local_owner"], "generation": observed["state"]["generation"],
             "memory_health": observed["health"], "revision": self.revision(),
-            "workers": [{"role": r["purpose"], "phase": r["phase"], "request_id": r["request"]["id"],
-                "stopped": self.runtime.observe(r["request"]["id"]).stopped} for r in self.workers.records()],
+            "workers": workers, "status_authority": "OBSERVATION_ONLY_NO_REPLACEMENT_OR_CANCELLATION",
             "check_results": row["gates"] if row else [], "product_acceptance": "NOT_ACCEPTED",
             "external_operations": "NOT_DELEGATED", "merge": "MANUAL",
             "expires_at": self.personal.plan["window"]["expires_at"], "runtime_qualification": "NOTRUN"}

@@ -25,7 +25,8 @@ from .execution_ports import UnconfirmedValidation, supervised_validation, valid
 from .network_http_child import (MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, MAX_RESPONSE_BYTES,
     UPDATE_REFS_MUTATION, validate_request)
 from .schema import decode, fields, require
-from .runtime_limits import measured, request_allowance, settings_for
+from .runtime_limits import (BudgetRefusal, DIAGNOSTIC_REASONS, current_request, measured, reached,
+    request_allowance, request_remaining, settings_for)
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,11 @@ class HTTPTransport(Protocol):
 
 class NetworkTransportError(ADPError):
     """A transport failure is never proof that a submitted mutation was absent."""
+
+    def __init__(self, message, *, reason="UNKNOWN"):
+        super().__init__(message)
+        self.reason = reason if type(reason) is str and reason in DIAGNOSTIC_REASONS else "UNKNOWN"
+        self.request_ordinal = (current_request() or {}).get("ordinal")
 
 
 SCOPE_PURPOSE = "github/installation-token-scope"
@@ -124,10 +130,12 @@ def _supported() -> bool:
     if sys.platform != "linux" or not Path("/proc/self/stat").is_file():
         return False
     try:
+        reached("supervisor.probe_requested")
         result = subprocess.run((sys.executable, "-I", "-B",
             str(Path(__file__).with_name("execution_supervisor.py")), "--probe"),
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             env=_environment(), timeout=1, check=False)
+        reached("supervisor.probe_returned")
         return result.returncode == 0 and result.stdout == b"SUBREAPER_OK\n"
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -184,6 +192,7 @@ class GitHubHTTPTransport:
         self._verified_scope()
 
     def _verified_scope(self) -> ScopedInstallationToken:
+        from .network_git import NetworkUncertain
         try:
             value = self._credential
             subject = installation_scope_subject(value, permissions=self.permissions)
@@ -194,16 +203,24 @@ class GitHubHTTPTransport:
                     and (self._last_clock is None or now >= self._last_clock), "Installation credential is not current")
             evidence = value.evidence
             require(type(evidence) is Attestation and evidence.subject == subject
-                    and self._authority is not None and callable(getattr(self._authority, "verify", None))
-                    and self._authority.verify(evidence, purpose=SCOPE_PURPOSE, subject=subject) is True,
+                    and self._authority is not None and callable(getattr(self._authority, "verify", None)),
                     "Authenticated issuance scope is required")
+            try:
+                verified = self._authority.verify(evidence, purpose=SCOPE_PURPOSE, subject=subject)
+            except (BudgetRefusal, UnconfirmedValidation, NetworkUncertain):
+                raise
+            except Exception as error:
+                raise NetworkUncertain("Credential verification did not complete", reason="CREDENTIAL_UNAVAILABLE", cause=error) from None
+            require(verified is True, "Authenticated issuance scope is required")
             self._scope_subject = subject
             self._last_clock = now
             return value
+        except (BudgetRefusal, UnconfirmedValidation, NetworkUncertain):
+            raise
         except Exception:
             # Never include token, private proof/subject, issuer response or a
             # verifier exception in an error. A credential proves no M3 rights.
-            raise NetworkTransportError("UNSUPPORTED_ATOMIC_REF: verified single-repository installation credential required") from None
+            raise NetworkTransportError("UNSUPPORTED_ATOMIC_REF: verified single-repository installation credential required", reason="CREDENTIAL_UNAVAILABLE") from None
 
     def bind_repository(self, node_id: str, database_id: int) -> None:
         value = self._verified_scope()
@@ -214,36 +231,33 @@ class GitHubHTTPTransport:
         self._binding = expected
 
     def request(self, method: str, path: str, body: dict | None, *, seconds: float) -> Response:
+        from .network_git import NetworkUncertain
         started = time.monotonic()
+        reason = "REQUEST_INVALID"
         try:
             request_allowance(seconds)
             seconds = min(seconds, self.runtime_settings.limits.request_timeout_seconds)
             raw_body = self.validator(method, path, body, seconds)
-        except (TypeError, ValueError, RecursionError, UnicodeError):
-            raise NetworkTransportError("UNSUPPORTED_ATOMIC_REF: invalid bounded HTTP request") from None
-        if not _supported():
-            raise NetworkTransportError("UNSUPPORTED_ATOMIC_REF: bounded HTTPS supervisor unavailable")
-        value = self._verified_scope()
-        require(self._binding == (value.repository_node_id, value.repository_ids[0]),
-                "Bind the immutable installation repository before requests")
-        try:
+            reason = "TRANSPORT_UNSUPPORTED"
+            require(_supported(), "Bounded HTTPS supervisor unavailable")
+            value = self._verified_scope()
+            reason = "RECIPIENT_UNVERIFIED"
+            require(self._binding == (value.repository_node_id, value.repository_ids[0]),
+                    "Bind the immutable installation repository before requests")
             checked_body = json.loads(raw_body)
             if path == "/graphql" and checked_body["query"] == UPDATE_REFS_MUTATION:
                 require(checked_body["variables"]["input"]["repositoryId"] == value.repository_node_id,
                         "CAS repository differs from scoped installation identity")
             # Clone input through JSON so a concurrent caller cannot change the
             # request after validation. No token enters argv, environment or log.
-        except Exception:
-            raise NetworkTransportError("UNSUPPORTED_ATOMIC_REF: operator credential unavailable") from None
-        try:
-            remaining = seconds - (time.monotonic() - started)
-            require(remaining > 0, "Request allowance exhausted before supervised launch")
+            remaining = request_remaining(started + seconds, no_transport=True)
             # The child socket and the whole-process supervisor share the same
             # remaining allowance; auth/probe time never renews the request.
             payload = json.dumps({"method": method, "path": path, "body": checked_body,
                 "seconds": remaining, "token": value.token}, separators=(",", ":"), allow_nan=False).encode()
             require(len(payload) <= MAX_INPUT_BYTES, "Private request exceeds bound")
             output = supervised_output(payload, remaining, child=self.child)
+            reason = "RESPONSE_UNVERIFIED"
             reply = decode(output, MAX_OUTPUT_BYTES)
             fields(reply, "status body_base64")
             require(type(reply["status"]) is int and 100 <= reply["status"] <= 599
@@ -251,47 +265,67 @@ class GitHubHTTPTransport:
                     "Invalid trusted HTTP response")
             raw = base64.b64decode(reply["body_base64"], validate=True)
             require(len(raw) <= MAX_RESPONSE_BYTES, "HTTP response exceeds bound")
+            reached("http.response_validated")
             return Response(reply["status"], raw)
-        except (UnconfirmedValidation, NetworkTransportError):
+        except BudgetRefusal:
             raise
-        except (ADPError, ValueError, TypeError, OSError):
-            raise NetworkTransportError("UNKNOWN_NETWORK_OUTCOME: trusted HTTP response unavailable") from None
+        except (UnconfirmedValidation, NetworkTransportError, NetworkUncertain):
+            raise
+        except (ADPError, ValueError, TypeError, OSError, RecursionError, UnicodeError):
+            raise NetworkTransportError("UNKNOWN_NETWORK_OUTCOME: trusted HTTP request unavailable", reason=reason) from None
 
 
 @measured("network.supervised_execution", execution=True)
-def supervised_output(payload: bytes, seconds: float, *, child="network_http_child.py", environment=None) -> bytes:
+def supervised_output(payload: bytes, seconds: float, *, child="network_http_child.py", environment=None, role="http") -> bytes:
     """Shared bounded private pipe/stop primitive; supplies no credential authority.
 
     Each trusted child bounds its own output; the caller validates its closed
     response grammar. Signed credential verification stays in the original port.
     """
     request_allowance(seconds)
+    require(role in ("http", "credential"), "Unsupported supervised request role")
+    deadline = time.monotonic() + seconds
     if environment is not None:
         require(type(environment) is dict and set(environment) <= {"LANG", "LC_ALL", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"}
                 and all(type(v) is str and len(v) <= 4096 and "\0" not in v for v in environment.values()),
                 "Unsupported private credential environment")
     child_argv = _child_argv() if child == "network_http_child.py" else _child_argv(child)
     with supervised_validation(child_argv, max(1, math.ceil(seconds))) as (argv, stop_path, subject):
+        remaining = request_remaining(deadline, no_transport=True)
+        reached(role + ".supervision_requested")
         try:
             process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, env=_environment() if environment is None else environment, start_new_session=True)
         except OSError:
-            raise NetworkTransportError("UNSUPPORTED_ATOMIC_REF: HTTPS process unavailable") from None
+            raise NetworkTransportError("UNSUPPORTED_ATOMIC_REF: HTTPS process unavailable", reason="TRANSPORT_LAUNCH_FAILED") from None
+        reached(role + ".supervisor_launched")
         try:
             try:
-                output, _ = process.communicate(input=payload, timeout=seconds)
+                output, _ = process.communicate(input=payload, timeout=remaining)
             except subprocess.TimeoutExpired:
                 _stop(process, stop_path, subject)
-                raise NetworkTransportError("UNKNOWN_NETWORK_OUTCOME: whole-request deadline reached") from None
+                reached(role + ".stop_confirmed")
+                raise NetworkTransportError("UNKNOWN_NETWORK_OUTCOME: whole-request deadline reached", reason="REQUEST_DEADLINE_EXHAUSTED") from None
             observed = validation_stopped(stop_path, subject, process.pid)
+            reached(role + ".stop_confirmed")
+            if type(observed.get("cli_exit")) is int:
+                reached(role + ".child_exit_observed")  # No launch-time/on-wire inference.
             require(observed["status"] == "EXITED" and observed["cli_exit"] == 0
                     and process.returncode == 0, "Trusted HTTP request did not return a confirmed result")
             require(len(output) <= MAX_OUTPUT_BYTES, "Trusted HTTP output exceeds bound")
             return output
-        except (UnconfirmedValidation, NetworkTransportError):
+        except UnconfirmedValidation:
+            reached(role + ".stop_unconfirmed", reason="TRANSPORT_STOP_UNCONFIRMED")
+            raise
+        except NetworkTransportError:
             raise
         except (ADPError, ValueError, TypeError, OSError):
-            raise NetworkTransportError("UNKNOWN_NETWORK_OUTCOME: trusted HTTP response unavailable") from None
+            raise NetworkTransportError("UNKNOWN_NETWORK_OUTCOME: trusted HTTP response unavailable", reason="RESPONSE_UNVERIFIED") from None
         finally:
             if process.poll() is None:
-                _stop(process, stop_path, subject)
+                try:
+                    _stop(process, stop_path, subject)
+                    reached(role + ".stop_confirmed")
+                except UnconfirmedValidation:
+                    reached(role + ".stop_unconfirmed", reason="TRANSPORT_STOP_UNCONFIRMED")
+                    raise

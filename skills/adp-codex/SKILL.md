@@ -48,7 +48,10 @@ protocol). Do not pass signed-mode trust, profile or socket selectors. Inspect
 first; ask for the original issue and its necessary source `--path` choices.
 Read actual governance and workflows as data to propose the existing project's
 branch, commit and `--check` choices. Missing rules need no invented policy.
-Use the returned exact plan, setup consent and later invocation consent. No
+Use the complete returned plan, setup consent and later invocation consent. CLI
+JSON is compact; `adp --pretty ...` shows the same full safe proposal. Successful
+apply omits the repeated plan but retains its exact approval and source identity;
+proposal/preview and original protected enrollment preserve the full evidence. No
 manual JSON or memory initialization is needed. A default-branch checkout
 offers local feature preparation; it remains deferred until the separately
 approved run and real independent scope/policy review. Never develop on main.
@@ -59,7 +62,10 @@ no implicit push, PR, report or merge rights. Missing/pending/403 CI is not PASS
 exact-SHA code-reviewed local draft remains NOT_ACCEPTED. Existing governance
 requiring unsupported precommit evidence blocks commit. Reconnect to the
 original directory/window; never re-enroll to renew counters or reuse an
-uncertain effect. Stop on unknown process/effect evidence or M2 refusal.
+uncertain effect. Stop new admission on unknown process/effect evidence or M2
+refusal. An ACTIVE reservation fences replacements; an unavailable concurrent
+status does not prove failure or authorize cancelling foreground work. Inspect
+actual bound runtime/stop evidence and retain UNKNOWN liveness when unavailable.
 Actual Developer/Reviewer runtime qualification is separate from offline tests.
 
 New personal run consents bind development protocol 2. The delegated Developer

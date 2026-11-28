@@ -41,7 +41,24 @@ REFUSALS = {
     "UNSETTLED_GUARD": "Historical acceptance has an unfinished or terminal guard. Observe its original disposition; do not infer accepted completion or advance dependencies.",
     "ROLE_BUDGET_EXHAUSTED": "The original finite role allowance is consumed. Preserve all requests and results; do not allocate a replacement or renew the window.",
     "REVIEW_PURPOSE_MISMATCH": "The stopped Reviewer did not approve this exact code-review purpose. Preserve the original result and accounting; do not advance checks or allocate a replacement.",
+    "UNSAFE_PERMISSIONS": "Restore the original owning account and protected path permissions under operator control; ADP does not change permissions automatically.",
+    "STALE_SOURCE_OR_REVIEW": "The selected source or exact-SHA review no longer matches. Preserve the original receipt and obtain the required current review; do not reuse approval.",
+    "UNSETTLED_EFFECT": "The original effect is not canonically observed/accounted. Inspect its exact status and authorized reconciliation; do not submit a replacement.",
+    "NETWORK_BOUNDARY_UNRESOLVED": "An original transport boundary is in flight or unresolved. Inspect its stop evidence; status alone is not a reason to cancel foreground work or repeat delivery.",
 }
+
+
+def guard_observation(item, now):
+    """Read-only disposition, never a substitute for the actual Guard decision."""
+    active, mode = item["active"], item["mode"]
+    disposition = ("STOP_UNSAFE" if mode == "unsafe" else "OPERATOR_DECISION_REQUIRED" if mode == "operator" else
+        ("EXPIRED_RESERVATION" if now > active["deadline"] else "ACTIVE_RESERVATION") if active is not None else
+        "ACTIVE_CAMPAIGN" if item["campaign"] and item["campaign"]["stopped"] is None and None in item["campaign"]["results"] else
+        "FORENSIC_REQUIRED" if mode == "forensic" else "BOUNDED_RECOVERY_READY" if mode == "ready" else "NO_ACTIVE_RESERVATION")
+    exhausted = [name for name, limit in item["limits"].items()
+        if (item["counters"][name] > limit if name == "explorations" else item["counters"][name] >= limit)]
+    return {"disposition": disposition, "exhausted_counters": exhausted,
+        "reservation_remaining_seconds": active["deadline"] - now if active else None, "reservation_clock": "UTC_UNIX_SECONDS"}
 
 
 class PersonalBlocked(ADPError):
@@ -64,11 +81,11 @@ def private_directory(path: Path, *, missing=False) -> Path:
         require(missing, "Retained personal state is unavailable")
         current = current.parent
     info = current.stat()
-    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
-            and not info.st_mode & 0o022, "Use an owned directory without group/other write access")
+    if not (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022):
+        raise PersonalBlocked("LOCAL_PATH_PROTECTION_UNVERIFIED", "", subreason="UNSAFE_PERMISSIONS")
     if path.exists():
-        require(stat.S_IMODE(path.stat().st_mode) == 0o700,
-                "Personal state requires an owned mode-0700 directory")
+        if stat.S_IMODE(path.stat().st_mode) != 0o700:
+            raise PersonalBlocked("LOCAL_PATH_PROTECTION_UNVERIFIED", "", subreason="UNSAFE_PERMISSIONS")
     return path
 
 

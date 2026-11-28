@@ -22,6 +22,7 @@ def parser() -> argparse.ArgumentParser:
     common.add_argument("--memory-branch", dest="branch")
     common.add_argument("--storage", type=Path)
     root = argparse.ArgumentParser(prog="adp", description="Portable memory, read-only planning and explicitly authorized finite execution")
+    root.add_argument("--pretty", action="store_true", help="Indent the full machine-readable result for operator proposal inspection")
     commands = root.add_subparsers(dest="command", required=True)
     init = commands.add_parser("init", parents=[common], help="Inspect or explicitly initialize memory")
     mode = init.add_mutually_exclusive_group(required=True)
@@ -80,8 +81,9 @@ def parser() -> argparse.ArgumentParser:
     return root
 
 
-def emit(data: dict) -> None:
-    print(json.dumps(data, sort_keys=True, indent=2, ensure_ascii=True))
+def emit(data: dict, *, pretty=False) -> None:
+    print(json.dumps(data, sort_keys=True, indent=2 if pretty else None,
+        separators=None if pretty else (",", ":"), ensure_ascii=True))
 
 
 def check_product_worktrees(config: Config) -> None:
@@ -100,32 +102,32 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "personal" or getattr(args, "personal", False):
             from .personal_cli import run as personal_run
             report, code = personal_run(args)
-            emit(report)
+            emit(report, pretty=args.pretty)
             return code
         if args.command == "codex":
             from .codex_cli import run as codex_run
             report, code = codex_run(args)
-            emit(report)
+            emit(report, pretty=args.pretty)
             return code
         if args.command == "enroll":
             from .enrollment_cli import run as enrollment_run
             report, code = enrollment_run(args)
-            emit(report)
+            emit(report, pretty=args.pretty)
             return code
         if args.command in ('setup','preview') or getattr(args,'operator_profile',None) is not None or getattr(args,'operator_trust',None) is not None:
             from .operator_cli import run as operator_run
             report,code=operator_run(args)
-            emit(report)
+            emit(report, pretty=args.pretty)
             return code
         if args.command in ("run", "resume") or args.command in ("status", "handoff") and args.controller is not None:
             from .execution_cli import run
             report, code = run(args)
-            emit(report)
+            emit(report, pretty=args.pretty)
             return code
         if args.command in ("discover", "plan", "refresh"):
             from .discovery_cli import run
             report, code = run(args)
-            emit(report)
+            emit(report, pretty=args.pretty)
             return code
         config = Config.discover(args.repo, remote=args.remote,
             repository_id=args.repository_id, branch=args.branch,
@@ -145,7 +147,7 @@ def main(argv: list[str] | None = None) -> int:
                 report["memory"] = Memory(config).inspect()
             else:
                 report["decision_required"] = "Select --memory-branch and --storage outside the product worktree"
-            emit(report)
+            emit(report, pretty=args.pretty)
             return 0
         memory = Memory(config)
         command = args.command
@@ -160,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
             if command == "doctor":
                 report["authentication"] = "Remote read checked; push permission UNKNOWN"
                 report["permitted_actions"] = "Read-only inspection; explicit memory commands only"
-            emit(report)
+            emit(report, pretty=args.pretty)
             return 0 if report["health"] == "SYNCED" else 4
         if command == "init":
             result = memory.initialize(authorized=args.authorize_memory_write)
@@ -199,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
                                    confirmed=args.confirm_disposition)
         else:
             raise AssertionError("Unhandled CLI command")
-        emit(result)
+        emit(result, pretty=args.pretty)
         return 0
     except ADPError as exc:
         print(f"REFUSED [{exc.code}]: {exc}", file=sys.stderr)
