@@ -7,7 +7,7 @@ import re
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Protocol
 from urllib.parse import parse_qs, urlsplit
 
@@ -15,7 +15,7 @@ from .config import Config
 from .errors import ADPError
 from .git import value
 from .schema import integer, require, string
-from .runtime_limits import BudgetRefusal, http_request, read_operation, settings_for
+from .runtime_limits import BudgetRefusal, causal_details, http_request, read_operation, settings_for
 from .discovery_schema import (MAX_ITEMS, NAME, digest, json_value, key, text,
     validate_snapshot)
 from .discovery_types import (Coverage, Identity, Issue, PullRequest, Relation,
@@ -41,6 +41,22 @@ class Response:
     status: int
     body: object
     headers: tuple[tuple[str, str], ...] = ()
+    causal: tuple | None = field(default=None, compare=False, repr=False)
+
+    def __post_init__(self):
+        cause = causal_details(self.causal)
+        object.__setattr__(self, "causal", tuple(cause.items()) if cause is not None else None)
+
+    def raise_cause(self):
+        """Only a rejecting consumer calls this; handling a response is valid."""
+        if self.causal is not None:
+            error = ADPError("Required external observation is unavailable")
+            details = dict(self.causal)
+            error.causal, error.reason = self.causal, details["reason"]
+            error.request_ordinal, error.last_reached_stage = details["request_ordinal"], details["last_reached_stage"]
+            error.http_status = details["http_status"]
+            error.required_observation = True  # This consumer already rejected this response.
+            raise error
 
 
 class ReadOnlyTransport(Protocol):
@@ -199,11 +215,14 @@ class GitHubDiscoveryAdapter:
                 encode(response.body, MAX_RESPONSE)
             if response.status in (401, 403, 429) or controls.get("x-ratelimit-remaining") == "0":
                 self._halt = True
-            return Response(response.status, response.body, tuple(headers))
+            return Response(response.status, response.body, tuple(headers), response.causal)
         except BudgetRefusal:
             raise
-        except (ADPError, OSError, ValueError, TypeError):
-            return Response(0, None)
+        except (ADPError, OSError, ValueError, TypeError) as error:
+            if getattr(error, "required_observation", False) is True:
+                raise
+            cause = causal_details(error)
+            return Response(0, None, causal=tuple(cause.items()) if cause else None)
 
     @staticmethod
     def _failure(response):

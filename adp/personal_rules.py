@@ -28,6 +28,8 @@ def private_repository(read, repository: dict, expected_owner: dict, *, _identit
     if _identity is None:
         owner = owned_repository(read, name, repository["repository_id"])
         response = checked(read, name, "/repos/" + name)
+        if response.status != 200 or type(response.body) is not dict:
+            response.raise_cause()
         require(response.status == 200, "PLAN_UNAVAILABLE: current private repository unavailable")
         repo = response.body
     else:
@@ -47,6 +49,8 @@ def private_repository(read, repository: dict, expected_owner: dict, *, _identit
 
 def supported_branch(response, branch: str, expected=None):
     row = response.body
+    if response.status != 200 or type(row) is not dict:
+        response.raise_cause()
     require(response.status == 200 and type(row) is dict and row.get("name") == branch
             and row.get("protected") is False and type(row.get("commit")) is dict,
             "PLAN_UNAVAILABLE: fresh unprotected supported branch evidence required")
@@ -96,6 +100,8 @@ def inspect_ref(service, *, writable: bool, _identity=None):
     unavailable = plan_error(result, target.api + "/rules/branches/" + quote(target.branch, safe=""))
     policy = None
     if unavailable is None:
+        if result.status != 200 or type(result.body) is not list:
+            result.raise_cause()
         require(result.status == 200 and result.body == [] and type(result.body) is list
                 and not any(k == "link" for k, _ in result.headers), "UNKNOWN: feature rules unavailable or constrained")
         current = service._inspect_ref(writable=True)
@@ -120,7 +126,10 @@ def inspect_ref(service, *, writable: bool, _identity=None):
         # repository-level classic capability. A feature 404 proves no policy.
         classic_branch = target.branch if current is not None else default
         classic_path = target.api + "/branches/" + quote(classic_branch, safe="") + "/protection"
-        classic = plan_error(checked(read, name, classic_path), classic_path)
+        classic_response = checked(read, name, classic_path)
+        classic = plan_error(classic_response, classic_path)
+        if classic is None:
+            classic_response.raise_cause()
         require(classic is not None, "UNKNOWN: classic protection is not verified plan-disabled")
         policy = {"availability": "PLAN_UNAVAILABLE", "identity": identity, "ref": target.ref,
             "rules": unavailable, "classic": classic, "classic_scope": "REPOSITORY_PRIVATE_PLAN",

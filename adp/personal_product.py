@@ -1177,6 +1177,8 @@ class PersonalProduct:
                 require(type(login) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", login), "Native reviewer login unavailable")
                 response = self.read.get(self.target.api + "/collaborators/" + login + "/permission")
                 permission = response.body
+                if response.status != 200 or type(permission) is not dict:
+                    response.raise_cause()
                 require(response.status == 200 and type(permission) is dict
                         and type(permission.get("user")) is dict and type(permission["user"].get("id")) is int
                         and permission["user"]["id"] > 0 and permission["user"]["id"] == row["user"]["id"], "Native reviewer eligibility unknown")

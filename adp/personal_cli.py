@@ -24,10 +24,10 @@ from .personal_storage import REFUSALS
 from .project_validation_github import GitHubValidationHTTP
 from .schema import require
 from .runtime_limits import (BUDGET_REFUSALS, DIAGNOSTIC_REASONS, REQUEST_STAGES, ROUTE_CATEGORIES,
-    PARAMETERS, BudgetRefusal, capture_measurements, load_runtime_limits)
+    BudgetRefusal, causal_details, capture_measurements, load_runtime_limits)
 
 ACTIONS = ("inspect", "plan", "apply", "status", "doctor", "preview", "reconnect", "run", "resume", "handoff")
-STATUSES = ("status", "track-status", "publication-status", "pr-status", "report-status")
+STATUSES = ("status", "track-status", "publication-status", "product-status", "report-status")
 
 
 def _read_transports(token):
@@ -288,6 +288,7 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
 
 def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, publication_transport=None):
     action = args.enroll_command
+    operation = action if action in ACTIONS + PUBLICATION + PRODUCT + TRACK + ARCHIVAL + RECOVERY else "UNKNOWN"
     report = {"schema_version": 1, "backend": "PERSONAL", "command": action,
         "mode": "MUTATING" if action in ("apply", "run", "resume", "handoff", "publish", "pr-create", "check-ci", "product-resume", "merge") + WRITES + RECOVERY_WRITES else "READ_ONLY",
         "status": "UNKNOWN", "questions": [], "plan": None, "approval": None, "result": None, "blockers": [],
@@ -416,9 +417,12 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
         assert_public(report)
     except (PersonalBlocked, Blocked) as exc:
         blocker = {"code": getattr(exc, "reason", getattr(exc, "code", "BLOCKED")), "action": str(exc)}
+        cause = causal_details(exc)
+        if cause is not None and (getattr(exc, "causal", None) is not None or getattr(exc, "__cause__", None) is not None):
+            blocker.update(cause=cause, operation=operation)
         if getattr(exc, "subreason", None) is not None:
             blocker.update(subreason=exc.subreason,
-                operation=action if action in ACTIONS + PUBLICATION + PRODUCT + TRACK + ARCHIVAL + RECOVERY else "UNKNOWN")
+                operation=operation)
         report.update(status=exc.status, blockers=[blocker])
     except BudgetRefusal as exc:
         report.update(status="BLOCKED", blockers=[{"code": exc.reason,
@@ -430,7 +434,7 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
     except (ADPError, OSError, ValueError, TypeError, KeyError) as error:
         # Never disclose raw transport, policy, filesystem or worker exceptions.
         report.update(status="BLOCKED", blockers=[{"code": "PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED",
-            "subreason": "UNKNOWN", "operation": action if action in ACTIONS + PUBLICATION + PRODUCT + TRACK + ARCHIVAL + RECOVERY else "UNKNOWN",
+            "subreason": "UNKNOWN", "operation": operation,
             "action": "Reconcile the exact original plan, source, private state, permissions and retained receipts; do not reset or retry unknown effects."}])
         reason = getattr(error, "reason", None)
         if type(reason) is str and reason in DIAGNOSTIC_REASONS:
@@ -440,8 +444,11 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
             detail = getattr(error, "subreason", None)
             if type(detail) is str and detail in REFUSALS:
                 report["blockers"][0].update(subreason=detail, action=REFUSALS[detail])
-        elif action in ("status", "track-status", "publication-status", "pr-status", "report-status"):
+        elif action in STATUSES:
             report["blockers"][0]["action"] = "Observation is unavailable; its cause and foreground liveness are UNKNOWN. Do not cancel foreground work or dispatch replacements from this status alone."
+        cause = causal_details(error)
+        if cause is not None:
+            report["blockers"][0].update(cause=cause, operation=operation)
     try:
         assert_public(report)
     except (ADPError, ValueError, TypeError):
@@ -451,8 +458,6 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
 
 
 def _cause_fields(error):
-    ordinal, stage = getattr(error, "request_ordinal", None), getattr(error, "last_reached_stage", None)
-    status = getattr(error, "http_status", None)
-    return {"request_ordinal": ordinal if type(ordinal) is int and 0 < ordinal <= PARAMETERS["request_limit"].maximum + 1 else None,
-        "last_reached_stage": stage if type(stage) is str and stage in REQUEST_STAGES else None,
-        "http_status": status if type(status) is int and 100 <= status <= 599 else None}
+    details = causal_details(error) or {}
+    return {**{n: details.get(n) for n in ("request_ordinal", "last_reached_stage", "http_status")},
+        **({"cause": details} if details else {})}

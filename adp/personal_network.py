@@ -25,7 +25,7 @@ from .execution_ports import UnconfirmedValidation
 from .personal_network_child import context, validate_personal
 from .schema import decode, fields, require
 from .github_rules import checked, retained_error
-from .runtime_limits import BudgetRefusal, reached, request_allowance, request_remaining, settings_for
+from .runtime_limits import BudgetRefusal, causal_details, reached, request_allowance, request_remaining, settings_for
 from .personal_storage import PersonalBlocked
 from .personal_rules import PERSONAL_REF_QUERY
 
@@ -177,14 +177,17 @@ class PersonalDiscoveryRead:
 
     def get(self, path, *, seconds=None):
         self.service.transport.last_response = None
+        cause = None
         try:
             body = self.service.request("GET", path, missing=True, seconds=seconds)
         except BudgetRefusal:
             raise
-        except (ADPError, OSError):
+        except (ADPError, OSError) as error:
             body = None
+            details = causal_details(error)
+            cause = tuple(details.items()) if details else None
         observed = self.service.transport.last_response
         if observed is None or self.service.unconfirmed_contexts():
-            return ReadResponse(0, None)
+            return ReadResponse(0, None, causal=cause)
         status, raw, headers = observed
-        return ReadResponse(status, body if status == 200 else retained_error(status, raw, headers, path), headers)
+        return ReadResponse(status, body if status == 200 else retained_error(status, raw, headers, path), headers, cause)

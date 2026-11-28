@@ -64,6 +64,8 @@ class GitHubForgeBackend:
 
     def _identity(self):
         observed = self.transport.request("GET", "/repos/" + self.repository)
+        if observed.status != 200:
+            observed.raise_cause()
         return (observed.status == 200 and type(observed.body) is dict
             and str(observed.body.get("id")) == self.repository_id
             and observed.body.get("full_name", "").lower() == self.repository.lower())
@@ -89,6 +91,7 @@ class GitHubForgeBackend:
         for page in range(1, 21):
             response = self.transport.request("GET", f"{route}?{suffix}per_page=100&page={page}")
             if response.status != 200 or type(response.body) is not list:
+                response.raise_cause()
                 return None
             rows.extend(response.body)
             if len(rows) > 256:
@@ -134,6 +137,7 @@ class GitHubForgeBackend:
                 return ExternalObservation("UNKNOWN")
             detail = self.transport.request("GET", route + "/" + str(number))
             if detail.status != 200 or type(detail.body) is not dict:
+                detail.raise_cause()
                 return ExternalObservation("UNKNOWN")
             head, base = detail.body.get("head") or {}, detail.body.get("base") or {}
             if type(head) is not dict or type(base) is not dict or any(type(ref.get("repo")) is not dict for ref in (head, base)):

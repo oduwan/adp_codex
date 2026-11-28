@@ -59,6 +59,8 @@ class OriginalRead:
         response = self.transport.get(path)
         if any(path == base or any(path.startswith(base + "/" + suffix + "?") for suffix in self.SUFFIXES)
                for base in self.bases):
+            if response.status != 200 or response.body is None:
+                response.raise_cause()
             require(response.status == 200, "Complete current original-ticket evidence required")
             observed = digest({"body": response.body,
                 "pagination": [(k.lower(), v) for k, v in response.headers if k.lower() == "link"]})
@@ -280,9 +282,9 @@ class PersonalPublication:
             return self.service.inspect_ref(writable=True, _identity=(repo, owner))
         except BudgetRefusal:
             raise
-        except (ADPError, OSError):
+        except (ADPError, OSError) as error:
             raise PersonalBlocked("FEATURE_POLICY_UNVERIFIED",
-                "Verify current owner/admin access, exact feature ref and protections. A private plan-disabled fallback requires supported unprotected branch evidence, exact classic-plan evidence and separate operation assent. Other unknown or constrained refs remain blocked; never retry an uncertain write.") from None
+                "Verify current owner/admin access, exact feature ref and protections. A private plan-disabled fallback requires supported unprotected branch evidence, exact classic-plan evidence and separate operation assent. Other unknown or constrained refs remain blocked; never retry an uncertain write.", cause=error) from None
 
     @network_operation("publication.proposed")
     @historical_operation

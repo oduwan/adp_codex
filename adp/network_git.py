@@ -32,7 +32,7 @@ from .policy_types import Effect, Operation, Ref
 from .schema import decode, encode, require, string
 from .runtime_limits import (Budget as _Budget, BudgetRefusal, current_budget, operation_scope,
                             measurements_for, network_operation, settings_for, work_span, reached,
-                            DIAGNOSTIC_REASONS, current_request, request_observation)
+                            DIAGNOSTIC_REASONS, causal_details, current_request, request_observation)
 
 ZERO = "0" * 40
 REF_QUERY = """query ADPRef($id: ID!, $ref: String!) {
@@ -92,11 +92,14 @@ class NetworkUncertain(OSError):
 
     def __init__(self, message, *, reason="UNKNOWN", cause=None, status=None):
         super().__init__(message)
+        details = causal_details(cause) or {}
+        reason = details.get("reason", reason)
         self.reason = reason if type(reason) is str and reason in DIAGNOSTIC_REASONS else "UNKNOWN"
-        self.request_ordinal = getattr(cause, "request_ordinal", (current_request() or {}).get("ordinal"))
+        self.request_ordinal = details.get("request_ordinal", getattr(cause, "request_ordinal", (current_request() or {}).get("ordinal")))
         self.subreason = getattr(cause, "subreason", None)
-        self.last_reached_stage = getattr(cause, "last_reached_stage", None)
-        self.http_status = status
+        self.last_reached_stage = details.get("last_reached_stage", getattr(cause, "last_reached_stage", None))
+        self.http_status = status if status is not None else details.get("http_status")
+        self.causal = tuple(details.items()) if details else None
 
 
 class GitHubCAS:
@@ -132,7 +135,11 @@ class GitHubCAS:
         return ("network:" + self.target.fingerprint,) if self._live_unknown or path is not None and path.exists() else ()
 
     def _check_stop(self):
-        require(not self.unconfirmed_contexts(), "UNKNOWN: unconfirmed network transport stop requires operator reconciliation")
+        if self.unconfirmed_contexts():
+            error = ADPError("UNKNOWN: unconfirmed network transport stop requires operator reconciliation")
+            error.reason = "TRANSPORT_STOP_UNCONFIRMED"
+            error.causal = (("reason", error.reason), ("stop_disposition", "UNCONFIRMED"))
+            raise error
 
     def _start_request(self):
         self._live_unknown = True
@@ -273,7 +280,8 @@ class GitHubCAS:
 
     @staticmethod
     def _response(response, *, missing=False):
-        require(type(response.status) is int and type(response.body) is bytes and len(response.body) <= 1048576,
+        require(type(response.status) is int and 100 <= response.status <= 599
+                and type(response.body) is bytes and len(response.body) <= 1048576,
                 "UNKNOWN: malformed or oversized network response")
         if missing and response.status == 404:
             return None
@@ -529,6 +537,9 @@ class GitHubGitExecutionPort(GitExecutionPort):
         result = ExternalObservation("UNKNOWN")
         try:
             self.service._check_stop()
+        except (ADPError, OSError):
+            return result  # Pre-existing hazard: no query or historical cause invented.
+        try:
             _endpoint(self.config, self.service.target)
             require(action["target"] == self.service.target.ref and action["source_ref"] == self.service.target.ref,
                     "Network ref binding differs")
@@ -540,7 +551,11 @@ class GitHubGitExecutionPort(GitExecutionPort):
                 result = ExternalObservation("PRESENT", action["target"], remote)
             if row["status"] == "PREPARED" and not self._claim_path(action_id).exists() and remote == action["expected_target"]:
                 return ExternalObservation("ABSENT")
-        except (ADPError, OSError, KeyError):
+        except BudgetRefusal:
+            raise
+        except (ADPError, OSError, KeyError) as error:
+            if (causal_details(error) or {}).get("reason", "UNKNOWN") != "UNKNOWN":
+                raise  # The actual current required query failed, not absence.
             pass
         if result.status == "PRESENT" and on_observation is not None:
             on_observation(result)

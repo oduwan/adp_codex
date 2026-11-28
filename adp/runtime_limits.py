@@ -165,6 +165,47 @@ REQUEST_STAGES = frozenset({"request.admitted", "request.refused", "transport.en
 ROUTE_CATEGORIES = frozenset({"GRAPHQL", "ACCOUNT", "GIT_OBJECT", "COMMENT", "PULL", "ISSUE", "RULE", "REF", "CHECK", "REPOSITORY", "UNKNOWN"})
 
 
+def causal_details(value):
+    """Closed observational metadata from this value, never a last-error lookup.
+
+    Explicit exception causes may carry an associated domain refusal. Implicit
+    exception contexts and previously observed Budget refusals are never used.
+    Stop metadata here is not the live transport_stopped control flag.
+    """
+    for _ in range(4):
+        raw = value if type(value) is tuple else getattr(value, "causal", None)
+        if raw is None:
+            raw = tuple((name, getattr(value, name, None)) for name in
+                ("reason", "request_ordinal", "last_reached_stage", "http_status"))
+        keys = {"reason", "request_ordinal", "last_reached_stage", "http_status", "stop_disposition", "method", "route_category", "clock",
+            "deadline_seconds", "elapsed_seconds", "request_remaining_seconds", "operation_remaining_seconds"}
+        if (type(raw) is not tuple or len(raw) > len(keys) or any(type(p) is not tuple or len(p) != 2 or type(p[0]) is not str for p in raw)
+                or len({p[0] for p in raw}) != len(raw) or any(p[0] not in keys for p in raw)):
+            return None
+        raw = dict(raw)
+        reason = raw.get("reason")
+        result = {"reason": reason if type(reason) is str and reason in DIAGNOSTIC_REASONS else "UNKNOWN"}
+        ordinal, stage, status = (raw.get(n) for n in ("request_ordinal", "last_reached_stage", "http_status"))
+        result.update(request_ordinal=ordinal if type(ordinal) is int and 0 < ordinal <= PARAMETERS["request_limit"].maximum + 1 else None,
+            last_reached_stage=stage if type(stage) is str and stage in REQUEST_STAGES else None,
+            http_status=status if type(status) is int and 100 <= status <= 599 else None)
+        for name, allowed in (("stop_disposition", ("CONFIRMED", "UNCONFIRMED")), ("method", ("GET", "POST", "PUT")),
+                ("route_category", ROUTE_CATEGORIES), ("clock", ("OPERATION_MONOTONIC",))):
+            if type(raw.get(name)) is str and raw[name] in allowed:
+                result[name] = raw[name]
+        if result.get("clock") == "OPERATION_MONOTONIC":
+            for name in ("deadline_seconds", "elapsed_seconds", "request_remaining_seconds", "operation_remaining_seconds"):
+                n = raw.get(name)
+                if type(n) in (int, float) and abs(n) < 10**18 and math.isfinite(n):
+                    result[name] = n
+        if result["reason"] != "UNKNOWN" or any(v is not None for k, v in result.items() if k != "reason"):
+            return result
+        value = getattr(value, "__cause__", None)
+        if value is None:
+            return None
+    return None
+
+
 class BudgetRefusal(ADPError):
     """A known resource predicate; never a claim about external delivery."""
 
@@ -327,10 +368,24 @@ def request_observation(method, path):
     try:
         yield
     except (ADPError, OSError) as error:
-        row["cause_ordinal"] = getattr(error, "request_ordinal", row["ordinal"])
-        if (getattr(error, "last_reached_stage", None) is None
-                and getattr(error, "request_ordinal", row["ordinal"]) == row["ordinal"]):
+        details = causal_details(error) or {}
+        ordinal = details.get("request_ordinal", getattr(error, "request_ordinal", row["ordinal"]))
+        row["cause_ordinal"] = ordinal
+        if (details.get("last_reached_stage") is None and getattr(error, "last_reached_stage", None) is None
+                and ordinal == row["ordinal"]):
             error.last_reached_stage = row["events"][-1]["stage"] if row["events"] else None
+            details["last_reached_stage"] = error.last_reached_stage
+        if ordinal == row["ordinal"]:
+            details.setdefault("reason", "UNKNOWN")
+            now = time.monotonic()
+            details.update(request_ordinal=row["ordinal"], method=row["method"], route_category=row["route_category"],
+                clock="OPERATION_MONOTONIC", elapsed_seconds=now - budget.started,
+                operation_remaining_seconds=budget.end - now)
+            if row["deadline_seconds"] is not None:
+                details.update(deadline_seconds=row["deadline_seconds"], request_remaining_seconds=budget.started + row["deadline_seconds"] - now)
+            if "stop_disposition" in row:
+                details["stop_disposition"] = row["stop_disposition"]
+            error.causal = tuple(details.items())
         observe_refusal(error)
         raise
     finally:
@@ -383,6 +438,8 @@ def reached(name, *, deadline=None, reason=None):
         current.boundaries[name] = current.boundaries.get(name, 0) + 1
         row = current_request()
         if row is not None and name in REQUEST_STAGES:
+            if name in ("transport.stop_confirmed", "transport.stop_unconfirmed"):
+                row["stop_disposition"] = "CONFIRMED" if name.endswith("stop_confirmed") else "UNCONFIRMED"
             if deadline is not None:
                 row["deadline_seconds"] = deadline - current.started
             now = time.monotonic()
@@ -415,11 +472,12 @@ def operation_scope(settings, *, name="network", seconds=None, budget=None, meas
         current.check()
         outcome = "RETURNED"
     except (ADPError, OSError) as error:
-        if root and type(getattr(error, "reason", None)) is str and error.reason in DIAGNOSTIC_REASONS:
-            current.final_refusal = error.reason
+        details = causal_details(error) or {}
+        if root and details.get("reason") in DIAGNOSTIC_REASONS:
+            current.final_refusal = details["reason"]
         if root:
-            current.terminal_request_ordinal = getattr(error, "request_ordinal", None)
-            current.terminal_last_reached_stage = getattr(error, "last_reached_stage", None)
+            current.terminal_request_ordinal = details.get("request_ordinal")
+            current.terminal_last_reached_stage = details.get("last_reached_stage")
         raise
     finally:
         _CURRENT.reset(token)

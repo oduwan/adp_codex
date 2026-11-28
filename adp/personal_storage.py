@@ -62,11 +62,14 @@ def guard_observation(item, now):
 
 
 class PersonalBlocked(ADPError):
-    def __init__(self, code, action, *, status="BLOCKED", subreason=None):
+    def __init__(self, code, action, *, status="BLOCKED", subreason=None, cause=None):
         require(subreason is None or subreason in REFUSALS, "Unsupported public refusal detail")
         super().__init__(REFUSALS[subreason] if subreason is not None else action)
         self.reason, self.status = code, status
         self.subreason = subreason
+        from .runtime_limits import causal_details
+        details = causal_details(cause)
+        self.causal = tuple(details.items()) if details else None
 
 
 def disjoint(a: Path, b: Path) -> bool:

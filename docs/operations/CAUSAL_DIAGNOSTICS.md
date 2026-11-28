@@ -92,3 +92,48 @@ repository/Issue/source/directory remain; the original full plan is unchanged in
 the existing protected enrollment. Declined apply and proposals retain the full
 plan. Signed-mode projection schema and rights are unchanged. Actual emitted
 UTF-8 byte comparisons are reported separately; token usage is not measured.
+
+## Residual correction: status inventory and associated response causes
+
+The one personal status classification is `status`, `track-status`,
+`publication-status`, `product-status`, `report-status`. The real parser inventory
+is checked against that classification for both personal and Codex dispatch.
+`pr-status` is not a supported alias. All five preserve the original retained
+diagnostic file and state, including refused/unavailable observations. Ordinary
+non-status external operations still retain their own latest diagnostics.
+
+An optional immutable `causal` tuple on the existing internal transport Response
+carries only closed, sanitized scalars: reason, original ordinal/stage/HTTP status,
+original correlated stop disposition and same-clock request bounds. Default None
+preserves legacy construction, equality and repr; Snapshot, Plan, canonical
+ExternalObservation, M1/M2 and effect receipt schemas are unchanged. This is
+non-authoritative, invocation-local data, not another evidence ledger, authority
+cache or global last error. It is never inferred from the last observed refusal.
+
+PersonalDiscoveryRead, M4 header validation and the forge response adapter preserve
+that exact response's metadata. Failed mandatory original reads, current feature
+policy, project policy and required forge identity/inventory/detail predicates can
+promote their selected response's cause using the existing ADPError. A domain
+FEATURE_POLICY_UNVERIFIED or OWNERSHIP_UNAVAILABLE can retain the lower cause
+without publishing raw errors. The existing Budget final summary uses this explicit
+association, not earlier caught events. Required original failure promotion crosses
+the ordinary M4 error conversion using a transient exception marker set only by
+the rejecting consumer. It grants no rights and is excluded from output metadata.
+Ordinary non-promoted M4 partial inventories keep their previous behavior.
+
+Exactly recognized private-plan-disabled 403 results remain handled data; their
+successful fallback carries no terminal refusal. POST response uncertainty may
+also be handled by the existing independent PRESENT observation. It does not
+inherit an old failure into later unrelated refusal. Unavailable required reads
+remain distinct from absence. A genuinely unknown cause stays UNKNOWN. Existing
+PUSH/MERGE observers retain UNKNOWN for pre-existing hazard/untyped uncertainty,
+but preserve known failure from their actual current required ref/commit query.
+Post-response BudgetRefusal and EffectReceiptError still follow #85's unchanged
+durable-response and observation-only reconciliation paths.
+
+Stop facts remain scoped to the original correlated request. A confirmed inner
+request stop does not establish an enclosing callback's stop: its durable hazard
+may still be unresolved. Response promotion never sets the live
+`transport_stopped` control flag, clears a hazard or renews an original deadline.
+No new cause is reconstructed for A2, A3 or Pilot B. Unknown ordinal, stage or
+bounds are not filled from a different request, current clock or recent event.

@@ -21,7 +21,7 @@ from .policy_schema import fingerprint, fresh, ref, sha
 from .policy_types import Operation
 from .schema import encode, integer, require, string
 from .storage import sync_directory
-from .runtime_limits import BudgetRefusal, network_operation, reached
+from .runtime_limits import BudgetRefusal, causal_details, network_operation, reached
 
 
 class GitHubForgeHTTPTransport(GitHubHTTPTransport):
@@ -78,8 +78,9 @@ class _Responses:
                 **({"receipt": receipt} if receipt is not None else {})))
         except (BudgetRefusal, EffectReceiptError):
             raise
-        except (ADPError, OSError):
-            return Response(0, None)
+        except (ADPError, OSError) as error:
+            cause = causal_details(error)
+            return Response(0, None, causal=tuple(cause.items()) if cause else None)
 
 
 class GitHubProductForge(GitHubForgeBackend):
@@ -142,6 +143,7 @@ class GitHubProductForge(GitHubForgeBackend):
         response = self.transport.request("GET", f"/repos/{self.repository}/pulls/{identity['number']}")
         item = response.body
         if response.status != 200 or type(item) is not dict:
+            response.raise_cause()
             return None
         head, base = item.get("head"), item.get("base")
         if (type(head) is not dict or type(base) is not dict or str(item.get("id")) != identity["id"]
@@ -168,6 +170,7 @@ class GitHubProductForge(GitHubForgeBackend):
         for page in range(1, 21):
             reply = self.transport.request("GET", f"/repos/{self.repository}/pulls/{identity['number']}/reviews?per_page=100&page={page}")
             if reply.status != 200 or type(reply.body) is not list or len(seen) + len(reply.body) > 256:
+                reply.raise_cause()
                 return None
             for item in reply.body:
                 if (type(item) is not dict or type(item.get("id")) is not int or item["id"] in seen
@@ -206,7 +209,9 @@ class GitHubProductForge(GitHubForgeBackend):
             result = ExternalObservation("PRESENT", payload["pull"]["url"], result)
         except BudgetRefusal:
             raise
-        except (ADPError, OSError, KeyError, TypeError):
+        except (ADPError, OSError, KeyError, TypeError) as error:
+            if (causal_details(error) or {}).get("reason", "UNKNOWN") != "UNKNOWN":
+                raise
             return ExternalObservation("UNKNOWN")
         if on_observation is not None:
             on_observation(result, {"pull": item, "commit": commit})

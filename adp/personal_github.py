@@ -50,8 +50,13 @@ def owned_repository(transport, name, expected_id=None, *, _repository=None):
     bounded._halt, bounded._requests = False, 0
     account, repository = bounded._get("/user"), bounded._get("/repos/" + name)
     if account.status != 200 or repository.status != 200:
-        raise PersonalBlocked("OWNERSHIP_UNAVAILABLE", "Authenticate the owning account for this exact GitHub repository.")
+        raise PersonalBlocked("OWNERSHIP_UNAVAILABLE", "Authenticate the owning account for this exact GitHub repository.",
+            cause=account if account.status != 200 else repository)
     user, repo = account.body, repository.body
+    if type(user) is not dict:
+        account.raise_cause()
+    if type(repo) is not dict:
+        repository.raise_cause()
     require(type(user) is dict and type(user.get("id")) is int and user["id"] > 0,
             "Authenticated account identity is unavailable")
     require(type(repo) is dict and type(repo.get("id")) is int and repo["id"] > 0
