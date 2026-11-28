@@ -162,8 +162,13 @@ class PersonalProduct:
         identifier = intent["action_id" if publication else "action"]
         action = observed["state"]["execution"]["actions"].get(identifier)
         reservation = intent["reservation"]
-        if reservation is None:
-            return "PENDING", None
+        if reservation is None or publication and reservation["permit"] is None:
+            if intent["requirement"] is None:
+                return "PENDING", None
+            task = observed["tasks"][key(self.c.task_id)]
+            item = self.guard._get(observed["state"], task, intent["requirement"])
+            return ("UNRESOLVED_TERMINAL" if item["mode"] in ("unsafe", "operator") else "PENDING",
+                self.guard._decision(intent["requirement"], observed["state"], task, item).kind)
         permit = typed(Permit, reservation["permit"] if publication else reservation)
         if action is not None:
             require(action["revision"] == intent["view"]["revision"] and action["source_ref"] == intent["view"]["source_ref"]
@@ -211,6 +216,12 @@ class PersonalProduct:
                 "PREDECESSOR_EVIDENCE_UNVERIFIED: retain original PUSH intent")
         current_id, permit = current if current is not None else (None, None)
         intents = row["intents"] if row else []
+        coordination = self.c.record()["coordination"]
+        if coordination is not None and coordination["label"].startswith("personal-merge:"):
+            require(coordination["label"] == "personal-merge:" + str(current_id)
+                    and any(i["action"] == current_id and i["view"]["operation"] == "MERGE" for i in intents)
+                    and (permit is None or coordination["permit"] == data(permit)),
+                    "PREDECESSOR_ACCOUNTING_PENDING: MERGE")
         require(all(a["operation"] != "PR" or a["task_key"] != key(self.c.task_id)
                     or any(i["action"] == identifier for i in intents) for identifier, a in actions.items()),
                 "PREDECESSOR_EVIDENCE_UNVERIFIED: retain original PR intent")
@@ -240,9 +251,13 @@ class PersonalProduct:
                         reservation = original["reservation"]
                         require((publication and reservation is not None and active["context"] == reservation["context"]
                                 and active["action"] == reservation["action"] and item["sequence"] == reservation["sequence"] + 1)
-                                or (not publication and active["action"]["hypothesis"] == current_id
+                                or (not publication and active["action"]["hypothesis"] == (current_id if original["view"]["operation"] == "PR"
+                                        else "personal:personal-merge:" + current_id)
                                     and active["action"]["actor"] == "personal:coordinator" and active["action"]["kind"] == "CHECK"),
                                 "Unrelated original effect reservation")
+                        if original["view"]["operation"] == "MERGE":
+                            require(active["action"] == coordination["action"] and active["context"] == coordination["context"]
+                                    and item["sequence"] == coordination["sequence"] + 1, "Unrelated original MERGE reservation")
                         permit = Permit(active["id"], self.guard._decision(original["requirement"], observed["state"], task, item))
             if permit is not None:
                 baseline = permit.decision.baseline
@@ -250,7 +265,7 @@ class PersonalProduct:
                 item = self.guard._get(observed["state"], task, baseline.requirement_id)
                 active = self.guard._active(observed["state"], task, item, permit.token)
                 require(item["mode"] == "normal" and item["sequence"] == baseline.sequence
-                        and active["started"] <= self.clock() <= active["deadline"], "Current effect reservation stopped or expired")
+                        and active["started"] <= self.clock() < active["deadline"], "Current effect reservation stopped or expired")
             require(current_id not in actions or actions[current_id]["status"] == "SUBMITTED", "Only the current submitted effect may be excluded")
         selected = [(p, True) for p in pubs if p["action_id"] != current_id][-1:]
         selected += [(p, False) for p in intents if p["view"]["operation"] == "PR" and p["action"] != current_id]

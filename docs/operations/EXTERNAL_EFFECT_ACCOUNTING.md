@@ -114,6 +114,14 @@ PUSH or PR blocks a new requirement, consent, worker or external effect. Missing
 original private evidence cannot turn an existing canonical action or attempted
 effect Guard into an unattempted legacy state.
 
+The existing `personal-merge` coordinator reservation also blocks a distinct
+forward operation until original accounting clears it. Only that exact original
+MERGE id/permit may resume; its internal current-CI observation is not a new
+operation. This closes the pre-canonical MERGE interruption prefix without a
+global Guard or another lifecycle record. `qualified()` retains its independent
+current CI Guard check before Reviewer/MERGE qualification; an observed native
+result cannot substitute for its original accounting.
+
 | Forward boundary | Required predecessor | Retained independent gate |
 | --- | --- | --- |
 | PUSH → PR | Exact retained PUSH, OBSERVED and timely PASS accounting, normal ALLOW | Current scope, code Reviewer, source, permissions and M3 |

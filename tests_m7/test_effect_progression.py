@@ -149,7 +149,12 @@ class EffectProgressionTests(unittest.TestCase):
         self.assertEqual(self.sealed(p), before)
         ci = p.execution_preview("CI", confirm_no_checks=True)
         self.assertEqual(ci["status"], "CI_PROPOSED")
-        checked = p.execute("CI", reviewed=ci["approval"], authorized=True, confirm_no_checks=True)
+        with patch.object(p, "conclude_ci", side_effect=KeyboardInterrupt("Observed CI before original accounting")):
+            with self.assertRaises(KeyboardInterrupt):
+                p.execute("CI", reviewed=ci["approval"], authorized=True, confirm_no_checks=True)
+        self.refuse(p, "PERSONAL_FORENSIC_RECOVERY_UNSUPPORTED", lambda: p.execution_preview("REVIEW", confirm_no_checks=True))
+        with patch.object(p.guard, "begin", side_effect=AssertionError("Only the original CI permit may settle")):
+            checked = p.execute("CI", reviewed=ci["approval"], authorized=True, confirm_no_checks=True)
         self.assertEqual(checked["status"], "NOT_REQUIRED")
 
     def test_pending_push_blocks_new_requirement_then_timely_reconciliation_allows_pr(self):
@@ -208,6 +213,7 @@ class EffectProgressionTests(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt):
                 corrected.publish(reviewed=preview["approval"], authorized=True, assume_quiescence=True, confirm_project_rules=True)
         self.assertIsNone(corrected.record()["reservation"]["permit"])
+        self.refuse(p, "PREDECESSOR_ACCOUNTING_PENDING", lambda: p.execution_preview("CI", confirm_no_checks=True))
         save = corrected.save
         def before_permit_save(receipt):
             if receipt["reservation"] is not None and receipt["reservation"]["permit"] is not None:
@@ -217,6 +223,7 @@ class EffectProgressionTests(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt):
                 corrected.publish(reviewed=preview["approval"], authorized=True, assume_quiescence=True, confirm_project_rules=True)
         self.assertIsNone(corrected.record()["reservation"]["permit"])
+        self.refuse(p, "PREDECESSOR_ACCOUNTING_PENDING", lambda: p.execution_preview("CI", confirm_no_checks=True))
         with patch.object(corrected.guard, "begin", side_effect=AssertionError("Recover only the original corrected permit")):
             result = corrected.publish(reviewed=preview["approval"], authorized=True,
                 assume_quiescence=True, confirm_project_rules=True)
@@ -251,6 +258,11 @@ class EffectProgressionTests(unittest.TestCase):
         self.refuse(p, "PREDECESSOR_EVIDENCE_UNVERIFIED", lambda: p.proposed("PR", title="Original task", body="Refs #1"))
         p.path.write_bytes(retained)
         p.path.chmod(0o600)
+        clock = p.clock
+        p.clock = lambda: p.guard._snapshot(p.c.task_id, old["requirement"])[2]["active"]["deadline"]
+        self.assertLess(p.clock(), p.personal.plan["window"]["expires_at"])
+        self.refuse(p, "Current effect reservation stopped or expired", lambda: self.pr(p, proposal))
+        p.clock = clock
         with patch.object(p.guard, "begin", side_effect=AssertionError("No replacement PR permit")):
             self.assertEqual(self.pr(p, proposal)["status"], "PR_PRESENT")
         self.assertEqual(p.record()["intents"][-1]["reservation"], old["reservation"])
@@ -308,6 +320,32 @@ class LateEffectProgressionTests(unittest.TestCase):
         return report.report(reviewed=proposal["approval"], authorized=not reconcile,
             authorize_memory=True, assume_quiescence=not reconcile, confirm_rules=not reconcile,
             reconcile_only=reconcile)
+
+    def test_pending_merge_cannot_admit_a_distinct_ci_or_worker(self):
+        from adp.policy_types import Operation
+        f, p, proposal = self.late()
+        provider = p.provider
+        def after_current_ci(permit, request):
+            if request.operation == Operation.MERGE:
+                raise KeyboardInterrupt("Original MERGE after current CI, before native preparation")
+            return provider(permit, request)
+        with patch.object(p, "provider", side_effect=after_current_ci):
+            with self.assertRaises(KeyboardInterrupt):self.merge(p, proposal)
+        self.assertTrue(all(e["phase"] == "COMPLETE" for e in p.record()["execution"]))
+        self.assertGreater(f.personal.plan["window"]["expires_at"], f.c.clock())
+        for operation in ("CI", "REVIEW", "CORRECT"):
+            self.refuse(p, "PREDECESSOR_ACCOUNTING_PENDING: MERGE", lambda operation=operation: p.execution_preview(operation, confirm_no_checks=True))
+            self.refuse(p, "PREDECESSOR_ACCOUNTING_PENDING: MERGE", lambda operation=operation: p.execute(operation,
+                reviewed="unspent-distinct-execution", authorized=True, confirm_no_checks=True))
+        original = copy.deepcopy(p.record()["intents"][-1]["reservation"])
+        with patch.object(p.c, "reserve", side_effect=AssertionError("Resume the SAME original MERGE permit")):
+            # The original reservation passes this admission fence. The
+            # existing independent fresh-CI gate still forbids reusing its
+            # completed pre-canonical observation after interruption.
+            with self.assertRaisesRegex(ADPError, "A cached merge CI result cannot authorize a later dispatch"):
+                self.merge(p, proposal)
+        self.assertEqual(p.record()["intents"][-1]["reservation"], original)
+        self.assertEqual(len([e for e in f.http.effects if e[0] == "PUT"]), 0)
 
     def test_pending_merge_and_report_projection_interruption_refuse_completion_and_next(self):
         f, p, proposal = self.late()

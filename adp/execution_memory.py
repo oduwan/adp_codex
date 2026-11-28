@@ -416,7 +416,7 @@ class ExecutionJournal:
             active = guard._active(state, task, item, current.token)
             own = (item["mode"] == "normal" and item["sequence"] == current.decision.baseline.sequence
                 and current.decision.baseline.sequence == baseline.sequence + 2
-                and active["started"] <= guard._now() <= active["deadline"])
+                and active["started"] <= guard._now() < active["deadline"])
         if item["active"] is not None and not own:
             return "PENDING", decision
         action = state["execution"]["actions"].get(identifier)
