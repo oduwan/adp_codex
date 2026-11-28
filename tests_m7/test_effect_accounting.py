@@ -220,6 +220,38 @@ class EffectAccountingTests(unittest.TestCase):
         self.assertEqual(pub.journal.inspect(), before)
         self.assertFalse(http.server.mutations)
 
+    def test_signed_source_iteration_is_not_logical_product_iteration(self):
+        from test_network_git import NetworkExecutionQualification
+        from adp.schema import key
+        f = NetworkExecutionQualification(methodName="runTest"); f.setUp()
+        self.addCleanup(f.doCleanups)
+        admit = f.conductor._admit
+        def source_transition(admission, *args):
+            # Canonical source advancement and logical product iteration are
+            # different counters in the accepted signed Conductor. Seed that
+            # state through real M1 APIs without launching a Developer.
+            f.memory.add_task(admission.task_id, f.initial)
+            f.memory.set_revision(admission.task_id, admission.expected_revision)
+            return admit(admission, *args)
+        with patch.object(f.conductor, "_admit", side_effect=source_transition):f.prepare()
+        snap = f.conductor.journal.inspect()
+        task_key = key(f.admission.task_id)
+        self.assertEqual(snap["tasks"][task_key]["iteration"], 2)
+        self.assertEqual(snap["state"]["execution"]["tasks"][task_key]["product_iteration"], 1)
+        result = f.submit()
+        self.assertEqual((result.status, result.revision), ("PRESENT", f.new))
+        claim_path, claim = f.port._claim_path(f.action_id), f.port._claim(f.action_id, f.action)
+        receipt = f.conductor.journal.response(f.action_id, f.action, claim_path, claim,
+            target=f.target, baseline=f.permit.decision.baseline)
+        self.assertTrue(receipt["response"]["acknowledged"])
+        self.assertEqual(receipt["context"]["iteration"], 2)
+        self.assertEqual(sum(kind == "ref" for kind, _ in f.server.mutations), 1)
+        # Distinct counters do not permit a changed source/context to adopt R.
+        f.memory.set_revision(f.admission.task_id, f.initial)
+        with self.assertRaises(ADPError):
+            f.conductor.journal.response(f.action_id, f.action, claim_path, claim,
+                target=f.target, baseline=f.permit.decision.baseline)
+
     def product(self):
         from test_product_work import ProductWorkTests
         f = ProductWorkTests(methodName="runTest"); f.setUp()

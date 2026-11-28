@@ -86,9 +86,9 @@ class ExecutionJournal:
         require(actual is not None and self.effect_subject(actual) == self.effect_subject(expected)
                 and actual["generation"] == state["generation"], "Original effect or owning generation changed")
         task = tasks[actual["task_key"]]
-        require(task["source_revision"] == actual["revision"]
-                and execution["tasks"][actual["task_key"]]["product_iteration"] == task["iteration"],
-                "Original effect source or task iteration changed")
+        require(task["source_revision"] == actual["revision"], "Original effect source changed")
+        # M1 source iteration is bound below by the original Guard context.
+        # It is not the Conductor's independent logical product iteration.
         if baseline is not None:
             context = ProgressGuard._context(state, task)
             from .schema import key
