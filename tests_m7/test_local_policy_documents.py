@@ -22,7 +22,7 @@ from test_config import run, snapshot
 
 class LocalPolicyDocumentTests(unittest.TestCase):
     @contextmanager
-    def subject(self, *, fresh=False):
+    def subject(self, *, fresh=False, native=False):
         # Keep imported TestCase classes out of module-level discovery.
         from test_personal_execution import PersonalExecutionTests
         fixture = PersonalExecutionTests(methodName="runTest")
@@ -37,6 +37,26 @@ class LocalPolicyDocumentTests(unittest.TestCase):
             if not fresh:
                 run(fixture.a, "checkout", "-b", "work/issue-1")
             fixture.enroll()
+            if native:
+                # Synthetic verdict/stop bytes, parsed by the actual observer;
+                # no genuine Codex process is launched (same #79 fixture form).
+                from adp.codex_runtime import CodexExecRuntime
+                from adp.discovery_schema import digest
+                from adp.personal_storage import create_private
+                from adp.schema import encode
+                from adp.storage import atomic
+                fixture.runtime.observe = CodexExecRuntime.observe.__get__(fixture.runtime, CodexExecRuntime)
+                dispatch = fixture.dispatch
+                def stopped(request):
+                    observed = dispatch(request)
+                    create_private(fixture.runtime.directory)
+                    fixture.runtime._save(request.id, {"host": fixture.runtime.host, "request_digest": digest(request),
+                        "status": "COMPLETED", "pid": 987654321, "start_time": None, "context": observed.context_id,
+                        "result": data(observed.result), "elapsed": 1, "samples": 1, "payload_bytes": 100, "stopped": True})
+                    atomic(fixture.runtime.directory / (request.id + ".stop.json"), encode({"request_digest": digest(request),
+                        "pid": 987654321, "status": "EXITED", "stopped": True, "cli_exit": 0}, 2048))
+                    return fixture.runtime.observe(request.id)
+                fixture.runtime.dispatch.side_effect = stopped
             fixture.c.initialize_run()
             with invocation_lock(fixture.c.memory.control, memory=fixture.c.memory):
                 worker = fixture.c.workers.execute("original", fixture.c.context("original"), fixture.a)
@@ -44,7 +64,7 @@ class LocalPolicyDocumentTests(unittest.TestCase):
                 row.update(original_review=worker["request"]["id"], phase="FEATURE" if fresh else "DEVELOP")
                 fixture.c.save(row)
                 fixture.c.fresh()
-                yield fixture, fixture.c.reserve("feature" if fresh else "local-policy-documents")
+                yield fixture, None if native else fixture.c.reserve("feature" if fresh else "local-policy-documents")
         finally:
             fixture.doCleanups()
 
@@ -57,6 +77,62 @@ class LocalPolicyDocumentTests(unittest.TestCase):
             "expected_target": plan.expected_target, "payload": data(plan.payload),
             "status": "PREPARED", "observation": None}
         return GitExecutionPort(provider.adapter.config), action, provider, plan, authorization
+
+    def test_native_worker_entry_reuses_actual_operands_and_keeps_independent_late_decision(self):
+        with self.subject(native=True) as (fixture, permit):
+            actual, counts = fixture.c.authorize_worker, []
+            decide = PolicyProvider.decide
+            decisions = []
+            def decision(provider, plan, authorization):
+                result = decide(provider, plan, authorization)
+                decisions.append(result); return result
+            def boundary(row):
+                with patch.object(Config, "discover", wraps=Config.discover) as config, \
+                        patch.object(runner, "governance", wraps=runner.governance) as governance, \
+                        patch.object(PolicyProvider, "decide", decision):
+                    result = actual(row)
+                counts.append((config.call_count, governance.call_count)); return result
+            with patch.object(fixture.c, "authorize_worker", boundary):
+                developed = fixture.c.workers.execute("develop", fixture.c.context("develop"), fixture.a)
+            self.assertEqual(counts, [(2, 2)])  # One entry + one real late decision.
+            self.assertEqual([d.effect for d in decisions], [Effect.ALLOW])
+            self.assertEqual(developed["phase"], "ACCOUNTED")
+            self.assertEqual(len(fixture.requests), 2)
+            self.assertNotEqual(developed["observation"]["context_id"],
+                fixture.c.worker(fixture.c.record()["original_review"])["observation"]["context_id"])
+
+    def test_native_worker_entry_refuses_intervening_governance_and_changed_stop_without_dispatch(self):
+        for kind in ("governance", "stop"):
+            with self.subTest(kind=kind), self.subject(native=True) as (fixture, permit):
+                from adp.personal_storage import read_private
+                from adp.schema import encode
+                from adp.storage import atomic
+                actual, actual_fence = fixture.c.authorize_worker, fixture.c.workers.fence
+                reached, baseline = [], []
+                def fence():
+                    if kind == "stop":
+                        path = fixture.runtime.directory / (fixture.c.record()["original_review"] + ".stop.json")
+                        row = read_private(path); row["stopped"] = False; atomic(path, encode(row))
+                    result = actual_fence()
+                    if kind == "governance":
+                        (fixture.a / "AGENTS.md").write_text("Changed during the actual native boundary\n")
+                        run(fixture.a, "add", "AGENTS.md"); run(fixture.a, "commit", "-m", "Controlled native boundary change")
+                    return result
+                def boundary(row):
+                    baseline.append(fixture.c.memory.observation())
+                    message = "Repository changed during policy inspection" if kind == "governance" else "Stopped runtime evidence changed"
+                    with patch.object(fixture.c.workers, "fence", fence), \
+                            patch.object(fixture.c.authority, "_proof", wraps=fixture.c.authority._proof) as proof, \
+                            patch.object(fixture.c.guard, "begin", wraps=fixture.c.guard.begin) as begin, \
+                            self.assertRaisesRegex(ADPError, message):
+                        actual(row)
+                    proof.assert_not_called(); begin.assert_not_called(); reached.append(True)
+                    raise ADPError("Controlled refusal retained")
+                with patch.object(fixture.c, "authorize_worker", boundary), self.assertRaisesRegex(ADPError, "Controlled refusal retained"):
+                    fixture.c.workers.execute("develop", fixture.c.context("develop"), fixture.a)
+                self.assertEqual(reached, [True])
+                self.assertEqual(len(fixture.requests), 1)  # Original only; no Developer dispatch.
+                self.assertEqual(fixture.c.memory.observation(), baseline[0])
 
     def test_factory_reads_config_and_all_three_governance_blobs_once(self):
         with self.subject() as (fixture, permit):

@@ -691,7 +691,14 @@ class PersonalCoordinator:
             self.workers.actual(candidate, approval=True, accounted=True)
 
     def authorize_worker(self, row):
-        self.local()
+        entry = None
+        if (row["purpose"] != "original" and
+                getattr(self.runtime.observe, "__func__", None) is CodexExecRuntime.observe):
+            # The exact native observer only reads receipts/process identity.
+            # fence still authenticates stops; it cannot mutate these operands.
+            entry = self._local_entry(self.personal.feature)
+        else:
+            self.local()
         self.workers.fence()
         request = row["request"]
         if self.track is not None:
@@ -714,7 +721,8 @@ class PersonalCoordinator:
                         "Source changed outside the retained previous Developer result")
         operation = Request(Operation.EDIT if row["purpose"] == "develop" else Operation.INSPECT,
                             summary=request["id"], paths=tuple(self.personal.plan["paths"]))
-        provider, plan = self.provider(self.personal.feature, typed(Permit, row["permit"]), operation)
+        provider, plan = (self.provider(self.personal.feature, typed(Permit, row["permit"]), operation) if entry is None else
+            self.provider(self.personal.feature, typed(Permit, row["permit"]), operation, _entry=entry))
         require(provider.decide(plan, self.authority.authorize(plan)).effect == Effect.ALLOW, "M3 refused the exact worker operation")
 
     def effect(self, name, root, permit, request):
