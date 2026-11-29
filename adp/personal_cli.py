@@ -195,7 +195,8 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
         # Only source-owned labels are retained; arbitrary exception/config
         # strings, endpoints, Worker content and credentials are never copied.
         names = {"network", "network.request", "network.inspect_ref", "network.upload", "http.request", "discovery", "enrollment.selection",
-            "forge.inventory", "forge.observe", "forge.submit", "project.validation_observation"}
+            "forge.inventory", "forge.observe", "forge.submit", "project.validation_observation",
+            "personal.validation_admission", "product.review_admission"}
         names.update("publication." + n for n in ("proposed", "preview", "publish", "status"))
         names.update("product." + n for n in ("proposed", "intent", "execution_preview", "execute_ci", "status",
             "report_preview", "report_observation", "report", "report_status"))

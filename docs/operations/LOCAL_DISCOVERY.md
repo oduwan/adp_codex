@@ -81,3 +81,8 @@ root counts, requests, checkpoints, roles, Git/Memory, M2/M3 and CPU/wall time
 are separate. Historical B's 13 roots/390 requests/207.465s is a different
 workload, not this task's measured baseline or a promised saving. No full suite,
 #58, installation, pilot recovery or later backlog task is released here.
+
+The existing bounded diagnostic name allowlist includes the source-owned root
+scopes `personal.validation_admission` and `product.review_admission`. Nested
+scopes retain the parent's single Budget and record; unknown labels still project
+as `UNAVAILABLE`. Diagnostic retention is observational, never authority.
