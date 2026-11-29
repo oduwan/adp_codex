@@ -120,7 +120,12 @@ class LocalPolicyObservationTests(unittest.TestCase):
             Path(run(f.a, "rev-parse", "--absolute-git-dir")).chmod(0o750)
         elif kind == "governance": (f.a / "AGENTS.md").write_text("New unadmitted governance\n")
         elif kind == "owner": m.handoff()
-        elif kind == "generation": m.handoff(); m.claim("replacement-fixture-owner")
+        elif kind == "generation":
+            before = m.observation()["state"]["progress_guard"]
+            m.handoff()  # Correctly invalidates the original owning view.
+            changed = f.personal.memory().claim("replacement-fixture-owner")
+            self.assertGreater(changed["state"]["generation"], permit.decision.baseline.generation)
+            self.assertEqual(changed["state"]["progress_guard"], before)
         elif kind == "source": m.set_revision(c.task_id, "b" * 40)
         elif kind in ("epoch", "iteration"):
             with m.transaction():
@@ -134,6 +139,7 @@ class LocalPolicyObservationTests(unittest.TestCase):
         elif kind == "expiry":
             _, _, item = c.guard._snapshot(c.task_id, permit.decision.baseline.requirement_id)
             f.now = item["active"]["deadline"] + 1
+            self.assertLess(f.now, c.personal.plan["window"]["expires_at"])
         elif kind == "consent":
             intent = read_private(f.personal.directory / INTENT)
             intent["approval"] = "changed-consent"
@@ -179,13 +185,22 @@ class LocalPolicyObservationTests(unittest.TestCase):
         with self.subject() as (f, permit):
             (f.a / "product").write_text("admitted candidate\n")
             actual = f.c.authority.authorize
+            completed, safety_entries = [], []
+            safety = PolicyProvider._safety
             def authorize(plan):
                 result = actual(plan)
                 self.change(f, permit, "permit")
+                completed.append("permit")
                 return result
+            def current(provider, task):
+                safety_entries.append(tuple(completed))
+                return safety(provider, task)
             with patch.object(f.c.authority, "authorize", authorize), \
+                    patch.object(PolicyProvider, "_safety", current), \
                     patch.object(GitExecutionPort, "submit", wraps=GitExecutionPort.submit) as submit, self.assertRaises(ADPError):
                 f.c.effect("revoked-before-intent", f.a, permit, self.stage_request())
+            self.assertEqual(completed, ["permit"])
+            self.assertEqual(safety_entries[-1], ("permit",))
             submit.assert_not_called()
             self.assertNotIn("revoked-before-intent", f.c.record()["actions"])
             self.assertEqual(run(f.a, "diff", "--cached", "--name-only"), "")
@@ -223,20 +238,32 @@ class LocalPolicyObservationTests(unittest.TestCase):
         for kind in kinds:
             with self.subTest(kind=kind), self.subject(reserve=False) as (f, _):
                 authorize = f.c.authority.authorize
-                proofs = []
+                proofs, completed, late_entries = [], [], []
+                decide = PolicyProvider.decide
                 def changed(plan):
                     result = authorize(plan); proofs.append(plan)
                     if kind == "index":
                         (f.a / "product").write_text("external staged change before launch\n")
                     self.change(f, None, kind)
+                    completed.append(kind)
                     return result
+                def late(provider, plan, auth):
+                    late_entries.append(tuple(completed))
+                    return decide(provider, plan, auth)
                 f.runtime.dispatch.reset_mock()
-                with patch.object(f.c.authority, "authorize", changed), self.assertRaises(ADPError):
+                with patch.object(f.c.authority, "authorize", changed), \
+                        patch.object(PolicyProvider, "decide", late), self.assertRaises(ADPError):
                     f.c.workers.execute("develop", f.c.context("develop"), f.a)
                 self.assertEqual(len(proofs), 1)
+                self.assertEqual(completed, [kind])
+                self.assertEqual(late_entries, [(kind,)])
                 f.runtime.dispatch.assert_not_called()
                 self.assertEqual(len(f.requests), 1)
-                pending = [row for row in f.c.workers.records() if row["purpose"] == "develop"]
+                # Failure deliberately poisons owning qualification. Observe
+                # bookkeeping cold without restoring any forward authority.
+                before = snapshot(f.personal.state)
+                pending = [row for row in f.c.workers.records(_observation_only=True) if row["purpose"] == "develop"]
+                self.assertEqual(snapshot(f.personal.state), before)
                 self.assertEqual(len(pending), 1)
                 self.assertEqual(pending[0]["phase"], "PREPARED")
 
