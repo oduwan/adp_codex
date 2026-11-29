@@ -21,6 +21,11 @@ directory membership identity and every known file's protected metadata. A new,
 missing, changed or replaced entry refuses; it is not silently adopted.
 Returned records and runtime observations are copies.
 
+Only a validated, exclusive Conductor invocation lease may populate this slot.
+Nested canonical transactions retain that parent view. Standalone transaction
+readers stay cold, including before the first writer publishes any projection;
+they cannot compete to install a second owning lifetime.
+
 Runtime reuse is narrower. Only the actual class observer can supply the private
 capture of real raw/stop file operands. `actual()` must first validate the exact
 request/prompt/context/result/host, current canonical assignment and independent

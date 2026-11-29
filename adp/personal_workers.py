@@ -110,8 +110,8 @@ class PersonalWorkers:
         except BaseException:
             self._invalidate()
             raise
-        if view is None:
-            return None  # A cold observer cannot alter another owning lifetime.
+        if view is None or view["lease"] is None:
+            return None  # Only the exclusive Conductor invocation owns this slot.
         prior = self._facts
         if prior is not None and prior["view"] is not view and not prior["view"]["invalid"]:
             return None  # A foreign live view authenticates its inputs cold.

@@ -156,6 +156,17 @@ class WorkerObservationTests(unittest.TestCase):
             with f.c.memory.transaction():
                 f.c.memory.observation()  # A genuine different, qualified M1 view.
                 return read()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            closed = f.c.workers._facts
+            self.assertTrue(closed["view"]["invalid"])
+            self.assertEqual(pool.submit(foreign, transaction=True).result(timeout=5), [row])
+            self.assertIs(f.c.workers._facts, closed)
+            # A new reader still sees the same original files and accounting;
+            # transaction-only reads cannot claim even an initially empty slot.
+            from adp.personal_workers import PersonalWorkers
+            f.c.workers = PersonalWorkers(f.c)
+            self.assertEqual(pool.submit(foreign, transaction=True).result(timeout=5), [row])
+            self.assertIsNone(f.c.workers._facts)
         with invocation_lock(f.c.memory.control, memory=f.c.memory), ThreadPoolExecutor(max_workers=1) as pool:
             f.c.workers.actual(row, approval=True, accounted=True)
             owner = f.c.workers._facts
