@@ -164,11 +164,29 @@ class ProgressGuard:
         if self.authority.verify(evidence, purpose=purpose, subject=subject) is not True:
             raise AuthorityError("External evidence authority refused identity, role or provenance")
 
-    def admission_subject(self, task_id: str, spec: Requirement) -> str:
+    @staticmethod
+    def _specification(spec: Requirement) -> dict:
         spec_data = data(spec)
         limits(spec_data["limits"])
         strings(spec_data["acceptance"], 16, 128, nonempty=True)
         strings(spec_data["dependencies"], 16, 128)
+        return spec_data
+
+    @staticmethod
+    def _registered(state: dict, task: dict, spec: Requirement) -> str | None:
+        """Pure exact binding lookup on a qualified canonical subject, not ALLOW."""
+        expected = ProgressGuard._specification(spec)
+        identifier = requirement_id(spec.contract, spec.gate)
+        item = ProgressGuard._requirements(state).get(identifier)
+        if item is not None:
+            require(all(item[name] == expected[name] for name in ("contract", "gate", "acceptance", "dependencies", "limits")),
+                    "An accepted baseline/threshold cannot be changed or reset")
+            if task["key"] in item["tasks"]:
+                return identifier
+        return None
+
+    def admission_subject(self, task_id: str, spec: Requirement) -> str:
+        spec_data = self._specification(spec)
         inspected = self.memory.observation()
         require(inspected["health"] == "SYNCED", "Admission requires synchronized memory")
         task = self.memory._task(inspected["tasks"], task_id)
@@ -184,12 +202,10 @@ class ProgressGuard:
             task = self.memory._task(tasks, task_id)
             requirements = self._requirements(state)
             spec_data = data(spec)
+            if self._registered(state, task, spec) is not None:
+                return identifier
             if identifier in requirements:
                 item = requirements[identifier]
-                for name in ("contract", "gate", "acceptance", "dependencies", "limits"):
-                    require(item[name] == spec_data[name], "An accepted baseline/threshold cannot be changed or reset")
-                if task["key"] in item["tasks"]:
-                    return identifier
                 item["tasks"] = sorted([*item["tasks"], task["key"]])
                 item["sequence"] += 1
             else:

@@ -125,14 +125,24 @@ class AccountingReadFrameTests(unittest.TestCase):
     def test_existing_episode_gate_refuses_missing_or_changed_baseline_without_admission(self):
         from adp.guard_schema import requirement_id
         from adp.guard_types import data
+        from adp.guard import ProgressGuard
+        from adp.memory import Memory
+        from adp.schema import key
         from adp.personal_runner import PersonalCoordinator
         c = PersonalCoordinator.__new__(PersonalCoordinator)
         c.episode, c.task_id = True, "original"
-        c.personal = SimpleNamespace(plan={"criterion": "original-requirement"})
+        c.personal = SimpleNamespace(repository_id="17", plan={"criterion": "original-requirement"})
         expected = data(c.specification("develop"))
-        item = {**deepcopy(expected), "tasks": ["original-key"]}
-        c.guard = SimpleNamespace(_snapshot=lambda *args: ({}, {"key": "original-key"}, item))
+        task_key = key(c.task_id)
+        item = {**deepcopy(expected), "tasks": [task_key]}
         wanted = requirement_id(expected["contract"], expected["gate"])
+        requirements = {wanted: item}
+        c.memory = SimpleNamespace(observation=lambda: {"health": "SYNCED", "local_owner": True,
+            "state": {"schema_version": 2, "repository_id": "17", "generation": 1,
+                      "progress_guard": {"requirements": requirements}},
+            "tasks": {task_key: {"id": c.task_id, "key": task_key}}}, _task=Memory._task)
+        c.record = lambda: {"generation": 1}
+        c.guard = ProgressGuard(c.memory)
         self.assertEqual(c.review_requirement(), wanted)
         for name in ("contract", "gate", "acceptance", "dependencies", "limits", "tasks"):
             original = item[name]
@@ -140,8 +150,7 @@ class AccountingReadFrameTests(unittest.TestCase):
             if item[name] == original:item[name] = ["unapproved"]
             with self.subTest(field=name), self.assertRaises(ADPError):c.review_requirement()
             item[name] = original
-        def missing(*args):raise ADPError("Missing original gate")
-        c.guard._snapshot = missing
+        requirements.clear()
         with self.assertRaises(ADPError):c.review_requirement()
 
     def test_initial_protected_read_requires_complete_bytes_and_safe_opened_metadata(self):

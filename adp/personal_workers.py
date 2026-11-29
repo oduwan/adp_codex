@@ -349,11 +349,15 @@ class PersonalWorkers:
             seconds = min(self.c.personal.plan["window"]["worker_seconds"], self.c.seconds_left(), (deadline - self.c.clock()) if deadline else 300)
             require(seconds > 0, "The original containment deadline expired")
             revision = value(workspace, "rev-parse", "HEAD")
-            state = self.c.memory.observation()["state"]
+            observed = self.c.memory.observation()
+            state = observed["state"]
+            requirement = self.c.guard._registered(state, self.c.memory._task(observed["tasks"], self.c.task_id), self.c.specification(purpose))
+            if requirement is None:
+                requirement = self.c.requirement(purpose, _admit=purpose in ("original", "candidate", "develop"))
             request = WorkerRequest(secrets.token_hex(32), self.c.task_id, state["generation"], role, revision,
                 str(workspace), message, seconds, self.c.clock() + seconds)
             row = {"schema_version": 1, "purpose": purpose, "request": data(request), "context": context,
-                "assignment": None, "requirement": self.c.requirement(purpose), "permit": None,
+                "assignment": None, "requirement": requirement, "permit": None,
                 "phase": "SEED", "observation": None, "source": source_seal(workspace), "admin": admin_seal(workspace),
                 "outside": source_seal(workspace, tuple(self.c.personal.plan["paths"]) if role == Role.DEVELOPER else ()),
                 "result_source": None, "result_admin": None,

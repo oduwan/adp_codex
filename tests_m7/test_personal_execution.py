@@ -118,6 +118,7 @@ class PersonalExecutionTests(PersonalFixture):
     def test_check_entry_recovers_a_permit_missing_after_canonical_allocation(self):
         self.enroll()
         self.c.initialize_run()
+        self.c.requirement("develop", _admit=True)
         row = self.c.record()
         row.update(phase="CHECKS", developer="synthetic-only-accounting-fixture")
         self.c.save(row)

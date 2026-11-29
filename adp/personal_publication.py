@@ -576,9 +576,15 @@ class PersonalPublication:
         # assignments. Never synthesize canonical M5 Reviewer/check jobs.
         def admit(execution, state, tasks):
             self.admit_task(execution, task_key, task)
-        self.journal.change(admit)
-        proof = self.proof("admission", self.guard.admission_subject(self.c.task_id, self.specification), "admission", data(self.specification))
-        requirement = self.guard.register(self.c.task_id, self.specification, proof)
+            identifier = self.guard._registered(state, tasks[task_key], self.specification)
+            require(identifier is not None or row["requirement"] is None and row["reservation"] is None
+                    and not any(a["task_key"] == task_key and a["operation"] == Operation.PUSH
+                                for a in execution["actions"].values()), "Original publication requirement is missing")
+            return identifier
+        requirement = self.journal.change(admit)
+        if requirement is None:
+            proof = self.proof("admission", self.guard.admission_subject(self.c.task_id, self.specification), "admission", data(self.specification))
+            requirement = self.guard.register(self.c.task_id, self.specification, proof)
         row = self.record()
         require(row["requirement"] in (None, requirement), "Publication guard requirement changed")
         row["requirement"] = requirement

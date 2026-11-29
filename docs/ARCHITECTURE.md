@@ -48,6 +48,8 @@ implicitly grants execution rights. M6 qualification does not authorize release.
 The [owning M1 observation](operations/OWNING_MEMORY.md) reuses one decoded
 committed subject within an actual invocation/transaction lock. It does not
 replace the checkpoint store, ownership, Guard or independent effect authority.
+The [exact M2 lookup](operations/REQUIREMENT_LOOKUP.md) separates an already
+admitted identity from first admission and current execution authorization.
 
 - A dedicated, configurable remote memory branch and separate worktree hold `state.json` and one small `tasks/<id>.json` per active task. The product branch does not contain ADP history or test diagnostics.
 - Only the Conductor may mutate canonical state and publish compact checkpoints. Worker results are delivered to an ephemeral inbox atomically and without replacement.

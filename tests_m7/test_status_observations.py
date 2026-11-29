@@ -193,9 +193,13 @@ class StatusObservationTests(fixtures.GuardFixture):
         c = self.coordinator()
         c.episode = False
         c.specification = lambda _: replace(self.spec, acceptance=("changed",))
-        c.requirement = Mock(side_effect=AssertionError("No read-only registration"))
+        c.memory.observation = lambda: {**self.memory.inspect(), "local_owner": True}
+        c.memory._task = self.memory._task
+        c.personal.repository_id = self.memory.config.identity
+        c.record = lambda: {"generation": self.memory.inspect()["state"]["generation"]}
         before = snapshot(Path(self.temp.name))
-        with self.assertRaisesRegex(ADPError, "exact episode review baseline"):
+        with patch.object(c.guard, "register", wraps=c.guard.register) as registration, \
+             self.assertRaisesRegex(ADPError, "accepted baseline"):
             c.review_requirement(_observation_only=True)
-        c.requirement.assert_not_called()
+        registration.assert_not_called()
         self.assertEqual(snapshot(Path(self.temp.name)), before)

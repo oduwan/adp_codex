@@ -220,27 +220,41 @@ class PersonalCoordinator:
         return Requirement(self.task_id, "semantic-" + purpose if semantic else "product",
                            (purpose,) if semantic else (self.personal.plan["criterion"],))
 
-    def requirement(self, purpose):
+    def requirement(self, purpose, *, _admit=False):
+        """Read the exact admitted identity; only prospective callers may admit."""
+        spec = self.specification(purpose)
+        observed = self.memory.observation()
+        row = self.record()
+        require(observed["health"] == "SYNCED" and observed["local_owner"]
+                and observed["state"]["repository_id"] == self.personal.repository_id
+                and row is not None and row["generation"] == observed["state"]["generation"],
+                "The current original owning requirement subject is required")
+        task = self.memory._task(observed["tasks"], self.task_id)
+        identifier = self.guard._registered(observed["state"], task, spec)
+        if identifier is not None:
+            return identifier
+        from .guard_schema import requirement_id
+        expected = requirement_id(spec.contract, spec.gate)
+        workers = self.workers.records() if _admit is True else []
+        assignments = {worker["assignment"]["assignment_id"] for worker in workers if worker["assignment"] is not None}
+        require(_admit is True and not (row["coordination"] is not None and row["coordination"]["requirement"] == expected)
+                and set(task["assignments"]) <= assignments
+                and not any(worker["requirement"] == expected for worker in workers)
+                and not (purpose == "feature" and ("feature" in row["actions"] or (self.personal.state / "adoption.json").exists()))
+                and not (purpose not in ("feature", "original", "candidate") and
+                         (row["developer"] is not None or row["candidate"] is not None
+                          or row["code_review"] is not None or row["gates"]
+                          or any(label != "feature" for label in row["actions"]))),
+                "The existing exact requirement is missing; do not repair or reset admission")
         from .personal_read_frame import forbid_writes
         forbid_writes()
-        spec = self.specification(purpose)
         proof = self.authority.operator_evidence("admission", self.guard.admission_subject(self.task_id, spec),
             {"task_id": self.task_id, "requirement": data(spec)})
         return self.guard.register(self.task_id, spec, proof)
 
     def review_requirement(self, *, _observation_only=False):
         """Verification cannot admit/repair a missing episode baseline."""
-        if not self.episode and not _observation_only:
-            return self.requirement("develop")
-        from .guard_schema import requirement_id
-        spec = self.specification("develop")
-        identifier = requirement_id(spec.contract, spec.gate)
-        _, task, item = self.guard._snapshot(self.task_id, identifier)
-        expected = data(spec)
-        require(task["key"] in item["tasks"] and all(item[n] == expected[n]
-                for n in ("contract", "gate", "acceptance", "dependencies", "limits")),
-                "The existing exact episode review baseline is required")
-        return identifier
+        return self.requirement("develop")
 
     def allowed(self, requirement, *, _observed=None):
         if _observed is None:
@@ -691,9 +705,15 @@ class PersonalCoordinator:
         return row
 
     def reserve(self, label):
+        observed = self.live()  # Forward authority is current; lookup grants none.
         row = self.record()
-        requirement = self.requirement("feature" if label == "feature" or label.startswith("adoption:") else "develop")
-        state, task, item = self.guard._snapshot(self.task_id, requirement)
+        purpose = "feature" if label == "feature" or label.startswith("adoption:") else "develop"
+        state, task = observed["state"], self.memory._task(observed["tasks"], self.task_id)
+        requirement = self.guard._registered(state, task, self.specification(purpose))
+        if requirement is None:
+            requirement = self.requirement(purpose, _admit=row["coordination"] is None and row["developer"] is None)
+            state, task, _ = self.guard._snapshot(self.task_id, requirement)
+        item = self.guard._get(state, task, requirement)
         if row["coordination"] is None:
             action = Action("personal:coordinator", ActionKind.CHECK, "personal:" + label,
                 "One observed local operation and project-check disposition", seconds=min(300, self.seconds_left()))
@@ -848,7 +868,7 @@ class PersonalCoordinator:
         for _ in range(max(1, self.personal.plan["window"]["developers"])):
             row = self.record()
             if row["phase"] == "DEVELOP":
-                self.allowed(self.requirement("develop"))
+                self.allowed(self.requirement("develop", _admit=row["developer"] is None))
                 developer = self.workers.execute("develop", self.context("develop"), self.personal.feature)
                 row = self.record()
                 row["developer"] = developer["request"]["id"]

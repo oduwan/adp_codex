@@ -6,8 +6,10 @@ from unittest.mock import Mock, patch
 
 from adp.errors import ADPError
 from adp.guard_types import Baseline, Decision, DecisionKind, Permit, Requirement, data
+from adp.guard import ProgressGuard
+from adp.guard_schema import requirement_id
 from adp.personal_product import PersonalProduct
-from adp.schema import require
+from adp.schema import key, require
 
 
 class PersonalProductAvailabilityTests(unittest.TestCase):
@@ -26,13 +28,18 @@ class PersonalProductAvailabilityTests(unittest.TestCase):
         entry = {"view": view, "approval": f.token(view, "c" * 64), "binding": "c" * 64,
             "phase": "PREPARED", "checks": [], "result": None, "reservation": None}
         row = {"execution": [entry], "gates": [], "review": "historical-review"}
-        f.record, f.save = lambda: row, Mock()
+        f.record, f.save = lambda **kwargs: row, Mock()
         f.facts, f.pull = Mock(return_value=facts), Mock()
         f.service = SimpleNamespace(bounded=nullcontext, _check_stop=Mock())
         f.target, f.read = SimpleNamespace(ref="refs/heads/work/task"), object()
         f.proof = Mock(return_value=None)
         context = {"generation": 1, "revision": "a" * 40}
         item = {"sequence": 0, "active": None, "last": None, "unresolved": ["prescribed-ci-qualified"], "mode": "normal"}
+        identifier = requirement_id(f.ci_specification.contract, f.ci_specification.gate)
+        task = {"key": key("task")}
+        item.update(**data(f.ci_specification), tasks=[task["key"]])
+        state = {"schema_version": 3, "progress_guard": {"requirements": {identifier: item}}}
+        f.c.live = Mock(return_value={"state": state, "tasks": {task["key"]: task}})
         decision = Decision(DecisionKind.ALLOW, "synthetic reserved observation",
             Baseline("17", "e" * 64, "task", "personal-post-pr-validation", "f" * 64,
                 "a" * 40, 0, 1, 0, 0, "b" * 64, ("prescribed-ci-qualified",)))
@@ -52,8 +59,9 @@ class PersonalProductAvailabilityTests(unittest.TestCase):
             item["last"] = {"context": context, "observation": data(measured)}
             item["active"] = None
             item["sequence"] += 1
-        f.guard = SimpleNamespace(admission_subject=lambda *args: "subject", register=lambda *args: "e" * 64,
-            _snapshot=lambda *args: ({}, {}, item), _context=lambda *args: context,
+        f.guard = SimpleNamespace(admission_subject=lambda *args: "subject", register=lambda *args: identifier,
+            _registered=ProgressGuard._registered, _get=ProgressGuard._get,
+            _snapshot=lambda *args: (state, task, item), _context=lambda *args: context,
             begin=begin, inspect=lambda *args: decision, _active=active, observe=observe)
         return f, entry, row, run, item, measurements
 

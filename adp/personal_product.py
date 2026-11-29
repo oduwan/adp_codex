@@ -649,13 +649,21 @@ class PersonalProduct:
                     if old["action"] not in self.journal.inspect()["state"]["execution"]["actions"]:
                         require(self.original() == old["view"]["original_observation"]
                                 and self.facts(merge=operation == "MERGE") == old["view"]["facts"], "Retained product subject changed")
-            self.journal.upgrade_product_flow(authorized=True)
-            if old["requirement"] is None:
-                if operation == "PR":
+            observed = self.journal.upgrade_product_flow(authorized=True)
+            if operation == "PR":
+                requirement = self.guard._registered(observed["state"], observed["tasks"][key(self.c.task_id)], self.specification)
+                if requirement is None:
+                    require(old["requirement"] is None and old["reservation"] is None
+                            and not any(i["requirement"] is not None and i["view"]["operation"] == "PR" for i in row["intents"])
+                            and not any(a["task_key"] == key(self.c.task_id) and a["operation"] == Operation.PR
+                                        for a in observed["state"]["execution"]["actions"].values()), "Original PR requirement is missing")
                     admission = self.proof("admission", self.guard.admission_subject(self.c.task_id, self.specification), "admission", data(self.specification))
-                    old["requirement"] = self.guard.register(self.c.task_id, self.specification, admission)
-                else:
-                    old["requirement"] = self.c.requirement("develop")
+                    requirement = self.guard.register(self.c.task_id, self.specification, admission)
+            else:
+                requirement = self.c.requirement("develop")
+            require(old["requirement"] in (None, requirement), "Original product requirement changed")
+            if old["requirement"] is None:
+                old["requirement"] = requirement
                 self.save_intent(old)
             require(old["action"] not in self.journal.inspect()["state"]["execution"]["actions"],
                     "An original action appeared before preparation; observe only")
@@ -981,9 +989,18 @@ class PersonalProduct:
         return validation, auth
 
     def reserve_ci(self, entry):
-        proof = self.proof("admission", self.guard.admission_subject(self.c.task_id, self.ci_specification), "admission", data(self.ci_specification))
-        requirement = self.guard.register(self.c.task_id, self.ci_specification, proof)
-        state, task, item = self.guard._snapshot(self.c.task_id, requirement)
+        observed = self.c.live()  # CI uses its own window, not a PR/MERGE intent.
+        state, task = observed["state"], observed["tasks"][key(self.c.task_id)]
+        requirement = self.guard._registered(state, task, self.ci_specification)
+        if requirement is None:
+            row = self.record(_observed=observed)
+            require(entry["reservation"] is None and not row["gates"]
+                    and not any(e["view"]["operation"] == "CI" and e["reservation"] is not None
+                                for e in row["execution"]), "Original CI requirement is missing")
+            proof = self.proof("admission", self.guard.admission_subject(self.c.task_id, self.ci_specification), "admission", data(self.ci_specification))
+            requirement = self.guard.register(self.c.task_id, self.ci_specification, proof)
+            state, task, _ = self.guard._snapshot(self.c.task_id, requirement)
+        item = self.guard._get(state, task, requirement)
         if entry["reservation"] is None:
             entry["reservation"] = {"requirement": requirement, "context": self.guard._context(state, task), "sequence": item["sequence"], "permit": None, "observation": None}
             self.save_execution(entry)
@@ -998,8 +1015,9 @@ class PersonalProduct:
                 permit = self.guard.begin(self.c.task_id, requirement, Action("personal:coordinator", ActionKind.CHECK,
                     digest(entry["view"]), "One actual project CI disposition", seconds=min(consent_limits(entry["view"]).operation_timeout_seconds, entry["view"]["expires_at"] - self.clock())))
             reservation["permit"] = data(permit); self.save_execution(entry)
+            state, task, item = self.guard._snapshot(self.c.task_id, requirement)
         permit = typed(Permit, reservation["permit"])
-        state, task, current = self.guard._snapshot(self.c.task_id, requirement)
+        current = item
         if current["active"] is None:
             require(entry["phase"] == "SUBMITTED" and reservation["observation"] is not None
                     and current["last"] is not None and current["last"]["context"] == reservation["context"]
