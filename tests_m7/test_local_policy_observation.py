@@ -97,7 +97,7 @@ class LocalPolicyObservationTests(unittest.TestCase):
     def test_operation_issuance_validates_once_and_changed_operands_cannot_write_proof(self):
         with self.subject() as (f, permit):
             provider, plan = f.c.provider(f.a, permit, self.stage_request())
-            with patch.object(f.c, "validate_operation", wraps=f.c.validate_operation) as validate:
+            with patch.object(f.c, "_validate_operation", wraps=f.c._validate_operation) as validate:
                 auth = f.c.authority.authorize(plan)
             self.assertEqual(validate.call_count, 1)
             self.assertTrue(f.c.authority.verify(auth.evidence, purpose="policy/operation",

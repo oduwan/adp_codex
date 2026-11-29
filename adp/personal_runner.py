@@ -7,6 +7,7 @@ project-evidence ports directly. Code review never implies product acceptance.
 from __future__ import annotations
 
 from dataclasses import replace
+import hashlib
 from pathlib import Path
 import time
 
@@ -32,7 +33,7 @@ from .personal_storage import INTENT, LIMIT, PersonalBlocked, create_private, re
 from .personal_workers import PersonalWorkers
 from .policy import PolicyProvider
 from .policy_adapters import GitPolicyAdapter
-from .policy_types import Authorization, Effect, Operation, Permission, RepositorySnapshot, Request, Rules, SourceClaim, SourceKind, Task
+from .policy_types import Authorization, Document, Effect, Operation, Permission, RepositorySnapshot, Request, Rules, SourceClaim, SourceKind, Task
 from .project_validation import ProjectValidation
 from .project_validation_github import GitHubEvidenceSource
 from .project_validation_types import EvidencePolicy, Phase, RequiredCheck
@@ -42,8 +43,25 @@ from .storage import atomic
 
 class LocalPolicyAdapter(GitPolicyAdapter):
     """Inspect actual local Git state; remote refs stay honestly UNKNOWN."""
+    def __init__(self, config, *, _governance_digest=None, **kwargs):
+        super().__init__(config, **kwargs)
+        self._governance_digest = _governance_digest
+
     def _remote_refs(self, config):
         raise GitError("Personal local-draft mode does not contact a Git remote")
+
+    def _documents(self, root, head):
+        if self._governance_digest is None:
+            return super()._documents(root, head)
+        require(not self.injected and len(self.paths) <= 15
+                and all(kind == SourceKind.GOVERNANCE for _, kind in self.paths),
+                "The local governance observation cannot include other policy sources")
+        documents = governance(root, _revision=head, _regular_modes=("100644",))
+        require({document["path"] for document in documents} == {path for path, _ in self.paths}
+                and digest(documents) == self._governance_digest, "Project governance changed")
+        return [Document(document["path"], SourceKind.GOVERNANCE,
+                         hashlib.sha256(document["content"].encode("utf-8")).hexdigest())
+                for document in documents]
 
 
 class PersonalCoordinator:
@@ -570,35 +588,43 @@ class PersonalCoordinator:
 
     def provider(self, root, permit, request):
         """Build one local plan from its actual, closed entry observation."""
-        cfg = Config.discover(root, remote=self.personal.plan["checkout"]["remote"], repository_id=self.personal.repository_id)
+        # A selection seed only: inspect() discovers and validates actual config.
+        cfg = Config(root, self.personal.plan["checkout"]["remote"], self.personal.repository_id, None, None)
         documents = self.personal.intent["governance"]
         require(len(documents) <= 15, "The supported bounded personal policy inventory is exceeded")
-        require(digest(governance(root)) == self.personal.plan["governance_digest"], "Project governance changed")
-        adapter = LocalPolicyAdapter(cfg, governance=tuple(d["path"] for d in documents), fingerprint_worktree=True)
+        adapter = LocalPolicyAdapter(cfg, governance=tuple(d["path"] for d in documents), fingerprint_worktree=True,
+                                     _governance_digest=self.personal.plan["governance_digest"])
         provider = PolicyProvider(adapter, authority=self.authority, safety=ReservedSafety(self.guard, permit), clock=self.clock)
         snapshot = adapter.inspect()
         expires, issued = (self.personal.plan["window"][n] for n in ("expires_at", "issued_at"))
         claims = [SourceClaim(SourceKind.OPERATOR, "personal:exact-local-choices", digest(self.personal.plan), self.rules(), issued, expires)]
         claims += [SourceClaim(d.kind, d.reference, d.digest, self.rules(), issued, expires) for d in snapshot.documents]
-        provider.sources = tuple(self.authority.source(provider, claim, snapshot) for claim in claims)
-        observed = self.memory.observation()
-        if observed["health"] != "SYNCED":
-            raise Conflict("Guard needs a synchronized canonical checkpoint; inspect recovery")
-        memory_task = self.memory._task(observed["tasks"], self.task_id)
-        requirement = permit.decision.baseline.requirement_id
-        item = self.guard._get(observed["state"], memory_task, requirement)
-        task = Task(self.personal.repository_id, self.task_id, self.personal.plan["feature"]["branch"].split("/")[-1], memory_task["source_revision"],
-            snapshot.source_ref, requirement, observed["state"]["generation"],
-            observed["state"]["progress_guard"]["task_epochs"][key(self.task_id)], memory_task["iteration"],
-            tuple(item["authors"]) or ("personal:coordinator",))
-        return provider, provider.plan(task, request, _snapshot=snapshot)
+        def build(observed, verify=None):
+            if observed["health"] != "SYNCED":
+                raise Conflict("Guard needs a synchronized canonical checkpoint; inspect recovery")
+            memory_task = self.memory._task(observed["tasks"], self.task_id)
+            requirement = permit.decision.baseline.requirement_id
+            item = self.guard._get(observed["state"], memory_task, requirement)
+            task = Task(self.personal.repository_id, self.task_id, self.personal.plan["feature"]["branch"].split("/")[-1], memory_task["source_revision"],
+                snapshot.source_ref, requirement, observed["state"]["generation"],
+                observed["state"]["progress_guard"]["task_epochs"][key(self.task_id)], memory_task["iteration"],
+                tuple(item["authors"]) or ("personal:coordinator",))
+            return provider.plan(task, request, _snapshot=snapshot, _verify=verify)
 
+
+        if type(self.authority) is PersonalAuthority:
+            return provider, self.authority._sources(provider, snapshot, build=build, claims=tuple(claims))
+        provider.sources = tuple(self.authority.source(provider, claim, snapshot) for claim in claims)
+        return provider, build(self.memory.observation())
     def validate_operation(self, plan):
-        self.live()
+        return self._validate_operation(plan, self.live())
+
+    def _validate_operation(self, plan, observed):
         self.original_approval()
+        current = self.memory.observation(_observed=observed)
         p = self.personal.plan
         require(plan.policy_effect == Effect.ALLOW and plan.task.repository_id == self.personal.repository_id
-                and plan.task.task_id == self.task_id and plan.task.generation == self.memory.observation()["state"]["generation"]
+                and plan.task.task_id == self.task_id and plan.task.generation == current["state"]["generation"]
                 and plan.request.operation in p["operations"], "Personal operation is not delegated")
         op, payload = plan.request.operation, plan.payload
         root = Path(p["checkout"]["path"]) if op == Operation.BRANCH else self.personal.feature

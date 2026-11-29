@@ -79,6 +79,29 @@ class GitPolicyAdapter:
         return tuple(Ref(name, sha) for sha, name in (line.split() for line in
             value(config.root, "ls-remote", "--refs", config.remote, "refs/heads/*", "refs/tags/*").splitlines()))
 
+    def _documents(self, root, head):
+        selected = dict(self.paths)
+        documents = list(self.injected)
+        found = set()
+        # Read Git objects rather than following uncommitted paths/symlinks.
+        for entry in filter(None, git(root, "ls-tree", "-rz", head).split(b"\0")):
+            metadata, path_raw = entry.split(b"\t", 1)
+            path = path_raw.decode("utf-8", "surrogateescape")
+            if path not in selected:
+                continue
+            mode, kind, sha = metadata.decode().split()
+            require(mode == "100644" and kind == "blob", "Policy sources must be regular committed files")
+            require(int(value(root, "cat-file", "-s", sha)) <= 65536, "Oversized policy source")
+            raw = git(root, "cat-file", "blob", sha, limit=65536)
+            source_kind = selected[path]
+            found.add(path)
+            profile = parse_profile(raw) if source_kind == SourceKind.PROFILE else None
+            documents.append(Document(path, source_kind, hashlib.sha256(raw).hexdigest(), profile))
+        missing = [path for path, kind in self.paths if kind in (SourceKind.PROFILE, SourceKind.CONTRACT)
+                   and path not in found]
+        require(not missing, "Missing explicitly selected profile/contract sources: " + ", ".join(missing))
+        return documents
+
     def inspect(self) -> RepositorySnapshot:
         # Revalidate even a Config constructed directly instead of discovered.
         cfg = Config.discover(self.config.root, remote=self.config.remote,
@@ -113,26 +136,7 @@ class GitPolicyAdapter:
                 relation = "FAST_FORWARD" if common == old else "DIVERGED"
             except GitError:
                 pass  # No fetch: inaccessible ancestry remains UNKNOWN.
-        selected = dict(self.paths)
-        documents = list(self.injected)
-        found = set()
-        # Read Git objects rather than following uncommitted paths/symlinks.
-        for entry in filter(None, git(root, "ls-tree", "-rz", head).split(b"\0")):
-            metadata, path_raw = entry.split(b"\t", 1)
-            path = path_raw.decode("utf-8", "surrogateescape")
-            if path not in selected:
-                continue
-            mode, kind, sha = metadata.decode().split()
-            require(mode == "100644" and kind == "blob", "Policy sources must be regular committed files")
-            require(int(value(root, "cat-file", "-s", sha)) <= 65536, "Oversized policy source")
-            raw = git(root, "cat-file", "blob", sha, limit=65536)
-            source_kind = selected[path]
-            found.add(path)
-            profile = parse_profile(raw) if source_kind == SourceKind.PROFILE else None
-            documents.append(Document(path, source_kind, hashlib.sha256(raw).hexdigest(), profile))
-        missing = [path for path, kind in self.paths if kind in (SourceKind.PROFILE, SourceKind.CONTRACT)
-                   and path not in found]
-        require(not missing, "Missing explicitly selected profile/contract sources: " + ", ".join(missing))
+        documents = self._documents(root, head)
         result = RepositorySnapshot(cfg.identity, cfg.remote, fingerprint, source_ref, head,
             index, not unstaged and not untracked, tuple(sorted(local_refs, key=lambda r: r.name)),
             tuple(sorted(remote_refs, key=lambda r: r.name)), tuple(sorted(documents, key=lambda d: d.reference)),

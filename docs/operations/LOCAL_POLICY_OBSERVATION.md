@@ -66,8 +66,9 @@ memoized verification result or second verifier.
 `ReservedSafety.observe()` retains its closing M1 observation: authenticating a
 stored independent approval can execute an authority callback between its first
 and closing reads. These are not an adjacent pure lookup. Public/signed
-`PolicyProvider.decide()`, `GitPolicyAdapter`, `ReservedSafety` and the generic
-Git execution port are unchanged. Project validation preserves its independent
+`PolicyProvider.decide()`, `ReservedSafety` and the generic Git execution port
+retain their original late-boundary semantics. The generic Git policy adapter's
+document parser is shared without changing its default behavior. Project validation preserves its independent
 request boundaries and its public signed/custom/candidate decision paths.
 
 Any subsequent source/policy/checkpoint/reservation/owner transition or new
@@ -98,3 +99,41 @@ Exact source, fresh/retained outcomes, measured counts, environment attribution,
 complexity and independent review are reported in Issue #78. Inherited H3,
 hidden-index-flag and workspace-bound limitations remain outside this scope.
 Full qualification, genuine Codex/pilot, installation and merge remain NOTRUN.
+
+## Residual correction: one original judgment per source observation
+
+The exact base `PersonalAuthority` qualifies the original independent scope
+judgment once within each local source observation. Initial proof creation and
+inspection consume that actual original row and canonical subject. Each later
+public inspection independently qualifies anew. Every source still has its own
+protected receipt, digest, purpose, subject, governance interpretation and
+precedence check, using the same `_verify()` and `_validate()` implementation.
+Product and signed/custom authorities retain their default verification path.
+
+The private verifier belongs only to the active call, exact provider, snapshot,
+source receipts and owning process/thread identity. The policy core rejects
+arbitrary callables and foreign or closed source callbacks. Its implementation
+identity is checked against the source-owned closure; this is an internal
+trusted-controller type/provenance check, not a signature or a new authority.
+No verifier is installed on the provider or stored for another operation.
+The stage closes with actual canonical equality, current original pointer and
+record metadata, current Worker accounting and consent checks after callbacks.
+Interrupted, changed or released subjects cannot reuse it. These are immutable
+qualified operands, never a remembered positive decision.
+
+Operation evidence consumes its actual `live()` subject instead of calling
+`live()` recursively. The shared operation validator still authenticates the
+original judgment and obtains an actual closing canonical observation after
+that callback. A supplied stale or foreign subject refuses; source, author,
+branch, scope, commit and independent candidate checks remain in that validator.
+The actual port and Worker launch keep their separate late public decision.
+
+The local factory supplies only an explicit configuration selection seed. Each
+adapter inspection performs actual `Config.discover()` once, including selected
+fetch/push endpoints. Local policy documents are projected from the same full
+bounded committed governance observation at that inspection's exact HEAD.
+This retains the complete path inventory, object IDs, bytes, UTF-8 and size
+bounds, and strict regular-file modes. Added governance cannot hide behind the
+previously selected paths. No committed-tree or blob cache crosses inspections.
+Generic profile, contract and injected-document parsing remains unchanged;
+the unbound preparation adapter retains that default parser.

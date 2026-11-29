@@ -49,14 +49,19 @@ class PolicyProvider:
         integer(now)
         return now
 
-    def _verified(self, evidence: Attestation | None, purpose: str, subject: str) -> bool:
+    def _verified(self, evidence: Attestation | None, purpose: str, subject: str, *, _verify=None) -> bool:
         if not isinstance(evidence, Attestation) or self.authority is None:
             return False
         string(evidence.reviewer, 128)
         string(evidence.reference)
         if evidence.subject != subject:
             return False
-        return self.authority.verify(evidence, purpose="policy/" + purpose, subject=subject) is True
+        if _verify is not None:
+            from .personal_authority import PersonalAuthority
+            require(type(self.authority) is PersonalAuthority and self.authority._source_verifier(self, _verify),
+                    "Only a local personal source batch may supply a verifier")
+        verify = self.authority.verify if _verify is None else _verify
+        return verify(evidence, purpose="policy/" + purpose, subject=subject) is True
 
     @staticmethod
     def _repository_scope(snapshot) -> dict:
@@ -101,9 +106,13 @@ class PolicyProvider:
         payload.pop("evidence")
         return digest({"scope": self._repository_scope(snapshot), "protection": payload})
 
-    def inspect_repository(self, *, _snapshot=None) -> Inspection:
+    def inspect_repository(self, *, _snapshot=None, _verify=None) -> Inspection:
         snapshot = self.adapter.inspect() if _snapshot is None else _snapshot
         validate_snapshot(snapshot)
+        if _verify is None and self.authority is not None:
+            from .personal_authority import PersonalAuthority
+            if type(self.authority) is PersonalAuthority:
+                return self.authority._sources(self, snapshot)
         now = self._now()
         docs = {d.reference: d for d in snapshot.documents}
         provenance, accepted, conflicts = [], [], []
@@ -130,7 +139,7 @@ class PolicyProvider:
                 reason = "Accepted task contracts may constrain policy, never grant operation rights"
             elif not fresh(source.observed_at, source.expires_at, now):
                 reason = "Policy provenance is stale or has an unsupported lifetime"
-            elif not self._verified(source.evidence, source.kind.lower(), subject):
+            elif not self._verified(source.evidence, source.kind.lower(), subject, _verify=_verify):
                 reason = "Policy identity, interpretation, acceptance or provenance is unverified"
             if reason:
                 conflicts.append(source.reference + ": " + reason)
@@ -215,7 +224,7 @@ class PolicyProvider:
         return value
 
     @measured("policy.plan")
-    def plan(self, task: Task, request: Request, *, _snapshot=None) -> Plan:
+    def plan(self, task: Task, request: Request, *, _snapshot=None, _verify=None) -> Plan:
         validate_task(task)
         require(type(request) in (Request, CandidateValidationRequest, TicketEditRequest) and isinstance(request.operation, str)
                 and request.operation in set(Operation), "Unsupported policy operation")
@@ -234,7 +243,7 @@ class PolicyProvider:
                 and all(ord(c) >= 32 for c in request.report_target), "Invalid report target")
         require(isinstance(request.report_body, str) and len(request.report_body) <= 2048
                 and all(ord(c) >= 32 or c == "\n" for c in request.report_body), "Invalid bounded report")
-        inspection = self.inspect_repository(_snapshot=_snapshot)
+        inspection = self.inspect_repository(_snapshot=_snapshot, _verify=_verify)
         snapshot, op = inspection.snapshot, request.operation
         reasons = list(inspection.conflicts)
         denied = []

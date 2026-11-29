@@ -81,3 +81,19 @@ methods nor the 615 M7 methods receive a new PASS from enumeration. Full CI and
 #58 stay paused. All previous nonPASS results, including the pre-REPORT CI UNKNOWN
 and publication-budget failures, remain preserved. REPORT recovery is deferred
 to #70 by the operator; #69/#70 and pilot execution are not part of this change.
+
+## Issue #78 additive inventory reconciliation
+
+The residual #78 baseline listed 834 unique M7 method IDs in 47 inventories,
+while actual collection contained 853. The omitted 19 local-policy observation
+methods are registered in `LOCAL_POLICY_OBSERVATION_TEST_INVENTORY.json`.
+The directly affected residual controls add eight source-stage methods and six
+document/configuration methods in their own additive inventories. The current
+union is 867 unique M7 IDs in 50 inventories; the core remains 211, including
+all original 193 IDs. Enumeration is not execution or qualification of that union.
+
+All 834 previously registered IDs and inventory bytes remain unchanged. No
+original fixture/test seal, accepted exception, plan, historical denominator or
+outcome is resealed or replaced. Both closed source/inventory preflights run
+without executing their full suites. The original missing-inventory refusal is
+retained separately from the corrected preflight disposition.

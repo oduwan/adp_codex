@@ -49,9 +49,9 @@ class PersonalChoices:
 
 
 @measured("project.governance")
-def governance(root):
+def governance(root, *, _revision="HEAD", _regular_modes=("100644", "100755")):
     """Bounded committed data; no config, workflow or prose is executed."""
-    rows = git(root, "ls-tree", "-rz", "HEAD", limit=1048576).split(b"\0")
+    rows = git(root, "ls-tree", "-rz", _revision, limit=1048576).split(b"\0")
     require(len(rows) <= 4097, "Source inventory exceeds the supported bound")
     result = []
     for entry in filter(None, rows):
@@ -61,7 +61,8 @@ def governance(root):
                 or path.startswith(".github/workflows/")):
             continue
         mode, kind, oid = info.decode("ascii").split()
-        require(mode in ("100644", "100755") and kind == "blob", "Governance must be a committed regular file")
+        require(mode in ("100644", "100755") and mode in _regular_modes and kind == "blob",
+                "Governance must be a committed regular file")
         content = git(root, "cat-file", "blob", oid, limit=65536).decode("utf-8", "strict")
         result.append({"path": path, "object": oid, "content": content})
     require(len(result) <= 64, "Governance inventory exceeds the supported bound")

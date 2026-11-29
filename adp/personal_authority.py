@@ -5,6 +5,7 @@ portable delegations. Verification rechecks the underlying typed evidence.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import replace
 
 from .discovery_schema import digest, typed
@@ -12,7 +13,7 @@ from .errors import ADPError
 from .guard_types import Attestation, Observation, Permit, Requirement, data
 from .personal_storage import LIMIT, create_private, read_private
 from .policy import PolicyProvider
-from .policy_types import Authorization, Effect, Operation, Plan, Qualifications, SourceClaim
+from .policy_types import Authorization, Effect, Inspection, Operation, Plan, Qualifications, SourceClaim
 from .schema import encode, fields, require
 from .storage import atomic
 from .runtime_limits import BudgetRefusal
@@ -56,11 +57,12 @@ class PersonalAuthority:
         self.c.episode_fence()
         return True
 
-    def _proof(self, purpose, subject, kind, payload, principal, *, _observed=None):
+    def _proof(self, purpose, subject, kind, payload, principal, *, _observed=None,
+               _history_capture=None, _source_original=None):
         from .personal_read_frame import forbid_writes
         forbid_writes()
         self.c.require_development_protocol()
-        capture = {} if self.c.episode else None
+        capture = _history_capture if _history_capture is not None else ({} if self.c.episode else None)
         observed = _observed
         if observed is None:
             observed = self.c.live(_history_capture=capture) if capture is not None else self.c.live()
@@ -68,7 +70,13 @@ class PersonalAuthority:
             "payload": payload, "principal": principal, "approval": self.c.personal.intent["approval"],
             "generation": observed["state"]["generation"],
             "expires_at": self.c.personal.plan["window"]["expires_at"]}
-        self._validate(body, _observed=observed, _history_capture=capture)
+        if _source_original is None:
+            self._validate(body, _observed=observed, _history_capture=capture)
+        else:
+            require(type(self) is PersonalAuthority and kind == "source",
+                    "Only the exact local source batch may supply its original judgment")
+            self._validate(body, _observed=observed, _history_capture=capture,
+                           _source_original=_source_original)
         evidence = Attestation(principal, "personal:" + digest(body), subject)
         create_private(self.directory)
         path = self.directory / (digest(body) + ".json")
@@ -82,20 +90,35 @@ class PersonalAuthority:
         try:
             capture = {} if self.c.episode else None
             observed = self.c.live(_history_capture=capture) if capture is not None else self.c.live()
+            return self._verify(evidence, purpose=purpose, subject=subject,
+                                _observed=observed, _history_capture=capture)
+        except BudgetRefusal:
+            raise
+        except (ADPError, OSError, KeyError, ValueError, TypeError):
+            return False
+
+    def _verify(self, evidence, *, purpose, subject, _observed, _history_capture=None, _source_original=None):
+        """The same protected-byte and semantic verifier for both entries."""
+        try:
             require(type(evidence) is Attestation and evidence.reference.startswith("personal:"), "Expected local personal evidence")
             reference = evidence.reference.removeprefix("personal:")
             require(len(reference) == 64 and all(c in "0123456789abcdef" for c in reference), "Unsafe evidence reference")
             body = read_private(self.directory / (reference + ".json"))
             require(digest(body) == reference and evidence == Attestation(body["principal"], "personal:" + reference, body["subject"])
                     and body["purpose"] == purpose and body["subject"] == subject, "Evidence purpose or subject differs")
-            self._validate(body, _observed=observed, _history_capture=capture)
+            if _source_original is None:
+                self._validate(body, _observed=_observed, _history_capture=_history_capture)
+            else:
+                require(type(self) is PersonalAuthority and body["kind"] == "source",
+                        "Only the exact local source batch may supply its original judgment")
+                self._validate(body, _observed=_observed, _history_capture=_history_capture,
+                               _source_original=_source_original)
             return True
         except BudgetRefusal:
             raise
         except (ADPError, OSError, KeyError, ValueError, TypeError):
             return False
-
-    def _validate(self, body, *, _observed=None, _history_capture=None):
+    def _validate(self, body, *, _observed=None, _history_capture=None, _source_original=None):
         fields(body, "schema_version purpose subject kind payload principal approval generation expires_at")
         require(body["schema_version"] == 1 and body["approval"] == self.c.personal.intent["approval"]
                 and body["generation"] == (_observed if _observed is not None else self.c.memory.observation())["state"]["generation"]
@@ -110,7 +133,12 @@ class PersonalAuthority:
                     and body["principal"] == "personal:operator", "Unapproved personal requirement")
         elif kind == "source":
             claim = typed(SourceClaim, payload["claim"])
-            self.c.original_approval()
+            if _source_original is None:
+                self.c.original_approval()
+            else:
+                require(type(self) is PersonalAuthority and type(_source_original) is dict
+                        and _source_original["purpose"] == "original" and _source_original["phase"] == "ACCOUNTED",
+                        "Actual original source judgment required")
             from .policy_types import RepositorySnapshot, SourceKind
             snapshot = typed(RepositorySnapshot, payload["snapshot"])
             if claim.kind == SourceKind.OPERATOR:
@@ -128,7 +156,10 @@ class PersonalAuthority:
             plan = typed(Plan, payload["plan"])
             require(purpose == "policy/operation" and subject == PolicyProvider.authorization_subject(plan, Qualifications()),
                     "Operation evidence differs from the exact plan")
-            self.c.validate_operation(plan)
+            if _observed is None:
+                self.c.validate_operation(plan)
+            else:
+                self.c._validate_operation(plan, _observed)
         elif kind == "progress":
             row = self.c.worker(payload["request_id"])
             self.c.workers.actual(row, approval=True)
@@ -179,6 +210,96 @@ class PersonalAuthority:
         return replace(claim, evidence=self._proof("policy/" + claim.kind.lower(), provider.source_subject(claim, snapshot),
             "source", {"claim": data(claim), "snapshot": data(snapshot), "digest": claim.document_digest}, "personal:operator"))
 
+
+    def _source_verifier(self, provider, callback):
+        """Recognize only our actual closed source-stage implementation."""
+        from types import CodeType, FunctionType
+        if type(self) is not PersonalAuthority or type(callback) is not FunctionType:
+            return False
+        codes = tuple(c for c in PersonalAuthority._sources.__code__.co_consts
+                      if type(c) is CodeType and c.co_name == "verify")
+        if len(codes) != 1 or callback.__code__ is not codes[0]:
+            return False
+        cells = dict(zip(callback.__code__.co_freevars, (c.cell_contents for c in callback.__closure__)))
+        return cells.get("self") is self and cells.get("provider") is provider and cells.get("active") is True
+
+    def _sources(self, provider, snapshot, *, build=None, claims=None):
+        """One closed source stage; default and batched reads share _verify."""
+        require(type(self) is PersonalAuthority and provider.authority is self
+                and ((claims is None and build is None) or
+                     (type(claims) is tuple and all(type(c) is SourceClaim for c in claims) and callable(build))),
+                "Exact local personal source stage required")
+        capture = {} if self.c.episode else None
+        qualified, failure, active = None, None, True
+        actual_snapshot, identity = digest(snapshot), self.c.memory._view_identity()
+
+        def qualify():
+            nonlocal qualified, failure
+            if failure is not None:
+                raise failure
+            if qualified is None:
+                try:
+                    observed = self.c.live(_history_capture=capture) if capture is not None else self.c.live()
+                    consent, choices = deepcopy(self.c.personal.intent), deepcopy(self.c.personal.plan)
+                    original = deepcopy(self.c.original_approval())
+                    self.c.memory.observation(_observed=observed)
+                    require(self.c.personal.intent == consent and self.c.personal.plan == choices,
+                            "Consent changed while qualifying original source judgment")
+                    qualified = observed, original, consent, choices
+                except BudgetRefusal:
+                    raise
+                except (ADPError, OSError, KeyError, ValueError, TypeError) as error:
+                    failure = error
+                    raise
+            return qualified
+
+        try:
+            if claims is not None:
+                observed, original, _, _ = qualify()
+                provider.sources = tuple(replace(claim, evidence=self._proof("policy/" + claim.kind.lower(),
+                    provider.source_subject(claim, snapshot), "source",
+                    {"claim": data(claim), "snapshot": data(snapshot), "digest": claim.document_digest},
+                    "personal:operator", _observed=observed, _history_capture=capture,
+                    _source_original=original)) for claim in claims)
+            sources = provider.sources
+            issued = tuple((source.evidence, "policy/" + source.kind.lower(), provider.source_subject(source, snapshot))
+                           for source in sources)
+
+            def verify(evidence, *, purpose, subject):
+                require(active and self.c.memory._view_identity() == identity
+                        and provider.authority is self and provider.sources == sources
+                        and digest(snapshot) == actual_snapshot and (evidence, purpose, subject) in issued,
+                        "Source verifier belongs only to its active exact source stage")
+                try:
+                    observed, original, _, _ = qualify()
+                    return self._verify(evidence, purpose=purpose, subject=subject,
+                        _observed=observed, _history_capture=capture, _source_original=original)
+                except BudgetRefusal:
+                    raise
+                except (ADPError, OSError, KeyError, ValueError, TypeError):
+                    return False
+
+            result = (provider.inspect_repository(_snapshot=snapshot, _verify=verify) if build is None
+                      else build(qualified[0], verify))
+            require(provider.authority is self and provider.sources == sources and digest(snapshot) == actual_snapshot
+                    and ((build is None and type(result) is Inspection and result.snapshot == snapshot)
+                         or (build is not None and type(result) is Plan and result.snapshot_digest == actual_snapshot)),
+                    "Source stage escaped its exact provider/snapshot")
+            if qualified is not None:
+                observed, original, consent, choices = qualified
+                current = self.c.memory.observation(_observed=observed)
+                self.c.workers.accounted(original, current)
+                closed = self.c.live(_history_capture=capture) if capture is not None else self.c.live()
+                require(closed == observed and self.c.personal.intent == consent and self.c.personal.plan == choices
+                        and self.c.record()["original_review"] == original["request"]["id"]
+                        and self.c.worker(original["request"]["id"]) == original
+                        and provider.authority is self and provider.sources == sources
+                        and self.c.memory._view_identity() == identity,
+                        "Canonical subject or consent changed within source qualification")
+            return result
+        finally:
+            active = False
+            qualified = None
     def authorize(self, plan):
         return Authorization(self._proof("policy/operation", PolicyProvider.authorization_subject(plan),
             "operation", {"plan": data(plan)}, "personal:operator"))
