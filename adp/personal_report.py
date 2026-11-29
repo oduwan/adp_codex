@@ -85,7 +85,7 @@ class PersonalReport(PersonalProduct):
         return row
 
     def report_key(self, *, _observed=None):
-        task = (self.c.memory.inspect() if _observed is None else _observed)["tasks"][key(self.c.task_id)]
+        task = (self.c.memory.observation() if _observed is None else _observed)["tasks"][key(self.c.task_id)]
         return digest({"repository": self.personal.repository_id, "task": self.c.task_id, "iteration": task["iteration"]})
 
     def save_report(self, row):
@@ -133,7 +133,7 @@ class PersonalReport(PersonalProduct):
                 + "\nMerged as `" + accepted["merge"] + "` by github-user:" + str(accepted["actor"]) + "."
                 + "\nAny next original requires fresh eligibility and separate scope/window approval.")
             product_text("Product outcome", body)
-            observed = self.c.memory.inspect()
+            observed = self.c.memory.observation()
             view = {"operation": "REPORT", "runtime_limits": self.service.limits.values(),
                 "setup": self.personal.intent["approval"], "repository": self.personal.plan["repository"],
                 "revision": self.c.revision(), "source_tree": accepted["tree"], "source_ref": self.target.ref,
@@ -223,7 +223,7 @@ class PersonalReport(PersonalProduct):
                 "Separate exact REPORT, memory, rules and administrative-quiescence approvals required")
         if not reconcile_only:
             self.c.live()
-        with invocation_lock(self.c.memory.control):
+        with invocation_lock(self.c.memory.control, memory=self.c.memory):
             row = self.report_record()
             retained = row is not None
             if row is not None and row["action"] in self.journal.inspect()["state"]["execution"]["actions"]:
@@ -292,7 +292,7 @@ class PersonalReport(PersonalProduct):
                     self._policy_final = lambda: provider.decide(plan, authorization).effect == Effect.ALLOW
                 from .personal_read_frame import current_source
                 current_source(self, row, product=True)  # One immutable handoff.
-                self._writing = (row["action"], {**action, "status": "SUBMITTED"}, self.c.memory.inspect())
+                self._writing = (row["action"], {**action, "status": "SUBMITTED"}, self.c.memory.observation())
                 try:
                     self.forge.submit(row["action"], Operation.REPORT, payload, authorization=effect,
                         plan_digest=digest(plan), dispatch=dispatch, validate=self.final_boundary,

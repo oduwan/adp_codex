@@ -5,68 +5,84 @@ import copy
 import os
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from threading import get_ident
 
 from .errors import ADPError, AuthorityError
 from .execution_schema import execution_schema
 from .schema import require
-from .storage import locked
 
 
 class EffectReceiptError(ADPError):
     """A local evidence failure is not an unconfirmed HTTP process or a retry."""
 
+_INVOCATIONS = ContextVar("adp_invocation_leases", default=())
 
 class _InvocationLease:
     def __init__(self, path):
         self.path = path
         self.owner = get_ident()
+        self.pid = os.getpid()
         self.active = True
+
+    def holds(self, directory):
+        return (self in _INVOCATIONS.get() and self.active and self.pid == os.getpid()
+                and self.owner == get_ident() and self.path == directory / "conductor-invocation.lock")
 
 
 @contextmanager
-def invocation_lock(directory, *, lease=None):
+def invocation_lock(directory, *, lease=None, memory=None):
     import fcntl
     from .config import safe_path
     from .errors import Conflict
     path = safe_path(directory / "conductor-invocation.lock")
     if lease is not None:
-        require(type(lease) is _InvocationLease and lease.active and lease.path == path and lease.owner == get_ident(),
+        require(type(lease) is _InvocationLease and lease.holds(directory),
                 "The caller must hold the exact Conductor invocation lock")
-        yield lease
+        if memory is None:
+            yield lease
+        else:
+            require(memory.control == directory, "Owning memory differs from invocation lock")
+            with memory.owning(lease):
+                yield lease
         return
     descriptor = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     owned = _InvocationLease(path)
+    token = None
     try:
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise Conflict("Another Conductor invocation owns this local execution queue") from exc
-        yield owned
+        token = _INVOCATIONS.set((*_INVOCATIONS.get(), owned))
+        if memory is None:
+            yield owned
+        else:
+            require(memory.control == directory, "Owning memory differs from invocation lock")
+            with memory.owning(owned):
+                yield owned
     finally:
+        if token is not None:
+            _INVOCATIONS.reset(token)
         owned.active = False
         fcntl.flock(descriptor, fcntl.LOCK_UN)
         os.close(descriptor)
 
 
 class QueuedMemory:
-    """Conductor-local observational serialization, without read-side writes.
-
-    The accepted M1 inspector stays read-only and unchanged. During parallel
-    execution, serialize its observations with the accepted mutation queue so
-    a sibling cannot inspect an atomic writer's private temporary slot.
-    """
+    """Compatibility facade; the canonical reader now provides coherence."""
     def __init__(self, memory):
         self._memory = memory
 
     def __getattr__(self, name):
         return getattr(self._memory, name)
 
-    def inspect(self):
+    def observation(self, **kwargs):
+        # Internal parallel consumers retain the existing mutation queue.
+        # Public inspect/status delegates directly to the nonblocking reader.
         from .storage import _MUTEX
         with _MUTEX:
-            return self._memory.inspect()
-
+            return self._memory.observation(**kwargs)
 
 class ExecutionJournal:
     def __init__(self, memory, *, clock=None):
@@ -444,10 +460,10 @@ class ExecutionJournal:
     def upgrade(self, *, authorized=False):
         if not authorized:
             raise AuthorityError("Execution migration requires explicit memory-write authorization")
-        with locked(self.memory.control):
+        with self.memory.transaction():
             head, state, tasks = self.memory._start()
             if state["schema_version"] == 3:
-                return self.memory.inspect()
+                return self.memory.observation()
             require(state["schema_version"] == 2, "Upgrade guard explicitly before enabling execution")
             state["schema_version"] = 3
             state["execution"] = {"schema_version": 1, "repository_id": self.memory.config.identity,
@@ -455,7 +471,7 @@ class ExecutionJournal:
             return self.memory._checkpoint(head, state, tasks)
 
     def inspect(self):
-        observed = self.memory.inspect()
+        observed = self.memory.observation()
         require(observed["health"] == "SYNCED", "Execution needs synchronized memory; use explicit recovery")
         require(observed["state"]["schema_version"] == 3, "Explicit execution upgrade is required")
         return observed
@@ -464,12 +480,12 @@ class ExecutionJournal:
         """Explicit internal v1→v2 migration; no read path upgrades memory."""
         if not authorized:
             raise AuthorityError("Product-flow migration requires explicit memory-write authorization")
-        with locked(self.memory.control):
+        with self.memory.transaction():
             head, state, tasks = self.memory._start()
             require(state["schema_version"] == 3, "Upgrade execution explicitly first")
             execution = state["execution"]
             if execution["schema_version"] in (2, 3):
-                return self.memory.inspect()
+                return self.memory.observation()
             require(execution["schema_version"] == 1, "Unsupported execution migration")
             execution["schema_version"] = 2
             execution["product_flows"] = {}
@@ -479,18 +495,18 @@ class ExecutionJournal:
         """Opt into finite track state; accepted owner/guard/task data is intact."""
         if not authorized:
             raise AuthorityError("Track migration requires explicit memory-write authorization")
-        with locked(self.memory.control):
+        with self.memory.transaction():
             head, state, tasks = self.memory._start()
             require(state["schema_version"] == 3, "Upgrade execution explicitly first")
             execution = state["execution"]
             if execution["schema_version"] == 3:
-                return self.memory.inspect()
+                return self.memory.observation()
             require(execution["schema_version"] == 2, "Upgrade product flow explicitly first")
             execution.update(schema_version=3, track=None, lifecycles={}, ticket_effects={})
             return self.memory._checkpoint(head, state, tasks)
 
     def change(self, callback):
-        with locked(self.memory.control):
+        with self.memory.transaction():
             head, state, tasks = self.memory._start()
             require(state["schema_version"] == 3, "Explicit execution upgrade is required")
             before = copy.deepcopy(state["execution"])

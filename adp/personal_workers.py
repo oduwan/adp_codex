@@ -130,7 +130,7 @@ class PersonalWorkers:
         if self.c.episode:
             relation, historical_contexts, state = self.c.personal._active_view(memory=self.c.memory)
         else:
-            state = self.c.memory.inspect()
+            state = self.c.memory.observation()
         assignment = state["tasks"][key(self.c.task_id)]["assignments"].get(row["assignment"]["assignment_id"])
         require(type(observed) is RuntimeObservation and observed.request_id == request.id
                 and observed.request_digest == digest(request) and observed.host == row["host"] == self.c.runtime.host
@@ -237,7 +237,7 @@ class PersonalWorkers:
                         and item["last"]["observation"]["evidence"] == [observed.receipt],
                         "The exact contemporary NOTRUN observation is missing")
         assignment = row["assignment"]
-        current = self.c.memory.inspect()["tasks"][key(self.c.task_id)]["assignments"][assignment["assignment_id"]]
+        current = self.c.memory.observation()["tasks"][key(self.c.task_id)]["assignments"][assignment["assignment_id"]]
         if current["status"] == "pending":
             envelope = {"schema_version": 1, **assignment, "result": self.result(row)}
             inbox = self.c.memory.path / "inbox" / (key(assignment["assignment_id"]) + ".json")
@@ -295,7 +295,7 @@ class PersonalWorkers:
         """No private process or unrecorded M1 assignment escapes handoff/restart."""
         rows = self.records()
         requests = {row["request"]["id"] for row in rows}
-        state = self.c.memory.inspect()
+        state = self.c.memory.observation()
         task = state["tasks"].get(key(self.c.task_id))
         if task:
             require(all(a["worker"].removeprefix("worker:") in requests for a in task["assignments"].values()),
@@ -349,7 +349,7 @@ class PersonalWorkers:
             seconds = min(self.c.personal.plan["window"]["worker_seconds"], self.c.seconds_left(), (deadline - self.c.clock()) if deadline else 300)
             require(seconds > 0, "The original containment deadline expired")
             revision = value(workspace, "rev-parse", "HEAD")
-            state = self.c.memory.inspect()["state"]
+            state = self.c.memory.observation()["state"]
             request = WorkerRequest(secrets.token_hex(32), self.c.task_id, state["generation"], role, revision,
                 str(workspace), message, seconds, self.c.clock() + seconds)
             row = {"schema_version": 1, "purpose": purpose, "request": data(request), "context": context,
@@ -360,10 +360,10 @@ class PersonalWorkers:
                 "expires_at": self.c.personal.plan["window"]["expires_at"], "host": caps.host, "guard_context": None}
             self.save(row)  # Count the request before M1/M2 allocation or launch.
         request = typed(WorkerRequest, row["request"])
-        require(request.workspace == str(workspace) and request.generation == self.c.memory.inspect()["state"]["generation"],
+        require(request.workspace == str(workspace) and request.generation == self.c.memory.observation()["state"]["generation"],
                 "Worker workspace/generation changed")
         if row["phase"] == "SEED":
-            observed = self.c.memory.inspect()
+            observed = self.c.memory.observation()
             existing = [(identifier, a) for identifier, a in observed["tasks"][key(self.c.task_id)]["assignments"].items()
                         if a["worker"] == "worker:" + request.id]
             require(len(existing) <= 1, "Ambiguous M1 worker assignment")

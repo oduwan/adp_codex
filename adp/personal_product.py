@@ -75,7 +75,7 @@ class PersonalProduct:
 
     def record(self, *, _observed=None):
         row = read_private(self.path, optional=True)
-        observed = self.c.memory.inspect() if _observed is None else _observed
+        observed = self.c.memory.observation() if _observed is None else _observed
         if row is None:
             require(observed["health"] == "SYNCED" and observed["state"]["schema_version"] == 3,
                     "Execution needs synchronized explicitly upgraded memory")
@@ -124,7 +124,7 @@ class PersonalProduct:
         row = self.record()
         if row is None:
             row = {"schema_version": 2 if self.c.episode else 1, "setup": self.personal.intent["approval"],
-                "generation": self.c.memory.inspect()["state"]["generation"], "intents": [], "pull": None,
+                "generation": self.c.memory.observation()["state"]["generation"], "intents": [], "pull": None,
                 "gates": [], "review": None, "execution": [], "correction": None, "publications": []}
             self.save(row)
         require(not self.c.episode or row["schema_version"] == 2, "Legacy Product history is observation-only")
@@ -151,7 +151,7 @@ class PersonalProduct:
             self.c.workers.fence()
             self.c.original_approval()
             self.c.verify_local_review()
-            observed = self.c.memory.inspect()  # These cold callbacks may checkpoint.
+            observed = self.c.memory.observation()  # These cold callbacks may checkpoint.
         require(observed["tasks"][key(self.c.task_id)]["source_revision"] == self.c.revision(),
                 "Accepted canonical source and run revision differ")
         return self.review_seal(_observed=observed)
@@ -290,7 +290,7 @@ class PersonalProduct:
         return binding
 
     def review_seal(self, *, review_worker=None, _observed=None):
-        state = self.c.memory.inspect() if _observed is None else _observed
+        state = self.c.memory.observation() if _observed is None else _observed
         require(state["health"] == "SYNCED" and state["local_owner"], "Current owning review observation required")
         task, run = state["tasks"][key(self.c.task_id)], self.c.record()
         workers = self.c.workers.records()
@@ -430,7 +430,7 @@ class PersonalProduct:
                 "merge_envelope": ENVELOPE}
             # Observe after all preceding callbacks, at the original first-read
             # position. Generation and checkpoint belong to this same snapshot.
-            observed = self.c.memory.inspect()
+            observed = self.c.memory.observation()
             view.update(generation=observed["state"]["generation"], checkpoint=observed["local_head"],
                 issued_at=issued, expires_at=expires, nonce=nonce)
             if "availability" in facts["policy"]:
@@ -516,7 +516,7 @@ class PersonalProduct:
         # The transport takes its single late snapshot after all callbacks.
         # Historical acceptance shares its actual same-stage canonical subject;
         # the subsequent changing request still requires a fresh late read.
-        observed = self.c.memory.inspect() if _observed is None else _observed
+        observed = self.c.memory.observation() if _observed is None else _observed
         from .personal_episode import same_observation
         same_observation(subject, observed)
         state, task = observed["state"], observed["tasks"][key(self.c.task_id)]
@@ -565,7 +565,7 @@ class PersonalProduct:
             v["issued_at"], v["expires_at"], mergeable_methods=tuple(f["methods"]))
         provider.protections = (replace(protection, evidence=self.proof("policy/protection", provider.protection_subject(protection, snapshot),
             "protection", {"protection": data(protection), "snapshot": data(snapshot)})),)
-        state = self.c.memory.inspect()
+        state = self.c.memory.observation()
         task = Task(self.personal.repository_id, self.c.task_id, self.target.branch.split("/")[-1], self.c.revision(), self.target.ref,
             permit.decision.baseline.requirement_id, state["state"]["generation"], state["state"]["progress_guard"]["task_epochs"][key(self.c.task_id)],
             state["tasks"][key(self.c.task_id)]["iteration"], self.c.source_authors())
@@ -602,7 +602,7 @@ class PersonalProduct:
                 "Separate exact operator effect, memory migration, project rules and quiescence approvals required")
         require(reconcile_only or operation != "MERGE" or delegate is True and accept_envelope is True,
                 "Merge defaults MANUAL; separately delegate the observed-base envelope")
-        with invocation_lock(self.c.memory.control):
+        with invocation_lock(self.c.memory.control, memory=self.c.memory):
             original = {}
             row = self.record()
             old = next((r for r in row["intents"] if r["approval"] == reviewed), None) if row else None
@@ -716,7 +716,7 @@ class PersonalProduct:
                 self._policy_final = lambda: provider.decide(plan, authorization).effect == Effect.ALLOW
             from .personal_read_frame import current_source
             current_source(self, old, product=True)  # One immutable handoff.
-            self._writing = (old["action"], {**action, "status": "SUBMITTED"}, self.c.memory.inspect())
+            self._writing = (old["action"], {**action, "status": "SUBMITTED"}, self.c.memory.observation())
             try:
                 # Accepted forge owns its unchanged dispatch bound.
                 observation = self.forge.submit(old["action"], Operation(operation), payload, authorization=effect,
@@ -866,7 +866,7 @@ class PersonalProduct:
                 self.qualified()
             if operation == "CORRECT":
                 require(self.correction_feedback() is not None, "Only actual in-scope failure/rejection permits correction")
-            observed = self.c.memory.inspect()
+            observed = self.c.memory.observation()
             view = {"operation": operation, "runtime_limits": self.service.limits.values(),
                 "setup": self.personal.intent["approval"], "revision": self.c.revision(),
                 "source_tree": self.port._value("--no-replace-objects", "rev-parse", self.c.revision() + "^{tree}"), "source_ref": self.target.ref,
@@ -889,7 +889,7 @@ class PersonalProduct:
     @historical_operation
     def execute(self, operation, *, reviewed, authorized, accept_native=False, confirm_no_checks=False):
         require(authorized is True, "Separately authorize this finite personal execution")
-        with invocation_lock(self.c.memory.control):
+        with invocation_lock(self.c.memory.control, memory=self.c.memory):
             row = self.record()
             require(row is not None and row["pull"] is not None, "Original PR required")
             entry = next((r for r in row["execution"] if r["approval"] == reviewed), None)
@@ -1114,7 +1114,7 @@ class PersonalProduct:
         self.save(row)
 
     def qualified(self):
-        observed = self.c.memory.inspect()
+        observed = self.c.memory.observation()
         row = self.record(_observed=observed)
         require(row is not None and row["gates"], "Actual current post-PR evidence missing")
         latest = row["gates"][-1]

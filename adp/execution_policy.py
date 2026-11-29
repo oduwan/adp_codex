@@ -52,14 +52,14 @@ class ReservedSafety:
             self.guard._verify(Attestation(stored["reviewer"], stored["reference"], stored["subject"]),
                                "progress", stored["subject"], authors=item["authors"])
             approval = baseline
-        memory = self.guard.memory.inspect()
+        memory = self.guard.memory.observation()
         require(memory["health"] == "SYNCED", "Memory changed during reserved safety inspection")
         return Safety(Decision(DecisionKind.ALLOW, "Only this existing bounded reservation", baseline),
                       memory["local_owner"], tuple(item["authors"]), memory["local_head"], approval)
 
 
 def policy_task(memory, admission, requirement_id, source_ref):
-    observed = memory.inspect()
+    observed = memory.observation()
     require(observed["health"] == "SYNCED" and observed["local_owner"], "Current M1 ownership is required")
     task = memory._task(observed["tasks"], admission.task_id)
     state = observed["state"]

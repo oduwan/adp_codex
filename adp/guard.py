@@ -18,7 +18,6 @@ from .guard_types import (Action, ActionKind, Attestation, Baseline, Campaign, C
                           Requirement, data)
 from .memory import Memory
 from .schema import encode, integer, require, string
-from .storage import locked
 
 T = TypeVar("T")
 BAD_OUTCOMES = {Outcome.FAIL, Outcome.ERROR, Outcome.TIMEOUT}
@@ -120,7 +119,7 @@ class ProgressGuard:
         require(self.authority.fence_accounting() is True, "Accounting episode admission expired or lost provenance")
 
     def _snapshot(self, task_id: str, identifier: str) -> tuple[dict, dict, dict]:
-        inspected = self.memory.inspect()
+        inspected = self.memory.observation()
         if inspected["health"] != "SYNCED":
             raise Conflict("Guard needs a synchronized canonical checkpoint; inspect recovery")
         state = inspected["state"]
@@ -133,7 +132,7 @@ class ProgressGuard:
 
     def _change(self, task_id: str, identifier: str,
                 transition: Callable[[dict, dict, dict], T], *, _admission=False) -> tuple[T, Decision]:
-        with locked(self.memory.control):
+        with self.memory.transaction():
             head, state, tasks = self.memory._start()
             task = self.memory._task(tasks, task_id)
             item = self._get(state, task, identifier)
@@ -170,7 +169,7 @@ class ProgressGuard:
         limits(spec_data["limits"])
         strings(spec_data["acceptance"], 16, 128, nonempty=True)
         strings(spec_data["dependencies"], 16, 128)
-        inspected = self.memory.inspect()
+        inspected = self.memory.observation()
         require(inspected["health"] == "SYNCED", "Admission requires synchronized memory")
         task = self.memory._task(inspected["tasks"], task_id)
         return digest({"repository": self.memory.config.identity,
@@ -180,7 +179,7 @@ class ProgressGuard:
         identifier = requirement_id(spec.contract, spec.gate)
         subject = self.admission_subject(task_id, spec)
         self._verify(evidence, "admission", subject)
-        with locked(self.memory.control):
+        with self.memory.transaction():
             head, state, tasks = self.memory._start()
             task = self.memory._task(tasks, task_id)
             requirements = self._requirements(state)

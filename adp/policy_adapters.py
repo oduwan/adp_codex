@@ -153,7 +153,7 @@ class M2SafetyAdapter:
 
     def observe(self, task: Task) -> Safety:
         decision = self.guard.inspect(task.task_id, task.requirement_id)
-        memory = self.guard.memory.inspect()
+        memory = self.guard.memory.observation()
         require(memory["health"] == "SYNCED", "Memory checkpoint is not synchronized")
         item = memory["state"]["progress_guard"]["requirements"][task.requirement_id]
         # Detect a guard-state race between the two observational reads.

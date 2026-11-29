@@ -120,7 +120,10 @@ history rewrite. Current assignment/file bounds fail closed when exhausted.
 
 The implementation requires a POSIX filesystem with `flock`, atomic rename,
 hard links and directory fsync. Unsupported platforms fail closed for writes.
-Read-only inspection does not acquire locks or fetch. Hostile same-user concurrent
+Read-only inspection never creates a lock or fetches. Issue #75 participates in
+the existing canonical lock with a nonblocking shared read: an active writer
+returns an observation-unavailable result without state or execution authority.
+There is no waiting, lock-file write or inference of RUNNING. Hostile same-user concurrent
 filesystem replacement is outside the isolation model; use OS access controls.
 
 ## M2 explicit state version 2

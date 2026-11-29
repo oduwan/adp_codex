@@ -17,7 +17,8 @@ from adp.guard_types import (Action, ActionKind, Attestation, Campaign, Classifi
     Progress, ProgressKind, Requirement)
 from adp.memory import Memory
 from adp.schema import MAX_JOURNAL, bundle, encode, key
-from adp.storage import atomic
+from adp.storage import atomic, locked
+from contextlib import contextmanager
 
 
 class SyntheticAuthority:
@@ -64,6 +65,13 @@ class Checkpoints:
         content = load_json(self.file, MAX_JOURNAL)
         bundle(content["state"], content["tasks"], self.config.identity)
         return {"health": "SYNCED", **content}
+
+    observation = inspect
+
+    @contextmanager
+    def transaction(self):
+        with locked(self.control):
+            yield
 
     _task = staticmethod(Memory._task)
 

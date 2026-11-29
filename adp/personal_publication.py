@@ -114,7 +114,7 @@ class PersonalPublication:
         require(type(row["schema_version"]) is int and row["schema_version"] in ((1, 2) if self.c.episode else (1,))
                 and row["action_id"] == digest({"personal-publication": row["view"]})
                 and row["view"]["setup_approval"] == self.personal.intent["approval"]
-                and row["view"]["generation"] == (_observed if _observed is not None else self.c.memory.inspect())["state"]["generation"],
+                and row["view"]["generation"] == (_observed if _observed is not None else self.c.memory.observation())["state"]["generation"],
                 "Publication identity, consent or ownership changed")
         view = row["view"]
         require(view.get("plan_policy") is None or view.get("plan_disabled_rules_assent") == PLAN_ASSENT,
@@ -203,7 +203,7 @@ class PersonalPublication:
         Recompare per object; this is not a new approval or a substitute for
         runtime verification at cold entry and immutable handoff.
         """
-        observed = _observed if _observed is not None else self.c.memory.inspect()
+        observed = _observed if _observed is not None else self.c.memory.observation()
         require(observed["health"] == "SYNCED" and observed["local_owner"], "Current review owner is required")
         state, task = observed["state"], observed["tasks"][key(self.c.task_id)]
         row, reviews, workers = self.c.record(), {}, self.c.workers.records()
@@ -307,7 +307,7 @@ class PersonalPublication:
             if old is not None:
                 require(self.port._value("--no-replace-objects", "merge-base", old, self.c.revision()) == old,
                         "Unknown or non-fast-forward feature ancestry; no fetch/force fallback")
-            state = self.c.memory.inspect()
+            state = self.c.memory.observation()
             row = self.c.record()
             review = self.c.worker(row["code_review"])
             view = {"mode": "PERSONAL_PUBLICATION", "repository": self.personal.plan["repository"],
@@ -401,7 +401,7 @@ class PersonalPublication:
         binding = self.transport.credential_binding
         if self.c.episode:
             self.c.episode_fence()
-        observed = self.c.memory.inspect()  # One late actual canonical observation.
+        observed = self.c.memory.observation()  # One late actual canonical observation.
         same_observation(basis["subject"], observed)
         task = observed["tasks"][key(self.c.task_id)]
         item = self.guard._get(observed["state"], task, row["requirement"])
@@ -450,7 +450,7 @@ class PersonalPublication:
         if capture is not None:
             from .personal_read_frame import _CURRENT
             from .personal_episode import same_observation
-            actual = self.c.memory.inspect()
+            actual = self.c.memory.observation()
             same_observation(capture["subject"], actual)
             if self._write_basis is not None:
                 same_observation(self._write_basis["subject"], actual)
@@ -465,7 +465,7 @@ class PersonalPublication:
                     budget=budget, caps=(budget.end, budget.request_seconds, budget.maximum_calls))
         elif self._dispatching:
             from .personal_episode import same_observation
-            actual = self.c.memory.inspect()
+            actual = self.c.memory.observation()
             if self._write_basis is None:
                 budget = self.service._budget.get()
                 require(budget is not None, "Original publication budget required")
@@ -566,7 +566,7 @@ class PersonalPublication:
     def initialize(self):
         row = self.live()
         task_key = key(self.c.task_id)
-        state = self.c.memory.inspect()
+        state = self.c.memory.observation()
         task = {"task_id": self.c.task_id, "identity": {"repository_id": self.personal.repository_id,
             "issue_id": self.personal.plan["issue_id"], "forge": "github"}, "workspace_key": digest(row["view"]["administration"]),
             "admission": digest({"original": self.personal.plan["original_digest"], "scope_review": self.c.record()["original_review"]}),
@@ -621,7 +621,7 @@ class PersonalPublication:
             "protection", {"protection": data(protection), "snapshot": data(snapshot)}, _row=row)),)
         # These Task fields describe one canonical observation. Later policy
         # and dispatch fences still make their own independent observations.
-        observed = self.c.memory.inspect()
+        observed = self.c.memory.observation()
         state = observed["state"]
         task = Task(self.personal.repository_id, self.c.task_id, self.target.branch.split("/")[-1], row["view"]["revision"], self.target.ref,
             row["requirement"], state["generation"], state["progress_guard"]["task_epochs"][key(self.c.task_id)],
@@ -698,7 +698,7 @@ class PersonalPublication:
         require(reconcile_only is True and authorize_memory is True
                 or not reconcile_only and authorized is True and assume_quiescence is True and confirm_project_rules is True,
                 "Separately confirm the exact publication, project rules and finite quiescence warrant")
-        with invocation_lock(self.c.memory.control):
+        with invocation_lock(self.c.memory.control, memory=self.c.memory):
             qualification = {}
             existing = self.record()
             if existing is not None:

@@ -128,6 +128,7 @@ class RuntimeWorkTests(unittest.TestCase):
         pub=PersonalPublication.__new__(PersonalPublication)
         pub.c=SimpleNamespace(episode=False,task_id=task.task_id,memory=SimpleNamespace(inspect=Mock(side_effect=lambda:deepcopy(observed))),
             source_authors=Mock(return_value=task.authors))
+        pub.c.memory.observation = pub.c.memory.inspect
         pub.personal=SimpleNamespace(repository_id=task.repository_id,intent={"governance":[]})
         pub.target=SimpleNamespace(ref=task.source_ref,branch=task.source_ref.removeprefix("refs/heads/"))
         pub.cfg=object();pub.service=service();pub.guard=object();pub.clock=lambda:fixture.now
@@ -184,6 +185,7 @@ class RuntimeWorkTests(unittest.TestCase):
         def inspect():events.append("inspect");return deepcopy(observed)
         product.c=SimpleNamespace(episode=False,memory=SimpleNamespace(inspect=Mock(side_effect=inspect)),revision=lambda:"b"*40,
             record=lambda:{"feature_administration":{"fixed":"administration"}})
+        product.c.memory.observation = product.c.memory.inspect
         product.target=SimpleNamespace(ref="refs/heads/work/task",branch="work/task")
         product.local=Mock(return_value="review-seal")
         product.facts=Mock(return_value={"policy":{}})

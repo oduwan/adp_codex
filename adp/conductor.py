@@ -73,7 +73,11 @@ class Conductor:
         return evidence
 
     def status(self):
-        observed = self.journal.inspect()
+        observed = self.memory.inspect()
+        if observed["health"] != "SYNCED":
+            return {"mode": "READ_ONLY", "status": "OBSERVATION_UNAVAILABLE",
+                    "memory_health": observed["health"], "foreground": "UNKNOWN"}
+        require(observed["state"]["schema_version"] == 3, "Explicit execution upgrade is required")
         execution = copy.deepcopy(observed["state"]["execution"])
         # A checkpoint is no promise that a process is still running.
         for task in execution["tasks"].values():
@@ -81,8 +85,10 @@ class Conductor:
                 if job["status"] in ("PREPARED", "RUNNING"):
                     observation = self.runtime.observe(job["request_id"])
                     job["observed_runtime"] = observation.status
+        self.memory._view_boundary(observed)
         return {"mode": "READ_ONLY", "generation": observed["state"]["generation"],
-                "local_owner": observed["local_owner"], "execution": execution}
+                "local_owner": observed["local_owner"], "execution": execution,
+                "memory_checkpoint": observed["local_head"], "observation_scope": "COHERENT_COMMITTED_M1_NOT_REMOTE_READINESS"}
 
     def _task(self, admission):
         return self.journal.inspect()["state"]["execution"]["tasks"][key(admission.task_id)]
@@ -155,7 +161,7 @@ class Conductor:
         require(candidate.status == Status.READY, "Only independently qualified current M4 READY tasks may start")
         require(value(project.root, "rev-parse", "HEAD") == admission.expected_revision
                 and candidate.repository.checkout_sha == admission.expected_revision, "Admission source SHA is stale")
-        observed = self.memory.inspect()
+        observed = self.memory.observation()
         if key(admission.task_id) not in observed["tasks"]:
             self.memory.add_task(admission.task_id, admission.expected_revision)
         else:
@@ -479,7 +485,7 @@ class Conductor:
     def _privacy_preflight(self):
         # A legacy tainted checkpoint/journal needs operator remediation. Any
         # ordinary checkpoint would otherwise copy the disclosure again.
-        observed = self.memory.inspect()
+        observed = self.memory.observation()
         snapshots = [observed.get("state", {})]
         pending = self.memory.control / "pending.json"
         if pending.exists():
@@ -505,7 +511,7 @@ class Conductor:
                     Observation(Outcome.UNKNOWN, (reference,), tuple(item["unresolved"]), risk=risk))
 
     def _deliver(self, admission, assignment_id, job, outcome, *, evidence=(), summary=None):
-        observed = self.memory.inspect()
+        observed = self.memory.observation()
         task = observed["tasks"][key(admission.task_id)]
         assignment = task["assignments"][assignment_id]
         result = {"outcome": outcome if outcome in ("PASS", "FAIL", "ERROR", "SKIP", "UNKNOWN") else "ERROR",
@@ -700,7 +706,7 @@ class Conductor:
 
     def _recover_orphans(self, admission, generation):
         """Account interrupted pre-dispatch reservations, never replace them silently."""
-        observed = self.memory.inspect()
+        observed = self.memory.observation()
         task = observed["tasks"][key(admission.task_id)]
         recorded = self._task(admission)["jobs"]
         for aid, assignment in task["assignments"].items():
@@ -1001,5 +1007,5 @@ class Conductor:
                 refs = value(project.root, "ls-remote", "--refs", remote, task["source_ref"]).splitlines()
                 published = refs[0].split()[0] if len(refs) == 1 else None
             require(published == task["revision"], "Unpublished product source is not portable; handoff refused")
-        require(self.memory.inspect()["inbox_count"] == 0, "Process immutable inbox results before handoff")
+        require(self.memory.observation()["inbox_count"] == 0, "Process immutable inbox results before handoff")
         return self.memory.handoff()

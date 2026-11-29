@@ -79,7 +79,7 @@ class PersonalCoordinator:
                     and read_private(Path(p["effects"]["marker"])) == {"schema_version": 1,
                         "directory": str(self.personal.directory), "approval": self.personal.intent["approval"]}
                     and p["window"]["issued_at"] <= self.clock() < p["window"]["expires_at"], "Personal consent changed or expired")
-        observed = self.memory.inspect()
+        observed = self.memory.observation()
         require(observed["health"] == "SYNCED" and observed["local_owner"], "The original synchronized M1 owner is required")
         if self.episode:
             from .personal_episode import same_observation
@@ -161,7 +161,7 @@ class PersonalCoordinator:
             if historical:
                 from .personal_history import retained
                 retained(self.runtime, worker)
-                current = self.memory.inspect()
+                current = self.memory.observation()
                 job = current["tasks"][key(self.task_id)]["assignments"].get(worker["assignment"]["assignment_id"])
                 require(worker["phase"] == "ACCOUNTED" and worker["observation"]["result"]["approved"] is False
                         and worker["observation"]["result"]["criteria"] == [] and job is not None
@@ -191,8 +191,7 @@ class PersonalCoordinator:
         if not self.episode:
             return self.memory.assign(self.task_id, "worker:" + row["request"]["id"])
         from .accounting_policy import consume_request
-        from .storage import locked
-        with locked(self.memory.control):
+        with self.memory.transaction():
             self.live()
             head, state, tasks = self.memory._start()
             consume_request(state, key(self.task_id), row["request"]["id"], row["purpose"])
@@ -204,8 +203,7 @@ class PersonalCoordinator:
         if not self.episode:
             return
         from .accounting_policy import entry
-        from .storage import locked
-        with locked(self.memory.control):
+        with self.memory.transaction():
             self.live()
             head, state, tasks = self.memory._start()
             usage = entry(state)["usage"]
@@ -549,7 +547,7 @@ class PersonalCoordinator:
         claims = [SourceClaim(SourceKind.OPERATOR, "personal:exact-local-choices", digest(self.personal.plan), self.rules(), issued, expires)]
         claims += [SourceClaim(d.kind, d.reference, d.digest, self.rules(), issued, expires) for d in snapshot.documents]
         provider.sources = tuple(self.authority.source(provider, claim, snapshot) for claim in claims)
-        observed = self.memory.inspect()
+        observed = self.memory.observation()
         memory_task = observed["tasks"][key(self.task_id)]
         requirement = permit.decision.baseline.requirement_id
         item = self.guard._snapshot(self.task_id, requirement)[2]
@@ -564,7 +562,7 @@ class PersonalCoordinator:
         self.original_approval()
         p = self.personal.plan
         require(plan.policy_effect == Effect.ALLOW and plan.task.repository_id == self.personal.repository_id
-                and plan.task.task_id == self.task_id and plan.task.generation == self.memory.inspect()["state"]["generation"]
+                and plan.task.task_id == self.task_id and plan.task.generation == self.memory.observation()["state"]["generation"]
                 and plan.request.operation in p["operations"], "Personal operation is not delegated")
         op, payload = plan.request.operation, plan.payload
         root = Path(p["checkout"]["path"]) if op == Operation.BRANCH else self.personal.feature
@@ -681,14 +679,14 @@ class PersonalCoordinator:
     def initialize_run(self):
         row = self.record()
         if row is None:
-            require(key(self.task_id) not in self.memory.inspect()["tasks"], "Lost private execution journal cannot reset existing M1 work")
+            require(key(self.task_id) not in self.memory.observation()["tasks"], "Lost private execution journal cannot reset existing M1 work")
             row = {"schema_version": 2, "approval": self.personal.intent["approval"],
-                "generation": self.memory.inspect()["state"]["generation"], "phase": "SCOPE", "revision": self.revision(),
+                "generation": self.memory.observation()["state"]["generation"], "phase": "SCOPE", "revision": self.revision(),
                 "original_review": None, "developer": None, "candidate": None, "code_review": None,
                 "actions": {}, "coordination": None, "gates": [], "feedback": [], "observations": 0,
                 "feature_administration": None if self.personal.plan["feature"]["prepare"] else self.personal.plan["administration"]}
             self.save(row)
-        if key(self.task_id) not in self.memory.inspect()["tasks"]:
+        if key(self.task_id) not in self.memory.observation()["tasks"]:
             self.memory.add_task(self.task_id, row["revision"])
         return row
 
@@ -936,7 +934,7 @@ class PersonalCoordinator:
         require(any(a["operation"] == Operation.COMMIT and a["status"] == "OBSERVED"
                     and a["observation"]["revision"] == row["revision"] for a in row["actions"].values()),
                 "Canonical source transition requires its observed original Git CAS")
-        if self.memory.inspect()["tasks"][key(self.task_id)]["source_revision"] != row["revision"]:
+        if self.memory.observation()["tasks"][key(self.task_id)]["source_revision"] != row["revision"]:
             self.memory.set_revision(self.task_id, row["revision"])
         row = self.record()
         row["phase"] = "CODE"
@@ -950,7 +948,7 @@ class PersonalCoordinator:
         if row["phase"] == "CHECKS":
             # Check observation uses a new guarded action at the actual new SHA.
             # It can remain pending without accepting the original requirement.
-            if self.memory.inspect()["tasks"][key(self.task_id)]["source_revision"] != row["revision"]:
+            if self.memory.observation()["tasks"][key(self.task_id)]["source_revision"] != row["revision"]:
                 self.memory.set_revision(self.task_id, row["revision"])
             permit = self.reserve("checks:" + attempt)
             row = self.record()
@@ -999,12 +997,12 @@ class PersonalCoordinator:
         require(operation in ("run", "resume", "handoff"), "Unsupported personal invocation")
         if operation == "handoff":
             # Expiry revokes execution, not a safe explicit owner release.
-            observed = self.memory.inspect()
+            observed = self.memory.observation()
             require(observed["health"] == "SYNCED" and observed["local_owner"], "Original M1 owner is required for handoff")
         else:
             self.fresh()
         row = self.record()
-        state = self.memory.inspect()
+        state = self.memory.observation()
         root = self.personal.feature if self.personal.feature.exists() else Path(self.personal.plan["checkout"]["path"])
         view = {"mode": "PERSONAL", "operation": operation, "approval": self.personal.intent["approval"],
             "development_protocol": row["schema_version"] if row else 2,
@@ -1025,13 +1023,13 @@ class PersonalCoordinator:
             self.require_development_protocol()
         _, initial_token = self.invocation(operation)
         require(reviewed == initial_token, "Personal invocation changed; review it again without renewing the enrollment")
-        with invocation_lock(self.memory.control):
+        with invocation_lock(self.memory.control, memory=self.memory):
             _, token = self.invocation(operation)
             require(reviewed == token, "Personal invocation changed; review it again without renewing the enrollment")
             try:
                 if operation == "handoff":
                     self.workers.fence()
-                    execution = self.memory.inspect()["state"]["execution"]
+                    execution = self.memory.observation()["state"]["execution"]
                     external = [a for a in execution["actions"].values() if a["task_key"] == key(self.task_id)]
                     require(all(a["status"] == "OBSERVED" for a in external)
                             and not list(self.memory.control.glob("network-stop-*.json")),
@@ -1051,7 +1049,7 @@ class PersonalCoordinator:
                             and (self.record() is None or self.record()["coordination"] is None)
                             and (self.record() is None or all(a["status"] == "OBSERVED"
                                 and ("worktree" not in a or a["worktree"]["status"] == "OBSERVED") for a in self.record()["actions"].values()))
-                            and all(item["active"] is None for item in self.memory.inspect()["state"]["progress_guard"]["requirements"].values()),
+                            and all(item["active"] is None for item in self.memory.observation()["state"]["progress_guard"]["requirements"].values()),
                             "Reconcile worker/operation intents before handoff")
                     self.memory.handoff()
                     return {"status": "HANDED_OFF", "execution": "STOPPED", "authority": "REVOKED"}
@@ -1116,11 +1114,13 @@ class PersonalCoordinator:
             workers.append({"role": r["purpose"], "phase": r["phase"], "request_id": r["request"]["id"],
                 "runtime_status": str(actual.status) if bound else "UNKNOWN", "stopped": actual.stopped if bound else None})
             if running and status == "ACTIVE_RESERVATION":status = "RUNNING"
+        self.memory._view_boundary(observed)  # Closing canonical subject; no mixed writer prefix.
         return {"mode": "PERSONAL", "status": status, "phase": phase, "progress_guard": decisions, "guard_observations": guards,
             "code_review": code_review, "remote_scope": "NOT_REOBSERVED_BY_STATUS",
             "repository_id": self.personal.repository_id, "issue": self.personal.plan["issue"],
             "local_owner": observed["local_owner"], "generation": observed["state"]["generation"],
             "memory_health": observed["health"], "revision": self.revision(),
+            "memory_checkpoint": observed["local_head"], "observation_scope": "COHERENT_COMMITTED_M1_NOT_REMOTE_READINESS",
             "workers": workers, "status_authority": "OBSERVATION_ONLY_NO_REPLACEMENT_OR_CANCELLATION",
             "check_results": row["gates"] if row else [], "product_acceptance": "NOT_ACCEPTED",
             "external_operations": "NOT_DELEGATED", "merge": "MANUAL",

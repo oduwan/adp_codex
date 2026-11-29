@@ -29,7 +29,7 @@ class PersonalAuthority:
             return False
         from .accounting_policy import entry
         relation, _, subject = self.c.personal._active_view(memory=self.c.memory)
-        observed = self.c.memory.inspect()
+        observed = self.c.memory.observation()
         from .personal_episode import same_observation
         same_observation(subject, observed)
         require(observed["health"] == "SYNCED" and observed["local_owner"]
@@ -98,7 +98,7 @@ class PersonalAuthority:
     def _validate(self, body, *, _observed=None, _history_capture=None):
         fields(body, "schema_version purpose subject kind payload principal approval generation expires_at")
         require(body["schema_version"] == 1 and body["approval"] == self.c.personal.intent["approval"]
-                and body["generation"] == (_observed if _observed is not None else self.c.memory.inspect())["state"]["generation"]
+                and body["generation"] == (_observed if _observed is not None else self.c.memory.observation())["state"]["generation"]
                 and self.c.clock() < body["expires_at"] == self.c.personal.plan["window"]["expires_at"],
                 "Personal authority expired or ownership changed")
         kind, payload, purpose, subject = (body[name] for name in ("kind", "payload", "purpose", "subject"))

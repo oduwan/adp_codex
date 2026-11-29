@@ -6,6 +6,9 @@ import hashlib
 import os
 import secrets
 import uuid
+import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from .config import Config, load_json, safe_path
@@ -14,7 +17,7 @@ from .git import SHA, author, git, value
 from .schema import (KEY, MAX_ASSIGNMENTS, MAX_JOURNAL, MAX_JSON, MAX_RESULT,
                      MAX_TASKS, bundle, decode, encode, fields, key, require,
                      result_schema, string)
-from .storage import atomic, clear_slot, interrupted_slot, locked, sync_directory
+from .storage import atomic, clear_slot, interrupted_slot, locked, lock_held, lock_identity, observing, sync_directory
 from .runtime_limits import measured
 
 IGNORE = b"/inbox/\n"
@@ -35,6 +38,109 @@ class Memory:
         self.branch, self.path = config.require_storage()
         self.common = safe_path(Path(value(config.root, "rev-parse", "--path-format=absolute", "--git-common-dir")))
         self.control = safe_path(self.common / "adp" / key(self.branch))
+        self._view = ContextVar("adp_m1_owning_view", default=None)
+
+    def _view_identity(self):
+        return (os.getpid(), threading.get_ident(), self.config.root, self.config.identity, self.config.remote,
+                self.branch, self.path, self.common, self.control, self.pinned_local_remote)
+
+    def _owning_view(self):
+        view = self._view.get()
+        if view is not None:
+            try:
+                require(view["identity"] == self._view_identity() and not view["invalid"],
+                        "Owning M1 observation invalidated; reopen and qualify the original state")
+                lease = view["lease"]
+                if lease is None:
+                    require(lock_held(self.control), "Owning transaction lock was released")
+                else:
+                    from .execution_memory import _InvocationLease
+                    require(type(lease) is _InvocationLease and lease.holds(self.control), "Owning invocation changed")
+            except BaseException:
+                view["invalid"] = True
+                raise
+        return view
+
+    @contextmanager
+    def owning(self, lease):
+        """One decoded committed subject, only under a real existing lock."""
+        parent = self._owning_view()
+        if parent is not None:
+            require(lease is parent["lease"] or lease is None and lock_held(self.control),
+                    "Nested owning observation differs from its actual lock")
+            try:
+                yield
+            except BaseException:
+                parent["invalid"] = True
+                raise
+            return
+        view = {"identity": self._view_identity(), "lease": lease, "snapshot": None,
+                "invalid": False, "transition": False, "lock": None}
+        token = self._view.set(view)
+        try:
+            self._owning_view()  # Reject fabricated/inactive/forked leases.
+            if lease is not None:
+                current = self.inspect()
+                require(current["health"] == "SYNCED", "Owning invocation needs synchronized canonical memory")
+                view["snapshot"] = copy.deepcopy(current)
+            yield
+        finally:
+            view["invalid"] = True  # Also revoke references retained by copy_context().
+            self._view.reset(token)
+
+    @contextmanager
+    def transaction(self):
+        from .personal_read_frame import forbid_writes
+        forbid_writes()
+        self._owning_view()  # Reject inherited/closed views before waiting on EX.
+        with locked(self.control), self.owning(None):
+            yield
+
+    def _view_boundary(self, snapshot, *, physical=False):
+        """Current mutable canonical facts, without decoding its Git tree again."""
+        with observing(self.control) as available:
+            require(available, "Canonical writer active; owning observation unavailable")
+            require(not (self.control / "pending.json").exists(), "An interrupted checkpoint requires explicit recover")
+            self._layout()
+            require(value(self.path, "rev-parse", "HEAD") == snapshot["local_head"] == self._remote_head(),
+                    "Owning canonical checkpoint changed")
+            require(not value(self.path, "status", "--porcelain", "--untracked-files=all"),
+                    "Memory has uncommitted changes; inspect recovery")
+            if physical:
+                require(load_json(self.path / "state.json") == snapshot["state"], "Canonical state differs from commit")
+                directory = self.path / "tasks"
+                actual = {p.stem: load_json(p) for p in directory.iterdir()} if directory.exists() else {}
+                require(actual == snapshot["tasks"] and (self.path / ".gitignore").read_bytes() == IGNORE,
+                        "Canonical task or ignore files differ from commit")
+            result = copy.deepcopy(snapshot)
+            result.update(local_owner=self._owns(snapshot["state"]["owner"]), inbox_count=len(self._inbox()))
+            require(result["local_owner"] == snapshot["local_owner"], "Owning credential changed")
+            return result
+
+    def observation(self, *, _observed=None):
+        """Internal same-checkpoint read, never an authorization decision."""
+        view = self._owning_view()
+        try:
+            if view is None or view["transition"]:
+                result = self.inspect()
+            elif view["snapshot"] is None:
+                result = self.inspect()
+                require(result["health"] == "SYNCED", "Owning observation needs synchronized canonical memory")
+                view["snapshot"] = copy.deepcopy(result)
+            elif lock_identity(self.control) is not None and view["lock"] is lock_identity(self.control):
+                # _start qualified this exact EX lock and committed subject.
+                # No provisional transition is served, and releasing/reopening
+                # the lock changes its identity. External boundaries stay live.
+                result = copy.deepcopy(view["snapshot"])
+                result["inbox_count"] = len(self._inbox())
+            else:
+                result = self._view_boundary(view["snapshot"])
+            require(_observed is None or _observed == result, "Supplied canonical observation is stale or foreign")
+            return result
+        except BaseException:
+            if view is not None:
+                view["invalid"] = True
+            raise
 
     def _write_git(self, cwd: Path, *args: str, input: bytes | None = None) -> bytes:
         if self.pinned_local_remote is None:
@@ -278,7 +384,26 @@ class Memory:
 
     @measured("memory.inspect")
     def inspect(self, *, recovery=False) -> dict:
-        """Observe only: no locks, fetch, token creation, index refresh or refs."""
+        """Fresh coherent read; never create a lock, wait for a writer or write."""
+        try:
+            with observing(self.control) as available:
+                if not available:
+                    result = {"health": "OBSERVATION_UNAVAILABLE", "owner": None, "remote_head": None,
+                              "observation_scope": "CANONICAL_WRITER_ACTIVE", "foreground": "UNKNOWN"}
+                else:
+                    result = self._inspect(recovery=recovery)
+            view = self._view.get()
+            if view is not None and not view["transition"] and view["snapshot"] is not None:
+                old = view["snapshot"]
+                if result.get("local_head") != old["local_head"] or result["health"] != "SYNCED" or result.get("local_owner") != old["local_owner"]:
+                    view["invalid"] = True
+            return result
+        except BaseException:
+            if self._view.get() is not None and not self._view.get()["transition"]:
+                self._view.get()["invalid"] = True
+            raise
+
+    def _inspect(self, *, recovery=False) -> dict:
         remote = self._remote_head()
         if not self.path.exists():
             return {"health": "REMOTE_AVAILABLE" if remote else "UNINITIALIZED",
@@ -379,11 +504,27 @@ class Memory:
         author(self.config.root)
         if (self.control / "pending.json").exists():
             raise Conflict("An interrupted checkpoint requires explicit recover")
-        head, state, tasks = self._local()
-        if head != self._remote_head():
-            raise Conflict("Remote memory differs; use explicit recovery, never auto-merge")
+        view = self._owning_view()
+        if view is not None:
+            require(lock_held(self.control) and not view["transition"], "Canonical transaction lock is required")
+        if view is not None and view["snapshot"] is not None:
+            try:
+                actual = self._view_boundary(view["snapshot"], physical=True)
+            except BaseException:
+                view["invalid"] = True
+                raise
+            head, state, tasks = actual["local_head"], actual["state"], actual["tasks"]
+        else:
+            head, state, tasks = self._local()
+            if head != self._remote_head():
+                raise Conflict("Remote memory differs; use explicit recovery, never auto-merge")
+            if view is not None:
+                view["snapshot"] = copy.deepcopy({"health": "SYNCED", "local_head": head, "remote_head": head,
+                    "state": state, "tasks": tasks, "local_owner": self._owns(state["owner"]), "inbox_count": len(self._inbox())})
         if owned:
             self._owner(state)
+        if view is not None:
+            view["lock"] = lock_identity(self.control)
         return head, copy.deepcopy(state), copy.deepcopy(tasks)
 
     def _write_files(self, state: dict, tasks: dict[str, dict], *, _fence=None) -> None:
@@ -411,45 +552,72 @@ class Memory:
     def _checkpoint(self, head: str, state: dict, tasks: dict[str, dict], *, _fence=None, _purpose=None) -> dict:
         from .personal_read_frame import forbid_writes
         forbid_writes()
-        if _fence is not None:
-            _fence()
-        previous, _ = self._read_ref(head)
-        if previous.get("progress_guard", {}).get("schema_version") == 2:
-            from .accounting_policy import entry
-            old, new = entry(previous), entry(state)
-            require(new is not None and {k: v for k, v in old.items() if k != "usage"} ==
-                    {k: v for k, v in new.items() if k != "usage"}, "An accounting lineage cannot be replaced or renewed")
-            before, after = old["usage"], new["usage"]
-            require(all(after[n] >= before[n] for n in ("observations", "checks", "seconds", "samples", "payload_bytes"))
-                    and all(after["requests"].get(k) == v for k, v in before["requests"].items())
-                    and after["check_ids"][:len(before["check_ids"])] == before["check_ids"]
-                    and previous["progress_guard"]["requirements"].keys() <= state["progress_guard"]["requirements"].keys(),
-                    "Accounting consumption and admitted history are append-only")
-            require(state["progress_guard"]["task_epochs"].get(old["parent_task"]) == previous["progress_guard"]["task_epochs"][old["parent_task"]]
-                    and {k for k, v in state["progress_guard"]["requirements"].items() if old["parent_task"] in v["tasks"]} ==
-                        {k for k, v in previous["progress_guard"]["requirements"].items() if old["parent_task"] in v["tasks"]}
-                    and all(state["progress_guard"]["requirements"].get(k) == v for k, v in
-                            previous["progress_guard"]["requirements"].items() if old["parent_task"] in v["tasks"]),
-                    "All historical parent guard records and its epoch remain immutable")
-        state["revision"] += 1
-        state["task_keys"] = sorted(tasks)
-        if state["schema_version"] in (2, 3):
-            epochs = state["progress_guard"]["task_epochs"]
-            state["progress_guard"]["task_epochs"] = {
-                task_key: epochs.get(task_key, state["revision"]) for task_key in tasks}
-        bundle(state, tasks, self.config.identity)
-        pending = {"base": head, "state": state, "tasks": tasks}
-        if _purpose is not None:
-            self._journal_purpose(_purpose)
-            require(callable(_fence), "Exact-purpose checkpoint requires live authority")
-            pending.update(schema_version=2, policy_fence=copy.deepcopy(_purpose))
-        if _fence is not None:
-            _fence()
-        atomic(self.control / "pending.json", encode(pending, MAX_JOURNAL))
-        self._finish(pending, _fence=_fence, _purpose=_purpose)
-        return self.inspect()
+        original_view = self._view.get()
+        try:
+            if _fence is not None:
+                _fence()
+            view = self._owning_view()
+            if view is not None and view["snapshot"] is not None:
+                require(lock_held(self.control) and not view["transition"] and head == view["snapshot"]["local_head"]
+                        and value(self.path, "rev-parse", "HEAD") == head, "Checkpoint expected-old observation changed")
+                previous = view["snapshot"]["state"]
+            else:
+                previous, _ = self._read_ref(head)
+            if previous.get("progress_guard", {}).get("schema_version") == 2:
+                from .accounting_policy import entry
+                old, new = entry(previous), entry(state)
+                require(new is not None and {k: v for k, v in old.items() if k != "usage"} ==
+                        {k: v for k, v in new.items() if k != "usage"}, "An accounting lineage cannot be replaced or renewed")
+                before, after = old["usage"], new["usage"]
+                require(all(after[n] >= before[n] for n in ("observations", "checks", "seconds", "samples", "payload_bytes"))
+                        and all(after["requests"].get(k) == v for k, v in before["requests"].items())
+                        and after["check_ids"][:len(before["check_ids"])] == before["check_ids"]
+                        and previous["progress_guard"]["requirements"].keys() <= state["progress_guard"]["requirements"].keys(),
+                        "Accounting consumption and admitted history are append-only")
+                require(state["progress_guard"]["task_epochs"].get(old["parent_task"]) == previous["progress_guard"]["task_epochs"][old["parent_task"]]
+                        and {k for k, v in state["progress_guard"]["requirements"].items() if old["parent_task"] in v["tasks"]} ==
+                            {k for k, v in previous["progress_guard"]["requirements"].items() if old["parent_task"] in v["tasks"]}
+                        and all(state["progress_guard"]["requirements"].get(k) == v for k, v in
+                                previous["progress_guard"]["requirements"].items() if old["parent_task"] in v["tasks"]),
+                        "All historical parent guard records and its epoch remain immutable")
+            state["revision"] += 1
+            state["task_keys"] = sorted(tasks)
+            if state["schema_version"] in (2, 3):
+                epochs = state["progress_guard"]["task_epochs"]
+                state["progress_guard"]["task_epochs"] = {
+                    task_key: epochs.get(task_key, state["revision"]) for task_key in tasks}
+            bundle(state, tasks, self.config.identity)
+            pending = {"base": head, "state": state, "tasks": tasks}
+            if _purpose is not None:
+                self._journal_purpose(_purpose)
+                require(callable(_fence), "Exact-purpose checkpoint requires live authority")
+                pending.update(schema_version=2, policy_fence=copy.deepcopy(_purpose))
+            if _fence is not None:
+                _fence()
+            if view is not None:
+                view["transition"] = True  # Exact-purpose fences inspect actual pending prefixes.
+            try:
+                atomic(self.control / "pending.json", encode(pending, MAX_JOURNAL))
+                published = self._finish(pending, _fence=_fence, _purpose=_purpose)
+                if view is None:
+                    return self.inspect()
+                candidate = {"health": "SYNCED", "local_head": published, "remote_head": published,
+                    "state": copy.deepcopy(state), "tasks": copy.deepcopy(tasks),
+                    "local_owner": self._owns(state["owner"]), "inbox_count": len(self._inbox())}
+                actual = self._view_boundary(candidate, physical=True)
+                changed_owner = (state["owner"], state["generation"]) != (previous["owner"], previous["generation"])
+                view["snapshot"] = copy.deepcopy(actual)
+                view["invalid"] = changed_owner
+                return actual
+            finally:
+                if view is not None:
+                    view["transition"] = False
+        except BaseException:
+            if original_view is not None:
+                original_view["invalid"] = True
+            raise
 
-    def _finish(self, pending: dict, *, expected_remote=_UNREVIEWED_REMOTE, _fence=None, _purpose=None) -> None:
+    def _finish(self, pending: dict, *, expected_remote=_UNREVIEWED_REMOTE, _fence=None, _purpose=None) -> str:
         from .personal_read_frame import forbid_writes
         forbid_writes()
         self._journal_fence(pending, _purpose, _fence)
@@ -478,7 +646,8 @@ class Memory:
         remote = self._remote_head()
         require(expected_remote is _UNREVIEWED_REMOTE or remote == expected_remote,
                 "Reviewed remote checkpoint changed during recovery")
-        if remote != value(self.path, "rev-parse", "HEAD"):
+        published = value(self.path, "rev-parse", "HEAD")
+        if remote != published:
             if _fence is not None:
                 _fence()
             self._push(base)
@@ -486,14 +655,15 @@ class Memory:
             _fence()
         (self.control / "pending.json").unlink()
         sync_directory(self.control)
+        return published
 
     def claim(self, label: str, *, takeover: bool = False,
               confirmed_stopped_owner: str | None = None, initial_only: bool = False) -> dict:
         string(label, 128)
-        with locked(self.control):
+        with self.transaction():
             head, state, tasks = self._start(owned=False)
             if self._owns(state["owner"]):
-                return self.inspect()
+                return self.observation()
             require(state.get("progress_guard", {}).get("schema_version") != 2,
                     "An accounting episode cannot change its original owner generation")
             if initial_only:
@@ -522,7 +692,7 @@ class Memory:
                     assignment["status"] = "incomplete"
 
     def handoff(self) -> dict:
-        with locked(self.control):
+        with self.transaction():
             head, state, tasks = self._start()
             if state["schema_version"] == 3:
                 if state["execution"]["schema_version"] == 3:
@@ -545,6 +715,8 @@ class Memory:
         """
         from .personal_read_frame import forbid_writes
         forbid_writes()
+        if self._view.get() is not None:
+            self._view.get()["invalid"] = True
         author(self.config.root)
         with locked(self.control):
             initial_pending = self._recovery_document(protected=expected_remote is not _UNREVIEWED_REMOTE)
@@ -619,7 +791,7 @@ class Memory:
 
     def add_task(self, identifier: str, source_revision: str | None = None) -> dict:
         task_key = key(identifier)
-        with locked(self.control):
+        with self.transaction():
             head, state, tasks = self._start()
             if task_key in tasks:
                 raise Conflict("Task already exists")
@@ -630,11 +802,11 @@ class Memory:
             return self._checkpoint(head, state, tasks)
 
     def set_revision(self, identifier: str, revision: str) -> dict:
-        with locked(self.control):
+        with self.transaction():
             head, state, tasks = self._start()
             task = self._task(tasks, identifier)
             if revision == task["source_revision"]:
-                return self.inspect()
+                return self.observation()
             self._invalidate({task["key"]: task})
             task["source_revision"] = revision
             task["iteration"] += 1
@@ -649,7 +821,7 @@ class Memory:
 
     def assign(self, identifier: str, worker: str) -> dict:
         string(worker, 128)
-        with locked(self.control):
+        with self.transaction():
             head, state, tasks = self._start()
             result = self._assign(state, tasks, identifier, worker)
             self._checkpoint(head, state, tasks)
@@ -695,7 +867,7 @@ class Memory:
         """Worker-only immutable local delivery; never writes canonical state."""
         from .personal_read_frame import forbid_writes
         forbid_writes()
-        with locked(self.control):
+        with self.transaction():
             _, state, tasks = self._local()
             return self._deliver(envelope, state, tasks)
 
@@ -714,7 +886,7 @@ class Memory:
         return path
 
     def accept(self, assignment_id: str) -> dict:
-        with locked(self.control):
+        with self.transaction():
             head, state, tasks = self._start()
             path = self.path / "inbox" / (key(assignment_id) + ".json")
             envelope = load_json(path, MAX_RESULT)
@@ -723,7 +895,7 @@ class Memory:
             self._checkpoint(head, state, tasks)
             path.unlink()
             sync_directory(path.parent)
-            return self.inspect()
+            return self.observation()
 
     def _accept_result(self, envelope, state, tasks):
         job = self._envelope(envelope, state, tasks)
@@ -734,7 +906,7 @@ class Memory:
         """Remove only deliveries already durably accepted with identical content."""
         from .personal_read_frame import forbid_writes
         forbid_writes()
-        with locked(self.control):
+        with self.transaction():
             _, state, tasks = self._start()
             for path in self._inbox():
                 envelope = load_json(path, MAX_RESULT)
@@ -749,13 +921,13 @@ class Memory:
                         or job["source_revision"] != envelope["source_revision"]):
                     raise Conflict("Unprocessed/stale inbox material requires explicit disposition")
                 path.unlink()
-            return self.inspect()
+            return self.observation()
 
     def retire(self, identifier: str, *, evidence: str, confirmed: bool = False) -> dict:
         string(evidence, 512)
         if not confirmed:
             raise AuthorityError("Retirement requires confirmation of observed durable product disposition")
-        with locked(self.control):
+        with self.transaction():
             head, state, tasks = self._start()
             task = self._task(tasks, identifier)
             if self._inbox() or any(j["status"] == "pending" for j in task["assignments"].values()):
@@ -769,23 +941,23 @@ class Memory:
         forbid_writes()
         if not confirmed:
             raise AuthorityError("Discard requires --confirm-incomplete; no result will be accepted")
-        with locked(self.control):
+        with self.transaction():
             self._local(dirty=True)
             path = self.path / "inbox" / (key(assignment_id) + ".json")
             # A crafted/malformed delivery can also be removed by exact opaque ID.
             require(path.is_file() and not path.is_symlink(), "Delivery does not exist")
             path.unlink()
             sync_directory(path.parent)
-            return self.inspect()
+            return self.observation()
 
     def upgrade_guard(self, *, authorized: bool = False) -> dict:
         """Explicit owner-only v1 -> v2 upgrade; M1 tasks are unchanged."""
         if not authorized:
             raise AuthorityError("Guard migration requires explicit memory-write authorization")
-        with locked(self.control):
+        with self.transaction():
             head, state, tasks = self._start()
             if state["schema_version"] in (2, 3):
-                return self.inspect()
+                return self.observation()
             require(state["schema_version"] == 1, "Unsupported migration source")
             state["schema_version"] = 2
             state["progress_guard"] = {"schema_version": 1, "requirements": {},

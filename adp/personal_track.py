@@ -109,7 +109,7 @@ class PersonalTrack:
         require(len(originals) == len(numbers) and c.personal.plan["issue"] in numbers
                 and all(i.state == "open" for i in originals), "Observed open original Issues required")
         view = {"schema_version": 1, "repository": c.personal.plan["repository"], "setup": c.personal.intent["approval"],
-            "numbers": sorted(numbers), "snapshot": data(snapshot), "checkpoint": c.memory.inspect()["local_head"]}
+            "numbers": sorted(numbers), "snapshot": data(snapshot), "checkpoint": c.memory.observation()["local_head"]}
         binding = {**view, "snapshot": data(replace(snapshot, observed_at=0))}
         return view, "personal-track:" + digest(binding)
 
@@ -134,7 +134,7 @@ class PersonalTrack:
     @read_operation("track.register", transport=lambda cls, c, numbers, **k: c.transport)
     def register(cls, c, numbers, *, reviewed, authorized):
         require(authorized is True, "Separately approve original-track evidence writes")
-        with invocation_lock(c.memory.control):
+        with invocation_lock(c.memory.control, memory=c.memory):
             path = c.personal.state / LINK
             if path.exists():
                 track = cls(c)
@@ -509,7 +509,7 @@ class PersonalTrack:
         result = product.status()
         require(result["status"] in ("MERGED_DELEGATED_VERIFIED", "MERGED_EXTERNALLY_VERIFIED"),
                 "Waiting/manual/unqualified merge cannot complete a dependency")
-        current = c.memory.inspect()
+        current = c.memory.observation()
         require(c.record()["coordination"] is None and all(w["phase"] == "ACCOUNTED" for w in c.workers.records())
                 and all(a["status"] == "OBSERVED" for a in current["state"]["execution"]["actions"].values())
                 and settled_guards(self.personal, current["state"])
@@ -534,14 +534,14 @@ class PersonalTrack:
     def complete(self, product, *, reviewed, authorized, confirm_acceptance):
         require(authorized is True and confirm_acceptance is True, "Separately confirm this original's actual project acceptance")
         identity = typed(Issue, self.personal.intent["original"]).identity
-        with invocation_lock(self.c.memory.control):
+        with invocation_lock(self.c.memory.control, memory=self.c.memory):
             path = self.completion_path(identity)
             if path.exists():
                 return self.accepted(identity, transport=product.transport, runtime=product.c.runtime)
             proposal = self.completion_preview(product)
             require(proposal["approval"] == reviewed, "Exact completion evidence changed")
             view, row = proposal["result"], product.record()
-            subject = self.c.memory.inspect()
+            subject = self.c.memory.observation()
             require(subject["local_head"] == view["checkpoint"], "Completion checkpoint advanced")
             intent = next((i for i in reversed(row["intents"]) if i["view"]["operation"] == "MERGE"), None)
             source = intent or next(i for i in row["intents"] if i["view"]["operation"] == "PR")
@@ -577,7 +577,7 @@ class PersonalTrack:
                 current_source(product, source_operand, product=True)  # One acceptance handoff, inside the canonical lock.
                 if self.c.episode:
                     self.c.episode_fence()
-                same_subject(subject, self.c.memory.inspect())
+                same_subject(subject, self.c.memory.observation())
                 accepted_at = self.c.clock()
                 require(self.personal.plan["window"]["issued_at"] <= accepted_at < view["expires_at"],
                         "Completion consent expired before recording acceptance")
@@ -805,7 +805,7 @@ class PersonalTrack:
             ci_transport=self.c.ci_transport, clock=self.c.clock)
         require(original == data(next(o.issue for o in self.originals.values() if o.issue.number == choices.issue)),
                 "Next original version/scope changed")
-        checkpoint = self.c.memory.inspect()
+        checkpoint = self.c.memory.observation()
         view = {"schema_version": 2 if self.c.episode else 1, "index": self.link["index"], "parent": self.link["identity"],
             "parent_checkpoint": checkpoint["local_head"], "parent_generation": checkpoint["state"]["generation"],
             "completions": {digest(i): digest(r) for i, r in completed.items()}, "plan": plan,
@@ -855,7 +855,7 @@ class PersonalTrack:
                     "Original next-intent observations changed")
             with product.service.bounded():
                 require(product.facts()["base_sha"] == view["plan"]["checkout"]["head"], "Current native base changed before next admission")
-            parent = self.c.memory.inspect()
+            parent = self.c.memory.observation()
             require(parent["state"]["generation"] == view["parent_generation"], "Previous generation changed")
             if parent["local_owner"]:
                 require(parent["local_head"] == view["parent_checkpoint"], "Previous window changed before release")
