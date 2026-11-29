@@ -2,6 +2,7 @@
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from dataclasses import replace
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -115,7 +116,8 @@ class LocalPolicyObservationTests(unittest.TestCase):
         elif kind == "head": run(f.a, "commit", "--allow-empty", "-m", "changed exact source")
         elif kind == "ref": run(f.a, "checkout", "-b", "foreign")
         elif kind == "author": run(f.a, "config", "user.name", "Different Author")
-        elif kind == "administration": run(f.a, "config", "core.autocrlf", "true")
+        elif kind == "administration":
+            Path(run(f.a, "rev-parse", "--absolute-git-dir")).chmod(0o750)
         elif kind == "governance": (f.a / "AGENTS.md").write_text("New unadmitted governance\n")
         elif kind == "owner": m.handoff()
         elif kind == "generation": m.handoff(); m.claim("replacement-fixture-owner")
