@@ -1,5 +1,9 @@
 # Architecture and system boundaries
 
+The [Worker observation boundary](operations/WORKER_OBSERVATIONS.md) shares
+authenticated immutable stopped inputs only within the existing qualified M1
+owner. Current M1/M2, source/containment and external authority stay live.
+
 **Status:** normative design goals. M1–M5 are accepted through PR #11; see [Conductor API](CONDUCTOR_API.md) for implemented boundaries and limitations.
 
 ## Purpose

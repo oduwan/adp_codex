@@ -27,7 +27,7 @@ from .guard import ProgressGuard
 from .guard_types import Action, ActionKind, DecisionKind, Observation, Outcome, Permit, Requirement, data
 from .personal_authority import PersonalAuthority
 from .personal_enrollment import governance, selection
-from .personal_git import administration
+from .personal_history_product_git import administration
 from .personal_storage import INTENT, LIMIT, PersonalBlocked, create_private, read_private
 from .personal_workers import PersonalWorkers
 from .policy import PolicyProvider
@@ -134,12 +134,13 @@ class PersonalCoordinator:
 
     def check_administration(self, row=None, *, _reader=None):
         reader = _reader or administration
-        if self.episode and _reader is None:
-            from .personal_history_product_git import administration as reader
-        require(reader(Path(self.personal.plan["checkout"]["path"])) == self.personal.plan["administration"],
+        root = Path(self.personal.plan["checkout"]["path"])
+        observed = reader(root)
+        require(observed == self.personal.plan["administration"],
                 "Original product Git administration changed")
         if row is not None and row["feature_administration"] is not None:
-            require(reader(self.personal.feature) == row["feature_administration"], "Feature Git administration changed")
+            feature = observed if self.personal.feature == root else reader(self.personal.feature)
+            require(feature == row["feature_administration"], "Feature Git administration changed")
 
     def save(self, row):
         from .personal_read_frame import forbid_writes
@@ -387,7 +388,9 @@ class PersonalCoordinator:
         return context
 
     def worker(self, request_id, *, _records=None):
-        matches = [row for row in (self.workers.records() if _records is None else _records)
+        if _records is None:
+            return self.workers.record(request_id)
+        matches = [row for row in _records
                    if row["request"]["id"] == request_id]
         require(len(matches) == 1, "The genuine purpose-bound worker record is missing")
         return matches[0]
@@ -1134,7 +1137,7 @@ class PersonalCoordinator:
 
     def stop_workers(self):
         # A foreground exit must not leave an invented background job.
-        for row in self.workers.records():
+        for row in self.workers.records(_observation_only=True):
             if row["phase"] == "SUBMITTED":
                 observation = self.runtime.observe(row["request"]["id"])
                 if observation.status == RuntimeStatus.RUNNING:

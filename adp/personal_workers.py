@@ -1,11 +1,12 @@
 """Single-lane real Codex receipts, fenced by the unchanged M1/M2 contracts.
 
-Private bookkeeping is not portable authority. Every independent fact is
-rechecked against the actual runtime and canonical assignment before use.
+Private bookkeeping is not portable authority. Immutable stopped evidence may
+be shared within the qualified owner; current canonical accounting stays live.
 """
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from pathlib import Path
 import secrets
 
@@ -18,7 +19,7 @@ from .execution_schema import worker_result
 from .execution_types import Role, RuntimeObservation, RuntimeStatus, WorkerRequest
 from .git import value
 from .guard_types import Action, ActionKind, DecisionKind, Observation, Outcome, Permit, Progress, ProgressKind, data
-from .personal_storage import LIMIT, PersonalBlocked, create_private, read_private
+from .personal_storage import LIMIT, PersonalBlocked, create_private, evidence_identity, read_private
 from .schema import decode, encode, fields, key, require
 from .storage import atomic
 
@@ -91,75 +92,192 @@ class PersonalWorkers:
     def __init__(self, controller):
         self.c = controller
         self.directory = controller.personal.state / "workers"
+        self._facts = None
 
-    def records(self):
-        rows = []
-        paths = sorted(self.directory.glob("*.json")) if self.directory.exists() else []
-        if self.directory.exists():
-            for path in paths:
-                row = read_private(path)
-                fields(row, "schema_version purpose request context assignment requirement permit phase observation source admin outside result_source result_admin expires_at host guard_context")
-                require(row["schema_version"] == 1 and type(row["schema_version"]) is int
-                        and row["purpose"] in ROLES and row["phase"] in ("SEED", "PREPARED", "SUBMITTED", "STOPPED", "ACCOUNTED"),
-                        "Unsupported personal worker record")
-                request = typed(WorkerRequest, row["request"])
-                require(request.id == path.stem and request.role == ROLES[row["purpose"]][0]
-                        and request.task_id == self.c.task_id and request.prompt == prompt(row["purpose"], row["context"]),
-                        "Personal worker identity/context changed")
-                if self.c.episode:
-                    window = self.c.personal.plan["window"]
-                    require(request.seconds <= window["worker_seconds"]
-                            and window["issued_at"] <= request.deadline - request.seconds < request.deadline <= window["expires_at"],
-                            "Episode worker request exceeds its approved finite window/cap")
-                rows.append(row)
-        require(len(rows) <= sum(self.c.personal.plan["window"][limit] for limit in {limit for _, limit in ROLES.values()}),
-                "Personal role inventory exceeds the approved bound")
-        return rows
+    def _invalidate(self):
+        if getattr(self, "_facts", None) is not None:
+            self._facts["invalid"] = True
+
+    def _scope(self):
+        memory = getattr(self.c, "memory", None)
+        if (not callable(getattr(memory, "_owning_view", None)) or not callable(getattr(self.c, "record", None))
+                or type(getattr(self.c, "runtime", None)) is not CodexExecRuntime):
+            return None  # Historical readers without an owning Conductor stay cold.
+        try:
+            view = memory._owning_view()
+        except BaseException:
+            self._invalidate()
+            raise
+        prior = self._facts
+        if prior is not None and prior["view"] is view:
+            require(not prior["invalid"], "Worker qualification invalidated; reopen the owning operation")
+        if view is not None and view["transition"]:
+            return None  # Suspend reuse; a transition cannot clear a failed witness.
+        snapshot = view.get("snapshot") if view is not None and not view["transition"] else None
+        task = snapshot["tasks"].get(key(self.c.task_id)) if snapshot is not None else None
+        if task is None or snapshot["health"] != "SYNCED" or not snapshot["local_owner"]:
+            self._facts = None
+            return None
+        state = snapshot["state"]
+        guard = state.get("progress_guard")
+        if guard is None:
+            return None
+        identity = (id(self.c), id(self.c.personal), id(self.c.runtime), self.c.task_id,
+            self.c.personal.repository_id, self.c.personal.intent["approval"], digest(self.c.personal.plan["window"]),
+            self.c.runtime.host, str(self.c.runtime.directory), self.c.runtime.executable,
+            id(getattr(self.c.runtime.observe, "__func__", self.c.runtime.observe)),
+            str(self.c.runtime.supervisor), state["generation"], digest(state["owner"]), guard["task_epochs"].get(key(self.c.task_id)),
+            task["source_revision"], task["iteration"])
+        if prior is None or prior["view"] is not view or prior["identity"] != identity:
+            self._facts = {"view": view, "identity": identity, "rows": None, "runtime": {}, "invalid": False}
+        return self._facts
+
+    def _read(self, path):
+        row = read_private(path)
+        fields(row, "schema_version purpose request context assignment requirement permit phase observation source admin outside result_source result_admin expires_at host guard_context")
+        require(row["schema_version"] == 1 and type(row["schema_version"]) is int
+                and row["purpose"] in ROLES and row["phase"] in ("SEED", "PREPARED", "SUBMITTED", "STOPPED", "ACCOUNTED"),
+                "Unsupported personal worker record")
+        request = typed(WorkerRequest, row["request"])
+        require(request.id == path.stem and request.role == ROLES[row["purpose"]][0]
+                and request.task_id == self.c.task_id and request.prompt == prompt(row["purpose"], row["context"]),
+                "Personal worker identity/context changed")
+        if self.c.episode:
+            window = self.c.personal.plan["window"]
+            require(request.seconds <= window["worker_seconds"]
+                    and window["issued_at"] <= request.deadline - request.seconds < request.deadline <= window["expires_at"],
+                    "Episode worker request exceeds its approved finite window/cap")
+        return row
+
+    def _rows(self, *, _observation_only=False):
+        scope = None if _observation_only else self._scope()
+        try:
+            directory = evidence_identity(self.directory) if scope is not None and self.directory.exists() else None
+            if scope is not None and scope["rows"] is not None:
+                require(directory == scope["directory"], "Worker inventory changed within the owning operation")
+                require(all(evidence_identity(self.directory / (identifier + ".json")) == signature
+                    for identifier, signature in scope["files"].items()),
+                    "Worker record changed within the owning operation")
+                return scope["rows"]
+            paths = sorted(self.directory.glob("*.json")) if self.directory.exists() else []
+            signatures = {path.stem: evidence_identity(path) for path in paths} if scope is not None else None
+            rows = {path.stem: self._read(path) for path in paths}
+            require(len(rows) <= sum(self.c.personal.plan["window"][limit] for limit in {limit for _, limit in ROLES.values()}),
+                    "Personal role inventory exceeds the approved bound")
+            if scope is not None:
+                require(directory == (evidence_identity(self.directory) if self.directory.exists() else None)
+                        and all(evidence_identity(path) == signatures[path.stem] for path in paths),
+                        "Worker inventory changed during qualification")
+                scope.update(rows=rows, files=signatures, directory=directory)
+            return rows
+        except BaseException:
+            self._invalidate()
+            raise
+
+    def records(self, *, _observation_only=False):
+        # Cleanup/status must still see actual records after qualification fails.
+        # This cold read cannot clear the owning operation's poisoned witness.
+        return deepcopy(list(self._rows(_observation_only=_observation_only).values()))
+
+    def record(self, identifier):
+        try:
+            require(type(identifier) is str, "The genuine purpose-bound worker record is missing")
+            row = self._rows().get(identifier)
+            require(row is not None, "The genuine purpose-bound worker record is missing")
+            return deepcopy(row)
+        except BaseException:
+            self._invalidate()
+            raise
+
+    @staticmethod
+    def _immutable(row):
+        # Phase advances after canonical delivery; it is not runtime evidence.
+        return digest({name: value for name, value in row.items() if name != "phase"})
+
+    def _runtime(self, row):
+        scope = self._scope()
+        try:
+            witness = scope["runtime"].get(row["request"]["id"]) if scope is not None else None
+            if witness is not None:
+                require(witness["subject"] == self._immutable(row)
+                        and tuple(evidence_identity(path) for path in witness["capture"]["paths"]) == witness["capture"]["identities"],
+                        "Stopped runtime evidence changed within the owning operation")
+                return deepcopy(witness["observed"]), None, scope
+            capture = {}
+            observe = self.c.runtime.observe
+            if scope is not None and getattr(observe, "__func__", None) is CodexExecRuntime.observe:
+                observed = observe(row["request"]["id"], _capture=capture)
+            else:
+                observed = observe(row["request"]["id"])
+            return observed, capture, scope
+        except BaseException:
+            self._invalidate()
+            raise
 
     def save(self, row):
         from .personal_read_frame import forbid_writes
         forbid_writes()
-        create_private(self.directory)
-        atomic(self.directory / (row["request"]["id"] + ".json"), encode(row, LIMIT))
+        scope = self._scope()
+        try:
+            if scope is not None:
+                self._rows()  # Verify the original on-disk subject before replacement.
+                witness = scope["runtime"].get(row["request"]["id"])
+                require(witness is None or witness["subject"] == self._immutable(row),
+                        "An authenticated stopped Worker cannot be replaced")
+            create_private(self.directory)
+            atomic(self.directory / (row["request"]["id"] + ".json"), encode(row, LIMIT))
+            if scope is not None:
+                scope["rows"] = None  # Requalify the complete new bounded inventory.
+        except BaseException:
+            self._invalidate()
+            raise
 
     def actual(self, row, *, approval=False, accounted=False):
-        require(type(self.c.runtime) is CodexExecRuntime, "Genuine Codex runtime provenance is required")
-        request = typed(WorkerRequest, row["request"])
-        observed = self.c.runtime.observe(request.id)
-        relation, historical_contexts = None, ()
-        if self.c.episode:
-            relation, historical_contexts, state = self.c.personal._active_view(memory=self.c.memory)
-        else:
-            state = self.c.memory.observation()
-        assignment = state["tasks"][key(self.c.task_id)]["assignments"].get(row["assignment"]["assignment_id"])
-        require(type(observed) is RuntimeObservation and observed.request_id == request.id
-                and observed.request_digest == digest(request) and observed.host == row["host"] == self.c.runtime.host
-                and observed.status == RuntimeStatus.COMPLETED and observed.stopped is True
-                and observed.result is not None and observed.context_id is not None
-                and data(observed) == row["observation"] and observed.result.forensic is None
-                and (not accounted or state["health"] == "SYNCED")
-                and request.generation == state["state"]["generation"] and state["local_owner"]
-                and assignment is not None and assignment["worker"] == "worker:" + request.id
-                and assignment["generation"] == request.generation and assignment["source_revision"] == request.revision,
-                "Actual stopped worker/owner/request provenance differs")
-        worker_result(observed.result)
-        if row["purpose"] == "develop":
-            developer_validation(row["context"], observed.result)
-        require(not credential_shaped(data(observed.result)), "Sensitive worker output cannot enter portable memory")
-        require(not any(other["request"]["id"] != request.id and other["observation"] is not None
-                        and other["observation"]["context_id"] == observed.context_id for other in self.records()),
-                "Codex role contexts are not independent")
-        if self.c.episode:
-            require(observed.host == relation["host"] and observed.context_id not in historical_contexts
-                    and relation["usage"]["requests"].get(request.id) == {"purpose": row["purpose"]},
-                    "Episode context, host or canonical lifetime role charge differs")
-        if approval:
-            require(request.role == Role.REVIEWER and observed.result.approved is True
-                    and observed.result.outcome == Outcome.PASS and observed.result.criteria == (row["purpose"],),
-                    "The actual independent context did not approve this purpose")
-        if accounted:
-            self.accounted(row, state)
-        return observed
+        try:
+            require(type(self.c.runtime) is CodexExecRuntime, "Genuine Codex runtime provenance is required")
+            request = typed(WorkerRequest, row["request"])
+            observed, capture, scope = self._runtime(row)
+            relation, historical_contexts = None, ()
+            if self.c.episode:
+                relation, historical_contexts, state = self.c.personal._active_view(memory=self.c.memory)
+            else:
+                state = self.c.memory.observation()
+            assignment = state["tasks"][key(self.c.task_id)]["assignments"].get(row["assignment"]["assignment_id"])
+            require(type(observed) is RuntimeObservation and observed.request_id == request.id
+                    and observed.request_digest == digest(request) and observed.host == row["host"] == self.c.runtime.host
+                    and observed.status == RuntimeStatus.COMPLETED and observed.stopped is True
+                    and observed.result is not None and observed.context_id is not None
+                    and data(observed) == row["observation"] and observed.result.forensic is None
+                    and (not accounted or state["health"] == "SYNCED")
+                    and request.generation == state["state"]["generation"] and state["local_owner"]
+                    and assignment is not None and assignment["worker"] == "worker:" + request.id
+                    and assignment["generation"] == request.generation and assignment["source_revision"] == request.revision,
+                    "Actual stopped worker/owner/request provenance differs")
+            worker_result(observed.result)
+            if row["purpose"] == "develop":
+                developer_validation(row["context"], observed.result)
+            require(not credential_shaped(data(observed.result)), "Sensitive worker output cannot enter portable memory")
+            rows = self.records()
+            require(any(other == row for other in rows), "Worker result is not the current original record")
+            require(not any(other["request"]["id"] != request.id and other["observation"] is not None
+                            and other["observation"]["context_id"] == observed.context_id for other in rows),
+                    "Codex role contexts are not independent")
+            if self.c.episode:
+                require(observed.host == relation["host"] and observed.context_id not in historical_contexts
+                        and relation["usage"]["requests"].get(request.id) == {"purpose": row["purpose"]},
+                        "Episode context, host or canonical lifetime role charge differs")
+            if approval:
+                require(request.role == Role.REVIEWER and observed.result.approved is True
+                        and observed.result.outcome == Outcome.PASS and observed.result.criteria == (row["purpose"],),
+                        "The actual independent context did not approve this purpose")
+            if accounted:
+                self.accounted(row, state)
+            if capture and scope is not None and scope is self._scope():
+                scope["runtime"][request.id] = {"subject": self._immutable(row), "observed": deepcopy(observed), "capture": deepcopy(capture)}
+            return observed
+        except BaseException:
+            self._invalidate()
+            raise
 
     def accounted(self, row, current):
         """Canonical part of an already authenticated stopped Worker result.
@@ -212,100 +330,109 @@ class PersonalWorkers:
                 "evidence": [observed.receipt]}
 
     def finish(self, row):
-        observed = self.actual(row)
-        if observed.result.outcome == Outcome.NOTRUN:
-            # The bridge must not unlock ordinary delivery after either original
-            # deadline. Expired historical work needs a separate archival
-            # disposition, never a backdated observation or renewed window.
-            self.c.live()
-            root = Path(row["request"]["workspace"])
-            require(value(root, "rev-parse", "HEAD") == row["request"]["revision"]
-                    and source_seal(root) == row["result_source"] and admin_seal(root) == row["result_admin"]
-                    and source_seal(root, tuple(self.c.personal.plan["paths"]) if row["purpose"] == "develop" else ()) == row["outside"],
-                    "Stopped NOTRUN source/admin/outside seals changed")
-            state, task, item = self.c.guard._snapshot(self.c.task_id, row["requirement"])
-            if item["active"] is not None:
-                active = self.c.guard._active(state, task, item, row["permit"]["token"])
-                require(active["started"] <= self.c.clock() <= active["deadline"],
-                        "NOTRUN accounting deadline expired; preserve the stopped attempt for archival review")
-            else:
-                accepted = task["assignments"][row["assignment"]["assignment_id"]]
-                require(accepted["status"] == "accepted" and accepted["result"] == self.result(row)
-                        and item["last"] is not None
-                        and item["last"]["context"] == row["guard_context"]
-                        and item["last"]["observation"]["outcome"] == Outcome.NOTRUN
-                        and item["last"]["observation"]["evidence"] == [observed.receipt],
-                        "The exact contemporary NOTRUN observation is missing")
-        assignment = row["assignment"]
-        current = self.c.memory.observation()["tasks"][key(self.c.task_id)]["assignments"][assignment["assignment_id"]]
-        if current["status"] == "pending":
-            envelope = {"schema_version": 1, **assignment, "result": self.result(row)}
-            inbox = self.c.memory.path / "inbox" / (key(assignment["assignment_id"]) + ".json")
-            if inbox.exists():
-                require(read_private(inbox) == envelope, "Conflicting immutable personal delivery")
-            else:
-                self.c.memory.deliver(envelope)
-            self.c.memory.accept(assignment["assignment_id"])
-        else:
-            require(current["status"] == "accepted" and current["result"] == self.result(row), "Existing delivery differs")
+        try:
+            observed = self.actual(row)
             if observed.result.outcome == Outcome.NOTRUN:
+                # The bridge must not unlock ordinary delivery after either original
+                # deadline. Expired historical work needs a separate archival
+                # disposition, never a backdated observation or renewed window.
+                self.c.live()
+                root = Path(row["request"]["workspace"])
+                require(value(root, "rev-parse", "HEAD") == row["request"]["revision"]
+                        and (current_source := source_seal(root)) == row["result_source"] and admin_seal(root) == row["result_admin"]
+                        and (source_seal(root, tuple(self.c.personal.plan["paths"])) if row["purpose"] == "develop" else current_source) == row["outside"],
+                        "Stopped NOTRUN source/admin/outside seals changed")
+                state, task, item = self.c.guard._snapshot(self.c.task_id, row["requirement"])
+                if item["active"] is not None:
+                    active = self.c.guard._active(state, task, item, row["permit"]["token"])
+                    require(active["started"] <= self.c.clock() <= active["deadline"],
+                            "NOTRUN accounting deadline expired; preserve the stopped attempt for archival review")
+                else:
+                    accepted = task["assignments"][row["assignment"]["assignment_id"]]
+                    require(accepted["status"] == "accepted" and accepted["result"] == self.result(row)
+                            and item["last"] is not None
+                            and item["last"]["context"] == row["guard_context"]
+                            and item["last"]["observation"]["outcome"] == Outcome.NOTRUN
+                            and item["last"]["observation"]["evidence"] == [observed.receipt],
+                            "The exact contemporary NOTRUN observation is missing")
+            assignment = row["assignment"]
+            current = self.c.memory.observation()["tasks"][key(self.c.task_id)]["assignments"][assignment["assignment_id"]]
+            if current["status"] == "pending":
+                envelope = {"schema_version": 1, **assignment, "result": self.result(row)}
                 inbox = self.c.memory.path / "inbox" / (key(assignment["assignment_id"]) + ".json")
                 if inbox.exists():
-                    require(read_private(inbox) == {"schema_version": 1, **assignment, "result": self.result(row)},
-                            "Conflicting immutable accepted NOTRUN delivery")
-                    self.c.memory.cleanup_inbox()
-        _, _, item = self.c.guard._snapshot(self.c.task_id, row["requirement"])
-        if item["active"] is not None:
-            require(item["active"]["id"] == row["permit"]["token"], "Another guard reservation is active")
-            approved = (row["purpose"] != "develop" and observed.result.approved and observed.result.outcome == Outcome.PASS
-                        and observed.result.criteria == (row["purpose"],))
-            proof = None
-            if approved:
-                if row["purpose"] == "code":
-                    proof = Progress(ProgressKind.CORRECTION_APPROVED, "exact-code-reviewed", (observed.receipt,))
-                elif row["purpose"] == "product":
-                    proof = Progress(ProgressKind.REQUIREMENT_VERIFIED, self.c.personal.plan["criterion"], (observed.receipt,))
-                elif row["purpose"] in item["unresolved"]:
-                    proof = Progress(ProgressKind.REQUIREMENT_VERIFIED, row["purpose"], (observed.receipt,))
-            outcome = observed.result.outcome
-            if row["purpose"] != "develop" and outcome == Outcome.PASS and not approved:
-                outcome = Outcome.FAIL
-            measured = Observation(outcome, (observed.receipt,),
-                tuple(c for c in item["unresolved"] if not proof or proof.kind != ProgressKind.REQUIREMENT_VERIFIED or c != proof.fact),
-                progress=proof, finding="personal-finding:" + digest(observed.result.summary) if outcome == Outcome.FAIL else None,
-                elapsed_seconds=observed.elapsed_seconds, samples=observed.samples, payload_bytes=observed.payload_bytes)
-            evidence = self.c.authority.worker_progress(row, measured) if proof else None
-            if row["purpose"] == "develop" and protocol(row["context"]) == 2 and outcome == Outcome.PASS:
-                self.c.guard.observe_stage(self.c.task_id, row["requirement"], typed(Permit, row["permit"]), measured)
+                    require(read_private(inbox) == envelope, "Conflicting immutable personal delivery")
+                else:
+                    self.c.memory.deliver(envelope)
+                self.c.memory.accept(assignment["assignment_id"])
             else:
-                self.c.guard.observe(self.c.task_id, row["requirement"], typed(Permit, row["permit"]), measured, evidence=evidence)
-        else:
-            require(item["last"] is not None and observed.receipt in item["last"]["observation"]["evidence"]
-                    and item["last"]["context"] == row["guard_context"]
-                    and item["last"]["action"]["hypothesis"] == "worker:" + row["request"]["id"], "Worker guard accounting is missing")
-        row["phase"] = "ACCOUNTED"
-        self.save(row)
-        accounted = getattr(self.c, "worker_accounted", None)
-        if callable(accounted):
-            accounted(row)
-        self.c.allowed(row["requirement"])
-        return row
+                require(current["status"] == "accepted" and current["result"] == self.result(row), "Existing delivery differs")
+                if observed.result.outcome == Outcome.NOTRUN:
+                    inbox = self.c.memory.path / "inbox" / (key(assignment["assignment_id"]) + ".json")
+                    if inbox.exists():
+                        require(read_private(inbox) == {"schema_version": 1, **assignment, "result": self.result(row)},
+                                "Conflicting immutable accepted NOTRUN delivery")
+                        self.c.memory.cleanup_inbox()
+            _, _, item = self.c.guard._snapshot(self.c.task_id, row["requirement"])
+            if item["active"] is not None:
+                require(item["active"]["id"] == row["permit"]["token"], "Another guard reservation is active")
+                approved = (row["purpose"] != "develop" and observed.result.approved and observed.result.outcome == Outcome.PASS
+                            and observed.result.criteria == (row["purpose"],))
+                proof = None
+                if approved:
+                    if row["purpose"] == "code":
+                        proof = Progress(ProgressKind.CORRECTION_APPROVED, "exact-code-reviewed", (observed.receipt,))
+                    elif row["purpose"] == "product":
+                        proof = Progress(ProgressKind.REQUIREMENT_VERIFIED, self.c.personal.plan["criterion"], (observed.receipt,))
+                    elif row["purpose"] in item["unresolved"]:
+                        proof = Progress(ProgressKind.REQUIREMENT_VERIFIED, row["purpose"], (observed.receipt,))
+                outcome = observed.result.outcome
+                if row["purpose"] != "develop" and outcome == Outcome.PASS and not approved:
+                    outcome = Outcome.FAIL
+                measured = Observation(outcome, (observed.receipt,),
+                    tuple(c for c in item["unresolved"] if not proof or proof.kind != ProgressKind.REQUIREMENT_VERIFIED or c != proof.fact),
+                    progress=proof, finding="personal-finding:" + digest(observed.result.summary) if outcome == Outcome.FAIL else None,
+                    elapsed_seconds=observed.elapsed_seconds, samples=observed.samples, payload_bytes=observed.payload_bytes)
+                evidence = self.c.authority.worker_progress(row, measured) if proof else None
+                if row["purpose"] == "develop" and protocol(row["context"]) == 2 and outcome == Outcome.PASS:
+                    self.c.guard.observe_stage(self.c.task_id, row["requirement"], typed(Permit, row["permit"]), measured)
+                else:
+                    self.c.guard.observe(self.c.task_id, row["requirement"], typed(Permit, row["permit"]), measured, evidence=evidence)
+            else:
+                require(item["last"] is not None and observed.receipt in item["last"]["observation"]["evidence"]
+                        and item["last"]["context"] == row["guard_context"]
+                        and item["last"]["action"]["hypothesis"] == "worker:" + row["request"]["id"], "Worker guard accounting is missing")
+            row["phase"] = "ACCOUNTED"
+            self.save(row)
+            accounted = getattr(self.c, "worker_accounted", None)
+            if callable(accounted):
+                accounted(row)
+            self.c.allowed(row["requirement"])
+            return row
+        except BaseException:
+            self._invalidate()
+            raise
 
     def fence(self):
         """No private process or unrecorded M1 assignment escapes handoff/restart."""
-        rows = self.records()
-        requests = {row["request"]["id"] for row in rows}
-        state = self.c.memory.observation()
-        task = state["tasks"].get(key(self.c.task_id))
-        if task:
-            require(all(a["worker"].removeprefix("worker:") in requests for a in task["assignments"].values()),
-                    "An unmapped M1 assignment requires reconciliation")
-        for row in rows:
-            if row["phase"] in ("SUBMITTED", "STOPPED", "ACCOUNTED"):
-                actual = self.c.runtime.observe(row["request"]["id"])
-                require(actual.request_id == row["request"]["id"] and actual.host == row["host"]
-                        and actual.request_digest == digest(typed(WorkerRequest, row["request"])) and actual.stopped is True,
-                        "A prior personal context has an unconfirmed stop")
+        scope = self._scope()
+        try:
+            rows = self.records()
+            requests = {row["request"]["id"] for row in rows}
+            state = self.c.memory.observation()
+            task = state["tasks"].get(key(self.c.task_id))
+            if task:
+                require(all(a["worker"].removeprefix("worker:") in requests for a in task["assignments"].values()),
+                        "An unmapped M1 assignment requires reconciliation")
+            for row in rows:
+                if row["phase"] in ("SUBMITTED", "STOPPED", "ACCOUNTED"):
+                    actual, _, scope = self._runtime(row)
+                    require(actual.request_id == row["request"]["id"] and actual.host == row["host"]
+                            and actual.request_digest == digest(typed(WorkerRequest, row["request"])) and actual.stopped is True,
+                            "A prior personal context has an unconfirmed stop")
+        except BaseException:
+            self._invalidate()
+            raise
 
     def hazard(self, row, observed, risk):
         """Make a protocol/containment violation terminal in actual M2."""
@@ -316,127 +443,133 @@ class PersonalWorkers:
                     elapsed_seconds=observed.elapsed_seconds, samples=observed.samples, payload_bytes=observed.payload_bytes))
 
     def execute(self, purpose, context, workspace, *, deadline=None):
-        self.c.live()
-        require(purpose in ROLES and type(self.c.runtime) is CodexExecRuntime, "Unsupported personal worker/runtime")
-        message = prompt(purpose, context)
-        require(len(message.encode()) <= 32768 and not credential_shaped(context), "Unsafe or incomplete worker context")
-        matches = [r for r in self.records() if r["purpose"] == purpose and r["context"] == context]
-        require(len(matches) <= 1, "Ambiguous personal request")
-        if matches:
-            row = matches[0]
-            if row["phase"] in ("ACCOUNTED", "STOPPED"):
-                require(value(workspace, "rev-parse", "HEAD") == row["request"]["revision"]
-                        and source_seal(workspace) == row["result_source"] and admin_seal(workspace) == row["result_admin"],
-                        "Retained worker source changed without an authorized effect")
-            if row["phase"] == "ACCOUNTED":
-                self.actual(row)
-                self.c.worker_accounted(row)
-                self.actual(row, accounted=True)
-                return row
-            if row["phase"] == "STOPPED":
-                return self.finish(row)
-        else:
-            self.c.require_development_protocol()
-            require(protocol(context) == 2, "New personal work requires the prospective development contract")
-            self.fence()
-            role, limit = ROLES[purpose]
-            if sum(ROLES[r["purpose"]][1] == limit for r in self.records()) >= self.c.personal.plan["window"][limit]:
-                raise PersonalBlocked("PERSONAL_ROLE_BUDGET_EXHAUSTED", "The approved personal role budget is exhausted.",
-                    subreason="ROLE_BUDGET_EXHAUSTED")
-            caps = self.c.runtime.capabilities()
-            if not all((caps.independent_contexts, caps.observe, caps.cancel, caps.workspace_write)):
-                raise PersonalBlocked("UNSUPPORTED_RUNTIME", "Use the supported independent supervised Codex CLI.", status="UNSUPPORTED_RUNTIME")
-            seconds = min(self.c.personal.plan["window"]["worker_seconds"], self.c.seconds_left(), (deadline - self.c.clock()) if deadline else 300)
-            require(seconds > 0, "The original containment deadline expired")
-            revision = value(workspace, "rev-parse", "HEAD")
-            observed = self.c.memory.observation()
-            state = observed["state"]
-            requirement = self.c.guard._registered(state, self.c.memory._task(observed["tasks"], self.c.task_id), self.c.specification(purpose))
-            if requirement is None:
-                requirement = self.c.requirement(purpose, _admit=purpose in ("original", "candidate", "develop"))
-            request = WorkerRequest(secrets.token_hex(32), self.c.task_id, state["generation"], role, revision,
-                str(workspace), message, seconds, self.c.clock() + seconds)
-            row = {"schema_version": 1, "purpose": purpose, "request": data(request), "context": context,
-                "assignment": None, "requirement": requirement, "permit": None,
-                "phase": "SEED", "observation": None, "source": source_seal(workspace), "admin": admin_seal(workspace),
-                "outside": source_seal(workspace, tuple(self.c.personal.plan["paths"]) if role == Role.DEVELOPER else ()),
-                "result_source": None, "result_admin": None,
-                "expires_at": self.c.personal.plan["window"]["expires_at"], "host": caps.host, "guard_context": None}
-            self.save(row)  # Count the request before M1/M2 allocation or launch.
-        request = typed(WorkerRequest, row["request"])
-        require(request.workspace == str(workspace) and request.generation == self.c.memory.observation()["state"]["generation"],
-                "Worker workspace/generation changed")
-        if row["phase"] == "SEED":
-            observed = self.c.memory.observation()
-            existing = [(identifier, a) for identifier, a in observed["tasks"][key(self.c.task_id)]["assignments"].items()
-                        if a["worker"] == "worker:" + request.id]
-            require(len(existing) <= 1, "Ambiguous M1 worker assignment")
-            if not existing:
-                row["assignment"] = self.c.assign_worker(row)
-            else:
-                identifier, assignment = existing[0]
-                require(assignment["status"] == "pending" and assignment["generation"] == request.generation
-                        and assignment["source_revision"] == request.revision, "Stale M1 worker assignment")
-                row["assignment"] = {"assignment_id": identifier, "generation": request.generation,
-                    "task_key": key(self.c.task_id), "worker": assignment["worker"], "source_revision": request.revision}
-            self.save(row)
-            _, _, item = self.c.guard._snapshot(self.c.task_id, row["requirement"])
-            actor = "worker:" + request.id if request.role == Role.DEVELOPER else "personal:independent-observation"
-            action = Action(actor, ActionKind.CORRECTION if request.role == Role.DEVELOPER else ActionKind.REVIEW,
-                "worker:" + request.id, "One bounded actual " + purpose + " result", seconds=request.seconds)
-            configure = getattr(self.c, "worker_action", None)
-            if callable(configure):
-                action = configure(row, action)
-            if item["active"] is None:
-                permit = self.c.guard.begin(self.c.task_id, row["requirement"], action)
-            else:
-                require(item["active"]["action"] == data(action), "Unrelated guard reservation cannot be adopted")
-                permit = Permit(item["active"]["id"], self.c.guard.inspect(self.c.task_id, row["requirement"]))
-            _, _, item = self.c.guard._snapshot(self.c.task_id, row["requirement"])
-            # The seed deadline is stricter than M2's allocation-time deadline.
-            require(request.deadline <= item["active"]["deadline"], "Worker deadline exceeds M2")
-            row.update(permit=data(permit), guard_context=item["active"]["context"], phase="PREPARED")
-            self.save(row)
-        actual = self.c.runtime.observe(request.id)
-        require(actual.host == row["host"] == self.c.runtime.host, "Runtime execution context changed")
-        if actual.status == RuntimeStatus.NOT_STARTED:
-            self.c.require_development_protocol()
-            require(protocol(row["context"]) == 2, "Legacy work is observation-only; never dispatch under changed instructions")
-            require(row["phase"] == "PREPARED", "Submitted worker evidence is missing; do not redispatch")
-            require(self.c.clock() < request.deadline and value(workspace, "rev-parse", "HEAD") == request.revision
-                    and source_seal(workspace) == row["source"] and admin_seal(workspace) == row["admin"],
-                    "Source or containment changed before worker dispatch")
-            self.c.authorize_worker(row)
-            row["phase"] = "SUBMITTED"
-            self.save(row)
-            actual = self.c.runtime.dispatch(request)
-        if actual.status == RuntimeStatus.RUNNING:
-            actual = self.c.runtime.wait(request.id)
-        if actual.status != RuntimeStatus.COMPLETED or actual.stopped is not True:
-            self.hazard(row, actual, "containment")
-            raise PersonalBlocked("WORKER_STOP_OR_RESULT_UNKNOWN", "Retain the runtime receipt; do not start a replacement context.")
         try:
-            self.c.check_administration(self.c.record())
-        except ADPError:
-            self.hazard(row, actual, "contamination")
+            self.c.live()
+            require(purpose in ROLES and type(self.c.runtime) is CodexExecRuntime, "Unsupported personal worker/runtime")
+            message = prompt(purpose, context)
+            require(len(message.encode()) <= 32768 and not credential_shaped(context), "Unsafe or incomplete worker context")
+            matches = [r for r in self.records() if r["purpose"] == purpose and r["context"] == context]
+            require(len(matches) <= 1, "Ambiguous personal request")
+            if matches:
+                row = matches[0]
+                if row["phase"] in ("ACCOUNTED", "STOPPED"):
+                    require(value(workspace, "rev-parse", "HEAD") == row["request"]["revision"]
+                            and source_seal(workspace) == row["result_source"] and admin_seal(workspace) == row["result_admin"],
+                            "Retained worker source changed without an authorized effect")
+                if row["phase"] == "ACCOUNTED":
+                    self.actual(row)
+                    self.c.worker_accounted(row)
+                    self.actual(row, accounted=True)
+                    return row
+                if row["phase"] == "STOPPED":
+                    return self.finish(row)
+            else:
+                self.c.require_development_protocol()
+                require(protocol(context) == 2, "New personal work requires the prospective development contract")
+                self.fence()
+                role, limit = ROLES[purpose]
+                if sum(ROLES[r["purpose"]][1] == limit for r in self.records()) >= self.c.personal.plan["window"][limit]:
+                    raise PersonalBlocked("PERSONAL_ROLE_BUDGET_EXHAUSTED", "The approved personal role budget is exhausted.",
+                        subreason="ROLE_BUDGET_EXHAUSTED")
+                caps = self.c.runtime.capabilities()
+                if not all((caps.independent_contexts, caps.observe, caps.cancel, caps.workspace_write)):
+                    raise PersonalBlocked("UNSUPPORTED_RUNTIME", "Use the supported independent supervised Codex CLI.", status="UNSUPPORTED_RUNTIME")
+                seconds = min(self.c.personal.plan["window"]["worker_seconds"], self.c.seconds_left(), (deadline - self.c.clock()) if deadline else 300)
+                require(seconds > 0, "The original containment deadline expired")
+                revision = value(workspace, "rev-parse", "HEAD")
+                observed = self.c.memory.observation()
+                state = observed["state"]
+                requirement = self.c.guard._registered(state, self.c.memory._task(observed["tasks"], self.c.task_id), self.c.specification(purpose))
+                if requirement is None:
+                    requirement = self.c.requirement(purpose, _admit=purpose in ("original", "candidate", "develop"))
+                request = WorkerRequest(secrets.token_hex(32), self.c.task_id, state["generation"], role, revision,
+                    str(workspace), message, seconds, self.c.clock() + seconds)
+                full_source = source_seal(workspace)
+                row = {"schema_version": 1, "purpose": purpose, "request": data(request), "context": context,
+                    "assignment": None, "requirement": requirement, "permit": None,
+                    "phase": "SEED", "observation": None, "source": full_source, "admin": admin_seal(workspace),
+                    "outside": source_seal(workspace, tuple(self.c.personal.plan["paths"])) if role == Role.DEVELOPER else full_source,
+                    "result_source": None, "result_admin": None,
+                    "expires_at": self.c.personal.plan["window"]["expires_at"], "host": caps.host, "guard_context": None}
+                self.save(row)  # Count the request before M1/M2 allocation or launch.
+            request = typed(WorkerRequest, row["request"])
+            require(request.workspace == str(workspace) and request.generation == self.c.memory.observation()["state"]["generation"],
+                    "Worker workspace/generation changed")
+            if row["phase"] == "SEED":
+                observed = self.c.memory.observation()
+                existing = [(identifier, a) for identifier, a in observed["tasks"][key(self.c.task_id)]["assignments"].items()
+                            if a["worker"] == "worker:" + request.id]
+                require(len(existing) <= 1, "Ambiguous M1 worker assignment")
+                if not existing:
+                    row["assignment"] = self.c.assign_worker(row)
+                else:
+                    identifier, assignment = existing[0]
+                    require(assignment["status"] == "pending" and assignment["generation"] == request.generation
+                            and assignment["source_revision"] == request.revision, "Stale M1 worker assignment")
+                    row["assignment"] = {"assignment_id": identifier, "generation": request.generation,
+                        "task_key": key(self.c.task_id), "worker": assignment["worker"], "source_revision": request.revision}
+                self.save(row)
+                _, _, item = self.c.guard._snapshot(self.c.task_id, row["requirement"])
+                actor = "worker:" + request.id if request.role == Role.DEVELOPER else "personal:independent-observation"
+                action = Action(actor, ActionKind.CORRECTION if request.role == Role.DEVELOPER else ActionKind.REVIEW,
+                    "worker:" + request.id, "One bounded actual " + purpose + " result", seconds=request.seconds)
+                configure = getattr(self.c, "worker_action", None)
+                if callable(configure):
+                    action = configure(row, action)
+                if item["active"] is None:
+                    permit = self.c.guard.begin(self.c.task_id, row["requirement"], action)
+                else:
+                    require(item["active"]["action"] == data(action), "Unrelated guard reservation cannot be adopted")
+                    permit = Permit(item["active"]["id"], self.c.guard.inspect(self.c.task_id, row["requirement"]))
+                _, _, item = self.c.guard._snapshot(self.c.task_id, row["requirement"])
+                # The seed deadline is stricter than M2's allocation-time deadline.
+                require(request.deadline <= item["active"]["deadline"], "Worker deadline exceeds M2")
+                row.update(permit=data(permit), guard_context=item["active"]["context"], phase="PREPARED")
+                self.save(row)
+            actual = self.c.runtime.observe(request.id)
+            require(actual.host == row["host"] == self.c.runtime.host, "Runtime execution context changed")
+            if actual.status == RuntimeStatus.NOT_STARTED:
+                self.c.require_development_protocol()
+                require(protocol(row["context"]) == 2, "Legacy work is observation-only; never dispatch under changed instructions")
+                require(row["phase"] == "PREPARED", "Submitted worker evidence is missing; do not redispatch")
+                require(self.c.clock() < request.deadline and value(workspace, "rev-parse", "HEAD") == request.revision
+                        and source_seal(workspace) == row["source"] and admin_seal(workspace) == row["admin"],
+                        "Source or containment changed before worker dispatch")
+                self.c.authorize_worker(row)
+                row["phase"] = "SUBMITTED"
+                self.save(row)
+                actual = self.c.runtime.dispatch(request)
+            if actual.status == RuntimeStatus.RUNNING:
+                actual = self.c.runtime.wait(request.id)
+            if actual.status != RuntimeStatus.COMPLETED or actual.stopped is not True:
+                self.hazard(row, actual, "containment")
+                raise PersonalBlocked("WORKER_STOP_OR_RESULT_UNKNOWN", "Retain the runtime receipt; do not start a replacement context.")
+            try:
+                self.c.check_administration(self.c.record())
+            except ADPError:
+                self.hazard(row, actual, "contamination")
+                raise
+            require(actual.request_digest == digest(request) and actual.host == row["host"] and actual.result is not None,
+                    "Worker completion/request binding differs")
+            try:
+                worker_result(actual.result)
+                require(not credential_shaped(data(actual.result)), "Sensitive worker result refused")
+                require(request.role != Role.DEVELOPER or (actual.result.approved is False and not actual.result.criteria),
+                        "Developer cannot self-approve")
+                if request.role == Role.DEVELOPER:
+                    developer_validation(row["context"], actual.result)
+            except ADPError:
+                self.hazard(row, actual, "authority")
+                raise
+            unchanged = (value(workspace, "rev-parse", "HEAD") == request.revision and (post_admin := admin_seal(workspace)) == row["admin"]
+                    and (outside := source_seal(workspace, tuple(self.c.personal.plan["paths"]) if request.role == Role.DEVELOPER else ())) == row["outside"])
+            if not unchanged:
+                self.hazard(row, actual, "contamination")
+                raise PersonalBlocked("WORKER_CONTAMINATION", "Retain actual source and stop evidence; do not resume after non-admitted changes.")
+            row.update(observation=data(actual), phase="STOPPED",
+                result_source=source_seal(workspace) if request.role == Role.DEVELOPER else outside, result_admin=post_admin)
+            self.save(row)
+            return self.finish(row)
+        except BaseException:
+            self._invalidate()
             raise
-        require(actual.request_digest == digest(request) and actual.host == row["host"] and actual.result is not None,
-                "Worker completion/request binding differs")
-        try:
-            worker_result(actual.result)
-            require(not credential_shaped(data(actual.result)), "Sensitive worker result refused")
-            require(request.role != Role.DEVELOPER or (actual.result.approved is False and not actual.result.criteria),
-                    "Developer cannot self-approve")
-            if request.role == Role.DEVELOPER:
-                developer_validation(row["context"], actual.result)
-        except ADPError:
-            self.hazard(row, actual, "authority")
-            raise
-        unchanged = (value(workspace, "rev-parse", "HEAD") == request.revision and admin_seal(workspace) == row["admin"]
-                and source_seal(workspace, tuple(self.c.personal.plan["paths"]) if request.role == Role.DEVELOPER else ()) == row["outside"])
-        if not unchanged:
-            self.hazard(row, actual, "contamination")
-            raise PersonalBlocked("WORKER_CONTAMINATION", "Retain actual source and stop evidence; do not resume after non-admitted changes.")
-        row.update(observation=data(actual), phase="STOPPED", result_source=source_seal(workspace), result_admin=admin_seal(workspace))
-        self.save(row)
-        return self.finish(row)

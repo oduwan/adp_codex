@@ -1,7 +1,7 @@
 """Stateless native Git observations with actual bounded object integrity.
 
 Every use reads actual refs/context and object bytes. Unsupported optimization
-envelopes use the original M7 observer. Normal and signed ports are unchanged.
+envelopes use the original M7 observer. Selected path reads stay stateless.
 """
 import hashlib
 import os

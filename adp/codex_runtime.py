@@ -159,8 +159,18 @@ class CodexExecRuntime:
                 and type(observed["stopped"]) is bool, "Invalid supervisor stop binding")
         return observed
 
-    def observe(self, request_id):
+    def observe(self, request_id, *, _capture=None):
+        # Only the personal owning reader asks for immutable receipt operands.
+        # Ordinary/signed observations retain their original read semantics.
+        identities = None
+        if _capture is not None:
+            from .personal_storage import evidence_identity
+            _capture.clear()
+            paths = (self._path(request_id), self.directory / (request_id + ".stop.json"))
+            if all(path.exists() for path in paths):
+                identities = tuple(evidence_identity(path) for path in paths)
         record = self._read(request_id)
+        stop = None
         if record is not None and record["status"] == RuntimeStatus.RUNNING:
             if _start_time(record["pid"]) != record["start_time"]:
                 # A process exit without a durable terminal receipt proves no
@@ -174,7 +184,17 @@ class CodexExecRuntime:
                 record = {**record, "stopped": True}
             elif record["status"] != RuntimeStatus.RUNNING:
                 record = {**record, "status": RuntimeStatus.UNKNOWN, "stopped": False}
-        return self._observation(request_id, record)
+        observed = self._observation(request_id, record)
+        if _capture is not None and observed.status == RuntimeStatus.COMPLETED:
+            require(identities is not None and observed.stopped is True and stop is not None
+                    and stop["stopped"] is True and stop["status"] == "EXITED"
+                    and type(stop["cli_exit"]) is int and stop["cli_exit"] == 0
+                    and type(record["pid"]) is int and record["pid"] > 0 and type(stop["pid"]) is int,
+                    "Completed runtime has no matching successful supervisor stop")
+            require(identities == tuple(evidence_identity(path) for path in paths),
+                    "Runtime receipt changed during observation")
+            _capture.update(paths=paths, identities=identities)
+        return observed
 
     def dispatch(self, request: WorkerRequest):
         from .personal_read_frame import forbid_writes

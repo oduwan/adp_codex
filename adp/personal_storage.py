@@ -111,6 +111,27 @@ def read_private(path: Path, *, optional=False):
     return load_json(path, LIMIT, protected=True)
 
 
+def evidence_identity(path: Path):
+    """Current protected-file metadata, never an authentication verdict.
+
+    Immutable bytes may be reused only in the qualified owning lifetime. The
+    cooperative local-storage contract excludes malicious same-signature ABA.
+    Directory timestamps bind inventory membership; a file's parent identity
+    excludes timestamps so adding another runtime receipt does not replace it.
+    """
+    safe_path(path)
+    info = path.lstat()
+    directory = stat.S_ISDIR(info.st_mode)
+    private_directory(path if directory else path.parent)
+    require(directory or stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+            and not info.st_mode & 0o077 and info.st_nlink == 1 and info.st_size <= LIMIT,
+            "Worker/runtime evidence is not a protected regular file")
+    parent = path.parent.stat()
+    return (str(path), info.st_dev, info.st_ino, info.st_uid, info.st_mode, info.st_nlink,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+            parent.st_dev, parent.st_ino, parent.st_uid, parent.st_mode)
+
+
 def token_parts(token: str, now: int):
     match = TOKEN.fullmatch(token or "")
     require(match is not None, "Review the current personal plan or invocation")
