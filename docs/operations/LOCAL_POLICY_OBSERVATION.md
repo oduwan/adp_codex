@@ -121,6 +121,11 @@ record metadata, current Worker accounting and consent checks after callbacks.
 Interrupted, changed or released subjects cannot reuse it. These are immutable
 qualified operands, never a remembered positive decision.
 
+Reuse additionally binds the actual existing M1 owning-view object and its
+transaction/lock identities. Releasing and reopening an invocation cannot retain
+the old qualification even if checkpoint bytes and owner are identical. Cold
+callers without an owning view keep the original fresh per-proof path.
+
 Operation evidence consumes its actual `live()` subject instead of calling
 `live()` recursively. The shared operation validator still authenticates the
 original judgment and obtains an actual closing canonical observation after

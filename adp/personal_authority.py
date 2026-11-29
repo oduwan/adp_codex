@@ -225,13 +225,17 @@ class PersonalAuthority:
 
     def _sources(self, provider, snapshot, *, build=None, claims=None):
         """One closed source stage; default and batched reads share _verify."""
+        from .storage import lock_identity
+        owning = self.c.memory._owning_view()
         require(type(self) is PersonalAuthority and provider.authority is self
+                and owning is not None
                 and ((claims is None and build is None) or
                      (type(claims) is tuple and all(type(c) is SourceClaim for c in claims) and callable(build))),
                 "Exact local personal source stage required")
         capture = {} if self.c.episode else None
         qualified, failure, active = None, None, True
         actual_snapshot, identity = digest(snapshot), self.c.memory._view_identity()
+        view_lock, actual_lock = owning["lock"], lock_identity(self.c.memory.control)
 
         def qualify():
             nonlocal qualified, failure
@@ -267,6 +271,8 @@ class PersonalAuthority:
 
             def verify(evidence, *, purpose, subject):
                 require(active and self.c.memory._view_identity() == identity
+                        and self.c.memory._owning_view() is owning and owning["lock"] is view_lock
+                        and lock_identity(self.c.memory.control) is actual_lock
                         and provider.authority is self and provider.sources == sources
                         and digest(snapshot) == actual_snapshot and (evidence, purpose, subject) in issued,
                         "Source verifier belongs only to its active exact source stage")
@@ -287,6 +293,9 @@ class PersonalAuthority:
                     "Source stage escaped its exact provider/snapshot")
             if qualified is not None:
                 observed, original, consent, choices = qualified
+                require(self.c.memory._owning_view() is owning and owning["lock"] is view_lock
+                        and lock_identity(self.c.memory.control) is actual_lock,
+                        "Source observation owning lifetime changed")
                 current = self.c.memory.observation(_observed=observed)
                 self.c.workers.accounted(original, current)
                 closed = self.c.live(_history_capture=capture) if capture is not None else self.c.live()
@@ -294,6 +303,8 @@ class PersonalAuthority:
                         and self.c.record()["original_review"] == original["request"]["id"]
                         and self.c.worker(original["request"]["id"]) == original
                         and provider.authority is self and provider.sources == sources
+                        and self.c.memory._owning_view() is owning and owning["lock"] is view_lock
+                        and lock_identity(self.c.memory.control) is actual_lock
                         and self.c.memory._view_identity() == identity,
                         "Canonical subject or consent changed within source qualification")
             return result

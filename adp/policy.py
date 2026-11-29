@@ -111,7 +111,7 @@ class PolicyProvider:
         validate_snapshot(snapshot)
         if _verify is None and self.authority is not None:
             from .personal_authority import PersonalAuthority
-            if type(self.authority) is PersonalAuthority:
+            if type(self.authority) is PersonalAuthority and self.authority.c.memory._owning_view() is not None:
                 return self.authority._sources(self, snapshot)
         now = self._now()
         docs = {d.reference: d for d in snapshot.documents}

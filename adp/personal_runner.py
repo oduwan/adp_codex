@@ -612,7 +612,7 @@ class PersonalCoordinator:
             return provider.plan(task, request, _snapshot=snapshot, _verify=verify)
 
 
-        if type(self.authority) is PersonalAuthority:
+        if type(self.authority) is PersonalAuthority and self.memory._owning_view() is not None:
             return provider, self.authority._sources(provider, snapshot, build=build, claims=tuple(claims))
         provider.sources = tuple(self.authority.source(provider, claim, snapshot) for claim in claims)
         return provider, build(self.memory.observation())

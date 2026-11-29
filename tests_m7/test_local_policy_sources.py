@@ -1,5 +1,6 @@
 """Closed local source observations, real Git/M1/M2; synthetic stopped Reviewer."""
 from copy import deepcopy
+from contextlib import contextmanager, ExitStack
 from dataclasses import replace
 import threading
 import unittest
@@ -8,6 +9,7 @@ from unittest.mock import patch
 import test_local_policy_observation as fixtures
 from adp.errors import ADPError
 from adp.execution_ports import GitExecutionPort, index_digest
+from adp.execution_memory import invocation_lock
 from adp.guard_types import data
 from adp.personal_product_review import ProductAuthority
 from adp.personal_storage import read_private
@@ -15,7 +17,7 @@ from adp.policy import PolicyProvider
 from adp.policy_types import Effect, Operation, Request, SourceKind
 from adp.schema import encode
 from adp.storage import atomic
-from test_config import snapshot
+from test_config import run, snapshot
 
 
 class LocalPolicySourceTests(unittest.TestCase):
@@ -24,6 +26,24 @@ class LocalPolicySourceTests(unittest.TestCase):
 
     def request(self):
         return Request(Operation.STAGE, paths=("product",))
+
+    @contextmanager
+    def restart_subject(self):
+        from test_personal_execution import PersonalExecutionTests
+        f = PersonalExecutionTests(methodName="runTest"); f.setUp()
+        try:
+            run(f.a, "checkout", "-b", "work/issue-1"); f.enroll(); f.c.initialize_run()
+            with ExitStack() as scopes:
+                def reopen():
+                    scopes.close()
+                    scopes.enter_context(invocation_lock(f.c.memory.control, memory=f.c.memory))
+                scopes.enter_context(invocation_lock(f.c.memory.control, memory=f.c.memory))
+                original = f.c.workers.execute("original", f.c.context("original"), f.a)
+                row = f.c.record(); row.update(original_review=original["request"]["id"], phase="DEVELOP"); f.c.save(row)
+                f.c.fresh()
+                yield f, f.c.reserve("local-source-restart"), reopen
+        finally:
+            f.doCleanups()
 
     def test_each_actual_source_stage_qualifies_original_once_and_default_verify_stays_fresh(self):
         with self.subject() as (f, permit):
@@ -55,6 +75,11 @@ class LocalPolicySourceTests(unittest.TestCase):
             with self.assertRaisesRegex(ADPError, "stale or foreign"):
                 f.c._validate_operation(plan, supplied)
             self.assertEqual(snapshot(f.c.authority.directory), evidence)
+        # The forged observation correctly poisoned its view. A separate actual
+        # owning lifetime is needed to reach the independent-callback control.
+        with self.subject() as (f, permit):
+            provider, plan = f.c.provider(f.a, permit, self.request())
+            evidence = snapshot(f.c.authority.directory)
             actual = f.c.original_approval
             changed = []
             def approval():
@@ -116,6 +141,26 @@ class LocalPolicySourceTests(unittest.TestCase):
             self.assertEqual(changed, [True]); begin.assert_not_called()
             self.assertEqual(len(f.requests), 1)
             self.assertEqual(f.c.record()["actions"], {})
+
+        with self.restart_subject() as (f, permit, reopen):
+            before = f.c.memory.observation()
+            old_view = f.c.memory._owning_view()
+            actual = PolicyProvider._safety
+            changed = []
+            def safety(provider, task):
+                result = actual(provider, task)
+                reopen()  # Actual release and new invocation; no canonical write.
+                self.assertIsNot(f.c.memory._owning_view(), old_view)
+                self.assertEqual(f.c.memory.observation(), before)
+                changed.append(True)
+                return result
+            with patch.object(PolicyProvider, "_safety", safety), \
+                    patch.object(f.c.guard, "begin", wraps=f.c.guard.begin) as begin, \
+                    self.assertRaisesRegex(ADPError, "owning lifetime changed"):
+                f.c.provider(f.a, permit, self.request())
+            self.assertEqual(changed, [True]); begin.assert_not_called()
+            self.assertEqual(f.c.memory.observation(), before)
+            self.assertEqual(len(f.requests), 1)
 
     def test_closing_source_stage_detects_changed_original_receipt_or_pointer(self):
         for kind in ("receipt", "pointer"):
