@@ -218,7 +218,9 @@ def prepare(track):
     require(worker["context"].get("track_preparation") == bundle, "Original Reviewer did not inspect this preparation")
     retained = read_private(c.personal.state / "prepared-track.json", optional=True)
     if retained is None:
-        require(same_observation(track.current().snapshot, typed(Snapshot, bundle["snapshot"])),
+        current = c.fresh()  # Full post-semantic admission, including current policy/base.
+        require(current.repository == track.index["repository"]
+                and same_observation(current.snapshot, typed(Snapshot, bundle["snapshot"])),
                 "Native admission context changed after its independent judgment")
     else:
         # Re-derive the actual conserved packet/proof below; an opaque pointer

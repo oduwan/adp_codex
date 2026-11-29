@@ -70,6 +70,26 @@ class OriginalRead:
         return response
 
 
+def read_originals(read, repository_id, name, bases, *, clock, request_limit, _issues=None):
+    """Existing stable bounded native original read; never a complete inventory."""
+    capture = OriginalRead(read, bases[0], additional=bases[1:])
+    observer = GitHubDiscoveryAdapter(name, capture,
+        max_requests=request_limit, clock=clock)
+    observer._halt, observer._requests, observer._coverage_items, observer._now = False, 0, [], clock()
+    from .discovery_types import Repository
+    repo = Repository(repository_id, observer.name, "https://github.com/" + observer.name, None, None, None)
+    for index, base in enumerate(bases):
+        row = observer._one(base, "original-before:" + str(index))
+        issue = observer._issue(row, repo)
+        require(issue.number == int(base.rsplit("/", 1)[1]), "Original Issue identity differs from its route")
+        if _issues is not None:
+            _issues.append(issue)
+    require(all(item.status == "COMPLETE" for item in observer._coverage_items),
+            "Original-ticket pagination, permissions or stability is unverified")
+    return capture.observed
+
+
+
 class PersonalPublication:
     def qualify_accounting(self, state, task):
         return self.c.authority.qualify_accounting(state, task)
@@ -249,21 +269,8 @@ class PersonalPublication:
     @measured("publication.current_original")
     def current_original(self, *, _issues=None, _prerequisites=None):
         bases = self.original_bases() if _prerequisites is None else self.original_bases(prerequisites=_prerequisites)
-        capture = OriginalRead(self.read, bases[0], additional=bases[1:])
-        observer = GitHubDiscoveryAdapter(self.personal.plan["repository"]["name"], capture,
-            max_requests=self.service.limits.request_limit, clock=self.clock)
-        observer._halt, observer._requests, observer._coverage_items, observer._now = False, 0, [], self.clock()
-        from .discovery_types import Repository
-        repo = Repository(self.personal.repository_id, observer.name, "https://github.com/" + observer.name, None, None, None)
-        for index, base in enumerate(bases):
-            row = observer._one(base, "original-before:" + str(index))
-            issue = observer._issue(row, repo)
-            require(issue.number == int(base.rsplit("/", 1)[1]), "Original Issue identity differs from its route")
-            if _issues is not None:
-                _issues.append(issue)
-        require(all(item.status == "COMPLETE" for item in observer._coverage_items),
-                "Original-ticket pagination, permissions or stability is unverified")
-        return capture.observed
+        return read_originals(self.read, self.personal.repository_id, self.personal.plan["repository"]["name"], bases,
+            clock=self.clock, request_limit=self.service.limits.request_limit, _issues=_issues)
 
     def remote(self, *, _identity=None):
         p = self.personal.plan

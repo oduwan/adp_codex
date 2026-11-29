@@ -120,7 +120,12 @@ class ProductCoordinator(PersonalCoordinator):
             return None
         self.live()
         self.workers.fence()  # Every existing process must already be stopped.
-        self.fresh()
+        self.local()
+        remaining = min(item["active"]["deadline"], entry["view"]["expires_at"]) - self.clock()
+        require(item["mode"] in ("normal", "running") and item["active"]["started"] <= self.clock() and remaining > 0,
+                "Original product review permit expired or stopped")
+        with self.product.service.bounded(name="product.review_admission", seconds=remaining):
+            self.product.original()  # One bounded targeted scope read, not per-GET roots.
         self.original_approval()
         view = entry["view"]
         require(entry["phase"] != "COMPLETE" and view["operation"] == "REVIEW"
