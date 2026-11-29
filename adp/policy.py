@@ -108,11 +108,11 @@ class PolicyProvider:
 
     def inspect_repository(self, *, _snapshot=None, _verify=None) -> Inspection:
         snapshot = self.adapter.inspect() if _snapshot is None else _snapshot
-        validate_snapshot(snapshot)
         if _verify is None and self.authority is not None:
             from .personal_authority import PersonalAuthority
             if type(self.authority) is PersonalAuthority and self.authority.c.memory._owning_view() is not None:
                 return self.authority._sources(self, snapshot)
+        validate_snapshot(snapshot)
         now = self._now()
         docs = {d.reference: d for d in snapshot.documents}
         provenance, accepted, conflicts = [], [], []

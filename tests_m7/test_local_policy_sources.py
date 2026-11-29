@@ -136,7 +136,7 @@ class LocalPolicySourceTests(unittest.TestCase):
                 return result
             with patch.object(PolicyProvider, "_safety", safety), \
                     patch.object(f.c.guard, "begin", wraps=f.c.guard.begin) as begin, \
-                    self.assertRaisesRegex(ADPError, "stale or foreign"):
+                    self.assertRaisesRegex(ADPError, "owning lifetime changed"):
                 f.c.provider(f.a, permit, self.request())
             self.assertEqual(changed, [True]); begin.assert_not_called()
             self.assertEqual(len(f.requests), 1)
