@@ -47,9 +47,11 @@ def public(value_: object) -> None:
     require(not credential_shaped(value_), "Private credential-shaped value in enrollment protocol")
 
 
-def local_checkout(root: Path, remote: str) -> dict:
+def local_checkout(root: Path, remote: str, *, _config=None) -> dict:
     root = safe_path(root.absolute())
-    cfg = Config.discover(root, remote=remote)
+    cfg = Config.discover(root, remote=remote) if _config is None else _config
+    require(type(cfg) is Config and (_config is None or cfg.remote == remote),
+            "Actual selected checkout configuration is required")
     require(cfg.root == root, "Select the actual checkout root")
     url = value(root, "remote", "get-url", cfg.remote)
     match = ENDPOINT.fullmatch(url)

@@ -106,11 +106,19 @@ class GitPolicyAdapter:
         # Revalidate even a Config constructed directly instead of discovered.
         cfg = Config.discover(self.config.root, remote=self.config.remote,
                               repository_id=self.config.identity)
+        return self._inspect(cfg)
+
+    def _inspect(self, cfg, *, _source=None) -> RepositorySnapshot:
+        """One actual inspection body; entry operands carry no authority."""
         root = cfg.root
-        head = value(root, "rev-parse", "HEAD")
-        source_ref = value(root, "symbolic-ref", "--quiet", "HEAD")
-        endpoint = value(root, "remote", "get-url", cfg.remote)
-        fingerprint = hashlib.sha256(remote_identity(endpoint, root).encode()).hexdigest()
+        if _source is None:
+            head = value(root, "rev-parse", "HEAD")
+            source_ref = value(root, "symbolic-ref", "--quiet", "HEAD")
+            endpoint = value(root, "remote", "get-url", cfg.remote)
+            fingerprint = hashlib.sha256(remote_identity(endpoint, root).encode()).hexdigest()
+        else:
+            head, source_ref, fingerprint = _source
+            exact_sha(head)
         index = hashlib.sha256(git(root, "ls-files", "--stage", "-z")).hexdigest()
         unstaged = git(root, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z")
         untracked = git(root, "ls-files", "--others", "--exclude-standard", "-z")

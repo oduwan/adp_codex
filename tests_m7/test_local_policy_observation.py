@@ -15,6 +15,9 @@ from adp.guard_types import Observation, Outcome, data
 from adp.personal_runner import LocalPolicyAdapter
 from adp.personal_storage import INTENT, read_private
 from adp.policy import PolicyProvider
+from adp.policy_adapters import GitPolicyAdapter
+from adp.config import Config
+import adp.personal_runner as runner
 from adp.policy_types import Authorization, Effect, Operation, Request
 from adp.schema import encode, key
 from adp.storage import atomic
@@ -45,7 +48,7 @@ class LocalPolicyObservationTests(unittest.TestCase):
     def counted(self):
         calls = {"inspections": [], "plans": [], "decisions": [], "validations": []}
         with ExitStack() as stack:
-            for cls, name, label in ((LocalPolicyAdapter, "inspect", "inspections"),
+            for cls, name, label in ((GitPolicyAdapter, "_inspect", "inspections"),
                     (PolicyProvider, "plan", "plans"), (PolicyProvider, "decide", "decisions")):
                 actual = getattr(cls, name)
                 def forward(*args, _actual=actual, _label=label, **kw):
@@ -82,8 +85,11 @@ class LocalPolicyObservationTests(unittest.TestCase):
                 seen.append((deepcopy(action), plan, auth))
                 self.assertEqual(len(calls["inspections"]), 1)
                 return actual_submit(port, action, provider, plan, auth)
-            with self.counted() as calls, patch.object(GitExecutionPort, "submit", submit):
+            with self.counted() as calls, patch.object(GitExecutionPort, "submit", submit), \
+                    patch.object(Config, "discover", wraps=Config.discover) as config, \
+                    patch.object(runner, "governance", wraps=runner.governance) as governance:
                 result = f.c.effect("stage-control", f.a, permit, self.stage_request())
+            self.assertEqual((config.call_count, governance.call_count), (2, 2))  # Entry + independent late fence.
             self.assertEqual(result.status, "PRESENT")
             self.assertEqual((len(calls["inspections"]), len(calls["plans"]), len(calls["decisions"])), (2, 2, 1))
             self.assertEqual(len(seen), 1)
@@ -93,6 +99,15 @@ class LocalPolicyObservationTests(unittest.TestCase):
             self.assertEqual(f.c.record()["actions"]["stage-control"]["status"], "OBSERVED")
             self.assertEqual(f.c.memory.observation(), before)
             self.assertEqual(len(f.requests), 1)
+            with patch.object(GitExecutionPort, "submit", wraps=actual_submit) as retry, \
+                    patch.object(Config, "discover", wraps=Config.discover) as config, \
+                    patch.object(runner, "governance", wraps=runner.governance) as governance, \
+                    patch.object(f.c.guard, "begin", wraps=f.c.guard.begin) as begin:
+                recovered = f.c.effect("stage-control", f.a, permit, self.stage_request())
+            self.assertEqual(recovered.status, "PRESENT")
+            self.assertEqual((config.call_count, governance.call_count), (2, 1))  # Recovery stays fully fresh.
+            retry.assert_not_called(); begin.assert_not_called()
+            self.assertEqual(f.c.memory.observation(), before)
 
     def test_operation_issuance_validates_once_and_changed_operands_cannot_write_proof(self):
         with self.subject() as (f, permit):

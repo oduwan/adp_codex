@@ -1,5 +1,6 @@
 """Actual config/governance observations; synthetic stopped original Reviewer."""
 from contextlib import contextmanager
+from dataclasses import replace
 import hashlib
 import json
 import unittest
@@ -21,7 +22,7 @@ from test_config import run, snapshot
 
 class LocalPolicyDocumentTests(unittest.TestCase):
     @contextmanager
-    def subject(self):
+    def subject(self, *, fresh=False):
         # Keep imported TestCase classes out of module-level discovery.
         from test_personal_execution import PersonalExecutionTests
         fixture = PersonalExecutionTests(methodName="runTest")
@@ -33,16 +34,17 @@ class LocalPolicyDocumentTests(unittest.TestCase):
                 path.write_text("Original fixture governance for " + name + "\n", encoding="utf-8")
             run(fixture.a, "add", ".")
             run(fixture.a, "commit", "-m", "Fixture committed governance")
-            run(fixture.a, "checkout", "-b", "work/issue-1")
+            if not fresh:
+                run(fixture.a, "checkout", "-b", "work/issue-1")
             fixture.enroll()
             fixture.c.initialize_run()
             with invocation_lock(fixture.c.memory.control, memory=fixture.c.memory):
                 worker = fixture.c.workers.execute("original", fixture.c.context("original"), fixture.a)
                 row = fixture.c.record()
-                row.update(original_review=worker["request"]["id"], phase="DEVELOP")
+                row.update(original_review=worker["request"]["id"], phase="FEATURE" if fresh else "DEVELOP")
                 fixture.c.save(row)
                 fixture.c.fresh()
-                yield fixture, fixture.c.reserve("local-policy-documents")
+                yield fixture, fixture.c.reserve("feature" if fresh else "local-policy-documents")
         finally:
             fixture.doCleanups()
 
@@ -224,3 +226,65 @@ class LocalPolicyDocumentTests(unittest.TestCase):
         with self.assertRaisesRegex(ADPError, "Missing explicitly selected profile/contract"):
             GitPolicyAdapter(config, contracts=("missing-contract.md",)).inspect()
         self.assertEqual(snapshot(fixture.base), before)
+
+    def test_entry_operands_preserve_configuration_identity_and_late_source_check(self):
+        from adp.enrollment import local_checkout
+        with self.subject() as (fixture, permit):
+            actual = Config.discover(fixture.a, remote="forge")
+            header = local_checkout(fixture.a, "forge", _config=actual)
+            selected = replace(actual, identity=fixture.personal.repository_id)
+            adapter = LocalPolicyAdapter(selected, governance=tuple(d["path"] for d in fixture.personal.intent["governance"]),
+                fingerprint_worktree=True, _governance_digest=fixture.personal.plan["governance_digest"])
+            self.assertEqual(adapter.inspect_entry(selected, header), adapter.inspect())
+            run(fixture.a, "remote", "set-url", "forge", "https://github.com/owner/repository.git.git")
+            actual = Config.discover(fixture.a, remote="forge")
+            header = local_checkout(fixture.a, "forge", _config=actual)
+            self.assertTrue(header["repository"].endswith(".git"))
+            selected = replace(actual, identity=fixture.personal.repository_id)
+            adapter.config = selected
+            self.assertEqual(adapter.inspect_entry(selected, header), adapter.inspect())
+            # Default/file identity must be validated before the personal override.
+            (fixture.a / ".adp.json").write_text(json.dumps({"schema_version": 1, "repository_id": "x" * 257}))
+            before = snapshot(fixture.personal.state)
+            with patch.object(fixture.c.authority, "source", wraps=fixture.c.authority.source) as source, \
+                    patch.object(fixture.c.authority, "authorize", wraps=fixture.c.authority.authorize) as auth, \
+                    self.assertRaisesRegex(ConfigurationError, "compact opaque identifier"):
+                fixture.c._local_entry(fixture.a)
+            source.assert_not_called(); auth.assert_not_called()
+            self.assertEqual(snapshot(fixture.personal.state), before)
+
+    def test_entry_refuses_dirty_feature_and_changed_governance_before_issuing_authority(self):
+        with self.subject(fresh=True) as (fixture, permit):
+            (fixture.a / "product").write_text("Unexpected early feature edit\n")
+            before = fixture.c.memory.observation(), snapshot(fixture.personal.state)
+            with patch.object(fixture.c.authority, "_proof", wraps=fixture.c.authority._proof) as proof, \
+                    patch.object(GitExecutionPort, "submit", wraps=GitExecutionPort.submit) as submit, \
+                    patch.object(fixture.c.guard, "begin", wraps=fixture.c.guard.begin) as begin, \
+                    self.assertRaisesRegex(ADPError, "Original checkout changed before scope admission or feature preparation"):
+                fixture.c.prepare_feature()
+            proof.assert_not_called(); submit.assert_not_called(); begin.assert_not_called()
+            self.assertEqual((fixture.c.memory.observation(), snapshot(fixture.personal.state)), before)
+            self.assertFalse(fixture.personal.feature.exists())
+            self.assertEqual(len(fixture.requests), 1)
+        with self.subject() as (fixture, permit):
+            (fixture.a / "product").write_text("Admitted candidate\n")
+            original = runner.local_checkout
+            changed = []
+            def checkout(*args, **kwargs):
+                result = original(*args, **kwargs)
+                (fixture.a / "AGENTS.md").write_text("Governance committed after the observed header\n")
+                run(fixture.a, "add", "AGENTS.md")
+                run(fixture.a, "commit", "-m", "Controlled intervening governance change")
+                changed.append(True)
+                return result
+            before = fixture.c.memory.observation(), snapshot(fixture.personal.state)
+            with patch.object(runner, "local_checkout", checkout), \
+                    patch.object(fixture.c.authority, "_proof", wraps=fixture.c.authority._proof) as proof, \
+                    patch.object(GitExecutionPort, "submit", wraps=GitExecutionPort.submit) as submit, \
+                    patch.object(fixture.c.guard, "begin", wraps=fixture.c.guard.begin) as begin, \
+                    self.assertRaisesRegex(ADPError, "Repository changed during policy inspection"):
+                fixture.c.effect("changed-entry", fixture.a, permit, Request(Operation.STAGE, paths=("product",)))
+            self.assertEqual(changed, [True])
+            proof.assert_not_called(); submit.assert_not_called(); begin.assert_not_called()
+            self.assertEqual((fixture.c.memory.observation(), snapshot(fixture.personal.state)), before)
+            self.assertEqual(len(fixture.requests), 1)

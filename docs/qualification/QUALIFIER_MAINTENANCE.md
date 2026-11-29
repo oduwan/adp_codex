@@ -87,9 +87,9 @@ to #70 by the operator; #69/#70 and pilot execution are not part of this change.
 The residual #78 baseline listed 834 unique M7 method IDs in 47 inventories,
 while actual collection contained 853. The omitted 19 local-policy observation
 methods are registered in `LOCAL_POLICY_OBSERVATION_TEST_INVENTORY.json`.
-The directly affected residual controls add eight source-stage methods and six
+The directly affected residual controls add eight source-stage methods and eight
 document/configuration methods in their own additive inventories. The current
-union is 867 unique M7 IDs in 50 inventories; the core remains 211, including
+union is 869 unique M7 IDs in 50 inventories; the core remains 211, including
 all original 193 IDs. Enumeration is not execution or qualification of that union.
 
 All 834 previously registered IDs and inventory bytes remain unchanged. No

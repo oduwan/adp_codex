@@ -50,6 +50,17 @@ class LocalPolicyAdapter(GitPolicyAdapter):
     def _remote_refs(self, config):
         raise GitError("Personal local-draft mode does not contact a Git remote")
 
+    def inspect_entry(self, config, checkout):
+        """Consume this call's actual checkout/config, never an ALLOW result."""
+        fields(checkout, "path remote repository ref head")
+        require(type(config) is Config and config == self.config
+                and checkout["path"] == str(config.root) and checkout["remote"] == config.remote,
+                "Local policy entry belongs to another checkout/configuration")
+        # local_checkout accepts only the canonical HTTPS GitHub spelling.
+        # Its parsed name has already removed ONE optional .git suffix.
+        fingerprint = hashlib.sha256(("https://github.com/" + checkout["repository"]).encode()).hexdigest()
+        return self._inspect(config, _source=(checkout["head"], checkout["ref"], fingerprint))
+
     def _documents(self, root, head):
         if self._governance_digest is None:
             return super()._documents(root, head)
@@ -296,8 +307,8 @@ class PersonalCoordinator:
             raise PersonalBlocked(code, "Follow the retained M2 disposition.",
                 subreason=detail)
 
-    def _check_checkout(self, checkout):
-        """Local source/governance facts; no remote inventory or authority."""
+    def _checkout_identity(self, checkout):
+        """Current original checkout and exact own commit recovery."""
         plan = self.personal.plan
         expected_checkout = dict(plan["checkout"])
         if not plan["feature"]["prepare"] and self.record() is not None:
@@ -309,12 +320,39 @@ class PersonalCoordinator:
                 require(observed.status == "PRESENT" and observed.revision == checkout["head"],
                         "Source advanced without the exact current bound commit")
                 expected_checkout["head"] = observed.revision
-        require(checkout == expected_checkout
-                and digest(governance(Path(plan["checkout"]["path"]))) == plan["governance_digest"],
-                "Original checkout or committed governance changed")
+        require(checkout == expected_checkout, "Original checkout or committed governance changed")
+
+    def _clean_checkout(self):
+        plan = self.personal.plan
         if self.record() is None or self.record()["phase"] in ("SCOPE", "FEATURE", "FEATURE_TRANSITION"):
             require(not value(Path(plan["checkout"]["path"]), "status", "--porcelain", "--untracked-files=all"),
                     "Original checkout changed before scope admission or feature preparation")
+
+    def _check_checkout(self, checkout):
+        """The full original admission order remains identity, governance, clean."""
+        self._checkout_identity(checkout)
+        plan = self.personal.plan
+        require(digest(governance(Path(plan["checkout"]["path"]))) == plan["governance_digest"],
+                "Original checkout or committed governance changed")
+        self._clean_checkout()
+
+    def _local_entry(self, root):
+        """Same-root fresh policy entry; the adapter must establish governance."""
+        view = self.memory._owning_view()
+        if (not self.episode and root == Path(self.personal.plan["checkout"]["path"])
+                and view is not None and view["lease"] is not None
+                and all(getattr(getattr(self, name), "__func__", None) is getattr(PersonalCoordinator, name)
+                        for name in ("local", "_check_checkout", "_checkout_identity", "_clean_checkout", "provider"))):
+            self.live()
+            remote = self.personal.plan["checkout"]["remote"]
+            config = Config.discover(root, remote=remote)  # Preserve file/default identity validation first.
+            checkout = local_checkout(root, remote, _config=config)
+            self._checkout_identity(checkout)
+            self._clean_checkout()
+            self.live()
+            return config, checkout
+        self.local()  # Recovery, other roots, H3, custom and cold callers stay fresh.
+        return None
 
     @historical_operation
     def local(self):
@@ -586,19 +624,25 @@ class PersonalCoordinator:
     def source_subject(self, claim, *, typed_snapshot):
         return PolicyProvider(None).source_subject(claim, typed(RepositorySnapshot, typed_snapshot))
 
-    def provider(self, root, permit, request):
+    def provider(self, root, permit, request, *, _entry=None):
         """Build one local plan from its actual, closed entry observation."""
         # A selection seed only: inspect() discovers and validates actual config.
         cfg = Config(root, self.personal.plan["checkout"]["remote"], self.personal.repository_id, None, None)
+        if _entry is not None:
+            actual, checkout = _entry
+            require(type(actual) is Config and actual.root == root and actual.remote == cfg.remote,
+                    "Policy entry configuration differs from the selected repository")
+            cfg = replace(actual, identity=self.personal.repository_id)
         documents = self.personal.intent["governance"]
         require(len(documents) <= 15, "The supported bounded personal policy inventory is exceeded")
         adapter = LocalPolicyAdapter(cfg, governance=tuple(d["path"] for d in documents), fingerprint_worktree=True,
                                      _governance_digest=self.personal.plan["governance_digest"])
         provider = PolicyProvider(adapter, authority=self.authority, safety=ReservedSafety(self.guard, permit), clock=self.clock)
-        snapshot = adapter.inspect()
+        snapshot = adapter.inspect() if _entry is None else adapter.inspect_entry(cfg, checkout)
         expires, issued = (self.personal.plan["window"][n] for n in ("expires_at", "issued_at"))
-        claims = [SourceClaim(SourceKind.OPERATOR, "personal:exact-local-choices", digest(self.personal.plan), self.rules(), issued, expires)]
-        claims += [SourceClaim(d.kind, d.reference, d.digest, self.rules(), issued, expires) for d in snapshot.documents]
+        rules = self.rules()
+        claims = [SourceClaim(SourceKind.OPERATOR, "personal:exact-local-choices", digest(self.personal.plan), rules, issued, expires)]
+        claims += [SourceClaim(d.kind, d.reference, d.digest, rules, issued, expires) for d in snapshot.documents]
         def build(observed, verify=None):
             if observed["health"] != "SYNCED":
                 raise Conflict("Guard needs a synchronized canonical checkpoint; inspect recovery")
@@ -612,7 +656,9 @@ class PersonalCoordinator:
             return provider.plan(task, request, _snapshot=snapshot, _verify=verify)
 
 
-        if type(self.authority) is PersonalAuthority and self.memory._owning_view() is not None:
+        if (type(self.authority) is PersonalAuthority
+                and (self.memory._owning_view() or {}).get("lease") is not None
+                and self.workers._scope() is not None):
             return provider, self.authority._sources(provider, snapshot, build=build, claims=tuple(claims))
         provider.sources = tuple(self.authority.source(provider, claim, snapshot) for claim in claims)
         return provider, build(self.memory.observation())
@@ -672,11 +718,24 @@ class PersonalCoordinator:
         require(provider.decide(plan, self.authority.authorize(plan)).effect == Effect.ALLOW, "M3 refused the exact worker operation")
 
     def effect(self, name, root, permit, request):
-        self.local()
         row = self.record()
-        cfg = Config.discover(root, remote=self.personal.plan["checkout"]["remote"], repository_id=self.personal.repository_id)
-        port = GitExecutionPort(cfg, bound_git_directory=Path(administration(root)["directory"]["path"]))
         existing = row["actions"].get(name)
+        expected = Path(self.personal.plan["checkout"]["path"]) if request.operation == Operation.BRANCH else self.personal.feature
+        require(root == expected, "Local effect must use the exact admitted checkout root")
+        entry = self._local_entry(root) if existing is None else None
+        if existing is not None:
+            self.local()
+        if entry is not None:
+            cfg = replace(entry[0], identity=self.personal.repository_id)
+        elif (existing is None and not self.episode
+                and (self.memory._owning_view() or {}).get("lease") is not None
+                and getattr(self.provider, "__func__", None) is PersonalCoordinator.provider):
+            # Read-only pinning precedes the first real adapter discovery; no
+            # proof or effect is possible before that mandatory observation.
+            cfg = Config(root, self.personal.plan["checkout"]["remote"], self.personal.repository_id, None, None)
+        else:
+            cfg = Config.discover(root, remote=self.personal.plan["checkout"]["remote"], repository_id=self.personal.repository_id)
+        port = GitExecutionPort(cfg, bound_git_directory=Path(administration(root)["directory"]["path"]))
         if existing is not None:
             observation = port.observe(existing)
             require(observation.status in ("PRESENT", "ABSENT"), "Git effect is uncertain; never blindly retry")
@@ -684,7 +743,8 @@ class PersonalCoordinator:
                 existing.update(status="OBSERVED", observation=data(observation))
                 self.save(row)
                 return observation
-        provider, plan = self.provider(root, permit, request)
+        provider, plan = (self.provider(root, permit, request) if entry is None else
+                          self.provider(root, permit, request, _entry=entry))
         authorization = self.authority.authorize(plan)
         require(provider._decide(plan, replace(plan, safety=provider._safety(plan.task)), authorization).effect == Effect.ALLOW,
                 "M3 refused the exact local Git effect")
@@ -890,10 +950,11 @@ class PersonalCoordinator:
             else:
                 require(self.record()["actions"]["feature"].get("worktree") is None,
                         "A submitted worktree effect has no complete result; do not launch it again")
-                self.local()
+                entry = self._local_entry(Path(p["checkout"]["path"]))
                 # Worktree creation is a distinct local mutation under the
                 # original bounded feature reservation, not just an outer lease.
-                provider, plan = self.provider(Path(p["checkout"]["path"]), permit, Request(Operation.BRANCH))
+                provider, plan = (self.provider(Path(p["checkout"]["path"]), permit, Request(Operation.BRANCH)) if entry is None else
+                    self.provider(Path(p["checkout"]["path"]), permit, Request(Operation.BRANCH), _entry=entry))
                 require(provider.decide(plan, self.authority.authorize(plan)).effect == Effect.ALLOW,
                         "Feature preparation lost current M3/M2 authority")
                 from .config import safe_path

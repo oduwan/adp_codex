@@ -14,7 +14,7 @@ from .guard_types import Attestation, Observation, Permit, Requirement, data
 from .personal_storage import LIMIT, create_private, read_private
 from .policy import PolicyProvider
 from .policy_types import Authorization, Effect, Inspection, Operation, Plan, Qualifications, SourceClaim
-from .schema import encode, fields, require
+from .schema import encode, fields, key, require
 from .storage import atomic
 from .runtime_limits import BudgetRefusal
 
@@ -228,7 +228,7 @@ class PersonalAuthority:
         from .storage import lock_identity
         owning = self.c.memory._owning_view()
         require(type(self) is PersonalAuthority and provider.authority is self
-                and owning is not None
+                and owning is not None and owning["lease"] is not None
                 and ((claims is None and build is None) or
                      (type(claims) is tuple and all(type(c) is SourceClaim for c in claims) and callable(build))),
                 "Exact local personal source stage required")
@@ -249,7 +249,9 @@ class PersonalAuthority:
                     self.c.memory.observation(_observed=observed)
                     require(self.c.personal.intent == consent and self.c.personal.plan == choices,
                             "Consent changed while qualifying original source judgment")
-                    qualified = observed, original, consent, choices
+                    worker_scope = self.c.workers._scope()
+                    require(worker_scope is not None, "Current owning Worker qualification required")
+                    qualified = observed, original, consent, choices, worker_scope
                 except BudgetRefusal:
                     raise
                 except (ADPError, OSError, KeyError, ValueError, TypeError) as error:
@@ -259,7 +261,7 @@ class PersonalAuthority:
 
         try:
             if claims is not None:
-                observed, original, _, _ = qualify()
+                observed, original, _, _, _ = qualify()
                 provider.sources = tuple(replace(claim, evidence=self._proof("policy/" + claim.kind.lower(),
                     provider.source_subject(claim, snapshot), "source",
                     {"claim": data(claim), "snapshot": data(snapshot), "digest": claim.document_digest},
@@ -277,7 +279,7 @@ class PersonalAuthority:
                         and digest(snapshot) == actual_snapshot and (evidence, purpose, subject) in issued,
                         "Source verifier belongs only to its active exact source stage")
                 try:
-                    observed, original, _, _ = qualify()
+                    observed, original, _, _, _ = qualify()
                     return self._verify(evidence, purpose=purpose, subject=subject,
                         _observed=observed, _history_capture=capture, _source_original=original)
                 except BudgetRefusal:
@@ -292,16 +294,24 @@ class PersonalAuthority:
                          or (build is not None and type(result) is Plan and result.snapshot_digest == actual_snapshot)),
                     "Source stage escaped its exact provider/snapshot")
             if qualified is not None:
-                observed, original, consent, choices = qualified
+                observed, original, consent, choices, worker_scope = qualified
                 require(self.c.memory._owning_view() is owning and owning["lock"] is view_lock
                         and lock_identity(self.c.memory.control) is actual_lock,
                         "Source observation owning lifetime changed")
-                current = self.c.memory.observation(_observed=observed)
-                self.c.workers.accounted(original, current)
+                from .accounting_policy import entry
+                continuation = entry(observed["state"])
+                if self.c.episode or (continuation is not None and
+                        key(self.c.task_id) == continuation["child_task"]):
+                    # Preserve the separately qualified historical activation
+                    # callback; ordinary inactive original Guards are entirely
+                    # fixed by the equal canonical subject and live window.
+                    current = self.c.memory.observation(_observed=observed)
+                    self.c.workers.accounted(original, current)
                 closed = self.c.live(_history_capture=capture) if capture is not None else self.c.live()
                 require(closed == observed and self.c.personal.intent == consent and self.c.personal.plan == choices
                         and self.c.record()["original_review"] == original["request"]["id"]
                         and self.c.worker(original["request"]["id"]) == original
+                        and self.c.workers._scope() is worker_scope
                         and provider.authority is self and provider.sources == sources
                         and self.c.memory._owning_view() is owning and owning["lock"] is view_lock
                         and lock_identity(self.c.memory.control) is actual_lock

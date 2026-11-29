@@ -142,3 +142,16 @@ bounds, and strict regular-file modes. Added governance cannot hide behind the
 previously selected paths. No committed-tree or blob cache crosses inspections.
 Generic profile, contract and injected-document parsing remains unchanged;
 the unbound preparation adapter retains that default parser.
+
+A fresh same-root local effect may share the actual typed Config and canonical
+checkout header with the immediately following policy inspection. Default/file
+identity is validated before the personal identity override. The shared inspection
+body still reads governance at that captured HEAD and closes HEAD/ref/index.
+Physical execution-port binding precedes authority callbacks. No entry tuple is
+stored or reused by the late public inspection, an existing-effect recovery, an
+accounting episode, a different-root action, or a custom coordinator override.
+The ordinary closing source stage compares its complete actual canonical subject,
+current consent/window, original record pointer and the existing Worker-scope
+identity. An inactive ordinary original Guard has no independent clock predicate;
+its duplicate accounting projection is removed. Accounting continuation children
+retain their separate historical activation/accounting callback.

@@ -110,7 +110,9 @@ class PolicyProvider:
         snapshot = self.adapter.inspect() if _snapshot is None else _snapshot
         if _verify is None and self.authority is not None:
             from .personal_authority import PersonalAuthority
-            if type(self.authority) is PersonalAuthority and self.authority.c.memory._owning_view() is not None:
+            if (type(self.authority) is PersonalAuthority
+                    and (self.authority.c.memory._owning_view() or {}).get("lease") is not None
+                    and self.authority.c.workers._scope() is not None):
                 return self.authority._sources(self, snapshot)
         validate_snapshot(snapshot)
         now = self._now()

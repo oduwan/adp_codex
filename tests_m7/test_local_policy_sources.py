@@ -163,7 +163,7 @@ class LocalPolicySourceTests(unittest.TestCase):
             self.assertEqual(len(f.requests), 1)
 
     def test_closing_source_stage_detects_changed_original_receipt_or_pointer(self):
-        for kind in ("receipt", "pointer"):
+        for kind in ("receipt", "pointer", "runtime"):
             with self.subTest(kind=kind), self.subject() as (f, permit):
                 actual = PolicyProvider._safety
                 changed = []
@@ -173,6 +173,8 @@ class LocalPolicySourceTests(unittest.TestCase):
                     if kind == "pointer":
                         row["original_review"] = "f" * 64
                         f.c.save(row)
+                    elif kind == "runtime":
+                        f.c.runtime.host = "fixture:changed-runtime-observer"
                     else:
                         original = f.c.worker(row["original_review"])
                         path = f.c.workers.directory / (original["request"]["id"] + ".json")
