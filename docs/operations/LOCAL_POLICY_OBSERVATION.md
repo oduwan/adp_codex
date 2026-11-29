@@ -155,3 +155,10 @@ current consent/window, original record pointer and the existing Worker-scope
 identity. An inactive ordinary original Guard has no independent clock predicate;
 its duplicate accounting projection is removed. Accounting continuation children
 retain their separate historical activation/accounting callback.
+
+Non-original same-root Worker admission also shares these entry operands when
+the observer is exactly CodexExecRuntime.observe: that native function only reads
+receipts/process identity. Actual stop/inventory fencing and late public decide
+remain. Original Reviewer, different roots, historical/no-owning and custom
+observers retain their original qualification. See LOCAL_POLICY_RESIDUAL_AUDIT.md
+for actual native regression, complete Git attribution and explicit provenance.
