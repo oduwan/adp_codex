@@ -20,8 +20,10 @@ class PersonalProductAvailabilityTests(unittest.TestCase):
         f.personal = SimpleNamespace(repository_id="17", plan={"repository": {"name": "owned/project"},
             "window": {"maximum_check_observations": 3}, "required_check_names": ["unit"]})
         f.ci_specification = Requirement("task", "personal-post-pr-validation", ("prescribed-ci-qualified",))
-        run = {"observations": 1}
+        from adp.personal_runner import PersonalCoordinator
+        run = {"schema_version": 2, "observations": 1}
         f.c = SimpleNamespace(task_id="task", record=lambda: run, save=Mock(), revision=lambda: "a" * 40, allowed=Mock())
+        f.c.require_development_protocol = lambda: PersonalCoordinator.require_development_protocol(f.c)
         facts = {"checks": ["unit"], "base_sha": "b" * 40, "policy": {"origins": {}, "digest": "c" * 64}}
         view = {"operation": "CI", "facts": facts, "expires_at": 1300, "issued_at": 1000,
             "nonce": "d" * 32, "revision": "a" * 40, "accept_native_records": True}

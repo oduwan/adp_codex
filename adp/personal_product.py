@@ -989,6 +989,7 @@ class PersonalProduct:
         return validation, auth
 
     def reserve_ci(self, entry):
+        self.c.require_development_protocol()
         observed = self.c.live()  # CI uses its own window, not a PR/MERGE intent.
         state, task = observed["state"], observed["tasks"][key(self.c.task_id)]
         requirement = self.guard._registered(state, task, self.ci_specification)

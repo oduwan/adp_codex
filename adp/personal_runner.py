@@ -254,6 +254,8 @@ class PersonalCoordinator:
 
     def review_requirement(self, *, _observation_only=False):
         """Verification cannot admit/repair a missing episode baseline."""
+        if not self.episode and not _observation_only:
+            self.require_development_protocol()
         return self.requirement("develop")
 
     def allowed(self, requirement, *, _observed=None):
@@ -705,6 +707,7 @@ class PersonalCoordinator:
         return row
 
     def reserve(self, label):
+        self.require_development_protocol()
         observed = self.live()  # Forward authority is current; lookup grants none.
         row = self.record()
         purpose = "feature" if label == "feature" or label.startswith("adoption:") else "develop"

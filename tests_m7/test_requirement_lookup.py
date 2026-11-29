@@ -82,6 +82,28 @@ class RequirementLookupTests(unittest.TestCase):
         self.assertEqual(self.m.observation(), before)
         self.assertEqual(self.f.requests, [])
 
+    def test_legacy_identity_remains_readable_without_forward_reservation_or_review(self):
+        from adp.personal_product_review import ProductCoordinator
+        from adp.personal_storage import LIMIT, PersonalBlocked
+        from adp.schema import encode
+        from adp.storage import atomic
+        identifier = self.admit()
+        row = self.c.record(); row["schema_version"] = 1
+        atomic(self.c.path, encode(row, LIMIT))  # Disclosed legacy fixture, not a live migration.
+        before, files = self.m.observation(), snapshot(self.f.base)
+        with self.reads() as calls:
+            self.assertEqual(self.c.requirement("develop"), identifier)
+            self.assertEqual(self.c.review_requirement(_observation_only=True), identifier)
+            for forward in (lambda: self.c.reserve("legacy-control"), self.c.review_requirement,
+                            lambda: ProductCoordinator.resume_product_review(self.c, {})):
+                with self.assertRaises(PersonalBlocked) as caught:
+                    forward()
+                self.assertEqual((caught.exception.reason, caught.exception.subreason),
+                                 ("LEGACY_DEVELOPMENT_OBSERVATION_ONLY", "LEGACY_PROTOCOL"))
+            self.unchanged(before, calls)
+        self.assertEqual(snapshot(self.f.base), files)
+        self.assertEqual(self.f.requests, [])
+
     def test_all_changed_spec_fields_and_incorrect_limit_types_refuse_read(self):
         self.admit()
         spec = self.c.specification("develop")
@@ -373,6 +395,22 @@ class ExternalRequirementLookupTests(unittest.TestCase):
             self.assertEqual(reserve(entry).token, original["permit"]["token"])
         self.assertEqual(p.c.memory.inspect(), before)
         self.assertEqual(entry["reservation"], original)
+        from adp.personal_storage import LIMIT, PersonalBlocked
+        from adp.schema import encode
+        from adp.storage import atomic
+        run = p.c.record(); run["schema_version"] = 1
+        atomic(p.c.path, encode(run, LIMIT))
+        files = snapshot(f.base)
+        with invocation_lock(p.c.memory.control, memory=p.c.memory), self.no_readmission(p), \
+             self.assertRaises(PersonalBlocked) as caught:
+            reserve(entry)
+        self.assertEqual(caught.exception.reason, "LEGACY_DEVELOPMENT_OBSERVATION_ONLY")
+        self.assertEqual(p.c.memory.inspect(), before)
+        self.assertEqual(entry["reservation"], original)
+        self.assertEqual(snapshot(f.base), files)
+        self.assertEqual(f.http.effects, effects)
+        run["schema_version"] = 2
+        atomic(p.c.path, encode(run, LIMIT))
         self.delete(p.c.memory, original["requirement"])
         before = p.c.memory.inspect()
         with invocation_lock(p.c.memory.control, memory=p.c.memory), self.no_readmission(p), \

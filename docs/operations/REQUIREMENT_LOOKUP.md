@@ -42,8 +42,9 @@ attestation and actual canonical transaction for admission or new task binding.
 `PersonalCoordinator.requirement()` now reads one actual owning M1 observation,
 checks repository/task, local ownership and original private generation, and
 uses that matcher. Ordinary and accounting `review_requirement()` use the same
-read path; the existing observation-only keyword no longer selects a separate
-implementation. Missing requirements refuse by default. The private `_admit`
+read path. The existing observation-only keyword skips only the prospective
+development-protocol fence; it does not select a second lookup implementation.
+Missing requirements refuse by default. The private `_admit`
 request is used only at prospective first contexts below. It grants no authority:
 an absent gate still needs the original operator evidence and public register.
 
@@ -83,6 +84,14 @@ the immutable registered identity while invalidating an old permit or approval.
 Lookup must not reject all such legitimate transitions or make stale evidence
 current. Active, expired, forensic, unsafe and operator-required records remain
 unchanged by identity reads.
+
+Legacy development protocol remains observation-only. Explicit forward fences
+at coordinator reserve, ordinary review lookup, product-review resume and CI
+reserve replace the protocol check that admission-proof replay incidentally
+provided. Identity observation cannot allocate a permit or upgrade old consent.
+The intermediate candidate's missing reserve fence was reproduced in disposable
+state (one reservation, no Worker/effect), preserved, and corrected; it is not
+evidence of a historical pilot failure.
 
 M1 owner/generation/ref/lock validation, #75 owning-view lifetime/invalidation,
 distinct durable checkpoints, #85 ACK/observation/accounting and predecessor
