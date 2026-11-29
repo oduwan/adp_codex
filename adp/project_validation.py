@@ -216,6 +216,7 @@ class ProjectValidation:
                     "Candidate source changed or phase is not precommit")
         request = CandidateValidationRequest(Operation.VALIDATE, candidate=self.candidate) if self.candidate else Request(Operation.VALIDATE)
         from .personal_product_review import ProductAuthority
+        from .personal_authority import PersonalAuthority
         if _plan is not None:
             from .runtime_limits import current_budget
             require(self.candidate is None and type(self.provider.authority) is ProductAuthority
@@ -227,7 +228,7 @@ class ProjectValidation:
             plan = _plan[2]
         else:
             plan = self.provider.plan(self.task, request)
-        if self.candidate is None and type(self.provider.authority) is ProductAuthority:
+        if self.candidate is None and type(self.provider.authority) in (ProductAuthority, PersonalAuthority):
             # Personal request() already owns this actual full observation.
             # A second independent request() still closes the native query;
             # signed/candidate callers retain their original public decide.

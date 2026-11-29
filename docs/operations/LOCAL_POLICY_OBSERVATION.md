@@ -32,6 +32,16 @@ complete plan comparison and real operation-proof authentication. It removes
 only an adjacent repository/plan reconstruction before private PREPARED intent.
 The actual execution port still calls public `decide()` independently.
 
+Noncandidate base-personal project validation uses the same existing pure
+decision branch as Product authority. Each `request()` still constructs an
+actual fresh plan, refreshes safety and authenticates exact operation/policy
+evidence. The immediately adjacent second plan is removed; independent request
+calls at query entry, closing, reobservation and before trigger dispatch remain.
+Borrowed `_plan` admission remains Product-only with its original exact owning
+Budget/provider/task conditions. Signed, custom-authority and candidate callers
+retain public `decide()`. No earlier request or positive verdict is carried into
+a subsequent boundary.
+
 `PersonalAuthority.authorize()` no longer calls `validate_operation()` directly
 and then repeats it through `_proof()`. `_proof()` still calls the same full
 semantic validator before writing the content-addressed operation evidence.
@@ -56,8 +66,9 @@ memoized verification result or second verifier.
 `ReservedSafety.observe()` retains its closing M1 observation: authenticating a
 stored independent approval can execute an authority callback between its first
 and closing reads. These are not an adjacent pure lookup. Public/signed
-`PolicyProvider.decide()`, `GitPolicyAdapter`, `ReservedSafety`, the generic Git
-execution port and project-validation implementation are unchanged.
+`PolicyProvider.decide()`, `GitPolicyAdapter`, `ReservedSafety` and the generic
+Git execution port are unchanged. Project validation preserves its independent
+request boundaries and its public signed/custom/candidate decision paths.
 
 Any subsequent source/policy/checkpoint/reservation/owner transition or new
 operation reconstructs the appropriate actual subject. Restart, recovery,

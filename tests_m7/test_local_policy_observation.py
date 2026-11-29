@@ -272,3 +272,111 @@ class LocalPolicyObservationTests(unittest.TestCase):
 
     def test_worker_keeps_late_author_and_owner_inspection(self):
         self.worker_changes(("author", "owner"))
+
+    @contextmanager
+    def native_subject(self):
+        from test_local_discovery import LocalDiscoveryTests
+        fixture = LocalDiscoveryTests(methodName="runTest")
+        try:
+            f, native, permit = fixture.validation()
+            with invocation_lock(f.c.memory.control, memory=f.c.memory):
+                yield f, native, permit
+        finally:
+            fixture.doCleanups()
+
+    def test_native_check_has_fresh_entry_and_closing_plans_without_adjacent_replay(self):
+        with self.native_subject() as (f, native, permit), self.counted() as calls:
+            with patch.object(native, "get", wraps=native.get) as transport:
+                result = f.c.observe_checks(permit)
+            self.assertEqual((result["status"], result["qualified"]), ("PASS", True))
+            self.assertEqual((len(calls["inspections"]), len(calls["plans"]), len(calls["decisions"])), (3, 3, 0))
+            self.assertEqual(transport.call_count, 8)
+            self.assertEqual(len(f.requests), 1)
+
+    def test_local_validation_cannot_borrow_a_product_authority_plan(self):
+        from adp.personal_authority import PersonalAuthority
+        from adp.project_validation import ProjectValidation
+        from adp.project_validation_github import GitHubEvidenceSource
+        from adp.project_validation_types import EvidencePolicy, Phase
+        from adp.runtime_limits import current_budget, operation_scope, settings_for
+        with self.native_subject() as (f, native, permit):
+            provider, plan = f.c.provider(f.a, permit, Request(Operation.VALIDATE))
+            auth = f.c.authority.authorize(plan)
+            p = f.personal.plan
+            policy = f.c.authority.check_policy(plan, EvidencePolicy(plan.policy_digest, f.c.checks(),
+                p["window"]["issued_at"], p["window"]["expires_at"]))
+            source = GitHubEvidenceSource(p["repository"]["name"], f.personal.repository_id, f.personal.repository_id,
+                f.c.checks(), native, attest=f.c.authority.native_observation, clock=f.c.clock)
+            validation = ProjectValidation(provider, plan.task, policy, source, directory=f.personal.state / "checks",
+                protected_roots=(f.a,), clock=f.c.clock)
+            before, evidence = f.c.memory.observation(), snapshot(f.personal.state)
+            with operation_scope(settings_for(f.transport), name="personal.validation_admission") as budget, \
+                    patch.object(native, "get", wraps=native.get) as transport:
+                self.assertIs(type(provider.authority), PersonalAuthority)
+                self.assertIs(current_budget(), budget)
+                self.assertEqual(plan.request, Request(Operation.VALIDATE))
+                with self.assertRaisesRegex(ADPError, "borrowed personal plan"):
+                    validation.request(Phase.BEFORE_PR, authorization=auth, _plan=(budget, provider, plan))
+                transport.assert_not_called()
+            self.assertEqual(f.c.memory.observation(), before)
+            self.assertEqual(snapshot(f.personal.state), evidence)
+
+    def native_drift(self, kind):
+        from adp.project_validation_github import GitHubEvidenceSource
+        with self.native_subject() as (f, native, permit):
+            actual = GitHubEvidenceSource.observe
+            completed, observations = [], []
+            def changed(source, query):
+                observed = actual(source, query)
+                self.assertTrue(observed.complete)
+                self.assertTrue(all(row.status == "PASS" for row in observed.results))
+                observations.append(observed)
+                self.change(f, permit, kind)
+                completed.append(kind)
+                return observed
+            with self.counted() as calls, patch.object(GitHubEvidenceSource, "observe", changed):
+                result = f.c.observe_checks(permit)
+            self.assertEqual(completed, [kind])
+            self.assertEqual(len(observations), 1)
+            self.assertEqual((result["status"], result["qualified"]), ("UNKNOWN", False))
+            self.assertEqual(len(calls["inspections"]), 3)
+            self.assertEqual(len(f.requests), 1)
+            self.assertEqual(f.c.record()["observations"], 1)
+            if kind == "head":
+                self.assertNotEqual(calls["inspections"][0].revision, calls["inspections"][-1].revision)
+            else:
+                item = f.c.guard._snapshot(f.c.task_id, permit.decision.baseline.requirement_id)[2]
+                self.assertIsNone(item["active"])
+                self.assertEqual(item["last"]["observation"]["outcome"], "FAIL")
+
+    def test_native_check_reobserves_actual_source_after_complete_ci(self):
+        self.native_drift("head")
+
+    def test_native_check_reobserves_actual_guard_after_complete_ci(self):
+        self.native_drift("permit")
+
+    def test_admitted_check_interruption_accounts_original_permit_without_replay(self):
+        with self.subject(reserve=False) as (f, _):
+            identifier = f.c.requirement("develop", _admit=True)
+            row = f.c.record()
+            # Accounting-only partial-state fixture, no Developer/code approval.
+            row.update(phase="CHECKS", developer="synthetic-only-accounting-fixture")
+            f.c.save(row)
+            with patch.object(f.c, "observe_checks", side_effect=OSError("Synthetic lost check observation")) as query, \
+                    self.assertRaises(OSError):
+                f.c.check_stage()
+            query.assert_called_once()
+            self.assertEqual(f.c.record()["coordination"]["check_state"], "SUBMITTED")
+            original = f.c.guard._snapshot(f.c.task_id, identifier)[2]["active"]
+            with patch.object(f.c, "observe_checks", side_effect=AssertionError("No replacement query")) as query, \
+                    patch.object(f.c.guard, "begin", wraps=f.c.guard.begin) as begin:
+                f.c.check_stage()
+            query.assert_not_called(); begin.assert_not_called()
+            item = f.c.guard._snapshot(f.c.task_id, identifier)[2]
+            self.assertIsNone(item["active"])
+            self.assertEqual(item["last"]["context"], original["context"])
+            self.assertEqual(item["last"]["action"], original["action"])
+            self.assertEqual(item["last"]["action"]["hypothesis"], "personal:checks:synthetic-only-accounting-fixture")
+            self.assertEqual(f.c.record()["gates"][-1]["reason"], "LOST_CHECK_DELIVERY")
+            self.assertEqual(f.c.status()["status"], "BLOCKED_CODE_REVIEW")
+            self.assertEqual(len(f.requests), 1)
