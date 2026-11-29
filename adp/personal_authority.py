@@ -180,7 +180,6 @@ class PersonalAuthority:
             "source", {"claim": data(claim), "snapshot": data(snapshot), "digest": claim.document_digest}, "personal:operator"))
 
     def authorize(self, plan):
-        self.c.validate_operation(plan)
         return Authorization(self._proof("policy/operation", PolicyProvider.authorization_subject(plan),
             "operation", {"plan": data(plan)}, "personal:operator"))
 

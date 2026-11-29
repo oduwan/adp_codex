@@ -200,8 +200,8 @@ class Adoption:
             require(row["before"] is not None and current == row["before"], "Candidate preimage differs; do not overwrite")
         else:
             require(row["before"] is None, "Tracked candidate disappeared")
-        provider, task = c.provider(c.personal.feature, permit)
-        plan = provider.plan(task, Request(Operation.EDIT, summary=digest({"intent": digest(intent), "file": row}), paths=(row["path"],)))
+        provider, plan = c.provider(c.personal.feature, permit,
+            Request(Operation.EDIT, summary=digest({"intent": digest(intent), "file": row}), paths=(row["path"],)))
         authorization = c.authority.authorize(plan)
         require(provider.decide(plan, authorization).effect == Effect.ALLOW, "M3 refused exact candidate path")
         if previous is None:

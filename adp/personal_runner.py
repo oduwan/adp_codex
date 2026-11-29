@@ -568,7 +568,8 @@ class PersonalCoordinator:
     def source_subject(self, claim, *, typed_snapshot):
         return PolicyProvider(None).source_subject(claim, typed(RepositorySnapshot, typed_snapshot))
 
-    def provider(self, root, permit, purpose="develop"):
+    def provider(self, root, permit, request):
+        """Build one local plan from its actual, closed entry observation."""
         cfg = Config.discover(root, remote=self.personal.plan["checkout"]["remote"], repository_id=self.personal.repository_id)
         documents = self.personal.intent["governance"]
         require(len(documents) <= 15, "The supported bounded personal policy inventory is exceeded")
@@ -581,14 +582,15 @@ class PersonalCoordinator:
         claims += [SourceClaim(d.kind, d.reference, d.digest, self.rules(), issued, expires) for d in snapshot.documents]
         provider.sources = tuple(self.authority.source(provider, claim, snapshot) for claim in claims)
         observed = self.memory.observation()
-        memory_task = observed["tasks"][key(self.task_id)]
+        require(observed["health"] == "SYNCED", "Guard needs a synchronized canonical checkpoint; inspect recovery")
+        memory_task = self.memory._task(observed["tasks"], self.task_id)
         requirement = permit.decision.baseline.requirement_id
-        item = self.guard._snapshot(self.task_id, requirement)[2]
+        item = self.guard._get(observed["state"], memory_task, requirement)
         task = Task(self.personal.repository_id, self.task_id, self.personal.plan["feature"]["branch"].split("/")[-1], memory_task["source_revision"],
-            value(root, "symbolic-ref", "HEAD"), requirement, observed["state"]["generation"],
+            snapshot.source_ref, requirement, observed["state"]["generation"],
             observed["state"]["progress_guard"]["task_epochs"][key(self.task_id)], memory_task["iteration"],
             tuple(item["authors"]) or ("personal:coordinator",))
-        return provider, task
+        return provider, provider.plan(task, request, _snapshot=snapshot)
 
     def validate_operation(self, plan):
         self.live()
@@ -637,10 +639,9 @@ class PersonalCoordinator:
             else:
                 require(source_seal(self.personal.feature) == self.worker(prior)["result_source"],
                         "Source changed outside the retained previous Developer result")
-        provider, task = self.provider(self.personal.feature, typed(Permit, row["permit"]), row["purpose"])
         operation = Request(Operation.EDIT if row["purpose"] == "develop" else Operation.INSPECT,
                             summary=request["id"], paths=tuple(self.personal.plan["paths"]))
-        plan = provider.plan(task, operation)
+        provider, plan = self.provider(self.personal.feature, typed(Permit, row["permit"]), operation)
         require(provider.decide(plan, self.authority.authorize(plan)).effect == Effect.ALLOW, "M3 refused the exact worker operation")
 
     def effect(self, name, root, permit, request):
@@ -656,10 +657,10 @@ class PersonalCoordinator:
                 existing.update(status="OBSERVED", observation=data(observation))
                 self.save(row)
                 return observation
-        provider, task = self.provider(root, permit)
-        plan = provider.plan(task, request)
+        provider, plan = self.provider(root, permit, request)
         authorization = self.authority.authorize(plan)
-        require(provider.decide(plan, authorization).effect == Effect.ALLOW, "M3 refused the exact local Git effect")
+        require(provider._decide(plan, replace(plan, safety=provider._safety(plan.task)), authorization).effect == Effect.ALLOW,
+                "M3 refused the exact local Git effect")
         action = {"operation": request.operation, "revision": plan.task.revision, "source_ref": plan.task.source_ref,
             "target": plan.target_ref, "expected_target": plan.expected_target, "payload": data(plan.payload),
             "status": "PREPARED", "observation": None}
@@ -726,14 +727,13 @@ class PersonalCoordinator:
         # exact M3 plan: a later checkpoint would invalidate its authorization.
         # Legacy personal mode keeps the same no-op charge behavior.
         self.charge_check("local:" + permit.token)
-        provider, task = self.provider(self.personal.feature, permit)
-        plan = provider.plan(task, Request(Operation.VALIDATE))
+        provider, plan = self.provider(self.personal.feature, permit, Request(Operation.VALIDATE))
         authorization = self.authority.authorize(plan)
         policy = self.authority.check_policy(plan, EvidencePolicy(plan.policy_digest, self.checks(),
             p["window"]["issued_at"], p["window"]["expires_at"]))
         source = GitHubEvidenceSource(p["repository"]["name"], self.personal.repository_id, self.personal.repository_id,
             self.checks(), self.ci_transport, attest=self.authority.native_observation, clock=self.clock)
-        validation = ProjectValidation(provider, task, policy, source, directory=self.personal.state / "checks",
+        validation = ProjectValidation(provider, plan.task, policy, source, directory=self.personal.state / "checks",
             protected_roots=(self.personal.feature,), maximum_observations=p["window"]["maximum_check_observations"], clock=self.clock,
             retain_requests=True)
         row["observations"] += 1  # Consume before observation; lost results stay consumed.
@@ -866,8 +866,7 @@ class PersonalCoordinator:
                 self.local()
                 # Worktree creation is a distinct local mutation under the
                 # original bounded feature reservation, not just an outer lease.
-                provider, task = self.provider(Path(p["checkout"]["path"]), permit)
-                plan = provider.plan(task, Request(Operation.BRANCH))
+                provider, plan = self.provider(Path(p["checkout"]["path"]), permit, Request(Operation.BRANCH))
                 require(provider.decide(plan, self.authority.authorize(plan)).effect == Effect.ALLOW,
                         "Feature preparation lost current M3/M2 authority")
                 from .config import safe_path

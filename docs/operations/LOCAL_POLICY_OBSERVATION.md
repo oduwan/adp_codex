@@ -1,0 +1,89 @@
+# Local M3 observation and execution — Issue #78
+
+One local coordinator stage constructs one typed `Plan` using its actual closed
+`RepositorySnapshot`. This changes neither public policy semantics nor the
+authority, consent, role, schema, storage or finite-budget contracts. A plan is
+an exact proposed action, never an enduring ALLOW.
+
+## Removed call chains
+
+On accepted #79, `PersonalCoordinator.provider()` inspects the repository to
+interpret its committed documents. Its caller immediately calls `plan()`,
+which inspects the same repository again. A local Git effect then calls
+`decide()` and reconstructs a third plan before saving its private intent;
+`GitExecutionPort.submit()` independently calls `decide()` for the fourth
+inspection. Worker authorization and worktree preparation have three such
+inspections. Pre-PR validation additionally has its existing independent entry
+and closing request/decision observations. Adoption has its distinct under-lock
+copy fence. These are conditional source paths, not inferred runtime counts.
+
+The local factory now accepts the exact `Request`, uses the existing `_snapshot`
+operand to build its initial plan and returns `(provider, plan)`, like existing
+personal external providers. Its task uses the same observed source ref and
+one synchronized owning M1 observation for the task and registered requirement.
+The original `_get()` matcher replaces an adjacent `_snapshot()` retrieval;
+the synchronized-state check and actual task lookup remain. No result survives
+the factory call as a cached authority grant.
+
+For local Git effects only, the immediate stage decision uses existing
+`_decide()` with that freshly built plan and **fresh actual safety**. This
+preserves current M1/Guard/permit/deadline evaluation after proof issuance,
+complete plan comparison and real operation-proof authentication. It removes
+only an adjacent repository/plan reconstruction before private PREPARED intent.
+The actual execution port still calls public `decide()` independently.
+
+`PersonalAuthority.authorize()` no longer calls `validate_operation()` directly
+and then repeats it through `_proof()`. `_proof()` still calls the same full
+semantic validator before writing the content-addressed operation evidence.
+`verify()` still authenticates the actual retained bytes, subject, principal,
+consent, generation and current typed evidence. Required source, operation,
+independent progress and project-check receipts remain durable. There is no
+memoized verification result or second verifier.
+
+## Observation and authority boundaries
+
+| Boundary | Reused immutable operands | Actual observations retained |
+|---|---|---|
+| Local factory | Closed snapshot for source claims, task ref and initial plan; one actual M1 task/requirement subject | Actual repository inspection, committed governance inventory, current consent, independent original review, current M1 and reserved safety. |
+| Immediate local Git decision | Exact factory plan and its persisted operation evidence | Fresh safety after issuance, actual proof authentication, M1 owner/context, original M2 token/sequence/deadline; no saved ALLOW. |
+| Git port submission | Exact action and plan operands | Public `decide()` freshly observes repository/policy/source/index/worktree/refs and safety, reauthenticates authority; exact payload/ref/expected-old checks, actual author, physical administration and native Git checks. |
+| Worker admission | Initial factory snapshot only | Public `decide()` after proof work, role/request/source/deadline/containment and actual independent evidence; original durable assignment/permit and no uncertain redispatch. |
+| Worktree creation | Initial factory snapshot only | Separate public decision under original reservation, exact destination and private one-use worktree intent, physical Git bindings and subsequent observed administration. |
+| Retained-candidate adoption | Initial factory snapshot only | Both existing public decisions remain, including the second under the canonical lock, exact candidate bytes/preimage and final copy fences; source stays unaccepted. |
+| Project checks | Initial factory snapshot for exact check-policy evidence | Existing targeted native admission, real `ProjectValidation` request/decision and independent closing observation; actual CI/provenance and current source/policy/Guard checks. |
+| Publication/product/REPORT | None introduced by #78 | Existing independent external authority, current native facts, exact CAS, #85 acknowledgment/observation/accounting, predecessor gates and uncertain-effect recovery remain unchanged. |
+
+`ReservedSafety.observe()` retains its closing M1 observation: authenticating a
+stored independent approval can execute an authority callback between its first
+and closing reads. These are not an adjacent pure lookup. Public/signed
+`PolicyProvider.decide()`, `GitPolicyAdapter`, `ReservedSafety`, the generic Git
+execution port and project-validation implementation are unchanged.
+
+Any subsequent source/policy/checkpoint/reservation/owner transition or new
+operation reconstructs the appropriate actual subject. Restart, recovery,
+release, interruption and uncertainty cannot reuse an earlier positive decision.
+No cache, persisted authority record, ledger, controller, policy implementation,
+request predictor or timeout increase is introduced. Limits remain 10/150/128
+with all narrower original consent, Worker and Guard bounds.
+
+## Focused evidence
+
+The additive `test_local_policy_observation` controls use real local Git and
+actual personal/M1/M2/authority predicates. Only stopped independent Worker
+results and external HTTP are disclosed synthetic seams. Forwarding wrappers
+count calls or inject specific changes before invoking the actual late boundary;
+they do not replace its authority predicate. Matching RUN/fresh/publication
+procedures retain accepted #79 workload bodies and original effects/checkpoints.
+
+The private frozen overlay records inspections, plans, decisions, proof APIs,
+validation, owning observations and native Git separately. Proof issuance calls
+are not distinct file writes. Verification FALSE is not success. Transaction
+manager construction timing is not transaction-body timing. Nested inclusive
+spans overlap and are never added. Single matched wall/CPU samples include
+instrumentation overhead and are neither a distribution nor pilot speedup or
+token usage. Existing inventories/seals and historical nonpasses are unchanged.
+
+Exact source, fresh/retained outcomes, measured counts, environment attribution,
+complexity and independent review are reported in Issue #78. Inherited H3,
+hidden-index-flag and workspace-bound limitations remain outside this scope.
+Full qualification, genuine Codex/pilot, installation and merge remain NOTRUN.
