@@ -16,7 +16,7 @@ from .config import Config
 from .discovery_schema import digest, typed
 from .discovery_types import Identity
 from .enrollment import local_checkout
-from .errors import ADPError, GitError
+from .errors import ADPError, Conflict, GitError
 from .execution_memory import invocation_lock
 from .execution_policy import ReservedSafety
 from .execution_ports import GitExecutionPort, index_digest
@@ -582,7 +582,8 @@ class PersonalCoordinator:
         claims += [SourceClaim(d.kind, d.reference, d.digest, self.rules(), issued, expires) for d in snapshot.documents]
         provider.sources = tuple(self.authority.source(provider, claim, snapshot) for claim in claims)
         observed = self.memory.observation()
-        require(observed["health"] == "SYNCED", "Guard needs a synchronized canonical checkpoint; inspect recovery")
+        if observed["health"] != "SYNCED":
+            raise Conflict("Guard needs a synchronized canonical checkpoint; inspect recovery")
         memory_task = self.memory._task(observed["tasks"], self.task_id)
         requirement = permit.decision.baseline.requirement_id
         item = self.guard._get(observed["state"], memory_task, requirement)

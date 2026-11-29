@@ -155,8 +155,11 @@ class LocalPolicyObservationTests(unittest.TestCase):
                 self.assertEqual((run(f.a, "rev-parse", "HEAD"), index_digest(f.a), len(f.requests)), after_change[0])
                 self.assertEqual(f.c.record()["actions"]["late-control"]["status"], "PREPARED")
 
-    def test_late_source_index_ref_and_worktree_changes_refuse(self):
-        self.late_changes(("head", "ref", "index", "worktree"))
+    def test_late_source_and_ref_changes_refuse(self):
+        self.late_changes(("head", "ref"))
+
+    def test_late_index_and_worktree_changes_refuse(self):
+        self.late_changes(("index", "worktree"))
 
     def test_late_author_administration_and_governance_changes_refuse(self):
         self.late_changes(("author", "administration", "governance"))
@@ -164,8 +167,11 @@ class LocalPolicyObservationTests(unittest.TestCase):
     def test_late_owner_generation_and_source_changes_refuse(self):
         self.late_changes(("owner", "generation", "source"))
 
-    def test_late_epoch_iteration_permit_expiry_and_consent_changes_refuse(self):
-        self.late_changes(("epoch", "iteration", "permit", "expiry", "consent"))
+    def test_late_epoch_and_iteration_changes_refuse(self):
+        self.late_changes(("epoch", "iteration"))
+
+    def test_late_permit_expiry_and_consent_changes_refuse(self):
+        self.late_changes(("permit", "expiry", "consent"))
 
     def test_current_safety_is_reobserved_after_proof_before_private_intent(self):
         with self.subject() as (f, permit):
@@ -193,7 +199,7 @@ class LocalPolicyObservationTests(unittest.TestCase):
             port = GitExecutionPort(provider.adapter.config)
             for proposed, changed, evidence in (({**action, "target": "refs/heads/foreign"}, plan, auth),
                     (action, replace(plan, payload=replace(plan.payload, paths=("unadmitted",))), auth),
-                    (action, plan, Authorization(replace(auth.evidence, principal="worker:self")))):
+                    (action, plan, Authorization(replace(auth.evidence, reviewer="worker:self")))):
                 with self.subTest(action=proposed["target"]), self.assertRaises(ADPError):
                     port.submit(proposed, provider, changed, evidence)
             self.assertEqual(run(f.a, "diff", "--cached", "--name-only"), "")
@@ -211,8 +217,8 @@ class LocalPolicyObservationTests(unittest.TestCase):
             self.assertFalse(f.c.authority.verify(auth.evidence, purpose="policy/operation", subject=provider.authorization_subject(plan)))
             self.assertEqual(len(f.requests), 1)
 
-    def test_worker_keeps_late_independent_inspection_after_operation_proof(self):
-        for kind in ("worktree", "index", "author", "owner"):
+    def worker_changes(self, kinds):
+        for kind in kinds:
             with self.subTest(kind=kind), self.subject(reserve=False) as (f, _):
                 authorize = f.c.authority.authorize
                 proofs = []
@@ -231,3 +237,9 @@ class LocalPolicyObservationTests(unittest.TestCase):
                 pending = [row for row in f.c.workers.records() if row["purpose"] == "develop"]
                 self.assertEqual(len(pending), 1)
                 self.assertEqual(pending[0]["phase"], "PREPARED")
+
+    def test_worker_keeps_late_worktree_and_index_inspection(self):
+        self.worker_changes(("worktree", "index"))
+
+    def test_worker_keeps_late_author_and_owner_inspection(self):
+        self.worker_changes(("author", "owner"))
