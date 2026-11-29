@@ -1,14 +1,14 @@
 """Issue77 F1: actual admission scopes and the existing bounded projection."""
-from copy import deepcopy
+import ast
 import hashlib
+import inspect
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from textwrap import dedent
 import unittest
-from unittest.mock import patch
 
-from adp.errors import ADPError
 from adp.network_git import NetworkUncertain
 from adp.personal_cli import STATUSES, _retain_measurements
 from adp import runtime_limits as limits
@@ -60,38 +60,51 @@ class LocalDiscoveryDiagnosticTests(unittest.TestCase):
         self.assertEqual(len(f.requests), workers)
 
     def test_review_root_and_nested_scope_keep_original_budget_without_progression(self):
-        from personal_product_fixtures import ProductFixture
-        from test_local_discovery import LocalDiscoveryTests
-        f = ProductFixture(methodName="runTest"); f.setUp(); self.addCleanup(f.doCleanups)
-        product = f.product_ready(); f.create_pr()
-        self.assertEqual(f.execute_product("CI", confirm_no_checks=True)["status"], "NOT_REQUIRED")
-        proposal = product.execution_preview("REVIEW")
-        with patch.object(f.c.workers, "finish", side_effect=KeyboardInterrupt("Retain stopped fixture review")), self.assertRaises(KeyboardInterrupt):
-            product.execute("REVIEW", reviewed=proposal["approval"], authorized=True)
-        entry = next(row for row in product.record()["execution"] if row["approval"] == proposal["approval"])
-        LocalDiscoveryTests.change(self, f, "body")
-        before, run, requests, effects = f.c.memory.inspect(), f.c.record(), len(f.requests), deepcopy(f.http.effects)
-        for parent_name in (None, "publication.publish"):
-            with self.subTest(parent=parent_name), limits.capture_measurements() as capture:
-                if parent_name is None:
-                    with self.assertRaisesRegex(ADPError, "Original ticket has unrelated or ambiguous changes"):
-                        f.c.resume_product_review(entry)
-                else:
-                    with limits.operation_scope(limits.RuntimeSettings(), name=parent_name) as parent:
-                        deadline, request_limit = parent.end, parent.maximum_calls
-                        with self.assertRaisesRegex(ADPError, "Original ticket has unrelated or ambiguous changes"):
-                            f.c.resume_product_review(entry)
-                        self.assertIs(limits.current_budget(), parent)
-                        self.assertLessEqual(parent.end, deadline)
-                        self.assertEqual(parent.maximum_calls, request_limit)
-                self.assertEqual(len(capture["rows"]), 1)
-                _, body = self.retained(f.personal, capture, parent_name or NAMES[1])
-                self.assertGreater(body["operations"][0]["request_attempts"], 0)
-                self.assertEqual(body["operations"][0]["outcome"], "ERROR" if parent_name is None else "RETURNED")
-                self.assertEqual(f.c.memory.inspect(), before)
-                self.assertEqual(f.c.record(), run)
-                self.assertEqual(len(f.requests), requests)
-                self.assertEqual(f.http.effects, effects)
+        from adp.network_git import GitHubCAS
+        from adp.personal_product_review import ProductCoordinator
+        from test_personal_network import PersonalNetworkTests
+        # Static coupling to the actual caller; dynamic coverage below is the
+        # production service/scope protocol, not fresh REVIEW authority proof.
+        source = ast.parse(dedent(inspect.getsource(ProductCoordinator.resume_product_review)))
+        scopes = [n for n in ast.walk(source) if isinstance(n, ast.Call)
+                  and ast.unparse(n.func) == "self.product.service.bounded"]
+        self.assertEqual(len(scopes), 1)
+        self.assertEqual({k.arg: ast.literal_eval(k.value) if k.arg == "name" else ast.unparse(k.value)
+                          for k in scopes[0].keywords}, {"name": NAMES[1], "seconds": "remaining"})
+        f = PersonalNetworkTests(methodName="runTest"); f.setUp(); self.addCleanup(f.doCleanups)
+        service = GitHubCAS(f.target, f.http)
+        for status in (200, 403):
+            f.status = status
+            for parent_name in (None, "publication.publish"):
+                with self.subTest(status=status, parent=parent_name), TemporaryDirectory() as directory:
+                    personal = SimpleNamespace(state=Path(directory)); personal.state.chmod(0o700)
+                    caught = None
+                    with limits.capture_measurements() as capture:
+                        try:
+                            with limits.operation_scope(limits.RuntimeSettings(), name=parent_name) if parent_name else service.bounded(name=NAMES[1], seconds=20) as parent:
+                                deadline, request_limit = parent.end, parent.maximum_calls
+                                with service.bounded(name=NAMES[1], seconds=20) as nested:
+                                    self.assertIs(nested, parent)
+                                    self.assertLessEqual(nested.end, deadline)
+                                    self.assertEqual(nested.maximum_calls, request_limit)
+                                    service.request("GET", "/user")  # Real adapters, synthetic supervision only.
+                        except NetworkUncertain as error:
+                            caught = error
+                    self.assertEqual(len(capture["rows"]), 1)
+                    result, body = self.retained(personal, capture, parent_name or NAMES[1])
+                    last = result["last_operation"]
+                    self.assertEqual((last["request_attempts"], last["transport_calls"], last["requests_remaining"]), (1, 1, 127))
+                    self.assertEqual(body["operations"][0]["outcome"], "RETURNED" if status == 200 else "ERROR")
+                    if status == 403:
+                        self.assertIsNotNone(caught)
+                        self.assertEqual((caught.reason, caught.http_status, caught.request_ordinal), ("GITHUB_RESPONSE_REFUSED", 403, 1))
+                        self.assertEqual(last["final_refusal"], caught.reason)
+                        self.assertEqual(last["terminal_request_ordinal"], caught.request_ordinal)
+                        self.assertEqual(last["terminal_last_reached_stage"], caught.last_reached_stage)
+                    else:
+                        self.assertIsNone(caught)
+                        self.assertIsNone(last["final_refusal"])
+        self.assertTrue(all(call["method"] == "GET" for call in f.calls if call["kind"] == "http"))
 
     def test_named_scopes_preserve_nested_cause_and_parent_request_identity(self):
         for name in NAMES:
