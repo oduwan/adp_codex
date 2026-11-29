@@ -54,15 +54,30 @@ class QualificationPreflightTests(unittest.TestCase):
 
     def test_unapproved_blob_or_original_amendment_seal_refuses(self):
         real = subprocess.check_output
-        for target in ("HEAD:tests/test_memory.py", "HEAD:tests/test_discovery_github.py", "original"):
-            def changed(args, **kwargs):
-                result = real(args, **kwargs)
-                if args[-1] == target:return "0" * 40 + "\n"
-                if target == "original" and "ls-tree" in args:
-                    return result.replace(b"a9f39bebac1f171835068b46f6a00f9041d6cf9c", b"0" * 40)
-                return result
-            with self.subTest(target=target), patch.object(subprocess, "check_output", side_effect=changed), \
-                 self.assertRaises(ValueError):support.verify_test_sources(ROOT, m7.BASE)
+        m6base = json.loads((ROOT / "docs/qualification/M6_PLAN.json").read_text())["accepted_base"]
+        for base in (m6base, m7.BASE):
+            originals = real(["git", "-C", str(ROOT), "ls-tree", "-rz", base, "tests"])
+            for record in filter(None, originals.split(b"\0")):
+                # Every unamended original remains pinned, not just one sample.
+                path = record.split(b"\t", 1)[1].decode()
+                target = "HEAD:" + path
+                rejected = ["0" * 40]
+                if path == "tests/test_guard.py":
+                    rejected.append("32df2f5805c7980e702be83bae97fc16dd6379a3")
+                for wrong in rejected:
+                    def changed(args, **kwargs):
+                        return wrong + "\n" if args[-1] == target else real(args, **kwargs)
+                    with self.subTest(base=base, current=path, rejected=wrong), patch.object(subprocess, "check_output", side_effect=changed), \
+                         self.assertRaisesRegex(ValueError, "source changed"):
+                        support.verify_test_sources(ROOT, base)
+            for blob, reason in ((b"a9f39bebac1f171835068b46f6a00f9041d6cf9c", "discovery regression"),
+                                 (b"32df2f5805c7980e702be83bae97fc16dd6379a3", "Guard fixture")):
+                def changed_original(args, **kwargs):
+                    result = real(args, **kwargs)
+                    return result.replace(blob, b"0" * 40) if "ls-tree" in args else result
+                with self.subTest(base=base, original=blob), patch.object(subprocess, "check_output", side_effect=changed_original), \
+                     self.assertRaisesRegex(ValueError, "Unrecognized original " + reason):
+                    support.verify_test_sources(ROOT, base)
 
     def test_missing_duplicate_and_replaced_inventory_ids_refuse(self):
         paths = self.paths()

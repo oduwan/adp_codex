@@ -18,13 +18,38 @@ This maintenance changes tests and qualification metadata/scripts only.
   inventory to **615**. The new [additive inventory](../operations/D4_REMEDIATION_TEST_INVENTORY.json)
   supplies exactly the 49 formerly unlisted IDs. All 566 prior IDs remain.
 
-Only `tests/test_discovery_github.py` has a seal amendment: original blob
+The #68 `tests/test_discovery_github.py` seal amendment remains: original blob
 `a9f39bebac1f171835068b46f6a00f9041d6cf9c` becomes the already accepted blob
 `8668c94be92edec6f2c1e5e4792a4dfabb5c3521`. The entire original file survives
 byte-for-byte around the one added test. Both qualifiers use the same explicit
-pin; an unrecognized original blob or any other current blob refuses. Every
-other original test/fixture keeps its original seal. No seal is computed from
-arbitrary current source in order to accept it.
+pin; an unrecognized original blob or any other current blob refuses. Outside
+this pin and the exact #75 exception below, every original test/fixture keeps
+its original seal. No seal is computed from arbitrary current source to accept it.
+
+## Exact Guard fixture amendment (#75)
+
+The operator explicitly approved the exception proposed in the
+[#75 handback](https://github.com/oduwan/adp_codex/issues/75#issuecomment-7253012266).
+Only `tests/test_guard.py` gains a second fixed amendment: original blob
+`32df2f5805c7980e702be83bae97fc16dd6379a3` must match before accepting replacement
+`7410e590ba3abdb6ea9553457f7686f5803ab210`. It adds the observation alias,
+transaction interface using the existing canonical lock, and necessary imports.
+All 18 original methods, assertions and remaining module AST are unchanged.
+
+Both closed qualifiers use the same `verify_test_sources` function. An unknown
+original Guard blob, any other current blob (including the old unadapted blob),
+or a changed unamended fixture refuses. The discovery exception above and every
+other original seal remain strict. Original inventories, IDs, denominators,
+historical outcomes and the product subtree are not changed by this amendment.
+The two earlier seal-refusal ERRORs stay historical ERRORs; this approval does
+not retroactively turn them into PASS.
+
+Focused controls check both accepted bases, invalid original pins, all original
+paths and exact preflight inventories. Preflight enumerates tests without running
+the closed suites. Unchanged reviewed #75 evidence is reused by exact dependency
+attribution; only missing Guard-method evidence is executed narrowly. Existing
+archive/H3 and historical fixture errors remain unqualified. No full #58, pilot,
+installation, authority change, merge or later backlog is released.
 
 ## Scoped repaired tests
 
