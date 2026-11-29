@@ -1,5 +1,6 @@
 """Real local M3/M1/M2 and Git; synthetic independent stopped scope receipt."""
 from contextlib import ExitStack, contextmanager
+from contextvars import Context
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -378,5 +379,9 @@ class LocalPolicyObservationTests(unittest.TestCase):
             self.assertEqual(item["last"]["action"], original["action"])
             self.assertEqual(item["last"]["action"]["hypothesis"], "personal:checks:synthetic-only-accounting-fixture")
             self.assertEqual(f.c.record()["gates"][-1]["reason"], "LOST_CHECK_DELIVERY")
-            self.assertEqual(f.c.status()["status"], "BLOCKED_CODE_REVIEW")
+            # Status is a separate cold read, not continued use of a writer
+            # projection deliberately poisoned by missing code evidence.
+            before = snapshot(f.personal.state)
+            self.assertEqual(Context().run(f.c.status)["status"], "BLOCKED_CODE_REVIEW")
+            self.assertEqual(snapshot(f.personal.state), before)
             self.assertEqual(len(f.requests), 1)
