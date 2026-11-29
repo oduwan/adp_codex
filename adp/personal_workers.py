@@ -95,8 +95,10 @@ class PersonalWorkers:
         self._facts = None
 
     def _invalidate(self):
-        if getattr(self, "_facts", None) is not None:
-            self._facts["invalid"] = True
+        facts = getattr(self, "_facts", None)
+        current = getattr(getattr(getattr(self, "c", None), "memory", None), "_view", None)
+        if facts is not None and current is not None and current.get() is facts["view"]:
+            facts["invalid"] = True
 
     def _scope(self):
         memory = getattr(self.c, "memory", None)
@@ -108,7 +110,11 @@ class PersonalWorkers:
         except BaseException:
             self._invalidate()
             raise
+        if view is None:
+            return None  # A cold observer cannot alter another owning lifetime.
         prior = self._facts
+        if prior is not None and prior["view"] is not view and not prior["view"]["invalid"]:
+            return None  # A foreign live view authenticates its inputs cold.
         if prior is not None and prior["view"] is view:
             require(not prior["invalid"], "Worker qualification invalidated; reopen the owning operation")
         if view is not None and view["transition"]:
@@ -116,7 +122,6 @@ class PersonalWorkers:
         snapshot = view.get("snapshot") if view is not None and not view["transition"] else None
         task = snapshot["tasks"].get(key(self.c.task_id)) if snapshot is not None else None
         if task is None or snapshot["health"] != "SYNCED" or not snapshot["local_owner"]:
-            self._facts = None
             return None
         state = snapshot["state"]
         guard = state.get("progress_guard")

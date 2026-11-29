@@ -144,6 +144,45 @@ class WorkerObservationTests(unittest.TestCase):
         self.assertEqual(f.c.memory.inspect(), before)
         self.assertEqual(len(f.requests), 1)
 
+    def test_cold_and_foreign_transaction_readers_cannot_reset_or_poison_owner(self):
+        from concurrent.futures import ThreadPoolExecutor
+        f, row = self.stopped()
+        before = f.c.memory.inspect()
+        def foreign(*, transaction=False, bad=False):
+            def read():
+                if bad:return f.c.workers.record(None)
+                return f.c.workers.records()
+            if not transaction:return read()
+            with f.c.memory.transaction():
+                f.c.memory.observation()  # A genuine different, qualified M1 view.
+                return read()
+        with invocation_lock(f.c.memory.control, memory=f.c.memory), ThreadPoolExecutor(max_workers=1) as pool:
+            f.c.workers.actual(row, approval=True, accounted=True)
+            owner = f.c.workers._facts
+            for transaction in (False, True):
+                self.assertEqual(pool.submit(foreign, transaction=transaction).result(timeout=5), [row])
+                self.assertIs(f.c.workers._facts, owner)
+                with self.assertRaises(ADPError):
+                    pool.submit(foreign, transaction=transaction, bad=True).result(timeout=5)
+                self.assertIs(f.c.workers._facts, owner)
+                self.assertFalse(owner["invalid"])
+                f.c.workers.actual(row, approval=True, accounted=True)
+            malformed = deepcopy(row); malformed["request"]["seconds"] = False
+            with self.assertRaises(ADPError):f.c.workers.actual(malformed)
+            self.assertTrue(owner["invalid"])
+            for transaction in (False, True):
+                self.assertEqual(pool.submit(foreign, transaction=transaction).result(timeout=5), [row])
+                with self.assertRaises(ADPError):
+                    pool.submit(foreign, transaction=transaction, bad=True).result(timeout=5)
+                self.assertIs(f.c.workers._facts, owner)
+                with self.assertRaisesRegex(ADPError, "qualification invalidated"):
+                    f.c.workers.actual(row, approval=True, accounted=True)
+        with invocation_lock(f.c.memory.control, memory=f.c.memory), patch.object(f.runtime, "_read", wraps=f.runtime._read) as raw:
+            f.c.workers.actual(row, approval=True, accounted=True)
+            self.assertGreater(raw.call_count, 0)
+        self.assertEqual(f.c.memory.inspect(), before)
+        self.assertEqual(len(f.requests), 1)
+
     def test_cold_unknown_stop_and_foreign_context_are_not_accepted(self):
         f, row = self.stopped()
         raw = f.runtime._path(row["request"]["id"]); stop = f.runtime.directory / (row["request"]["id"] + ".stop.json")
