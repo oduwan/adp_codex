@@ -56,8 +56,7 @@ def plan_valid(root, plan, directory):
     # normal enrollments. The episode's smaller caps and shared memory are
     # checked explicitly, never installed as a replacement root enrollment.
     shadow["window"].update(ROLE_LIMITS)
-    shadow["effects"].update(coordination=str(directory / "coordination"), coordination_remote=str(directory / "coordination.git"),
-                            memory=str(directory / "memory"))
+    shadow["effects"].update(store=str(directory / "coordination.git"), control=str(directory / "control"), inbox=str(directory / "inbox"))
     validate_plan(shadow, directory)
     for name in ROLES:
         require(type(plan["window"][name]) is int and 0 <= plan["window"][name] <= CAPS[name], "Episode cap exceeds approved policy")
@@ -137,7 +136,7 @@ def load_episode(directory):
     private_directory(directory)
     d = read_private(directory / FILE)
     fields(d, "schema_version kind root base episode plan original governance approval")
-    require(d["schema_version"] in (1, 2) and type(d["schema_version"]) is int and d["kind"] == "ACCOUNTING_EPISODE", "Unsupported episode descriptor")
+    require(d["schema_version"] == 2 and type(d["schema_version"]) is int and d["kind"] == "ACCOUNTING_EPISODE", "Unsupported episode descriptor")
     require(directory.name == NAME and directory.parent.name == "episodes"
             and d["root"] == str(directory.parent.parent), "Episode must belong to its fixed original ancestor")
     require(not (directory.parent.parent / FILE).exists(), "Original root cannot recursively select another episode")
@@ -151,15 +150,9 @@ def load_episode(directory):
     plan_valid(root, d["plan"], directory)
     # Verify the original finite consent at its real issuance time. This is
     # historical authentication only, never a grant to execute after expiry.
-    if (directory / "activation.json").exists():
-        from .personal_history import _anchor, _historical_grant
-        recovery = root.state / "accounting-recovery"
-        proof = _anchor(root, root.memory(), d, read_private(recovery / "intent.json"), read_private(recovery / "archive.json"))
-        _historical_grant("episode", digest(base), base["window"]["issued_at"], d["approval"], proof["historical_engine"])
-    else:
-        require(base["engine"] == engine_digest(), "Unactivated episode requires current-engine consent")
-        token, _ = grant("episode", digest(base), base["window"]["issued_at"], d["approval"], window=base["window"])
-        require(token == d["approval"], "Episode consent differs")
+    require(base["engine"] == engine_digest(), "Current-format episode requires its original current-engine consent")
+    token, _ = grant("episode", digest(base), base["window"]["issued_at"], d["approval"], window=base["window"])
+    require(token == d["approval"], "Episode consent differs")
     intent = {"schema_version": 1, "kind": "ACCOUNTING_EPISODE", "phase": "ENROLLED", "plan": d["plan"],
               "original": d["original"], "governance": d["governance"], "approval": d["approval"]}
     return EpisodeState(directory, intent, root, d)
@@ -324,7 +317,7 @@ class Continuation:
         if current == (m["result_state"], m["result_tasks"]):
             require(observed["checkpoint"] == intent["base"], "Episode expected H2 changed")
         else:
-            require(value(self.c.memory.store, "rev-parse", observed["checkpoint"] + "^") == intent["base"], "Episode must be the exact direct successor")
+            require(self.c.memory._commit(observed["checkpoint"])[1] == [intent["base"]], "Episode must be the exact direct successor")
         destination = Path(d["plan"]["feature"]["workspace"])
         private_directory(destination, missing=True)
         require(not destination.exists(), "Unactivated episode cannot adopt an existing feature destination")

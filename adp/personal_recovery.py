@@ -228,8 +228,6 @@ class Recovery:
 
     def build(self, request, choices):
         c = self.c
-        from .personal_history_git import storage_context
-        storage_context(c.memory)
         view = proposal(c, request)
         require(view["stage"] == "TERMINAL_GUARD_REQUIRED", "Only the original untouched stopped attempt can be prepared")
         row, original = c.worker(request), c.worker(c.record()["original_review"])
@@ -298,24 +296,26 @@ class Recovery:
         h0 = m["view"]["checkpoint"]
         expected = [(m["state"], m["tasks"]), (m["guard_state"], m["tasks"]), (m["result_state"], m["result_tasks"])]
         head = observed["checkpoint"]
-        parents = value(memory.store, "rev-list", "--parents", "--max-count=3", head).splitlines()
-        state_tasks = memory._read_ref(head)
+        metadata = {}
+        state_tasks = memory._read_ref(head, _metadata=metadata)
         require(state_tasks in expected, "Unrelated canonical state cannot be archived")
         step = expected.index(state_tasks)
         chain = [head]
         cursor = head
         for i in range(step, 0, -1):
-            parts = value(memory.store, "rev-list", "--parents", "--max-count=1", cursor).split()
-            require(len(parts) == 2 and memory._read_ref(parts[1]) == expected[i-1], "Exact guard-first intermediate history required")
-            cursor = parts[1]; chain.append(cursor)
-        require(cursor == h0 and len(parents) >= 1, "Original canonical ancestor differs")
+            parents = metadata["parents"]
+            metadata = {}
+            require(len(parents) == 1 and memory._read_ref(parents[0], _metadata=metadata) == expected[i-1],
+                    "Exact guard-first intermediate history required")
+            cursor = parents[0]; chain.append(cursor)
+        require(cursor == h0, "Original canonical ancestor differs")
         pending = memory._recovery_document()
         if pending is not None:
             require(step < 2 or pending["base"] == chain[1], "Unexpected pending archival stage")
             targets = [(m["guard_state"], m["tasks"]), (m["result_state"], m["result_tasks"])]
             target = next((i+1 for i, t in enumerate(targets) if memory._read_ref(pending["candidate"]) == t), None)
             require(target is not None and (step == target-1 and pending["base"] == head
-                    or step == target and value(memory.store, "rev-parse", head + "^") == pending["base"]), "Pending checkpoint is not the exact authorized transaction")
+                    or step == target and memory._commit(head)[1] == [pending["base"]]), "Pending checkpoint is not the exact authorized transaction")
             stage = "guard" if target == 1 else "result"
             require(pending["purpose"] == journal_purpose(stage, read_private(self.root / (stage + "-intent.json"))),
                     "Pending archival journal lost its original purpose")
@@ -374,7 +374,7 @@ class Recovery:
         require(current["step"] in (required, required+1), "Canonical stage changed")
         if current["pending"] is None:
             require(current["head"] == payload["head"] if current["step"] == required else
-                    value(self.c.memory.store, "rev-parse", current["head"] + "^") == payload["head"],
+                    self.c.memory._commit(current["head"])[1] == [payload["head"]],
                     "Expected checkpoint changed inside canonical lock")
         else:
             require(current["pending"]["base"] == payload["head"], "Pending parent differs from original consent")
@@ -476,8 +476,8 @@ class Recovery:
                 canon = self.canonical(m)
                 required = 0 if stage == "guard" else 1
                 require(canon["step"] in (required, required+1)
-                        and (canon["pending"] is None or canon["pending"]["base"] == original["payload"]["head"])
-                        and canon["remote"] in (payload["canonical"]["remote"], canon["head"]), "Recovery effect or remote changed")
+                        and (canon["pending"] is None or canon["pending"]["base"] == original["payload"]["head"]),
+                        "Original local recovery effect changed")
                 self.live_grant("reconcile-" + stage, payload, reviewed)
             directory = self.root / "reconciliations"
             require(not directory.exists() or len(list(directory.glob("*.json"))) < 4

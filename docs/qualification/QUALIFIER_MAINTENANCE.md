@@ -130,3 +130,16 @@ in51 inventories. Core remains211. Original seals and their fixed approved
 exceptions are unchanged. Both closed preflights enumerate only; suites NOTRUN.
 The pre-fix ALLOW-after-receipt-drift and pre-fix closing-cost assertion failures
 remain original FAIL results, never reclassified as current PASS.
+
+## Issue76 D3 current-format integration
+
+D3 extends the existing exact `CURRENT_CORE_TEST_INVENTORY.json` with current
+personal/signed enrollment, purpose-bound archive/episode recovery, local role
+and original-effect integration, and optional backup controls. This does not
+re-enroll the historical mirror-era inventories or change their outcomes/seals.
+The existing active runner supports an exact `--test` selection; all unexecuted
+current inventory methods remain NOTRUN in that fresh report. Separately retained
+D2 evidence requires exact method/dependency attribution. There is no invented
+PASS for unexecuted D3/D4 paths and no automatic re-sealing from current source.
+Historical qualifier retirement and the approved exact fixture exceptions remain
+unchanged. D4 and full #58 remain NOT_RELEASED.

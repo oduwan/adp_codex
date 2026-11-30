@@ -162,8 +162,8 @@ def validate_plan(plan, directory):
     fields(plan, "schema_version mode repository owner checkout administration issue issue_id original_digest discovery_digest "
         "governance_digest governance native_prerequisites admission feature paths criterion commit_message commit_body "
         "checks check_requirements required_check_names check_identity_status unresolved_check_names accept_native_job_records "
-        "branch_rules operations merge_mode publication author window guard effects")
-    require(type(plan["schema_version"]) is int and plan["schema_version"] == 1 and plan["mode"] == "PERSONAL",
+        "branch_rules operations merge_mode publication author window guard effects backup_repository")
+    require(type(plan["schema_version"]) is int and plan["schema_version"] == 2 and plan["mode"] == "PERSONAL",
             "Unsupported personal plan")
     repository, checkout, feature, window, effects = (plan[name] for name in ("repository", "checkout", "feature", "window", "effects"))
     fields(repository, "repository_id database_id node_id name default_branch")
@@ -191,13 +191,12 @@ def validate_plan(plan, directory):
             and type(window["nonce"]) is str and re.fullmatch("[0-9a-f]{32}", window["nonce"]), "Invalid personal finite window")
     require(all(type(window[name]) is int and window[name] == maximum for name, maximum in ROLE_LIMITS.items()),
             "Personal role/resource limits cannot be expanded")
-    fields(effects, "directory coordination coordination_remote memory private marker memory_ref")
+    fields(effects, "directory store control inbox private marker memory_ref")
     from .guard_types import Limits, data
     require(plan["guard"] == {"limits": data(Limits()), "forensic_backend": "UNSUPPORTED_STOP", "budget_reset": "NOT_PERMITTED"}
             and effects["memory_ref"] == "refs/heads/adp/personal", "Accepted guard limits or original coordination ref changed")
-    require(effects["directory"] == str(directory) and effects["coordination"] == str(directory / "coordination")
-            and effects["coordination_remote"] == str(directory / "coordination.git")
-            and effects["memory"] == str(directory / "memory") and effects["private"] == str(directory / "private"),
+    require(effects["directory"] == str(directory) and effects["store"] == str(directory / "coordination.git")
+            and effects["control"] == str(directory / "control") and effects["inbox"] == str(directory / "inbox") and effects["private"] == str(directory / "private"),
             "Personal coordination destinations changed")
     common = Path(value(Path(checkout["path"]), "rev-parse", "--path-format=absolute", "--git-common-dir"))
     require(disjoint(directory, Path(checkout["path"])) and disjoint(directory, common)
@@ -245,6 +244,8 @@ def validate_plan(plan, directory):
     require(type(plan["author"]) is list and len(plan["author"]) == 2, "Approved Git author required")
     for item in plan["author"]:
         string(item, 256)
+    from .backup import validate_selection
+    validate_selection(plan["backup_repository"])
     assert_public(plan)
 
 
@@ -270,7 +271,8 @@ class PersonalState:
         return Path(self.plan["feature"]["workspace"])
 
     def memory(self):
-        raise ADPError("Current single-store personal enrollment requires separately released Issue #76 D3 integration")
+        from .memory import Memory
+        return Memory(self.directory, self.repository_id, ref=self.plan["effects"]["memory_ref"], author=tuple(self.plan["author"]))
 
     def live(self, now, *, owner=False):
         current = load_state(self.directory)
@@ -332,7 +334,12 @@ def persist_intent(directory, plan, original, governance):
 
 
 def initialize_coordination(personal: PersonalState, *, clock=None):
-    raise ADPError("Retired coordination mirror setup; Issue #76 D3 enrollment integration is not released")
+    read_clock = clock or (lambda: int(time.time()))
+    validate_plan(personal.plan, personal.directory)
+    personal.live(read_clock())
+    create_private(personal.state)
+    # The accepted Memory core initializes its single store/control/inbox.
+    return personal.memory()
 
 
 def complete_setup(personal: PersonalState, *, clock=None):

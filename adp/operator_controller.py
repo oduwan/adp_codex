@@ -95,6 +95,10 @@ class InstalledProject:
                 GitHubGitExecutionPort(cfg,cas,self.journal),GitHubProductForge(forge_service,self.journal,a),None)
         c=Conductor(self.memory,guard,self.readiness,runtime,a,self.projects,clock=p.trust.clock)
         a.conductor=c
+        if p.payload['memory']['backup_repository'] is not None:
+            from .backup import signed
+            c.backup_results=[]
+            c.backup_export=lambda identity,stage: signed(c,p,self.services[p.tasks[0].task_id],identity,stage)
         specs=[]
         roots=tuple([*(task.workspace for task in p.tasks),self.memory.directory,self.memory.store])
         for task in p.tasks:
@@ -133,7 +137,9 @@ class InstalledProject:
                 specs[-1]=replace(specs[-1],ticket_publisher=TicketPublisher(c,selected,service))
         w=p.payload['window']
         window=TrackWindow(w['id'],p.fingerprint,w['issued_at'],w['expires_at'],w['maximum_rounds'],w['maximum_tasks'],w['maximum_parallel'])
-        return Controller(c,(),w['maximum_parallel'],AutonomousTrack(c,window,tuple(specs)))
+        track=AutonomousTrack(c,window,tuple(specs))
+        c.track=track
+        return Controller(c,(),w['maximum_parallel'],track)
 
     def validation(self, provider, task, **kwargs):
         require(not kwargs.get('candidate'),'UNSUPPORTED: installed profile does not execute candidate checks')

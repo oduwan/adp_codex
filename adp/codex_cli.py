@@ -8,7 +8,7 @@ import unicodedata
 from . import enrollment_cli, operator_cli
 from .codex_runtime import CodexExecRuntime
 from .discovery_schema import digest
-from .enrollment import (Blocked, FAILURES, LIMIT, PROFILE, installer_root, local_checkout, public,
+from .enrollment import (Blocked, FAILURES, LIMIT, PROFILE, SCHEMA, installer_root, local_checkout, public,
                          selected_authority, selected_directory)
 from .git import SHA
 from .operator_profile import SUPPORTED
@@ -191,8 +191,8 @@ def checks(value):
 
 def plan(row):
     effects = row["effects"]
-    fields(effects, "enrollment_directory profile intent lock coordination_checkout coordination_git_directory "
-           "coordination_control local_bare_remote memory_worktree private_evidence enrollment_record memory_ref authority")
+    fields(effects, "enrollment_directory profile intent lock namespace store control inbox "
+           "private_evidence enrollment_record memory_ref backup_repository authority")
     delegation = row["delegation"]
     return {"repository": repository(row["repository"]), "checkout": checkout(row["checkout"]),
             "issue": number(row["issue"], 1), "window": window(row["window"]),
@@ -201,7 +201,7 @@ def plan(row):
             "required_reviews": number(delegation["reviews"], 1),
             "checks": checks(row["checks"]),
             "check_provider": choice(row["check_provider"], ("signed", "github")),
-            "effects": {key: label(value) for key, value in effects.items()}}
+            "effects": {key: (None if value is None else label(value)) for key, value in effects.items()}}
 
 
 def result(row):
@@ -241,7 +241,7 @@ def result(row):
 def project(command: str, raw: dict, code: int) -> dict:
     encode(raw, LIMIT)
     fields(raw, "schema_version command mode status facts questions plan approval result blockers execution_authority")
-    require(type(raw["schema_version"]) is int and raw["schema_version"] == 1 and raw["command"] == command
+    require(type(raw["schema_version"]) is int and raw["schema_version"] == SCHEMA and raw["command"] == command
             and raw["execution_authority"] == "UNKNOWN" and raw["mode"] == ("MUTATING" if command == "apply" else "READ_ONLY"),
             "Unsupported enrollment response")
     status = choice(raw["status"], (*SUCCESS[command], *BLOCKED))

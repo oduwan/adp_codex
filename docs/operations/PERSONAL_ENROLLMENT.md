@@ -29,9 +29,9 @@ Review and confirm the complete plan and its `approval`. Only then repeat the
 same plan arguments with `apply --approve APPROVAL --authorize-memory-write`.
 The approval encodes the original finite window and plan digest, so changed
 operands, original ticket, source or evidence are rejected. Apply automatically
-creates owned mode-0700 local coordination checkout, bare coordination remote
-and private evidence, initializes actual M1, claims only pristine ownership and
-performs the accepted guard/execution migration. It creates no product branch
+creates one owned mode-0700 namespace containing `coordination.git/` (bare),
+`control/`, `inbox/` and private evidence. It initializes the complete current M1,
+Guard and execution schemas directly and claims only pristine ownership. It creates no product branch
 and launches no model. A small private pointer in the original Git common
 directory prevents silently renewing the same issue in another directory.
 
@@ -164,3 +164,18 @@ explicitly labeled as offline tests. Genuine Developer → checks → Reviewer
 runtime qualification and any pilot operation require a later separately
 authorized M8 gate. No installation, pilot enrollment or pilot execution is
 part of implementing this backend.
+
+## Current storage and optional backup
+
+Immutable plan version2 names the actual directory/store/control/inbox/private/
+marker/ref. Unsupported old plans refuse before setup writes. Reconnect retains
+current-format original consent; no import or renewal occurs.
+
+Backup is off by default. `--use-redundant-copy` selects the product repository;
+`--backup-repository owner/repo` requires that opt-in. Selection is part of the
+approved plan and NEXT's approved choice. Only newly observed/accounted PR-open
+and newly accepted ticket completion trigger export. Reads, status, previews,
+reconciliation and repeated completion do not. A different destination lacking
+an already authenticated recipient reports `UNAVAILABLE` before requests; no
+arbitrary discovery or permission widening is performed. See
+[current M1 integration](CURRENT_M1_INTEGRATION.md).

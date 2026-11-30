@@ -63,7 +63,7 @@ remote admission from local execution and targeted external authorization.
 - The owning M1 view remains bound to the actual invocation/transaction, local owner, generation and checkpoint. Current external authority and mutable source/Guard conditions remain live.
 - Workers deliver immutable bounded local results. Exact assignments, source, generation, original accounting and process-stop guarantees remain mandatory.
 - Read-only status observes a coherent committed ref or honestly reports observation unavailable under the actual canonical writer. It does not infer foreground liveness from locks.
-- See the current [state contract](STATE_CONTRACT.md). Historical distributed handoff/mirror contracts are retired, not retained behind a backend switch. D3 enrollment/profile/history integration and optional backup, and D4 product qualification, require separate release.
+- See the current [state contract](STATE_CONTRACT.md). Historical distributed handoff/mirror contracts are retired, not retained behind a backend switch. D3 current integration and optional backup are described in [current M1 integration](operations/CURRENT_M1_INTEGRATION.md). D4 final qualification remains separately released.
 
 ## Trust and authority
 

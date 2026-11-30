@@ -70,7 +70,7 @@ def invocation_lock(directory, *, lease=None, memory=None):
 
 
 class QueuedMemory:
-    """Compatibility facade; the canonical reader now provides coherence."""
+    """Serialized internal observation through the one canonical reader."""
     def __init__(self, memory):
         self._memory = memory
 

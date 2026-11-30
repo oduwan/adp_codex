@@ -62,8 +62,6 @@ def observe(c, request):
             raise PersonalBlocked("BLOCKED_RUNTIME_HOST_CONTEXT", "Use an explicitly approved native host-execution tool in the original trusted UID/machine/PID namespace; do not change identities or copy receipts.")
         from .personal_archive import proposal
         from .personal_storage import read_private
-        from .personal_history_git import storage_context
-        storage_context(c.memory)
         master = read_private(c.personal.state / "accounting-recovery" / "intent.json", optional=True)
         if master is None:
             view = proposal(c, request)

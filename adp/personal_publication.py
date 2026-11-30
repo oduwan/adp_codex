@@ -131,7 +131,7 @@ class PersonalPublication:
                 "Missing personal publication history cannot authorize a replacement effect")
             return None
         fields(row, "schema_version view approval credential_binding action_id requirement reservation pending_observation")
-        require(type(row["schema_version"]) is int and row["schema_version"] in ((1, 2) if self.c.episode else (1,))
+        require(type(row["schema_version"]) is int and row["schema_version"] == (2 if self.c.episode else 1)
                 and row["action_id"] == digest({"personal-publication": row["view"]})
                 and row["view"]["setup_approval"] == self.personal.intent["approval"]
                 and row["view"]["generation"] == (_observed if _observed is not None else self.c.memory.observation())["state"]["generation"],

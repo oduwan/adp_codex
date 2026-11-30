@@ -11,7 +11,7 @@ its absolute launcher path. Enrollment supports explicitly selected GitHub.com
 projects with canonical HTTPS remotes. First-use setup selects one open issue
 and one existing feature checkout. The native discovery inventory may contain
 many issues and their dependency edges. Use the accepted operator interface
-for earlier M7 operator profiles, including multi-task profiles.
+for current signed multi-task profiles. Previous mirror-storage profile and intent formats are unsupported.
 
 ## Inspect and propose
 
@@ -136,3 +136,11 @@ delegation and M1–M7 gates.
 
 Run focused checks with
 `python -m unittest discover -s tests_m9 -p test_enrollment.py -v`.
+
+Current guided protocol/intent version is2. Plans expose actual namespace,
+store, control, inbox, private evidence and canonical ref. Codex's public
+protocol remains version1 and explicitly consumes enrollment version2.
+`--use-redundant-copy` requests export; optional `--backup-repository owner/repo`
+requires it and must match the independently signed profile. Interrupted apply
+retains the original signed selection when no new selector is supplied. See
+[current M1 integration](CURRENT_M1_INTEGRATION.md).

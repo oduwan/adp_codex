@@ -144,7 +144,7 @@ class PersonalCoordinator:
         row = read_private(self.path, optional=True)
         if row is not None:
             fields(row, "schema_version approval generation phase revision original_review developer candidate code_review actions coordination gates feedback observations feature_administration")
-            require(row["schema_version"] in (1, 2) and type(row["schema_version"]) is int
+            require(row["schema_version"] == 2 and type(row["schema_version"]) is int
                     and row["approval"] == self.personal.intent["approval"]
                     and type(row["generation"]) is int and row["generation"] > 0,
                     "Personal execution journal or generation changed")
@@ -154,12 +154,6 @@ class PersonalCoordinator:
                     and type(row["feedback"]) is list and len(row["feedback"]) <= 8
                     and type(row["gates"]) is list and len(row["gates"]) <= 3, "Malformed personal phase or finite accounting")
         return row
-
-    def require_development_protocol(self):
-        row = self.record()
-        if row is not None and row["schema_version"] != 2:
-            raise PersonalBlocked("LEGACY_DEVELOPMENT_OBSERVATION_ONLY",
-                "Preserve this original window and receipts; changed development policy requires separate prospective consent, not replay or upgrade.", subreason="LEGACY_PROTOCOL")
 
     def check_administration(self, row=None, *, _reader=None):
         reader = _reader or administration
@@ -284,8 +278,6 @@ class PersonalCoordinator:
 
     def review_requirement(self, *, _observation_only=False):
         """Verification cannot admit/repair a missing episode baseline."""
-        if not self.episode and not _observation_only:
-            self.require_development_protocol()
         return self.requirement("develop")
 
     def allowed(self, requirement, *, _observed=None):
@@ -400,14 +392,13 @@ class PersonalCoordinator:
             "supported_operations": "Read-only original review; then local feature preparation, edits, staging and commit. Manual merge; no push, PR, issue edits or reporting.",
             "evidence_limit": "Native GitHub checks only; any required precommit check unsupported by this port MUST block COMMIT. Never waive a governance requirement. Missing/pending/403 are not PASS or absence.",
             "revision": self.revision()}
-        if row["schema_version"] == 2:
-            context["development_protocol"] = 2
-            context["scope_limit"] = "Only original-ticket behavior and its scoped tests in admitted paths; no unrelated features, suites or infrastructure."
-            context["local_validation"] = "Developer must run newly written tests and affected focused regressions locally; temporary workspace artifacts must be removed. Local PASS is not independent approval or CI."
+        context["development_protocol"] = 2
+        context["scope_limit"] = "Only original-ticket behavior and its scoped tests in admitted paths; no unrelated features, suites or infrastructure."
+        context["local_validation"] = "Developer must run newly written tests and affected focused regressions locally; temporary workspace artifacts must be removed. Local PASS is not independent approval or CI."
         if purpose != "original":
             context["feedback"] = row["feedback"]
             context["project_gates"] = row["gates"]
-        if purpose == "develop" and row["schema_version"] == 2:
+        if purpose == "develop":
             previous = row["developer"]
             finding = row["feedback"][-1] if row["feedback"] else None
             require(previous is None or finding is not None, "A correction requires a retained finding or failure")
@@ -419,7 +410,7 @@ class PersonalCoordinator:
                 "predecessor": previous, "finding": None if finding is None else digest(finding)}
         if purpose in ("candidate", "code"):
             context["developer"] = row["developer"]
-            if row["schema_version"] == 2 and row["developer"] is not None:
+            if row["developer"] is not None:
                 context["developer_local_result"] = self.worker(row["developer"])["observation"]["result"]
             if self.episode:
                 # Immutable authorship evidence only. A new-SHA CODE permit
@@ -854,7 +845,6 @@ class PersonalCoordinator:
         return row
 
     def reserve(self, label):
-        self.require_development_protocol()
         observed = self.live()  # Forward authority is current; lookup grants none.
         row = self.record()
         purpose = "feature" if label == "feature" or label.startswith("adoption:") else "develop"
@@ -988,7 +978,6 @@ class PersonalCoordinator:
         self.save(row)
 
     def _run(self):
-        self.require_development_protocol()
         self.fresh()
         self.workers.fence()
         caps = self.runtime.capabilities()
@@ -1192,8 +1181,6 @@ class PersonalCoordinator:
     @historical_operation
     def run(self, *, reviewed, authorized, operation="run"):
         require(authorized, "Separately approve the exact finite personal invocation")
-        if operation != "handoff":
-            self.require_development_protocol()
         _, initial_token = self.invocation(operation)
         require(reviewed == initial_token, "Personal invocation changed; review it again without renewing the enrollment")
         with invocation_lock(self.memory.control, memory=self.memory):

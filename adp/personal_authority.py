@@ -62,7 +62,6 @@ class PersonalAuthority:
                _history_capture=None, _source_original=None):
         from .personal_read_frame import forbid_writes
         forbid_writes()
-        self.c.require_development_protocol()
         capture = _history_capture if _history_capture is not None else ({} if self.c.episode else None)
         observed = _observed
         if observed is None:

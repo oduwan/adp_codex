@@ -174,7 +174,9 @@ class OperatorProfile:
         return revocation
 
     def memory(self):
-        raise ADPError("Current local signed Memory profile requires separately released Issue #76 D3 integration")
+        from .memory import Memory
+        m = self.payload["memory"]
+        return Memory(Path(m["directory"]), self.repository_id, ref=m["ref"], author=tuple(m["author"]))
 
     def project_config(self, task):
         cfg = Config.discover(task.workspace, remote=self.payload['repository']['remote'], repository_id=self.repository_id)
@@ -222,14 +224,20 @@ def _validate_profile(path, trust, raw, *, profile_class=OperatorProfile):
     trust.key(p['authority'], 'automation', rid)
     require(p['authority']!=verified.principal,'Operator delegation cannot be automation self-approval')
     r, m, w, d, providers = (p[k] for k in ('repository', 'memory', 'window', 'delegation', 'providers'))
-    fields(r, 'name node_id database_id remote'); fields(m, 'repo remote branch storage private_state owner')
+    fields(r, 'name node_id database_id remote'); fields(m, 'directory ref author private_state owner backup_repository')
     fields(w, 'id issued_at expires_at maximum_rounds maximum_tasks maximum_parallel')
     fields(d, 'issues operations branches merge_mode merge_methods merge_envelope ticket_envelope allow_setup allow_claim reviews')
     fields(providers, 'policy assessment decisions decision_socket revocations validation credentials')
     from .network_git import GitHubTarget
     require(type(r['database_id']) is int and str(r['database_id']) == rid, 'M4/M1 canonical database identity must match')
     GitHubTarget(rid, r['node_id'], r['database_id'], *r['name'].split('/'), 'validation-only')
-    string(r['remote'], 128); branch(m['branch']); string(m['remote'],128); string(m['owner'],128)
+    string(r['remote'], 128); ref(m['ref']); string(m['owner'],128)
+    require(m['ref'].startswith('refs/heads/'), 'Select one canonical local heads ref')
+    from .git import validate_author
+    require(type(m['author']) is list and len(m['author']) == 2, 'Explicit approved canonical author required')
+    validate_author(*m['author'])
+    from .backup import validate_selection
+    validate_selection(m['backup_repository'])
     require(type(w['id']) is str and len(w['id']) == 64 and all(c in '0123456789abcdef' for c in w['id']), 'Exact finite window identity required')
     require(type(w['issued_at']) is int and type(w['expires_at']) is int and verified.issued_at <= w['issued_at'] < w['expires_at'] <= verified.expires_at,
             'Window cannot extend the signed project delegation')
@@ -276,7 +284,7 @@ def _validate_profile(path, trust, raw, *, profile_class=OperatorProfile):
         require(providers['validation']['mode']=='POST_PR' and all(c.phase==Phase.AFTER_PR for c in checks),
                 'Native GitHub evidence requires a published PR; pre-PR checks need the project evidence source')
     fields(providers['credentials'], 'read cas forge ticket')
-    for k in ('repo','storage','private_state'):
+    for k in ('directory','private_state'):
         string(m[k],4096)
         candidate=Path(m[k])
         require(candidate.is_absolute() and safe_path(candidate)==candidate,'Absolute normalized memory paths required')
@@ -285,8 +293,8 @@ def _validate_profile(path, trust, raw, *, profile_class=OperatorProfile):
     if providers['decision_socket'] is not None: files_to_protect.append(Path(providers['decision_socket']))
     if providers['validation']['path'] is not None: files_to_protect.append(Path(providers['validation']['path']))
     for row,_ in trust._root().values(): files_to_protect.append(Path(row['key_file']))
-    roots = [t.workspace for t in tasks] + [Path(m['repo']),Path(m['storage'])]
-    for configured in [t.workspace for t in tasks]+[Path(m['repo'])]:
+    roots = [t.workspace for t in tasks] + [Path(m['directory'])]
+    for configured in [t.workspace for t in tasks]:
         for entry in git(configured,'-c','core.quotePath=false','worktree','list','--porcelain',limit=65536).splitlines():
             if entry.startswith(b'worktree '):
                 raw=os.fsdecode(entry[9:])
@@ -298,8 +306,10 @@ def _validate_profile(path, trust, raw, *, profile_class=OperatorProfile):
         require(candidate.is_absolute() and safe_path(candidate)==candidate, 'Absolute protected operator paths required')
         require(all(not candidate.is_relative_to(root) and not root.is_relative_to(candidate) for root in roots),
                 'Operator configuration/secrets must be outside product and memory roots')
+    require(all(not Path(m['directory']).is_relative_to(t.workspace) and not t.workspace.is_relative_to(Path(m['directory'])) for t in tasks), 'Keep the canonical namespace outside product worktrees')
     profile=profile_class(path,verified,trust,rid,tuple(tasks),checks)
     commons=[Path(value(t.workspace,'rev-parse','--path-format=absolute','--git-common-dir')) for t in tasks]
+    require(all(not Path(m['directory']).is_relative_to(common) and not common.is_relative_to(Path(m['directory'])) for common in commons), 'Keep canonical state outside product Git administration')
     require(all(not candidate.is_relative_to(common) and not common.is_relative_to(candidate)
         for candidate in [path,trust.path,*files_to_protect,profile.state] for common in commons),
         'Keep operator authority outside product Git administration')

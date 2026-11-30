@@ -270,3 +270,17 @@ provider envelopes, or evidence into chat or GitHub. Operator confirmation
 permits the named call and supplies no policy, signature, independent review,
 credential or CI proof. Leave those decisions, Progress Guard, and all
 product effects to ADP's accepted gates.
+
+## Current local M1 (Issue76 D3)
+
+New setup uses one bare `coordination.git`, `control` locks/receipts, immutable
+`inbox` deliveries and private evidence. The complete current schema initializes
+directly. No coordination checkout, mirror, upgrade, old-state import or restore.
+Actual product worktrees and expected-old GitHub CAS remain separate.
+
+Optional backup is off unless `--use-redundant-copy` is in the exact setup plan.
+`--backup-repository owner/repo` requires that flag. Recipient and credential
+scope are not widened. Only actual new PR-open and completion export bounded
+observational facts; failures warn without changing product success. Status,
+reconnect and reconciliation never export. Old snapshots cannot grant authority
+or establish current backup currency. D4 final qualification is NOT_RELEASED.

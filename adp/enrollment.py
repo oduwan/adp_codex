@@ -29,7 +29,7 @@ from .schema import encode, fields, require, string
 from .storage import atomic, locked, temporary_slot
 from .runtime_limits import BudgetRefusal
 
-SCHEMA = 1
+SCHEMA = 2
 LIMIT = 131072
 ENDPOINT = re.compile(r"https://github\.com/([A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}?)(?:\.git)?")
 PROFILE = "profile.json"
@@ -278,7 +278,16 @@ def profile_from_proposal(directory: Path, trust_path: Path, raw: dict) -> Opera
 
 
 def local_effects(profile: OperatorProfile, directory: Path, checkout: dict) -> tuple[dict, Memory]:
-    raise ADPError("Retired mirror enrollment effects; Issue #76 D3 local namespace enrollment is not released")
+    memory = profile.memory()
+    require(profile.path == directory / PROFILE, "Use the exact approved profile destination")
+    require(all(disjoint(memory.directory, root) for root in product_roots(checkout)),
+            "Canonical namespace overlaps product Git")
+    return {"enrollment_directory": str(directory), "profile": str(profile.path),
+        "intent": str(directory / INTENT), "lock": str(directory / "lock"),
+        "namespace": str(memory.directory), "store": str(memory.store), "control": str(memory.control),
+        "inbox": str(memory.inbox), "private_evidence": str(profile.state),
+        "enrollment_record": str(profile.state / ENROLLMENT_RECORD), "memory_ref": memory.ref,
+        "backup_repository": profile.payload["memory"]["backup_repository"], "authority": "EXISTING_SIGNED_DELEGATION"}, memory
 
 
 def provider_inputs(profile: OperatorProfile) -> tuple[InstalledProject, dict]:
@@ -433,7 +442,8 @@ def selected_authority(path: Path, checkout: dict) -> Path:
     return path
 
 
-def request_profile(socket: Path, trust: Trust, observation: Observation, issue: int, directory: Path) -> dict:
+def request_profile(socket: Path, trust: Trust, observation: Observation, issue: int, directory: Path,
+                    backup_repository=None) -> dict:
     require(observation.facts["discovery"] == "COMPLETE",
             "Current complete GitHub observation is required before requesting a proposal")
     require(observation.repository["default_branch"] is not None,
@@ -444,7 +454,7 @@ def request_profile(socket: Path, trust: Trust, observation: Observation, issue:
     require(len(rows) == 1, "Select a current open issue")
     context = {"repository": observation.repository, "checkout": observation.checkout,
                "issue": rows[0], "discovery_digest": observation.facts["discovery_digest"],
-               "enrollment_directory": str(directory)}
+               "enrollment_directory": str(directory), "backup_repository": backup_repository}
     public(context)
     challenge = {"schema_version": SCHEMA, "purpose": "enrollment/profile",
                  "required_kind": "profile", "repository_id": observation.repository["repository_id"],
@@ -474,14 +484,16 @@ class Plan:
 
 
 def prepare(observation: Observation, directory: Path, trust_path: Path, issue: int | None,
-            socket: Path | None) -> Plan:
+            socket: Path | None, *, use_redundant_copy=False, backup_repository=None) -> Plan:
     check_enrollment_contents(directory)
     trust = Trust(trust_path)
     intent = read_intent(directory)
+    from .backup import selection
+    requested_backup = selection(use_redundant_copy, backup_repository, observation.repository['name'])
     if intent is None:
         require(not (directory / PROFILE).exists(), "Existing profile requires explicit reconnect; no adoption")
         require(type(issue) is int and issue > 0 and socket is not None, "Select an issue and an operator proposal service")
-        document = request_profile(socket, trust, observation, issue, directory)
+        document = request_profile(socket, trust, observation, issue, directory, requested_backup)
     else:
         require((issue is None or issue == intent["issue"]) and trust.fingerprint == intent["trust_digest"]
                 and observation.repository["repository_id"] == intent["repository_id"],
@@ -489,6 +501,8 @@ def prepare(observation: Observation, directory: Path, trust_path: Path, issue: 
         issue, document = intent["issue"], intent["document"]
     try:
         profile = profile_from_proposal(directory, trust_path, document)
+        require(profile.payload['memory']['backup_repository'] == requested_backup if intent is None or use_redundant_copy
+                else True, 'Signed backup selection differs from the explicit request')
         require(profile.trust.fingerprint == trust.fingerprint, "Trust root changed during enrollment inspection")
         match_observation(profile, observation, issue)
     except FAILURES as exc:
@@ -531,12 +545,6 @@ def check_initial_or_continuation(profile: OperatorProfile, memory: dict, intent
     if memory["health"] == "SYNCED":
         verify_enrollment(profile)
         require(guided_binding(profile) == str(profile.path.parent), "Guided enrollment provenance is missing or changed")
-        state = memory["state"]
-        initialized = state["schema_version"] == 3 and state["execution"]["schema_version"] == 3
-        if not initialized:
-            if not memory["local_owner"]:
-                raise Blocked("M1_OWNERSHIP_REQUIRED",
-                              "Reconcile the existing checkpoint and establish its original ownership through M1 before resuming.")
     else:
         require(intent["phase"] == "PENDING", "Completed enrollment has lost its memory; preserve retained evidence")
 
@@ -552,7 +560,11 @@ def completed(profile: OperatorProfile, memory: dict) -> bool:
 def apply_plan(plan: Plan, *, approved: str, authorized: bool) -> dict:
     require(authorized and approved == plan.approval, "Approve the exact plan digest and explicitly authorize memory writes")
     directory, profile = plan.directory, plan.profile
+    read_intent(directory)  # Unsupported old intent must refuse before setup writes.
+    # Validate actual current profile/effects before creating an enrollment directory.
+    _validate_profile(profile.path, profile.trust, profile.evidence.document)
     checkout = plan.summary["checkout"]
+    require(local_effects(profile, directory, checkout)[0] == plan.summary["effects"], "Unsupported or changed enrollment intent")
     require(selected_directory(directory, checkout) == directory, "Enrollment directory changed")
     directory.mkdir(mode=0o700, exist_ok=True)
     protected_path(directory)

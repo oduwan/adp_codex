@@ -152,8 +152,12 @@ def setup(profile, *, authorized=False, expected_preview: PreviewBinding | None 
     require(authorized and profile.delegation['allow_setup'],'Explicit memory-write authority and project setup delegation required')
     require(profile.trust.read(profile.path, 'profile', profile.repository_id).fingerprint == profile.fingerprint,
             'Setup requires the persisted, verified operator profile')
-    require(bound_memory is None, 'Guided current-format setup requires Issue #76 D3 integration')
     memory=profile.memory()
+    if bound_memory is not None:
+        require(type(bound_memory) is Memory and
+                (bound_memory.directory, bound_memory.repository_id, bound_memory.ref, bound_memory.author) ==
+                (memory.directory, memory.repository_id, memory.ref, memory.author), 'Guided canonical destination changed')
+        memory=bound_memory
     directory = str(profile.path.parent) if expected_preview is not None else None
     existing = guided_binding(profile)
     require(existing is None or existing==directory,'Use the original guided enrollment and its approved intent')
@@ -230,7 +234,6 @@ def setup(profile, *, authorized=False, expected_preview: PreviewBinding | None 
         else:
             require(observed['local_owner'],'BLOCKED_OPERATOR: foreign owner requires confirmed-stop handoff')
         profile.live()
-        journal=ExecutionJournal(memory)
         profile.live()
     return {'status':'SETUP_COMPLETE','repository_id':profile.repository_id,
         'generation':memory.inspect()['state']['generation'],'execution':'NOT_STARTED',

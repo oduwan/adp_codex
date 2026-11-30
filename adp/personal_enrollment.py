@@ -46,6 +46,8 @@ class PersonalChoices:
     checks: tuple[str, ...] = ()
     accept_native_job_records: bool = False
     seconds: int = 1800
+    use_redundant_copy: bool = False
+    backup_repository: str | None = None
 
 
 @measured("project.governance")
@@ -184,8 +186,9 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
     if existing is not None:
         require(existing.get("directory") == str(directory) and existing.get("approval") == approved,
                 "An existing enrollment cannot be replaced with another directory, plan or budget")
+    from .backup import selection as backup_selection
     proposed = {
-        "schema_version": 1, "mode": "PERSONAL", "repository": repository, "owner": owner,
+        "schema_version": 2, "mode": "PERSONAL", "repository": repository, "owner": owner,
         "checkout": checkout, "administration": administration(root), "issue": original.number, "issue_id": original.identity.issue_id,
         "original_digest": digest(original_data), "discovery_digest": observation.facts["discovery_digest"],
         "governance_digest": document_digest, "governance": public_docs,
@@ -209,8 +212,9 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
                    "forensic_reviewers": 2,
                    "maximum_check_observations": 3, "worker_seconds": 300},
         "guard": {"limits": data(Limits()), "forensic_backend": "UNSUPPORTED_STOP", "budget_reset": "NOT_PERMITTED"},
-        "effects": {"directory": str(directory), "coordination": str(directory / "coordination"),
-                    "coordination_remote": str(directory / "coordination.git"), "memory": str(directory / "memory"),
+        "backup_repository": backup_selection(choices.use_redundant_copy, choices.backup_repository, repository["name"]),
+        "effects": {"directory": str(directory), "store": str(directory / "coordination.git"),
+                    "control": str(directory / "control"), "inbox": str(directory / "inbox"),
                     "private": str(directory / "private"), "marker": str(pointer), "memory_ref": "refs/heads/adp/personal"},
     }
     assert_public(proposed)
@@ -227,6 +231,8 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
                    _track_link=None):
     read_clock = clock or (lambda: int(time.time()))
     now = read_clock()
+    # Refuse unsupported representations before marker, intent or track-link writes.
+    validate_plan(plan, Path(plan["effects"]["directory"]))
     require(authorized and approved == approval(plan), "Approve the exact personal plan and local memory writes")
     token_parts(approved, now)
     if _track_link is not None:
@@ -263,7 +269,8 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
         commit_message=plan["commit_message"], commit_body=plan["commit_body"],
         checks=tuple(plan["required_check_names"]),
         accept_native_job_records=plan["accept_native_job_records"],
-        seconds=plan["window"]["expires_at"] - plan["window"]["issued_at"])
+        seconds=plan["window"]["expires_at"] - plan["window"]["issued_at"],
+        use_redundant_copy=plan["backup_repository"] is not None, backup_repository=plan["backup_repository"])
     current, current_original, current_docs = plan_personal(observation, owner, choices,
         approved=approved, ci_transport=ci_transport, clock=read_clock)
     require((current, current_original, current_docs) == (plan, original, docs),

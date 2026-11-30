@@ -317,6 +317,8 @@ class GitHubProductFlow:
         require(project.forge.pull(pull, revision=task["revision"], source_ref=task["source_ref"], base_ref=profile.base_ref) is not None,
                 "Created PR identity differs")
         self._save(admission, pull=pull, phase="PENDING_VALIDATION")
+        from .backup import milestone
+        milestone(c, admission.identity, "PR_OPEN")
         return pull
 
     def qualify_review(self, admission, job, generation):
@@ -563,4 +565,7 @@ class GitHubProductFlow:
             elif phase == "REQUIRES_CORRECTION":
                 current.update(stage="DEVELOP", review=None)
         c.journal.change(finish)
+        if phase == "COMPLETE" and getattr(c, "track", None) is None:
+            from .backup import milestone
+            milestone(c, admission.identity, "TICKET_COMPLETE")
         return phase

@@ -114,7 +114,7 @@ def _proposal(c, request_id: str, *, checkpoint: str | None = None, expected: st
     require(observed["health"] == "SYNCED" and observed["local_owner"], "The original synchronized canonical owner is required")
     base = checkpoint or observed["checkpoint"]
     sha(base)
-    git(c.memory.store, "merge-base", "--is-ancestor", base, observed["checkpoint"])
+    c.memory._write_git("merge-base", "--is-ancestor", base, observed["checkpoint"])
     state, tasks = c.memory._read_ref(base)
     task = tasks[key(c.task_id)]
     require(len(tasks) == 1 and len(task["assignments"]) == 2 and len(c.workers.records()) == 2,
@@ -172,10 +172,10 @@ def _proposal(c, request_id: str, *, checkpoint: str | None = None, expected: st
         stage, steps = "TERMINAL_UNKNOWN_OBSERVED", 2
     else:
         raise PersonalBlocked("ARCHIVAL_STATE_CHANGED", "Preserve the exact checkpoint and effects for operator disposition.")
-    require(int(value(c.memory.store, "rev-list", "--count", base + ".." + observed["checkpoint"])) == steps,
+    require(int(c.memory._write_git("rev-list", "--count", base + ".." + observed["checkpoint"]).decode().strip()) == steps,
             "Canonical history contains unrelated changes")
     if steps:
-        history = value(c.memory.store, "rev-list", "--parents", "--max-count=" + str(steps), observed["checkpoint"]).splitlines()
+        history = c.memory._write_git("rev-list", "--parents", "--max-count=" + str(steps), observed["checkpoint"]).decode().strip().splitlines()
         require(all(len(line.split()) == 2 for line in history) and history[-1].split()[1] == base,
                 "Archival history must contain only the exact linear checkpoints")
         if steps == 2:

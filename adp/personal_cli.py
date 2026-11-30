@@ -51,6 +51,8 @@ def choices(parser):
     parser.add_argument("--check", action="append", default=[], help="Existing project-prescribed native check name")
     parser.add_argument("--accept-native-job-records", action="store_true", help="Explicitly accept native job records as attempts, preserving unknown test counts")
     parser.add_argument("--seconds", type=int, default=1800, help="Original finite personal window, 60..3600 seconds")
+    parser.add_argument("--use-redundant-copy", action="store_true", help="Best-effort portable backup after actual PR open/completion only")
+    parser.add_argument("--backup-repository", help="Optional GitHub owner/repo; requires backup opt-in")
 
 
 def add_commands(commands):
@@ -196,7 +198,7 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
         # strings, endpoints, Worker content and credentials are never copied.
         names = {"network", "network.request", "network.inspect_ref", "network.upload", "http.request", "discovery", "enrollment.selection",
             "forge.inventory", "forge.observe", "forge.submit", "project.validation_observation",
-            "personal.validation_admission", "product.review_admission"}
+            "personal.validation_admission", "product.review_admission", "backup.export"}
         names.update("publication." + n for n in ("proposed", "preview", "publish", "status"))
         names.update("product." + n for n in ("proposed", "intent", "execution_preview", "execute_ci", "status",
             "report_preview", "report_observation", "report", "report_status"))
@@ -387,7 +389,8 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                         "common": str(args.repo.absolute())})
                     selected = PersonalChoices(args.issue, directory, tuple(args.path), branch=args.feature_branch,
                         workspace=args.feature_workspace, commit_message=args.commit_message, commit_body=args.commit_body,
-                        checks=tuple(args.check), accept_native_job_records=args.accept_native_job_records, seconds=args.seconds)
+                        checks=tuple(args.check), accept_native_job_records=args.accept_native_job_records, seconds=args.seconds,
+                        use_redundant_copy=getattr(args, "use_redundant_copy", False), backup_repository=getattr(args, "backup_repository", None))
                     p, original, docs = plan_personal(observation, owner, selected,
                         approved=getattr(args, "approve", None), ci_transport=ci_transport, clock=clock)
                     report.update(status="PROPOSED", plan=p, approval=approval(p))

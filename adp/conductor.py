@@ -77,7 +77,7 @@ class Conductor:
         if observed["health"] != "SYNCED":
             return {"mode": "READ_ONLY", "status": "OBSERVATION_UNAVAILABLE",
                     "memory_health": observed["health"], "foreground": "UNKNOWN"}
-        require(observed["state"]["schema_version"] == 3, "Explicit execution upgrade is required")
+        require(observed["state"]["schema_version"] == 3, "Current execution schema is required")
         execution = copy.deepcopy(observed["state"]["execution"])
         # A checkpoint is no promise that a process is still running.
         for task in execution["tasks"].values():
@@ -119,12 +119,11 @@ class Conductor:
     def _admit(self, admission, track, generation):
         self._validate_admission(admission)
         execution = self.journal.inspect()["state"]["execution"]
-        if execution["schema_version"] == 3:
-            for effect in execution["ticket_effects"].values():
-                if effect["task_id"] == admission.task_id or effect["request"]["issue_id"] == admission.identity.issue_id:
-                    require(effect["task_id"] == admission.task_id and effect["status"] == "OBSERVED" and self.guard.inspect(effect["task_id"],
-                        effect["requirement"]).kind == DecisionKind.ALLOW,
-                        "Ticket effects/finite preparation guard must be reconciled before code admission")
+        for effect in execution["ticket_effects"].values():
+            if effect["task_id"] == admission.task_id or effect["request"]["issue_id"] == admission.identity.issue_id:
+                require(effect["task_id"] == admission.task_id and effect["status"] == "OBSERVED" and self.guard.inspect(effect["task_id"],
+                    effect["requirement"]).kind == DecisionKind.ALLOW,
+                    "Ticket effects/finite preparation guard must be reconciled before code admission")
         project = self._project(admission)
         candidates = [c for c in track.candidates if c.identity == admission.identity]
         require(len(candidates) == 1, "Admitted issue identity is not in the current track")
@@ -926,8 +925,14 @@ class Conductor:
         if task["kind"] == "PRODUCT":
             qualifications = lambda provider, plan: self._qualifications(provider, plan, task["review"])
             self._action(admission, job, Request(Operation.PUSH), generation, qualifications=qualifications)
+            prior_pr = any(a["operation"] == Operation.PR and a["task_key"] == key(admission.task_id)
+                and a["revision"] == task["revision"] and a["generation"] == generation and a["status"] == "OBSERVED"
+                for a in self.journal.inspect()["state"]["execution"]["actions"].values())
             pr = self._action(admission, job, Request(Operation.PR, summary=admission.summary), generation,
                 payload_extra={"revision": task["revision"], "body": admission.product_goal}, qualifications=qualifications)
+            if not prior_pr:
+                from .backup import milestone
+                milestone(self, admission.identity, "PR_OPEN")
             body = f"Completed {admission.product_goal}\n\nValidated prescribed checks and independent review at {task['revision']}.\n{pr.reference}"
             target = next(c.issue.url for c in self.readiness.observe().candidates if c.identity == admission.identity)
             report = self._action(admission, job, Request(Operation.REPORT, report_target=target, report_body=body), generation,
@@ -945,6 +950,10 @@ class Conductor:
             current["jobs"][assignment_id].update(status="COMPLETE", receipt=job["receipt"], result=job["result"])
             current["stage"] = "COMPLETE"
         self.journal.change(finish)
+
+        if getattr(self, "track", None) is None:
+            from .backup import milestone
+            milestone(self, admission.identity, "TICKET_COMPLETE")
 
     def _forensic(self, admission, generation):
         request = self.guard.request_forensic(admission.task_id, self._requirement(admission))
@@ -973,14 +982,12 @@ class Conductor:
                         if hasattr(project.forge, "unconfirmed_contexts")), "Unconfirmed forge transport stop refuses handoff")
         observed = self.journal.inspect()
         require(observed["local_owner"], "Only the owning Conductor may hand off")
-        if observed["state"]["execution"]["schema_version"] in (2, 3):
-            require(not any(a["operation"] in (Operation.PR, Operation.MERGE, Operation.REPORT)
-                            and a["status"] in ("SUBMITTED", "UNKNOWN")
-                            for a in observed["state"]["execution"]["actions"].values()),
-                    "Unreconciled forge delivery refuses handoff")
-        if observed["state"]["execution"]["schema_version"] == 3:
-            require(all(e["status"] == "OBSERVED" for e in observed["state"]["execution"]["ticket_effects"].values()),
-                    "Unreconciled ticket effect refuses handoff")
+        require(not any(a["operation"] in (Operation.PR, Operation.MERGE, Operation.REPORT)
+                        and a["status"] in ("SUBMITTED", "UNKNOWN")
+                        for a in observed["state"]["execution"]["actions"].values()),
+                "Unreconciled forge delivery refuses handoff")
+        require(all(e["status"] == "OBSERVED" for e in observed["state"]["execution"]["ticket_effects"].values()),
+                "Unreconciled ticket effect refuses handoff")
         for task in observed["state"]["execution"]["tasks"].values():
             for assignment_id, job in task["jobs"].items():
                 require(job["validation_stop"] not in ("RUNNING", "UNKNOWN"), "Unconfirmed validation descendants refuse handoff")

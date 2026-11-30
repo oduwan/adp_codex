@@ -89,13 +89,23 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--inventory", type=Path, nargs="+", required=True)
     parser.add_argument("--evidence-dir", type=Path, required=True)
+    parser.add_argument("--test", action="append", default=[], help="Exact affected current-inventory ID; other methods remain NOTRUN")
     args = parser.parse_args()
     source, inventories, actual, suite = preflight(args.inventory)
+    if args.test:
+        if len(args.test) != len(set(args.test)) or not set(args.test) <= set(actual):
+            raise ValueError("Use unique exact current inventory IDs")
+        suite = unittest.TestLoader().loadTestsFromNames(args.test)
+        if sorted(test_ids(suite)) != sorted(args.test):
+            raise ValueError("Selected current methods did not load exactly")
     directory = private_directory(args.evidence_dir, ROOT)
     with private_file(directory / "unittest.log", "w") as output:
         result = unittest.TextTestRunner(stream=output, verbosity=2, failfast=False, resultclass=M7Result).run(suite)
     summary = summarize(actual, result)
-    summary.update(source=source, python=platform.python_version(), qualification_scope="ISSUE76_D2_CORE_ONLY",
+    selected = args.test or actual
+    summary["selected"] = accounting(selected, {case: status for case, status in result.observations.items() if case in selected})
+    summary.update(source=source, python=platform.python_version(), qualification_scope="ISSUE76_CURRENT_FORMAT_FOCUSED",
+        selected_tests=args.test or actual,
         engine_tree=subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD:adp"], text=True).strip(),
         inventories={name: {"sha256": sha256(ROOT / name),
             **{key: value for key, value in accounting(cases, {case: result.observations[case] for case in cases if case in result.observations}).items() if key != "tests"}}
@@ -106,7 +116,7 @@ def main():
     print("evidence_sha256=" + digest)
     for case, status in summary["tests"].items():
         print(json.dumps({"test": case, "status": status}, sort_keys=True))
-    return 0 if summary["status"] == "PASS" else 1
+    return 0 if summary["selected"]["status"] == "PASS" and not summary["fixtures"] else 1
 
 
 if __name__ == "__main__":

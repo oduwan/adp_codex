@@ -84,7 +84,7 @@ class PersonalProduct:
                 "Missing product intent history cannot authorize replacement effects")
             return None
         fields(row, "schema_version setup generation intents pull gates review execution correction publications")
-        require(type(row["schema_version"]) is int and row["schema_version"] in ((1, 2) if self.c.episode else (1,))
+        require(type(row["schema_version"]) is int and row["schema_version"] == (2 if self.c.episode else 1)
                 and row["setup"] == self.personal.intent["approval"]
                 and row["generation"] == observed["state"]["generation"]
                 and type(row["intents"]) is list and len(row["intents"]) <= 4
@@ -132,7 +132,7 @@ class PersonalProduct:
 
     @staticmethod
     def token(view, binding):
-        names = ("historical_basis", "historical_engine", "reader_engine")
+        names = ("historical_basis",)
         present = [name in view for name in names]
         require(not any(present) or all(present), "Incomplete accounting writer binding")
         return ".".join(("product2" if all(present) else "product1", str(view["issued_at"]), str(view["expires_at"]), view["nonce"], digest({"view": view, "credential": binding})))
@@ -989,7 +989,6 @@ class PersonalProduct:
         return validation, auth
 
     def reserve_ci(self, entry):
-        self.c.require_development_protocol()
         observed = self.c.live()  # CI uses its own window, not a PR/MERGE intent.
         state, task = observed["state"], observed["tasks"][key(self.c.task_id)]
         requirement = self.guard._registered(state, task, self.ci_specification)

@@ -60,11 +60,9 @@ def qualification(c):
     try:
         capture = {}
         c.personal._active_view(memory=c.memory, allow_expired=True, _capture=capture)
-        from .personal_recovery import engine_digest
         master, receipt, contexts, _, workers = capture["archive"]
-        scope["capture"] = {k: deepcopy(capture[k]) for k in ("historical_basis", "historical_engine", "installed")}
+        scope["capture"] = {k: deepcopy(capture[k]) for k in ("historical_basis", "installed")}
         scope["capture"]["archive"] = deepcopy((master, receipt, contexts, None, workers))
-        scope["reader_engine"] = engine_digest()
         require(_identity(c) == scope["identity"], "Historical invocation identity changed at entry")
         yield
     finally:
@@ -78,17 +76,6 @@ def qualified(function):
         with qualification(getattr(self, "c", self)):
             return function(self, *args, **kwargs)
     return call
-
-
-def reader_engine(capture):
-    scope = _CURRENT.get()
-    if scope is not None and scope["capture"] is not None:
-        require(_identity(scope["c"]) == scope["identity"], "Historical invocation identity changed")
-        require(all(capture[k] == scope["capture"][k] for k in ("historical_basis", "historical_engine")),
-                "Historical binding differs from this invocation")
-        return scope["reader_engine"]
-    from .personal_recovery import engine_digest
-    return engine_digest()
 
 
 def archive(personal, memory, runtime, child, *, _capture=None):

@@ -16,29 +16,19 @@ from .personal_storage import LIMIT, load_state, read_private
 from .schema import fields, key, require
 
 
-def _historical_grant(stage, subject, now, token, engine):
-    """Decode an H3-bound original ae1 value; never issue or renew consent."""
-    fingerprint(engine); fingerprint(subject)
-    require(type(token) is str, "Original historical consent is missing")
-    parts = token.split(":")
-    require(stage in ("guard", "result", "episode", "reconcile-guard", "reconcile-result", "adoption")
-            and len(parts) == 6 and parts[:2] == ["ae1", stage], "Wrong historical consent purpose")
-    try:
-        issued, expires, nonce = int(parts[2]), int(parts[3]), parts[4]
-    except ValueError:
-        raise ADPError("Malformed original consent interval") from None
-    require(type(now) is int and 0 <= issued <= now < expires and 0 < expires - issued <= 3600
-            and len(nonce) == 32 and all(c in "0123456789abcdef" for c in nonce), "Malformed original consent interval")
-    body = {"policy": POLICY, "stage": stage, "subject": subject, "engine": engine,
-        "issued_at": issued, "expires_at": expires, "nonce": nonce}
-    require(token == ":".join(("ae1", stage, str(issued), str(expires), nonce, digest(body))), "Original historical consent differs")
-    return body
+def _checkpoints(memory, heads, expected):
+    """One current canonical reader; exact bounded semantic parent chain."""
+    require(1 <= len(heads) == len(expected) <= 4 and len(set(heads)) == len(heads), "Bounded distinct historical checkpoints required")
+    for index, (head, bundle_) in enumerate(zip(heads, expected)):
+        metadata = {}
+        require(memory._read_ref(head, _metadata=metadata) == bundle_, "Historical canonical bundle differs")
+        if index:
+            require(metadata["parents"] == [heads[index - 1]], "Historical checkpoints must be exact direct successors")
 
 
 def _anchor(root, memory, descriptor, master, receipt):
-    """Authenticate the existing H3 before interpreting a historical engine."""
+    """Authenticate current-format H3 and its exact semantic parent."""
     from .personal_episode import episode_directory
-    from .personal_history_git import verify
     from .policy_schema import sha
     activation = read_private(episode_directory(root) / "activation.json", optional=True)
     require(activation is not None, "Exact episode activation is missing")
@@ -67,24 +57,23 @@ def _anchor(root, memory, descriptor, master, receipt):
             and receipt["master"] == digest(master) and receipt["result"] == relation["checkpoints"]["result"]
             and current["state"]["generation"] == installed[0]["generation"] == relation["generation"],
             "Historical Git basis, descriptor or canonical lineage differs")
-    objects = verify(memory, [receipt["result"], activation["checkpoint"]],
+    _checkpoints(memory, [receipt["result"], activation["checkpoint"]],
         [(master["result_state"], master["result_tasks"]), installed])
-    git(memory.store, "--no-replace-objects", "merge-base", "--is-ancestor", activation["checkpoint"], current["checkpoint"])
-    fingerprint(master["engine"])
-    require(master["engine"] == descriptor["base"]["engine"], "Original descriptor and archive engines differ")
+    memory._write_git("merge-base", "--is-ancestor", activation["checkpoint"], current["checkpoint"])
+    from .personal_recovery import engine_digest
+    require(master["engine"] == descriptor["base"]["engine"] == engine_digest(), "Original descriptor and archive engines differ")
     return {"historical_basis": {"schema_version": 1, "checkpoint": activation["checkpoint"], "relation_digest": digest(fixed)},
-        "historical_engine": master["engine"], "historical_objects": objects, "subject": current, "installed": installed}
+        "subject": current, "installed": installed}
 
 
 def _reader_binding(capture):
     """Project a successfully consumed cold proof into an existing consent."""
-    from .personal_read_frame import reader_engine
     from .policy_schema import sha
     basis = capture["historical_basis"]
     fields(basis, "schema_version checkpoint relation_digest")
     require(type(basis["schema_version"]) is int and basis["schema_version"] == 1, "Unsupported historical basis")
-    sha(basis["checkpoint"]); fingerprint(basis["relation_digest"]); fingerprint(capture["historical_engine"])
-    return {"historical_basis": dict(basis), "historical_engine": capture["historical_engine"], "reader_engine": reader_engine(capture)}
+    sha(basis["checkpoint"]); fingerprint(basis["relation_digest"])
+    return {"historical_basis": dict(basis)}
 
 
 def current_history(memory, master, receipt, now, *, basis=None):
@@ -106,9 +95,9 @@ def current_history(memory, master, receipt, now, *, basis=None):
     if basis is not None:
         require(relation is not None and digest({k: v for k, v in relation.items() if k != "usage"}) == basis["relation_digest"],
                 "Canonical H3 relation changed")
-        git(memory.store, "--no-replace-objects", "merge-base", "--is-ancestor", basis["checkpoint"], now["checkpoint"])
+        memory._write_git("merge-base", "--is-ancestor", basis["checkpoint"], now["checkpoint"])
     else:
-        git(memory.store, "--no-replace-objects", "merge-base", "--is-ancestor", receipt["result"], now["checkpoint"])
+        memory._write_git("merge-base", "--is-ancestor", receipt["result"], now["checkpoint"])
 
 
 def retained(runtime, row):
@@ -169,17 +158,14 @@ def _archived_view(personal, *, memory=None, runtime=None, _child=None, _capture
             anchored = _anchor(root, memory, _child.descriptor, master, receipt)
     fields(receipt, "schema_version policy master initial guard result consents observations recovery")
     require(receipt["schema_version"] == 1 and receipt["policy"] == POLICY
-            and receipt["master"] == digest(master) and (anchored is not None or master["engine"] == engine_digest()), "Archived policy/source proof changed")
+            and receipt["master"] == digest(master) and master["engine"] == engine_digest(), "Archived policy/source proof changed")
     expected = ((master["state"], master["tasks"]), (master["guard_state"], master["tasks"]),
                 (master["result_state"], master["result_tasks"]))
     heads = [receipt[n] for n in ("initial", "guard", "result")]
     require(heads[0] == master["view"]["checkpoint"], "Original archival checkpoint changed")
-    from .personal_history_git import verify
-    objects = verify(memory, heads, expected)
+    _checkpoints(memory, heads, expected)
     if _capture is not None and anchored is not None:
-        from .personal_history_git import combine
         _capture.update(anchored)
-        _capture["historical_objects"] = combine(anchored["historical_objects"], objects)
     require(type(receipt["recovery"]) is dict and len(receipt["recovery"]) <= 6, "Bounded recovery provenance required")
     for relative, hashed in receipt["recovery"].items():
         require(type(relative) is str and ".." not in Path(relative).parts and len(Path(relative).parts) == 2
@@ -187,21 +173,13 @@ def _archived_view(personal, *, memory=None, runtime=None, _child=None, _capture
                 and digest(read_private(directory / relative)) == hashed, "Exact historical recovery provenance changed")
     for stage in ("guard", "result"):
         original = read_private(directory / (stage + "-intent.json"))
-        if anchored is None:
-            submission_provenance(directory, stage, original, master)
-        else:
-            from .personal_recovery import _submission_record
-            restored = _submission_record(directory, stage, original, master)
-            if restored is not None:
-                marker, record = restored
-                _historical_grant("reconcile-" + stage, digest(record["payload"]), marker["prepared_at"], record["approval"], master["engine"])
+        submission_provenance(directory, stage, original, master)
     for stage, index in (("guard", 0), ("result", 1)):
         intent = read_private(directory / (stage + "-intent.json"))
         fields(intent, "approval grant submitted_at payload")
         payload = {"policy": POLICY, "stage": stage, "master": digest(master), "head": heads[index],
                    "target": digest(list(expected[index+1]))}
-        body = (_historical_grant(stage, digest(payload), intent["submitted_at"], intent["approval"], master["engine"])
-            if anchored is not None else grant(stage, digest(payload), intent["submitted_at"], intent["approval"])[1])
+        body = grant(stage, digest(payload), intent["submitted_at"], intent["approval"])[1]
         require(intent["grant"] == body and intent["payload"] == payload
                 and digest(intent) == receipt["consents"][stage]
                 and read_private(directory / (stage + "-submitted.json")) == {"subject": digest(payload)}, "Original purpose-bound archival consent differs")

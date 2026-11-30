@@ -73,7 +73,7 @@ class PersonalTrack:
                 "Track evidence root differs from the original enrollment")
         require((self.root / "archive").is_dir(), "Retain the original archive; observation cannot recreate missing evidence")
         self.archive = TicketArchive(self.root / "archive", protected_roots=(self.personal.feature,
-            Path(self.personal.plan["checkout"]["path"]), self.c.memory.directory, Path(__file__).resolve().parents[1]))
+            Path(self.personal.plan["checkout"]["path"]), self.c.memory.store, self.c.memory.control, self.c.memory.inbox, Path(__file__).resolve().parents[1]))
         originals = [self.archive.original(r) for r in self.index["originals"]]
         require(len({o.issue.identity for o in originals}) == len(originals)
                 and all(o.repository.id == self.personal.repository_id for o in originals)
@@ -154,7 +154,7 @@ class PersonalTrack:
             else:
                 immutable(root / "registration.json", {"view": view, "approval": reviewed})
             archive = TicketArchive(root / "archive", protected_roots=(c.personal.feature,
-                Path(c.personal.plan["checkout"]["path"]), c.memory.directory, Path(__file__).resolve().parents[1]))
+                Path(c.personal.plan["checkout"]["path"]), c.memory.store, c.memory.control, c.memory.inbox, Path(__file__).resolve().parents[1]))
             snapshot = typed(Snapshot, view["snapshot"])
             references = [archive.frozen_reference(i.identity) or archive.freeze(snapshot, i.identity)
                 for i in sorted(snapshot.issues, key=lambda i: i.number) if i.number in numbers]
@@ -706,10 +706,10 @@ class PersonalTrack:
             fields(row, "view approval setup")
             view = row["view"]
             fields(view, "schema_version index parent parent_checkpoint parent_generation completions plan snapshot original governance" +
-                   (" historical_basis historical_engine reader_engine" if view["schema_version"] == 2 else ""))
+                   (" historical_basis" if view["schema_version"] == 2 else ""))
             snapshot = typed(Snapshot, view["snapshot"])
             binding = {**view, "snapshot": data(replace(snapshot, observed_at=0))}
-            require(type(view["schema_version"]) is int and view["schema_version"] in ((1, 2) if self.c.episode else (1,))
+            require(type(view["schema_version"]) is int and view["schema_version"] == (2 if self.c.episode else 1)
                     and row["approval"] == ("personal-next2:" if view["schema_version"] == 2 else "personal-next:") + digest(binding) and row["setup"] == approval(view["plan"])
                     and view["index"] == self.link["index"] and view["parent"] == self.link["identity"]
                     and complete_snapshot(snapshot), "Original next-intent schema/consent/observation changed")

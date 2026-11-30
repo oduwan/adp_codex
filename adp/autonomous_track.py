@@ -127,7 +127,7 @@ class AutonomousTrack:
         observed = c.journal.inspect()
         require(observed["local_owner"], "Actual M1 ownership required")
         require(w.issued_at <= c.clock() < w.expires_at, "Track window not current")
-        require(observed["state"]["execution"]["schema_version"] == 3, "Explicit execution-track upgrade required")
+        require(observed["state"]["execution"]["schema_version"] == 3, "Current execution-track schema required")
         row = observed["state"]["execution"]["track"]
         generation = observed["state"]["generation"]
         if row is None:
@@ -145,14 +145,20 @@ class AutonomousTrack:
 
     def _slot(self, spec, **changes):
         identity = digest(spec.identity)
+        completed = False
         def update(execution, state, tasks):
+            nonlocal completed
             slots = execution["track"]["slots"]
             if identity not in slots:
                 require(len(slots) < self.window.maximum_tasks, "Track task capacity exhausted")
                 slots[identity] = {"identity": data(spec.identity), "task_id": spec.task_id, "workspace_key": spec.workspace_key,
                     "packet": None, "status": "PREPARING", "disposition": None}
+            completed = changes.get("status") == "COMPLETE" and slots[identity]["status"] != "COMPLETE"
             slots[identity].update(changes)
         self.c.journal.change(update)
+        if completed:
+            from .backup import milestone
+            milestone(self.c, spec.identity, "TICKET_COMPLETE")
 
     def _attach(self, spec, packet_reference):
         packet = spec.preparer.archive.packet(packet_reference)
