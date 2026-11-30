@@ -392,12 +392,19 @@ class PersonalCoordinator:
             "supported_operations": "Read-only original review; then local feature preparation, edits, staging and commit. Manual merge; no push, PR, issue edits or reporting.",
             "evidence_limit": "Native GitHub checks only; any required precommit check unsupported by this port MUST block COMMIT. Never waive a governance requirement. Missing/pending/403 are not PASS or absence.",
             "revision": self.revision()}
-        context["development_protocol"] = 2
+        from .personal_workers import PROMPT_VERSION
+        context.update(development_protocol=2, prompt_version=PROMPT_VERSION)
         context["scope_limit"] = "Only original-ticket behavior and its scoped tests in admitted paths; no unrelated features, suites or infrastructure."
         context["local_validation"] = "Developer must run newly written tests and affected focused regressions locally; temporary workspace artifacts must be removed. Local PASS is not independent approval or CI."
         if purpose != "original":
             context["feedback"] = row["feedback"]
             context["project_gates"] = row["gates"]
+            if self.track is not None:
+                from .personal_track_preparation import review_material
+                original = self.worker(row["original_review"])
+                prerequisites = review_material(original["context"])["native_prerequisites"]
+                if any(prerequisites[name] for name in ("issues", "pulls", "unresolved_targets", "completion_observations")):
+                    context["prerequisites"] = prerequisites
         if purpose == "develop":
             previous = row["developer"]
             finding = row["feedback"][-1] if row["feedback"] else None

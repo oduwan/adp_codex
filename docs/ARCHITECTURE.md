@@ -3,6 +3,9 @@
 The [Worker observation boundary](operations/WORKER_OBSERVATIONS.md) shares
 authenticated immutable stopped inputs only within the existing qualified M1
 owner. Current M1/M2, source/containment and external authority stay live.
+The [role-specific input projection](operations/WORKER_CONTEXTS.md) separates
+retained deterministic evidence from the exact material independently reviewed
+by each personal Worker; it grants no additional authority.
 
 **Status:** normative design goals. M1–M5 are accepted through PR #11; see [Conductor API](CONDUCTOR_API.md) for implemented boundaries and limitations.
 

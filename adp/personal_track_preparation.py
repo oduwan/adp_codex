@@ -1,6 +1,7 @@
 """Purpose-bound semantic receipts over one actual original Reviewer context."""
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 
@@ -80,6 +81,88 @@ def semantic_bundle(track):
         "judgment": "Independently assess this complete unchanged original, every proposed clause/path/check/policy and actual native prerequisite disposition. An opaque criterion refers to ALL original acceptance, not a reduced replacement. Reject unresolved inferred dependencies, scope additions or unsupported project requirements. This approves preparation only; future Issues need separate operator scope/window and their own original Reviewer."}
 
 
+def review_material(context):
+    """The selected original appears in context.original, never a second time.
+
+    Retain the full frozen bundle for deterministic derivation. Only the selected
+    Issue's actual relation closure is semantic input to this independent role.
+    Unknown targets and tentative relations remain unknown, not absent or DONE.
+    """
+    bundle, original = context["track_preparation"], context["original"]
+    snapshot = bundle["snapshot"]
+    selected = bundle["selected"]
+    require(original["identity"] == selected
+            and [i for i in snapshot["issues"] if i["identity"] == selected] == [original]
+            and [o["issue"] for o in bundle["originals"] if o["issue"]["identity"] == selected] == [original],
+            "Selected original representations differ")
+    issues, pulls, missing = [], [], []
+    pending, seen = [original], [selected]
+    while pending:
+        issue = pending.pop(0)
+        for relation in issue["relations"]:
+            target = relation["target"]
+            matches = [i for i in snapshot["pulls"] if i["number"] == target["number"]
+                and i["identity"]["issue_id"] == target["issue_id"]] if relation["kind"] == "PULL_REQUEST" else [
+                i for i in snapshot["issues"] if i["number"] == target["number"]
+                and (target["issue_id"] is None or i["identity"]["issue_id"] == target["issue_id"])]
+            if target["repository"] != snapshot["repository"]["name"] or len(matches) != 1:
+                missing.append({"relation": relation, "observation": "UNAVAILABLE_OR_AMBIGUOUS"})
+                continue
+            observed = matches[0]
+            if relation["kind"] == "PULL_REQUEST":
+                if observed not in pulls:
+                    pulls.append(observed)
+            elif observed["identity"] not in seen:
+                seen.append(observed["identity"])
+                issues.append(observed)
+                pending.append(observed)
+    prefixes = tuple("issue:" + digest(identity) + ":" for identity in seen)
+    coverage = [row for row in snapshot["coverage"]
+                if not row["name"].startswith("issue:") or row["name"].startswith(prefixes)]
+    native = {"issues": issues, "pulls": pulls, "unresolved_targets": missing,
+        "coverage": coverage, "observed_at": snapshot["observed_at"],
+        "completion_observations": [r for r in bundle["completion_observations"] if r["identity"] in seen]}
+    interpretations, sources = [], []
+    for source in bundle["policy_sources"]:
+        rules = source["rules"]
+        if rules not in interpretations:
+            interpretations.append(rules)
+        sources.append({**{k: v for k, v in source.items() if k != "rules"},
+                        "interpretation": interpretations.index(rules)})
+    scope = {k: v for k, v in bundle["scope"].items() if k not in ("allowed_paths", "checks")}
+    require(bundle["scope"]["allowed_paths"] == context["paths"]
+            and bundle["scope"]["checks"] == context["prescribed_checks"], "Preparation paths/checks differ")
+    return deepcopy({"native_prerequisites": native, "scope": scope, "proposal": bundle["proposal"],
+        "policy": {"interpretations": interpretations, "sources": sources,
+            "documents": bundle["policy_snapshot"]["documents"], "diagnostics": bundle["policy_snapshot"]["diagnostics"]},
+        "judgment": bundle["judgment"]})
+
+
+def reviewed_identities(context):
+    # Other related issues can expose ambiguity without receiving a positive
+    # readiness judgment. Only the original and its native prerequisite closure
+    # are eligible; supplied observations remain independently authenticated.
+    material = review_material(context)
+    nodes = [context["original"], *material["native_prerequisites"]["issues"]]
+    pending, identities = [context["original"]], {typed(Identity, context["original"]["identity"])}
+    while pending:
+        issue = pending.pop(0)
+        for relation in issue["relations"]:
+            if relation["kind"] != "BLOCKED_BY" or relation["confidence"] != "NATIVE":
+                continue
+            target = relation["target"]
+            if target["repository"] != context["track_preparation"]["snapshot"]["repository"]["name"]:
+                continue
+            matches = [i for i in nodes if i["number"] == target["number"]
+                and i["identity"]["issue_id"] == target["issue_id"]]
+            if len(matches) == 1:
+                identity = typed(Identity, matches[0]["identity"])
+                if identity not in identities:
+                    identities.add(identity)
+                    pending.append(matches[0])
+    return identities
+
+
 def historical_policy(track, bundle):
     """Authenticate the actual old preparation, not an old operation grant.
 
@@ -154,7 +237,8 @@ class ContextAuthority:
         if purpose == "discovery/readiness":
             require(type(payload) is ReadinessReview, "Typed readiness body required")
             completed = {typed(Identity, row["identity"]) for row in self.bundle["completion_observations"]}
-            require(payload.identity in completed | {typed(Identity, self.bundle["selected"])}, "Unreviewed future original")
+            require(payload.identity in reviewed_identities(self.worker["context"])
+                    and payload.identity in completed | {typed(Identity, self.bundle["selected"])}, "Unreviewed future original")
             original = self.track.originals[payload.identity]
             reference = ReadinessReview(payload.identity, "Complete the unchanged original " + original.issue.url,
                 ("original-ticket:" + original.issue.revision,), tuple(s["reference"] for s in self.bundle["policy_sources"]),
@@ -195,7 +279,9 @@ class ContextAuthority:
         c.workers.actual(self.worker, approval=True, accounted=True)
         subject = self.subject(purpose, payload)
         principal = "worker:" + self.worker["request"]["id"]
+        from .personal_workers import model_context
         proof = Attestation(principal, "personal-track:" + digest({"bundle": self.bundle,
+            "visible": model_context("original", self.worker["context"]),
             "worker": self.worker["observation"], "purpose": purpose, "subject": subject}), subject)
         self.receipts[purpose, subject] = (proof, payload)
         return proof
@@ -236,7 +322,8 @@ def prepare(track):
     selected = scope_for(track, typed(Identity, track.link["identity"]), c.personal.plan["paths"], c.personal.plan["required_check_names"])
     completed = {typed(Identity, row["identity"]): row for row in bundle["completion_observations"]}
     reviews = []
-    for identity in (*sorted(completed), typed(Identity, track.link["identity"])):
+    visible = reviewed_identities(worker["context"])
+    for identity in (*sorted(i for i in completed if i in visible), typed(Identity, track.link["identity"])):
         original = track.originals[identity]
         review = ReadinessReview(identity, "Complete the unchanged original " + original.issue.url,
             ("original-ticket:" + original.issue.revision,), tuple(s.reference for s in inspection.sources),

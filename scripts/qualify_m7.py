@@ -104,7 +104,7 @@ def main():
     summary = summarize(actual, result)
     selected = args.test or actual
     summary["selected"] = accounting(selected, {case: status for case, status in result.observations.items() if case in selected})
-    summary.update(source=source, python=platform.python_version(), qualification_scope="ISSUE76_CURRENT_FORMAT_FOCUSED",
+    summary.update(source=source, python=platform.python_version(), qualification_scope="CURRENT_FORMAT_FOCUSED",
         selected_tests=args.test or actual,
         engine_tree=subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD:adp"], text=True).strip(),
         inventories={name: {"sha256": sha256(ROOT / name),
