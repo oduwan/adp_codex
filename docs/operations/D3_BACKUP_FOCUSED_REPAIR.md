@@ -38,7 +38,7 @@ existing `_entry` keyword to the real `validate_dispatch`. Its earlier TypeError
 is retained as a demonstrated fixture-interface defect; no production predicate
 or assertion was replaced.
 
-## Current-format blocker and explicit NOTRUN
+## Necessary current-format prerequisite correction
 
 The actual NEXT control's prerequisite setup reaches:
 
@@ -46,16 +46,19 @@ The actual NEXT control's prerequisite setup reaches:
 → missing `require_development_protocol()`.
 
 `adp/personal_product_review.py` contains the call, with no implementation in
-current `adp`. This source is unchanged from the repair baseline. The failure
-occurs before optional backup fault injection or actual NEXT. It is a demonstrated
-current-format PRODUCT_DEFECT, not a failure of backup isolation and not a PASS
-for NEXT. It is retained without an expected-failure annotation. It needs operator
-disposition outside this F1–F4 release. No unrelated product repair is included.
+current `adp`. This source was unchanged from the repair baseline. The failure
+occurred before optional backup fault injection or actual NEXT. It is retained
+as a demonstrated current-format PRODUCT_DEFECT, not a failure of backup isolation
+and not a PASS for NEXT. Independent review established that the removed helper
+only rejected the obsolete format. The immediately following actual requirement
+access already validates the current closed record, owner and generation before
+admission writes. Removing this single orphaned call is the narrow necessary
+dependency of F1's actual NEXT control; no compatibility helper or authority
+replacement is introduced. The original failure is not marked expected.
 
-The affected current inventory preserves all original42 IDs and adds17 controls.
-Fresh qualification selects the26 runnable backup controls; the NEXT control is
-NOTRUN in exact-candidate qualification because of this already demonstrated
-prerequisite failure. Other unaffected current IDs remain NOTRUN with explicit
+The affected current inventory preserves all original42 IDs and adds18 controls.
+Fresh qualification selects the directly affected backup controls, including
+actual NEXT. Other unaffected current IDs remain NOTRUN with explicit
 retained source/dependency attribution. The final Issue76 handback records exact
 source, actual per-interpreter outcomes, evidence hashes and independent review.
 

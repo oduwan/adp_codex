@@ -64,6 +64,19 @@ class BackupIsolationTests(PersonalFixture):
             self.assertEqual((parent.calls,parent.end,parent.settings.limits),before)
             self.assertEqual(http.calls,[])
 
+    def test_actual_product_review_rejects_obsolete_run_before_any_admission_or_dispatch(self):
+        self.services()
+        from adp.personal_product_review import ProductCoordinator
+        from personal_fixtures import NativePersonalReads
+        from adp.schema import encode
+        from test_canonical_memory import files
+        c=ProductCoordinator(self.personal,self.transport,NativePersonalReads(self),runtime=self.runtime,clock=lambda:self.now)
+        row=c.record();row['schema_version']=1;c.path.write_bytes(encode(row))
+        before=files(self.personal.directory)
+        with self.assertRaisesRegex(ADPError,'Personal execution journal or generation changed'):
+            c.resume_product_review({})
+        self.assertEqual(files(self.personal.directory),before);self.assertEqual(self.requests,[])
+
     def personal_export(self, server, destination):
         from adp.personal_network import PersonalGitHubTransport
         from adp.schema import decode,encode

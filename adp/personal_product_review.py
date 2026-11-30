@@ -113,7 +113,6 @@ class ProductCoordinator(PersonalCoordinator):
                 "Current original M1/M2 canonical approval required")
 
     def resume_product_review(self, entry):
-        self.require_development_protocol()
         requirement = self.requirement("product")
         state, task, item = self.guard._snapshot(self.task_id, requirement)
         if item["active"] is None:
