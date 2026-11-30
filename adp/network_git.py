@@ -588,8 +588,8 @@ class GitHubGitExecutionPort(GitExecutionPort):
                 checked_ref()
             elif not checked_ref():
                 require(self._authorize(action, provider, plan, authorization) == action_id, "Network intent changed")
-            objects = (closure(self.root, action["revision"], self.service.known_commit, git_reader=self._git)
-                       if self.bound_git_directory is not None else closure(self.root, action["revision"], self.service.known_commit))
+            objects = closure(self.root, action["revision"], self.service.known_commit,
+                git_reader=self._git if self.bound_git_directory is not None else None, check=budget.check)
             require(self._authorize(action, provider, plan, authorization) == action_id, "Network intent changed before upload")
             if admit_objects is not None:
                 admit_objects(objects, budget)

@@ -144,6 +144,54 @@ is UNKNOWN. Missing rules/protection/permissions, active branch constraints,
 nonempty legacy protection inventory for creation and inaccessible metadata
 refuse. GitHub Enterprise/SSH, SHA256 and other provider protocols are unsupported.
 
+## Issue86 — bounded positive reachability
+
+`network_objects.closure()` first completes the original missing-commit/tree/blob
+preflight. It collects only exact boolean positives from the existing pinned,
+authenticated `GitHubCAS.known_commit()` requests. No tracking ref, path name,
+previous attempt or missing/ambiguous response establishes presence.
+
+Within that same call it can authenticate each known commit's literal snapshot:
+the commit's tree edge and complete tree/blob descendants, without walking its
+parent history. Every locally read object is SHA1/type/length checked and parsed
+with the existing byte-preserving payload grammar. Shared subtrees/blobs use
+their exact OIDs, regardless of path. The invocation-local parsed operands bind
+OID to type; conflicting edges refuse. All reads use `--no-replace-objects`;
+grafts and replace refs cannot supply a different graph. No graph survives return,
+restart or failure. There is no persistent remote-object inventory or new source
+of mutation authority.
+
+Only a completed snapshot proof permits omission. The result is a filtered
+subsequence of the already preflighted topological upload tuple. Multiple known
+parent boundaries may contribute; a known target commit needs no object upload.
+The same 512-object,16-commit,32-depth,1MiB-object/8MiB-total envelope covers
+mandatory and optional unique reads together. Known roots retain their encounter
+depth; proof never resets counters or gets a second IO allowance. Parsed objects
+already read by the mandatory walk are reused without another byte read.
+
+| Local proof condition | Result before any object POST |
+| --- | --- |
+| All required known snapshots complete within the original bounds | Omit only their literally reachable OIDs |
+| Optional proof cannot fit the remaining object/byte/commit/depth envelope | Discard omission set; upload original preflighted tuple |
+| Known snapshot has unsupported pure commit/tree representation (including signed/extra-header/non-UTC commits) | Same bounded complete-upload fallback |
+| Shallow repository | Same complete-upload fallback; shallow history establishes no presence |
+| Promisor/partial-clone configuration | Explicit refusal before object reads, preventing unbudgeted lazy fetching |
+| Missing/corrupt local object, OID/type/size mismatch, reader/provenance failure | Refuse; no partial graph establishes presence |
+| Deadline exhaustion, cancellation or transport uncertainty | Original refusal/stop semantics; never an optimization fallback |
+| Denied/ambiguous/wrong-SHA remote observation | Original fail-closed remote observation contract |
+
+Local cost is one bounded configuration observation, a shallow-state observation
+when applicable, and at most a size plus byte read for each additional unique
+known-snapshot object (with existing pinned-reader administration checks). No
+per-object HTTP existence query is added. Optional work consumes the original
+monotonic Budget; current authorization is rechecked after proof, before upload,
+and again after upload before exact expected-old CAS. The negative-only
+`len(required_objects)+1` admission uses the verified filtered tuple and promises
+no capacity for future reads. Partial immutable uploads remain possible on later
+exhaustion, with no automatic retry or replacement intent. Original SHA ACKs,
+durable CAS receipt, target observation, #85 accounting/predecessor gates and
+observation-only reconciliation remain unchanged.
+
 ## Outcome taxonomy
 
 | Outcome | Meaning / operator boundary |
