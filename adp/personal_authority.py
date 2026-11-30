@@ -309,7 +309,7 @@ class PersonalAuthority:
                     current = self.c.memory.observation(_observed=observed)
                     self.c.workers.accounted(original, current)
                 try:
-                    if original["request"]["id"] in worker_scope["runtime"]:
+                    if worker_scope["runtime"].get(original["request"]["id"]) is not None:
                         runtime, _, _ = self.c.workers._runtime(original)
                     else:
                         runtime = self.c.workers.actual(original, approval=True)
