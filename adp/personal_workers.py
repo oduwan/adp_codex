@@ -364,7 +364,7 @@ class PersonalWorkers:
             current = self.c.memory.observation()["tasks"][key(self.c.task_id)]["assignments"][assignment["assignment_id"]]
             if current["status"] == "pending":
                 envelope = {"schema_version": 1, **assignment, "result": self.result(row)}
-                inbox = self.c.memory.path / "inbox" / (key(assignment["assignment_id"]) + ".json")
+                inbox = self.c.memory.inbox / (key(assignment["assignment_id"]) + ".json")
                 if inbox.exists():
                     require(read_private(inbox) == envelope, "Conflicting immutable personal delivery")
                 else:
@@ -373,7 +373,7 @@ class PersonalWorkers:
             else:
                 require(current["status"] == "accepted" and current["result"] == self.result(row), "Existing delivery differs")
                 if observed.result.outcome == Outcome.NOTRUN:
-                    inbox = self.c.memory.path / "inbox" / (key(assignment["assignment_id"]) + ".json")
+                    inbox = self.c.memory.inbox / (key(assignment["assignment_id"]) + ".json")
                     if inbox.exists():
                         require(read_private(inbox) == {"schema_version": 1, **assignment, "result": self.result(row)},
                                 "Conflicting immutable accepted NOTRUN delivery")

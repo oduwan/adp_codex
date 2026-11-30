@@ -55,7 +55,7 @@ class ReservedSafety:
         memory = self.guard.memory.observation()
         require(memory["health"] == "SYNCED", "Memory changed during reserved safety inspection")
         return Safety(Decision(DecisionKind.ALLOW, "Only this existing bounded reservation", baseline),
-                      memory["local_owner"], tuple(item["authors"]), memory["local_head"], approval)
+                      memory["local_owner"], tuple(item["authors"]), memory["checkpoint"], approval)
 
 
 def policy_task(memory, admission, requirement_id, source_ref):
@@ -64,6 +64,6 @@ def policy_task(memory, admission, requirement_id, source_ref):
     task = memory._task(observed["tasks"], admission.task_id)
     state = observed["state"]
     authors = tuple(state["progress_guard"]["requirements"][requirement_id]["authors"])
-    return Task(memory.config.identity, admission.task_id, admission.branch_slug, task["source_revision"], source_ref,
+    return Task(memory.repository_id, admission.task_id, admission.branch_slug, task["source_revision"], source_ref,
                 requirement_id, state["generation"], state["progress_guard"]["task_epochs"][task["key"]],
                 task["iteration"], authors or ("conductor:admitted-source",))

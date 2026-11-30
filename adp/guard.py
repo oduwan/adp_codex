@@ -59,8 +59,7 @@ class ProgressGuard:
 
     @staticmethod
     def _requirements(state: dict) -> dict:
-        if state["schema_version"] not in (2, 3):
-            raise AuthorityError("Explicit guard-upgrade is required; read-only inspection never migrates M1")
+        require(state["schema_version"] == 3, "Current canonical state is required; old formats are unsupported")
         return state["progress_guard"]["requirements"]
 
     @staticmethod
@@ -143,7 +142,7 @@ class ProgressGuard:
                 from .accounting_policy import observe
                 observe(state, task, previous, item)
                 item["sequence"] += 1
-                record(item, identifier, self.memory.config.identity)
+                record(item, identifier, self.memory.repository_id)
                 from .accounting_policy import entry
                 relation = entry(state)
                 if _admission and value is not None and relation is not None and task["key"] == relation["child_task"]:
@@ -190,7 +189,7 @@ class ProgressGuard:
         inspected = self.memory.observation()
         require(inspected["health"] == "SYNCED", "Admission requires synchronized memory")
         task = self.memory._task(inspected["tasks"], task_id)
-        return digest({"repository": self.memory.config.identity,
+        return digest({"repository": self.memory.repository_id,
                        "task_key": task["key"], "requirement": spec_data})
 
     def register(self, task_id: str, spec: Requirement, evidence: Attestation) -> str:
@@ -217,7 +216,7 @@ class ProgressGuard:
                     "plan": None, "approval": None, "campaign": None, "campaign_runs": 0,
                     "reason": "Admitted baseline; a bounded attempt may be reserved"}
                 requirements[identifier] = item
-            record(item, identifier, self.memory.config.identity)
+            record(item, identifier, self.memory.repository_id)
             self.memory._checkpoint(head, state, tasks)
             return identifier
 

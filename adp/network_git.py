@@ -452,11 +452,10 @@ class GitHubGitExecutionPort(GitExecutionPort):
         self.service, self.journal = service, journal
         self._dispatches = {}
         _endpoint(config, service.target)
-        require(journal.memory.config.identity == config.identity, "Network port/journal identity differs")
-        memory_config = journal.memory.config
-        memory_endpoint = value(memory_config.root, "remote", "get-url", memory_config.remote)
-        require(remote_identity(memory_endpoint, memory_config.root).startswith("file:"),
-                "UNSUPPORTED_ATOMIC_REF: use a separate local coordination remote; network M1 transport is not qualified here")
+        require(journal.memory.repository_id == config.identity, "Network port/journal identity differs")
+        require(not journal.memory.directory.is_relative_to(self.root.resolve())
+                and not self.root.resolve().is_relative_to(journal.memory.directory),
+                "Keep the local canonical namespace outside product source")
         require(not journal.memory.control.resolve().is_relative_to(self.root.resolve()), "Keep private intents outside product source")
         self.service.bind_control(journal.memory.control)
 

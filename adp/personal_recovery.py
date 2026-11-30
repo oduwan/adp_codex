@@ -292,48 +292,46 @@ class Recovery:
 
     def canonical(self, m):
         memory = self.c.memory
-        observed = memory.inspect(recovery=True)
+        observed = memory.inspect()
         require(observed["local_owner"] and observed["state"]["owner"] == m["state"]["owner"]
                 and observed["state"]["generation"] == m["state"]["generation"], "Original canonical owner/generation changed")
         h0 = m["view"]["checkpoint"]
         expected = [(m["state"], m["tasks"]), (m["guard_state"], m["tasks"]), (m["result_state"], m["result_tasks"])]
-        head = observed["local_head"]
-        parents = value(memory.config.root, "rev-list", "--parents", "--max-count=3", head).splitlines()
+        head = observed["checkpoint"]
+        parents = value(memory.store, "rev-list", "--parents", "--max-count=3", head).splitlines()
         state_tasks = memory._read_ref(head)
         require(state_tasks in expected, "Unrelated canonical state cannot be archived")
         step = expected.index(state_tasks)
         chain = [head]
         cursor = head
         for i in range(step, 0, -1):
-            parts = value(memory.config.root, "rev-list", "--parents", "--max-count=1", cursor).split()
+            parts = value(memory.store, "rev-list", "--parents", "--max-count=1", cursor).split()
             require(len(parts) == 2 and memory._read_ref(parts[1]) == expected[i-1], "Exact guard-first intermediate history required")
             cursor = parts[1]; chain.append(cursor)
         require(cursor == h0 and len(parents) >= 1, "Original canonical ancestor differs")
-        pending = memory._recovery_document(protected=True)
+        pending = memory._recovery_document()
         if pending is not None:
             require(step < 2 or pending["base"] == chain[1], "Unexpected pending archival stage")
             targets = [(m["guard_state"], m["tasks"]), (m["result_state"], m["result_tasks"])]
-            target = next((i+1 for i, t in enumerate(targets) if (pending["state"], pending["tasks"]) == t), None)
+            target = next((i+1 for i, t in enumerate(targets) if memory._read_ref(pending["candidate"]) == t), None)
             require(target is not None and (step == target-1 and pending["base"] == head
-                    or step == target and value(memory.config.root, "rev-parse", head + "^") == pending["base"]), "Pending checkpoint is not the exact authorized transaction")
+                    or step == target and value(memory.store, "rev-parse", head + "^") == pending["base"]), "Pending checkpoint is not the exact authorized transaction")
             stage = "guard" if target == 1 else "result"
-            require(pending.get("policy_fence") == journal_purpose(stage, read_private(self.root / (stage + "-intent.json"))),
+            require(pending["purpose"] == journal_purpose(stage, read_private(self.root / (stage + "-intent.json"))),
                     "Pending archival journal lost its original purpose")
-            require(observed["remote_head"] in (pending["base"], head) and observed["remote_head"] is not None, "Uncertain/foreign remote checkpoint")
         else:
             from .storage import temporary_slot
             row = self.c.worker(m["request"])
-            allowed_slot = str(temporary_slot(memory.path / "inbox" / (key(row["assignment"]["assignment_id"]) + ".json")).relative_to(memory.path))
-            require(observed["remote_head"] == head and (observed["health"] == "SYNCED" or
-                step > 0 and observed["recovery_slots"] == [allowed_slot]
-                and value(memory.path, "diff", "--name-only", "HEAD") == ""), "Dirty/unpublished canonical state requires exact journal recovery")
+            allowed_slot = str(temporary_slot(memory.inbox / (key(row["assignment"]["assignment_id"]) + ".json")).relative_to(memory.directory))
+            require(observed["health"] == "SYNCED" or step > 0 and observed["recovery_slots"] == [allowed_slot],
+                    "Interrupted canonical state requires exact local recovery")
         row = self.c.worker(m["request"])
         envelope = {"schema_version": 1, **row["assignment"], "result": self.c.workers.result(row)}
-        inbox = [p for p in memory._inbox() if str(p.relative_to(memory.path)) not in observed["recovery_slots"]]
+        inbox = [p for p in memory._inbox() if str(p.relative_to(memory.directory)) not in observed["recovery_slots"]]
         require((step > 0 or not inbox) and len(inbox) <= 1 and all(
             p.name == key(row["assignment"]["assignment_id"]) + ".json" and read_private(p) == envelope for p in inbox),
             "Conflicting or unrelated immutable deliveries block archival mutation")
-        return {"step": step, "head": head, "remote": observed["remote_head"], "chain": list(reversed(chain)), "pending": pending,
+        return {"step": step, "head": head, "chain": list(reversed(chain)), "pending": pending,
                 "slots": observed["recovery_slots"]}
 
     def live_grant(self, stage, payload, reviewed):
@@ -376,7 +374,7 @@ class Recovery:
         require(current["step"] in (required, required+1), "Canonical stage changed")
         if current["pending"] is None:
             require(current["head"] == payload["head"] if current["step"] == required else
-                    value(self.c.memory.config.root, "rev-parse", current["head"] + "^") == payload["head"],
+                    value(self.c.memory.store, "rev-parse", current["head"] + "^") == payload["head"],
                     "Expected checkpoint changed inside canonical lock")
         else:
             require(current["pending"]["base"] == payload["head"], "Pending parent differs from original consent")
@@ -415,7 +413,7 @@ class Recovery:
             else:
                 row = self.c.worker(m["request"])
                 envelope = {"schema_version": 1, **row["assignment"], "result": self.c.workers.result(row)}
-                inbox = memory.path / "inbox" / (key(row["assignment"]["assignment_id"]) + ".json")
+                inbox = memory.inbox / (key(row["assignment"]["assignment_id"]) + ".json")
                 if inbox.exists(): require(read_private(inbox) == envelope, "Conflicting original inbox")
                 else:
                     fence()
@@ -496,7 +494,7 @@ class Recovery:
                 immutable(self.root / (stage + "-submitted.json"), {"subject": digest(original["payload"])})
             canon = self.canonical(m)
             if canon["pending"] is not None or canon["slots"]:
-                self.c.memory.recover(before_effects=fence, expected_remote=canon["remote"], _fence=fence,
+                self.c.memory.recover(before_effects=fence, expected_checkpoint=canon["head"], _fence=fence,
                     _purpose=journal_purpose(stage, original))
                 canon = self.canonical(m)
             if canon["step"] == (0 if stage == "guard" else 1):
@@ -519,6 +517,6 @@ class Recovery:
     def revoke(self, reviewed, *, authorized):
         require(authorized is True and type(reviewed) is str and reviewed.startswith("ae1:"), "Explicit exact approval revocation required")
         with invocation_lock(self.c.memory.control):
-            self.c.memory._owner(self.c.memory.inspect(recovery=True)["state"])
+            self.c.memory._owner(self.c.memory.inspect()["state"])
             immutable(self.root / "revoked" / (digest(reviewed) + ".json"), {"approval_digest": digest(reviewed)})
         return {"status": "RECOVERY_APPROVAL_REVOKED", "rollback": "NOT_PERFORMED", "worker_stop": "NOT_INFERRED"}

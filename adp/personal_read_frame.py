@@ -22,7 +22,7 @@ def _identity(c):
     from .codex_runtime import _host_identity
     return (os.getpid(), threading.get_ident(), id(c), id(c.personal), id(c.memory), id(c.runtime),
             c.task_id, c.personal.repository_id, c.runtime.host, str(c.runtime.directory),
-            str(c.memory.config.root), str(c.memory.common), str(c.memory.control), _host_identity())
+            str(c.memory.store), str(c.memory.control), _host_identity())
 
 
 def protected_runtime(directory=None):
@@ -101,7 +101,7 @@ def archive(personal, memory, runtime, child, *, _capture=None):
     require(_identity(c) == scope["identity"], "Historical invocation identity changed")
     capture = deepcopy(scope["capture"])
     master, receipt, contexts, _, workers = capture["archive"]
-    actual = memory.inspect(recovery=True)
+    actual = memory.inspect()
     from .personal_history import current_history
     current_history(memory, master, receipt, actual, basis=capture["historical_basis"])
     if _capture is not None:

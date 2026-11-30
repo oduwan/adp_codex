@@ -72,9 +72,6 @@ class EpisodeState(PersonalState):
 
     def memory(self):
         memory = self.root.memory()
-        # Keep the exact accepted Memory type (including validation's strict
-        # trusted-type gate). No state, owner or observation is memoized.
-        memory._accounting_reads = True
         return memory
 
     @property
@@ -313,22 +310,21 @@ class Continuation:
             require(payload["descriptor"] == digest(d) and payload["intent"] == digest(intent), "Episode reconciliation subject differs")
         require(read_private(self.directory / FILE) == d and read_private(self.directory / "intent.json") == intent, "Episode intent changed")
         self.recovery.validate_evidence(self.recovery.master())
-        observed = self.c.memory.inspect(recovery=True)
+        observed = self.c.memory.inspect()
         self.c.memory._owner(observed["state"])
-        pending = self.c.memory._recovery_document(protected=True)
-        current = self.c.memory._read_ref(observed["local_head"])
+        pending = self.c.memory._recovery_document()
+        current = self.c.memory._read_ref(observed["checkpoint"])
         m = self.recovery.master()
         require(observed["state"]["owner"] == m["state"]["owner"] and observed["state"]["generation"] == m["state"]["generation"]
                 and current in ((m["result_state"], m["result_tasks"]), (intent["state"], intent["tasks"]))
-                and observed["remote_head"] in (intent["base"], observed["local_head"])
                 and not self.c.memory._inbox(), "Episode canonical baseline changed")
         if pending:
-            require(pending == {"schema_version": 2, "base": intent["base"], "state": intent["state"], "tasks": intent["tasks"],
-                "policy_fence": journal_purpose("episode", intent)}, "Foreign pending checkpoint")
+            require(pending["base"] == intent["base"] and pending["purpose"] == journal_purpose("episode", intent)
+                    and self.c.memory._read_ref(pending["candidate"]) == (intent["state"], intent["tasks"]), "Foreign pending checkpoint")
         if current == (m["result_state"], m["result_tasks"]):
-            require(observed["local_head"] == intent["base"], "Episode expected H2 changed")
+            require(observed["checkpoint"] == intent["base"], "Episode expected H2 changed")
         else:
-            require(value(self.c.memory.config.root, "rev-parse", observed["local_head"] + "^") == intent["base"], "Episode must be the exact direct successor")
+            require(value(self.c.memory.store, "rev-parse", observed["checkpoint"] + "^") == intent["base"], "Episode must be the exact direct successor")
         destination = Path(d["plan"]["feature"]["workspace"])
         private_directory(destination, missing=True)
         require(not destination.exists(), "Unactivated episode cannot adopt an existing feature destination")
@@ -359,9 +355,9 @@ class Continuation:
         intent = self.intent(d, m, archive)
         retained = read_private(self.directory / "intent.json", optional=True)
         require(retained in (None, intent), "Episode intent differs from its immutable descriptor")
-        observed = self.c.memory.inspect(recovery=True)
-        payload = {"descriptor": digest(d), "intent": digest(intent), "head": observed["local_head"],
-            "remote": observed["remote_head"], "pending": self.c.memory._recovery_document(protected=True)}
+        observed = self.c.memory.inspect()
+        payload = {"descriptor": digest(d), "intent": digest(intent), "head": observed["checkpoint"],
+            "pending": self.c.memory._recovery_document()}
         token, _ = self.recovery.live_grant("reconcile-episode", payload, reviewed)
         return {"status": "CONTINUATION_RECONCILIATION_PROPOSED", "approval": token,
             "result": {"episode": d["episode"], "window": "UNCHANGED", "activation": "ONLY_WHILE_ORIGINAL_APPROVAL_IS_LIVE"}}, payload, d, intent
@@ -381,10 +377,10 @@ class Continuation:
             immutable(directory / (digest(reviewed) + ".json"), {"approval": reviewed, "payload": payload})
             fence = lambda: self.fence(d, intent, reconciliation=(payload, reviewed))
             fence()
-            if self.c.memory._recovery_document(protected=True) is not None:
-                self.c.memory.recover(before_effects=fence, expected_remote=payload["remote"], _fence=fence,
+            if self.c.memory._recovery_document() is not None:
+                self.c.memory.recover(before_effects=fence, expected_checkpoint=payload["head"], _fence=fence,
                     _purpose=journal_purpose("episode", intent))
-            elif self.c.memory.inspect()["local_head"] == intent["base"]:
+            elif self.c.memory.inspect()["checkpoint"] == intent["base"]:
                 self._write(d, intent, reconciliation=(payload, reviewed))
             if self.c.clock() >= d["plan"]["window"]["expires_at"] or (self.recovery.root / "revoked" / (digest(d["approval"]) + ".json")).exists():
                 return {"status": "BLOCKED_WINDOW_EXPIRED_OR_REVOKED", "slot": "CONSUMED", "activation": "NOT_PERMITTED"}
@@ -435,7 +431,7 @@ def same_observation(proven, current, *, recovery=False):
             (("SYNCED", "RECOVERY_REQUIRED") if recovery else ("SYNCED",))
             and proven["local_owner"] is True and current["local_owner"] is True,
             "Canonical proof lost synchronized ownership")
-    names = ("local_head", "remote_head", "state", "tasks", "local_owner", "inbox_count")
+    names = ("checkpoint", "state", "tasks", "local_owner", "inbox_count")
     if recovery:
         names += ("recovery_slots", "recovery_journal")
     require(all(proven[n] == current[n] for n in names), "Canonical subject advanced during archival proof; obtain a fresh proof")

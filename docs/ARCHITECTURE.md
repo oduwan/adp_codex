@@ -21,7 +21,7 @@ ADP Codex is a portable orchestration layer for existing software repositories. 
 | Workers | Research, development, independent review and forensic reassessment | Return bounded local outcomes |
 | Progress Guard | Stop unproductive loops and unsafe retries | Cannot be disabled by project text |
 | External Git policy provider | Resolve branch/commit/check/PR/merge rules | Unknown authority means no write |
-| Portable memory | Active state, per-issue compact JSON and generation fencing | Not a raw log archive; separate Git branch |
+| Local canonical memory | Active state, immutable committed JSON and generation fencing | One local bare Git repository/ref; no mirror |
 
 ## Finite authorized user flow
 
@@ -41,7 +41,8 @@ adp init -> adp doctor -> adp discover -> adp plan
                          product PR and summary
 ```
 
-M1 memory and M2 guard retain their explicit migration/ownership contracts.
+Issue #76 D2 directly initializes the current M1/M2/M5 schema; obsolete format
+migrations are removed. Existing ownership and authority contracts remain.
 [M3](POLICY_API.md) supplies external decisions and [M4](DISCOVERY_API.md) supplies
 read-only observations. [M5](CONDUCTOR_API.md) integrates them in finite invocations
 with a trusted operator controller and qualified runtime/ports; no component
@@ -57,14 +58,12 @@ admitted identity from first admission and current execution authorization.
 The [local/native stage boundary](operations/LOCAL_DISCOVERY.md) separates complete
 remote admission from local execution and targeted external authorization.
 
-- A dedicated, configurable remote memory branch and separate worktree hold `state.json` and one small `tasks/<id>.json` per active task. The product branch does not contain ADP history or test diagnostics.
-- Only the Conductor may mutate canonical state and publish compact checkpoints. Worker results are delivered to an ephemeral inbox atomically and without replacement.
-- Use a generation fence, unique job identifiers across all concurrent tasks, exact revision bindings and a single local mutation queue. Never infer current ownership from stale session text.
-- Conflict with a remote memory head, inconsistent ownership, stale worker result, or invalid schema is a controlled refusal, not an automatic force-update or merge.
-- A crashed owner's takeover requires independently established cessation and operator authority; Git alone is not a distributed lease.
-- Completed task files are removed from the *current tree* after durable product disposition, while Git history remains. No unbounded local archives or serialized chat memory.
-- Support planned cross-machine handoff by synchronizing a compact checkpoint before release; local-only inbox material does not magically transfer.
-- Default runtime storage is project-relative but **outside the product worktree**. The branch name, remote, repository identifier and issue ID encoding must be configurable.
+- One owned namespace contains `coordination.git/`, `control/`, `inbox/` and existing private evidence. One direct canonical ref is the checkpoint identity; no M1 checkout, index, second repository or mirror synchronization remains.
+- Native object construction and exact expected-old local ref CAS commit each validated semantic transition. One existing pending journal records exact base/candidate OIDs and original purpose. Recovery completes only that transaction; it cannot repeat an external effect.
+- The owning M1 view remains bound to the actual invocation/transaction, local owner, generation and checkpoint. Current external authority and mutable source/Guard conditions remain live.
+- Workers deliver immutable bounded local results. Exact assignments, source, generation, original accounting and process-stop guarantees remain mandatory.
+- Read-only status observes a coherent committed ref or honestly reports observation unavailable under the actual canonical writer. It does not infer foreground liveness from locks.
+- See the current [state contract](STATE_CONTRACT.md). Historical distributed handoff/mirror contracts are retired, not retained behind a backend switch. D3 enrollment/profile/history integration and optional backup, and D4 product qualification, require separate release.
 
 ## Trust and authority
 

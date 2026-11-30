@@ -1,3 +1,26 @@
+# Issue #76 clean-cutover qualification disposition
+
+The sole active current-contract runner is `scripts/qualify_m7.py` with the fixed
+`docs/operations/CURRENT_CORE_TEST_INVENTORY.json` and actual `tests_core`
+collection. It retains clean exact-HEAD/source, tracked inventory and exact method
+identity checks plus the existing HonestResult and fixture accounting machinery.
+Its D2 core-only result is not full M7, M6 or product qualification.
+
+The closed `qualify_m6.py` entry refuses current execution explicitly. Its original
+implementation is preserved at `2627d57`. The historical 193 baseline, 211 core,
+899 M7 inventories, original fixture seals, explicitly approved #68 discovery and
+#75 Guard exceptions, and every previous outcome remain unchanged/source-attributed.
+No current seal is derived to rewrite historical acceptance. Historical tests are
+not deleted to obtain a new denominator. Mirror, worktree and migration-specific
+assertions are RETIRED/SUPERSEDED; genuine functional behavior remains mandatory
+and is either covered by current D2 controls or explicitly NOTRUN pending D3/D4.
+See the [disposition table](../operations/SINGLE_CANONICAL_M1_D2.md).
+
+---
+
+The following maintenance record describes the historical closed qualifiers.
+It does not impose their retired storage topology on the current clean cutover.
+
 # Issue #68 — scoped qualifier and fixture maintenance
 
 The operator accepted #67's two product fixes at `eb24548a6ce1c606c3fdf74b045c0d27ca339ba9`

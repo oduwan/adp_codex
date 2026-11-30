@@ -339,7 +339,7 @@ class TaskLifecycle:
                 "Development changed non-admitted paths")
         self._save(admission, phase="COMMITTING", job=assignment)
         revision = job["revision"]
-        commit_id = digest({"repository": c.memory.config.identity, "task": admission.task_id,
+        commit_id = digest({"repository": c.memory.repository_id, "task": admission.task_id,
             "iteration": c._task(admission)["product_iteration"], "attempt": job["request_id"], "operation": Operation.COMMIT})
         if commit_id in c.journal.inspect()["state"]["execution"]["actions"]:
             revision = c._action(admission, job, Request(Operation.COMMIT, summary=admission.summary), generation).revision

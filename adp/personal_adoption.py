@@ -78,7 +78,7 @@ class Adoption:
                 and not value(c.personal.feature, "status", "--porcelain", "--untracked-files=all"), "Select the pristine new child feature after scope review")
         payload = {"policy": "ACCOUNTING_EXPIRY_CONTINUATION", "episode": c.personal.descriptor["episode"],
             "archive": digest(archive), "scope_review": digest(review), "manifest": m["blueprint"]["material"],
-            "checkpoint": c.memory.inspect()["local_head"], "source": source_seal(c.personal.feature),
+            "checkpoint": c.memory.inspect()["checkpoint"], "source": source_seal(c.personal.feature),
             "outside": source_seal(c.personal.feature, tuple(r["path"] for r in m["blueprint"]["material"])),
             "admin": admin_seal(c.personal.feature), "preimage_modes": {r["path"]:
                 stat.S_IMODE((c.personal.feature / r["path"]).lstat().st_mode) if r["before"] is not None else None

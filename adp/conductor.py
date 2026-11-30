@@ -23,7 +23,7 @@ from .guard_types import (Action, ActionKind, Attestation, DecisionKind, Observa
     Permit, Progress, ProgressKind, data)
 from .policy import PolicyProvider
 from .policy_types import Check, Effect, Operation, Qualifications, Request, Review
-from .schema import MAX_JOURNAL, integer, key, require, string
+from .schema import integer, key, require, string
 from .storage import _MUTEX
 
 
@@ -88,7 +88,7 @@ class Conductor:
         self.memory._view_boundary(observed)
         return {"mode": "READ_ONLY", "generation": observed["state"]["generation"],
                 "local_owner": observed["local_owner"], "execution": execution,
-                "memory_checkpoint": observed["local_head"], "observation_scope": "COHERENT_COMMITTED_M1_NOT_REMOTE_READINESS"}
+                "memory_checkpoint": observed["checkpoint"], "observation_scope": "COHERENT_COMMITTED_M1_NOT_REMOTE_READINESS"}
 
     def _task(self, admission):
         return self.journal.inspect()["state"]["execution"]["tasks"][key(admission.task_id)]
@@ -96,8 +96,8 @@ class Conductor:
     def _project(self, admission):
         require(admission.workspace_key in self.projects, "Select an explicit project workspace")
         project = self.projects[admission.workspace_key]
-        require(project.root.is_dir() and project.root.resolve() != self.memory.path.resolve()
-                and not self.memory.path.resolve().is_relative_to(project.root.resolve()), "Worker workspace overlaps canonical memory")
+        require(project.root.is_dir() and not project.root.resolve().is_relative_to(self.memory.directory)
+                and not self.memory.directory.is_relative_to(project.root.resolve()), "Worker workspace overlaps canonical memory")
         require(not Path(__file__).resolve().is_relative_to(project.root.resolve()), "Install the trusted Conductor outside product workspaces")
         return project
 
@@ -135,7 +135,7 @@ class Conductor:
             project.product_flow.authorize_scope(admission, candidate,
                 value(project.root, "rev-parse", "HEAD"), initial=prior is None,
                 completed=prior is not None and prior["stage"] == "COMPLETE")
-        require(candidate.repository.memory_id == self.memory.config.identity, "Provider/memory identity binding differs")
+        require(candidate.repository.memory_id == self.memory.repository_id, "Provider/memory identity binding differs")
         existing = self.journal.inspect()["state"]["execution"]["tasks"].get(key(admission.task_id))
         if existing:
             require(existing["admission"] == digest(admission) and existing["identity"] == data(admission.identity), "Resumed admission changed")
@@ -230,7 +230,7 @@ class Conductor:
         observed = self.journal.inspect()
         require(observed["local_owner"], "Current M1 Conductor ownership is required")
         generation = observed["state"]["generation"]
-        run_scope = {"repository": self.memory.config.identity, "generation": generation,
+        run_scope = {"repository": self.memory.repository_id, "generation": generation,
             "admissions": [data(a) for a in admissions], "track": digest(track), "parallel": maximum_parallel,
             "rounds": rounds, "runtime": data(capabilities)}
         self._grant("execution/run", digest(run_scope), context=run_scope)
@@ -420,7 +420,7 @@ class Conductor:
             head = value(project.root, "rev-parse", "HEAD")
             allowed_head = head == job["revision"]
             if job["role"] == Role.DEVELOPER and not allowed_head:
-                action_id = digest({"repository": self.memory.config.identity, "task": admission.task_id,
+                action_id = digest({"repository": self.memory.repository_id, "task": admission.task_id,
                     "iteration": self._task(admission)["product_iteration"], "attempt": job["request_id"], "operation": Operation.COMMIT})
                 action = self.journal.inspect()["state"]["execution"]["actions"].get(action_id)
                 observed_commit = project.git_port.observe(action) if action else None
@@ -489,8 +489,8 @@ class Conductor:
         snapshots = [observed.get("state", {})]
         pending = self.memory.control / "pending.json"
         if pending.exists():
-            from .config import load_json
-            snapshots.append(load_json(pending, MAX_JOURNAL).get("state", {}))
+            journal = self.memory._recovery_document()
+            snapshots.append(self.memory._read_ref(journal["candidate"])[0])
         require_clean_execution(*snapshots)
 
     def _public_worker_output(self, admission, job, payload, *, cached=False):
@@ -519,7 +519,7 @@ class Conductor:
         envelope = {"schema_version": 1, "task_key": key(admission.task_id), "assignment_id": assignment_id,
             "generation": job["generation"], "worker": "worker:" + job["request_id"], "source_revision": job["revision"], "result": result}
         from .config import load_json
-        inbox = self.memory.path / "inbox" / (key(assignment_id) + ".json")
+        inbox = self.memory.inbox / (key(assignment_id) + ".json")
         if assignment["status"] == "accepted":
             require(assignment["result"] == result, "Duplicate delivery contradicts immutable accepted result")
             if inbox.exists():
@@ -563,7 +563,7 @@ class Conductor:
             project.product_flow.authorize_scope(admission, candidate, self._task(admission)["revision"])
         permit = typed(Permit, job["permit"])
         task_key = key(admission.task_id)
-        action_id = digest({"repository": self.memory.config.identity, "task": admission.task_id,
+        action_id = digest({"repository": self.memory.repository_id, "task": admission.task_id,
             "iteration": self._task(admission)["product_iteration"], "attempt": "publication" if request.operation in (Operation.PR, Operation.REPORT, Operation.MERGE) else job["request_id"],
             "operation": request.operation})
         existing = self.journal.inspect()["state"]["execution"]["actions"].get(action_id)
@@ -744,7 +744,7 @@ class Conductor:
         paths = tuple(sorted({p.decode() for p in changed if p}))
         require(all(any(path == allowed or path.startswith(allowed + "/") for allowed in admission.allowed_paths) for path in paths), "Worker edited outside admitted source paths")
         revision = job["revision"]
-        commit_id = digest({"repository": self.memory.config.identity, "task": admission.task_id,
+        commit_id = digest({"repository": self.memory.repository_id, "task": admission.task_id,
             "iteration": self._task(admission)["product_iteration"], "attempt": job["request_id"], "operation": Operation.COMMIT})
         committed = self.journal.inspect()["state"]["execution"]["actions"].get(commit_id)
         if committed is not None:
@@ -933,7 +933,7 @@ class Conductor:
             report = self._action(admission, job, Request(Operation.REPORT, report_target=target, report_body=body), generation,
                 payload_extra={"revision": task["revision"]},
                 qualifications=qualifications)
-            publication_id = digest({"repository": self.memory.config.identity, "task": admission.task_id, "iteration": task["product_iteration"]})
+            publication_id = digest({"repository": self.memory.repository_id, "task": admission.task_id, "iteration": task["product_iteration"]})
             def saved(execution, state, tasks):
                 matching = next(k for k, a in execution["actions"].items() if a["operation"] == Operation.REPORT and a["task_key"] == key(admission.task_id))
                 execution["publications"][publication_id] = {"action": matching, "body_digest": digest(body), "reference": report.reference}

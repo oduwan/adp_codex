@@ -12,12 +12,11 @@ import re
 import stat
 import time
 
-from .config import Config, load_json, safe_path
+from .config import load_json, safe_path
 from .discovery_schema import digest
 from .errors import ADPError
 from .execution_privacy import credential_shaped
-from .git import author, git, value
-from .memory import Memory
+from .git import value
 from .schema import encode, fields, require
 from .storage import atomic, locked
 
@@ -271,15 +270,7 @@ class PersonalState:
         return Path(self.plan["feature"]["workspace"])
 
     def memory(self):
-        cfg = Config.discover(self.directory / "coordination", remote="memory",
-                              repository_id=self.repository_id, branch="adp/personal",
-                              storage=self.directory / "memory")
-        require(cfg.root == self.directory / "coordination", "Coordination root changed")
-        require(value(cfg.root, "remote", "get-url", "memory") == str(self.directory / "coordination.git"),
-                "Coordination endpoint changed")
-        require(value(self.directory / "coordination.git", "rev-parse", "--is-bare-repository") == "true",
-                "The original owned coordination remote is required")
-        return Memory(cfg, pinned_local_remote=self.directory / "coordination.git")
+        raise ADPError("Current single-store personal enrollment requires separately released Issue #76 D3 integration")
 
     def live(self, now, *, owner=False):
         current = load_state(self.directory)
@@ -341,46 +332,7 @@ def persist_intent(directory, plan, original, governance):
 
 
 def initialize_coordination(personal: PersonalState, *, clock=None):
-    """Create only exact, approved local destinations, retaining partial intent.
-
-    An existing Git root is accepted only after verifying the immutable intent
-    and its exact destination/configuration. Canonical M1 initialization and
-    ownership are deliberately separate and use their existing initial-only CAS.
-    """
-    root = personal.directory
-    read_clock = clock or (lambda: int(time.time()))
-    personal.live(read_clock())
-    require(load_state(root).intent == personal.intent, "Original personal intent is required")
-    name, email = personal.plan["author"]
-    for leaf in ("coordination", "coordination.git", "private"):
-        personal.live(read_clock())
-        path = root / leaf
-        if not path.exists():
-            path.mkdir(mode=0o700)
-        private_directory(path)
-    bare, checkout = root / "coordination.git", root / "coordination"
-    if not (bare / "HEAD").exists():
-        personal.live(read_clock())
-        require(not any(bare.iterdir()), "Unknown partial coordination remote requires reconciliation")
-        git(bare, "init", "--bare", "--initial-branch=coordination")
-    require(value(bare, "rev-parse", "--is-bare-repository") == "true", "Coordination remote changed")
-    if not (checkout / ".git").exists():
-        personal.live(read_clock())
-        require(not any(checkout.iterdir()), "Unknown coordination checkout requires reconciliation")
-        git(checkout, "init", "--initial-branch=coordination")
-    require(value(checkout, "rev-parse", "--show-toplevel") == str(checkout), "Coordination root changed")
-    require(value(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir") == str(checkout / ".git")
-            and value(checkout, "rev-parse", "--absolute-git-dir") == str(checkout / ".git"),
-            "Coordination Git administration differs from the approved destination")
-    from .git import optional_config
-    for key, expected in (("user.name", name), ("user.email", email),
-                          ("remote.memory.url", str(bare))):
-        actual = optional_config(checkout, key)
-        require(actual in (None, expected), "An existing coordination setting differs from the approved plan")
-        if actual is None:
-            personal.live(read_clock())
-            git(checkout, "config", key, expected)
-    require(author(checkout) == (name, email), "Approved coordination author changed")
+    raise ADPError("Retired coordination mirror setup; Issue #76 D3 enrollment integration is not released")
 
 
 def complete_setup(personal: PersonalState, *, clock=None):
@@ -405,11 +357,7 @@ def complete_setup(personal: PersonalState, *, clock=None):
             memory.claim("personal-operator", initial_only=True)
         else:
             require(observed["local_owner"], "A foreign M1 owner cannot be adopted")
-        if memory.inspect()["state"]["schema_version"] == 1:
-            personal.live(read_clock())
-            memory.upgrade_guard(authorized=True)
         personal.live(read_clock())
-        ExecutionJournal(memory).upgrade(authorized=True)
         current = load_state(personal.directory)
         if current.intent["phase"] != "ENROLLED":
             personal.live(read_clock())

@@ -143,7 +143,7 @@ class PersonalReport(PersonalProduct):
                 "administration": digest(self.c.record()["feature_administration"]),
                 "policy_assent": ASSENT, "administrative_quiescence_warrant": WARRANT,
                 "merge_envelope": ENVELOPE, "generation": observed["state"]["generation"],
-                "checkpoint": observed["local_head"], "issued_at": issued, "expires_at": expires, "nonce": nonce}
+                "checkpoint": observed["checkpoint"], "issued_at": issued, "expires_at": expires, "nonce": nonce}
             if capture is not None:
                 from .personal_episode import same_observation
                 same_observation(capture["subject"], observed)

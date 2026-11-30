@@ -51,7 +51,7 @@ class PersonalAuthority:
         if not self.c.episode:
             return False
         _, _, subject = self.c.personal._active_view(memory=self.c.memory, allow_expired=False, now=self.c.clock())
-        observed = self.c.memory.inspect(recovery=True)
+        observed = self.c.memory.inspect()
         from .personal_episode import same_observation
         same_observation(subject, observed, recovery=True)
         self.c.memory._owner(observed["state"])

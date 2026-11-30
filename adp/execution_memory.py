@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import get_ident
 
-from .errors import ADPError, AuthorityError
+from .errors import ADPError
 from .execution_schema import execution_schema
 from .schema import require
 
@@ -127,7 +127,7 @@ class ExecutionJournal:
         from .discovery_schema import digest
         from .policy_types import Operation
         target, path, claim = binding
-        require(target.memory_id == self.memory.config.identity and action["source_ref"] == target.ref,
+        require(target.memory_id == self.memory.repository_id and action["source_ref"] == target.ref,
                 "Original dispatch repository/source binding changed")
         if action["operation"] == Operation.PUSH:
             prefix = "network-cas-"
@@ -168,7 +168,7 @@ class ExecutionJournal:
                     original_guard = {"requirement": baseline.requirement_id, "sequence": baseline.sequence,
                         "token": active["id"], "started": active["started"], "deadline": active["deadline"]}
             receipt = {"schema_version": 1, "action": identifier, "subject": self.effect_subject(action),
-                "repository": self.memory.config.identity, "owner": digest(state["owner"]),
+                "repository": self.memory.repository_id, "owner": digest(state["owner"]),
                 "context": ProgressGuard._context(state, task), "claim": digest(claim),
                 "response": summary, "stop": stop, "guard": original_guard}
             self._validate_response(receipt)
@@ -231,7 +231,7 @@ class ExecutionJournal:
         _, task = self._effect(state["execution"], state, tasks, identifier, expected, baseline)
         require(observed["local_owner"] and receipt["action"] == identifier
                 and receipt["subject"] == self.effect_subject(expected)
-                and receipt["repository"] == self.memory.config.identity
+                and receipt["repository"] == self.memory.repository_id
                 and receipt["owner"] == digest(state["owner"])
                 and receipt["context"] == ProgressGuard._context(state, task)
                 and receipt["claim"] == digest(claim) and load_json(claim_path, protected=True) == claim,
@@ -252,7 +252,7 @@ class ExecutionJournal:
         require(type(observation) is ExternalObservation and observation.status == "PRESENT",
                 "An exact independent effect observation is required")
         target, claim_path, claim = binding
-        require(target.memory_id == self.memory.config.identity and expected["source_ref"] == target.ref,
+        require(target.memory_id == self.memory.repository_id and expected["source_ref"] == target.ref,
                 "Observed effect repository/source binding differs")
         operation, payload = expected["operation"], expected["payload"]
         if operation == Operation.PUSH:
@@ -350,7 +350,7 @@ class ExecutionJournal:
         if receipt is not None:
             self._validate_response(receipt)
             require(receipt["action"] == identifier and receipt["subject"] == self.effect_subject(action)
-                    and receipt["repository"] == self.memory.config.identity and receipt["owner"] == digest(state["owner"])
+                    and receipt["repository"] == self.memory.repository_id and receipt["owner"] == digest(state["owner"])
                     and receipt["context"] == context and receipt["claim"] == digest(binding[2]),
                     "Original accounting response belongs to a different effect or owner")
         def same_action(value):
@@ -457,65 +457,26 @@ class ExecutionJournal:
             return "UNKNOWN", decision
         return "RECORDED", DecisionKind.ALLOW if own else decision
 
-    def upgrade(self, *, authorized=False):
-        if not authorized:
-            raise AuthorityError("Execution migration requires explicit memory-write authorization")
-        with self.memory.transaction():
-            head, state, tasks = self.memory._start()
-            if state["schema_version"] == 3:
-                return self.memory.observation()
-            require(state["schema_version"] == 2, "Upgrade guard explicitly before enabling execution")
-            state["schema_version"] = 3
-            state["execution"] = {"schema_version": 1, "repository_id": self.memory.config.identity,
-                                  "tasks": {}, "actions": {}, "publications": {}}
-            return self.memory._checkpoint(head, state, tasks)
 
     def inspect(self):
         observed = self.memory.observation()
         require(observed["health"] == "SYNCED", "Execution needs synchronized memory; use explicit recovery")
-        require(observed["state"]["schema_version"] == 3, "Explicit execution upgrade is required")
+        require(observed["state"]["schema_version"] == 3, "Current execution schema is required")
         return observed
 
-    def upgrade_product_flow(self, *, authorized=False):
-        """Explicit internal v1→v2 migration; no read path upgrades memory."""
-        if not authorized:
-            raise AuthorityError("Product-flow migration requires explicit memory-write authorization")
-        with self.memory.transaction():
-            head, state, tasks = self.memory._start()
-            require(state["schema_version"] == 3, "Upgrade execution explicitly first")
-            execution = state["execution"]
-            if execution["schema_version"] in (2, 3):
-                return self.memory.observation()
-            require(execution["schema_version"] == 1, "Unsupported execution migration")
-            execution["schema_version"] = 2
-            execution["product_flows"] = {}
-            return self.memory._checkpoint(head, state, tasks)
 
-    def upgrade_track(self, *, authorized=False):
-        """Opt into finite track state; accepted owner/guard/task data is intact."""
-        if not authorized:
-            raise AuthorityError("Track migration requires explicit memory-write authorization")
-        with self.memory.transaction():
-            head, state, tasks = self.memory._start()
-            require(state["schema_version"] == 3, "Upgrade execution explicitly first")
-            execution = state["execution"]
-            if execution["schema_version"] == 3:
-                return self.memory.observation()
-            require(execution["schema_version"] == 2, "Upgrade product flow explicitly first")
-            execution.update(schema_version=3, track=None, lifecycles={}, ticket_effects={})
-            return self.memory._checkpoint(head, state, tasks)
 
     def change(self, callback):
         with self.memory.transaction():
             head, state, tasks = self.memory._start()
-            require(state["schema_version"] == 3, "Explicit execution upgrade is required")
+            require(state["schema_version"] == 3, "Current execution schema is required")
             before = copy.deepcopy(state["execution"])
             coordination = copy.deepcopy({k: v for k, v in state.items() if k != "execution"})
             original_tasks = copy.deepcopy(tasks)
             result = callback(state["execution"], state, tasks)
             require(coordination == {k: v for k, v in state.items() if k != "execution"}
                     and original_tasks == tasks, "Execution journal cannot mutate accepted task/guard/owner fields")
-            execution_schema(state["execution"], self.memory.config.identity)
+            execution_schema(state["execution"], self.memory.repository_id)
             if before != state["execution"]:
                 self.memory._checkpoint(head, state, tasks)
             return result

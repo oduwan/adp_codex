@@ -502,7 +502,7 @@ class GitHubProductFlow:
                 require(gate is None or gate.qualified, "Product checks are not qualified for a report")
         result = c._action(admission, job, request, generation, payload_extra={"revision": task["revision"]},
             qualifications=lambda p, current: self.qualifications(admission, p, current))
-        publication = digest({"repository": c.memory.config.identity, "task": admission.task_id, "iteration": task["product_iteration"]})
+        publication = digest({"repository": c.memory.repository_id, "task": admission.task_id, "iteration": task["product_iteration"]})
         action_id = next(k for k, a in c.journal.inspect()["state"]["execution"]["actions"].items()
             if a["operation"] == Operation.REPORT and a["task_key"] == key(admission.task_id))
         c.journal.change(lambda execution, state, tasks: execution["publications"].update({publication:

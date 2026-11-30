@@ -1,4 +1,4 @@
-"""Bounded v1/v2 current-state schema. Unknown fields are refused."""
+"""Bounded current canonical state. Superseded runtime formats are refused."""
 from __future__ import annotations
 
 import hashlib
@@ -78,26 +78,23 @@ def result_schema(result: object) -> None:
 def bundle(state: dict, tasks: dict[str, dict], repository_id: str) -> None:
     require(type(tasks) is dict, "Invalid task collection")
     version = state.get("schema_version") if type(state) is dict else None
-    require(type(version) is int and version in (1, 2, 3), "Unsupported schema version")
-    fields(state, "schema_version repository_id revision generation owner task_keys assignment_sequence"
-           + (" progress_guard" if version in (2, 3) else "") + (" execution" if version == 3 else ""))
-    if version == 3:
-        from .execution_schema import execution_schema
-        execution_schema(state["execution"], repository_id)
-    if version in (2, 3):
-        from .guard_schema import guard_schema
-        guard_schema(state["progress_guard"], repository_id)
-        require(set(state["progress_guard"]["task_epochs"]) == set(tasks), "Guard task incarnation registry mismatch")
-        if state["progress_guard"]["schema_version"] == 2:
-            from .accounting_policy import entry
-            from .discovery_schema import digest
-            relation = entry(state)
-            require(set(tasks) == {relation["parent_task"], relation["child_task"]}
-                    and digest(tasks[relation["parent_task"]]) == relation["parent_task_digest"]
-                    and state["generation"] == relation["generation"],
-                    "An accounting episode cannot replace its parent task or generation")
-            require(all(a["worker"].startswith("worker:") and a["worker"][7:] in relation["usage"]["requests"]
-                        for a in tasks[relation["child_task"]]["assignments"].values()), "Episode assignment has no canonical role allocation")
+    require(type(version) is int and version == 3, "Unsupported canonical state format; initialize fresh current memory")
+    fields(state, "schema_version repository_id revision generation owner task_keys assignment_sequence progress_guard execution")
+    from .execution_schema import execution_schema
+    execution_schema(state["execution"], repository_id)
+    from .guard_schema import guard_schema
+    guard_schema(state["progress_guard"], repository_id)
+    require(set(state["progress_guard"]["task_epochs"]) == set(tasks), "Guard task incarnation registry mismatch")
+    if state["progress_guard"]["schema_version"] == 2:
+        from .accounting_policy import entry
+        from .discovery_schema import digest
+        relation = entry(state)
+        require(set(tasks) == {relation["parent_task"], relation["child_task"]}
+                and digest(tasks[relation["parent_task"]]) == relation["parent_task_digest"]
+                and state["generation"] == relation["generation"],
+                "An accounting episode cannot replace its parent task or generation")
+        require(all(a["worker"].startswith("worker:") and a["worker"][7:] in relation["usage"]["requests"]
+                    for a in tasks[relation["child_task"]]["assignments"].values()), "Episode assignment has no canonical role allocation")
     require(state["repository_id"] == repository_id, "Repository identity mismatch")
     integer(state["revision"], 1)
     integer(state["generation"])
@@ -150,14 +147,13 @@ def bundle(state: dict, tasks: dict[str, dict], repository_id: str) -> None:
                         and job["source_revision"] == source, "Stale pending assignment")
         encode(task)
     require(len(jobs) <= MAX_ASSIGNMENTS, "Global assignment bound exceeded")
-    if state["schema_version"] == 3:
-        for task_key, execution_task in state["execution"]["tasks"].items():
-            require(task_key in tasks and execution_task["task_id"] == tasks[task_key]["id"],
-                    "Execution references an absent or aliased M1 task")
-            for aid, execution_job in execution_task["jobs"].items():
-                assignment = tasks[task_key]["assignments"].get(aid)
-                require(assignment is not None and assignment["worker"] == "worker:" + execution_job["request_id"]
-                        and assignment["generation"] == execution_job["generation"]
-                        and assignment["source_revision"] == execution_job["revision"],
-                        "Execution job differs from its actual M1 assignment")
+    for task_key, execution_task in state["execution"]["tasks"].items():
+        require(task_key in tasks and execution_task["task_id"] == tasks[task_key]["id"],
+                "Execution references an absent or aliased M1 task")
+        for aid, execution_job in execution_task["jobs"].items():
+            assignment = tasks[task_key]["assignments"].get(aid)
+            require(assignment is not None and assignment["worker"] == "worker:" + execution_job["request_id"]
+                    and assignment["generation"] == execution_job["generation"]
+                    and assignment["source_revision"] == execution_job["revision"],
+                    "Execution job differs from its actual M1 assignment")
     encode(state)

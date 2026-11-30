@@ -70,7 +70,7 @@ def observe(c, request):
             stage, reference = view["stage"], view["reference"]
         else:
             require(master["request"] == request, "Wrong original request")
-            if entry(c.memory.inspect(recovery=True)["state"]) is not None:
+            if entry(c.memory.inspect()["state"]) is not None:
                 from .personal_history import archived
                 m, _, _ = archived(c.personal, memory=c.memory, runtime=c.runtime)
                 stage, reference = "ARCHIVED_WITH_EXPLICIT_SUCCESSOR", "accounting-recovery:" + digest(m)
@@ -121,7 +121,7 @@ def dispatch(args, personal, *, transport=None, ci_transport=None, runtime=None,
     if action == "archive-revoke":
         result = r.revoke(args.reviewed, authorized=args.authorize_memory_write)
     elif action == "archive-status":
-        if entry(c.memory.inspect(recovery=True)["state"]) is not None:
+        if entry(c.memory.inspect()["state"]) is not None:
             from .personal_history import archived
             archived(personal, memory=c.memory, runtime=c.runtime)
             result = {"status": "ARCHIVED_WITH_EXPLICIT_SUCCESSOR", "historical_terminal": "PERMANENT_STOP_UNSAFE", "product_acceptance": "NOT_ACCEPTED"}

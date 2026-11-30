@@ -1,4 +1,4 @@
-"""Preserve accepted M1–M6 blobs and run one frozen M7 inventory honestly."""
+"""Single active current-core qualifier; historical M7 evidence stays source-pinned."""
 from __future__ import annotations
 
 import argparse
@@ -9,11 +9,11 @@ import subprocess
 import sys
 import unittest
 
-from qualification_support import HonestResult, STATUSES, accounting, private_directory, private_file, sha256, test_ids, verify_test_sources, write_evidence
+from qualification_support import HonestResult, STATUSES, accounting, private_directory, private_file, sha256, test_ids, write_evidence
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-BASE = "16c7a4e103c6a824f361f96e2eb237fbbf4faf48"
+CURRENT = "docs/operations/CURRENT_CORE_TEST_INVENTORY.json"
 
 
 def fixture_event(test, status, error_type):
@@ -62,7 +62,8 @@ def preflight(paths):
     if require_clean:
         raise ValueError("Qualify clean committed source")
     source = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
-    verify_test_sources(ROOT, BASE)
+    if [path.resolve() for path in paths] != [(ROOT / CURRENT).resolve()]:
+        raise ValueError("Use the exact current core inventory; historical inventories are superseded, never resealed")
     inventories, inventory = {}, []
     for path in paths:
         resolved = path.resolve()
@@ -74,13 +75,13 @@ def preflight(paths):
         if (type(cases) is not list or not 1 <= len(cases) <= 512
                 or any(type(case) is not str or not 1 <= len(case) <= 512 or "\0" in case for case in cases)
                 or len(cases) != len(set(cases)) or set(cases) & set(inventory) or relative in inventories):
-            raise ValueError("Invalid, duplicate or overlapping frozen M7 inventory")
+            raise ValueError("Invalid, duplicate or overlapping current inventory")
         inventories[relative] = cases
         inventory.extend(cases)
-    suite = unittest.TestLoader().discover(str(ROOT / "tests_m7"))
+    suite = unittest.TestLoader().discover(str(ROOT / "tests_core"))
     actual = sorted(test_ids(suite))
     if len(inventory) != len(set(inventory)) or sorted(inventory) != actual:
-        raise ValueError("Frozen M7 test denominator changed")
+        raise ValueError("Current core test denominator changed")
     return source, inventories, actual, suite
 
 
@@ -94,13 +95,14 @@ def main():
     with private_file(directory / "unittest.log", "w") as output:
         result = unittest.TextTestRunner(stream=output, verbosity=2, failfast=False, resultclass=M7Result).run(suite)
     summary = summarize(actual, result)
-    summary.update(source=source, python=platform.python_version(), accepted_denominator=210,
+    summary.update(source=source, python=platform.python_version(), qualification_scope="ISSUE76_D2_CORE_ONLY",
+        engine_tree=subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD:adp"], text=True).strip(),
         inventories={name: {"sha256": sha256(ROOT / name),
             **{key: value for key, value in accounting(cases, {case: result.observations[case] for case in cases if case in result.observations}).items() if key != "tests"}}
             for name, cases in inventories.items()}, log_sha256=sha256(directory / "unittest.log"),
         public_release="NOT_AUTHORIZED")
     digest = write_evidence(directory / "suite.json", summary)
-    print(json.dumps({k: summary[k] for k in ("source", "python", "status", "original_denominator", "counts", "fixture_counts", "fixtures", "accepted_denominator")}, sort_keys=True))
+    print(json.dumps({k: summary[k] for k in ("source", "python", "status", "original_denominator", "counts", "fixture_counts", "fixtures", "qualification_scope")}, sort_keys=True))
     print("evidence_sha256=" + digest)
     for case, status in summary["tests"].items():
         print(json.dumps({"test": case, "status": status}, sort_keys=True))

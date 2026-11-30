@@ -93,7 +93,7 @@ class GitHubProductForge(GitHubForgeBackend):
         require(type(service) is GitHubCAS and type(journal) is ExecutionJournal,
                 "Actual pinned service and execution journal required")
         target = service.target
-        require(journal.memory.config.identity == target.memory_id, "Forge/memory repository differs")
+        require(journal.memory.repository_id == target.memory_id, "Forge/memory repository differs")
         service.bind_control(journal.memory.control)
         super().__init__(target.owner + "/" + target.name, str(target.database_id), _Responses(service), authority,
             head_ref=target.ref if personal else None)

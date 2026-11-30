@@ -93,7 +93,7 @@ def run(args, *, expected_binding=None, before_effects=None):
         return invoke()
     from .execution_memory import invocation_lock
     from .memory import Memory
-    with invocation_lock(Memory(p.memory_config()).control) as lease:
+    with invocation_lock(p.memory().control) as lease:
         before_effects()
         return invoke(lease)
 

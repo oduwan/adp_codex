@@ -322,7 +322,7 @@ class PersonalPublication:
                 "issue_id": self.personal.plan["issue_id"], "original_digest": self.personal.plan["original_digest"],
                 "original_observation": original_observation,
                 "canonical_review_binding": review_binding,
-                "setup_approval": self.personal.intent["approval"], "checkpoint": state["local_head"],
+                "setup_approval": self.personal.intent["approval"], "checkpoint": state["checkpoint"],
                 "generation": state["state"]["generation"], "source_ref": self.target.ref,
                 "revision": self.c.revision(), "tree": self.port._value("rev-parse", "HEAD^{tree}"),
                 "expected_old": old, "absence": "VERIFIED" if old is None else "NOT_APPLICABLE",

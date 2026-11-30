@@ -9,14 +9,14 @@ import stat
 from urllib.parse import quote
 
 from .codex_runtime import CodexExecRuntime
-from .config import Config, remote_identity, safe_path
+from .config import Config, safe_path
 from .discovery import complete_snapshot
 from .discovery_github import GitHubDiscoveryAdapter, ReadOnlyTransport
 from .discovery_schema import digest, typed
 from .discovery_types import Snapshot
 from .errors import ADPError
 from .execution_privacy import credential_shaped
-from .git import author, git, value
+from .git import git, value
 from .memory import Memory
 from .operator_authority import OperatorAuthority, remote_semantics
 from .operator_controller import InstalledProject, READ_PERMISSIONS
@@ -278,37 +278,7 @@ def profile_from_proposal(directory: Path, trust_path: Path, raw: dict) -> Opera
 
 
 def local_effects(profile: OperatorProfile, directory: Path, checkout: dict) -> tuple[dict, Memory]:
-    cfg = profile.memory_config()
-    bare = Path(remote_identity(value(cfg.root, "remote", "get-url", cfg.remote), cfg.root)[5:])
-    bare = safe_path(bare)
-    memory = Memory(cfg, pinned_local_remote=bare)
-    common = safe_path(Path(value(cfg.root, "rev-parse", "--path-format=absolute", "--git-common-dir")))
-    require(value(cfg.root, "remote", "get-url", cfg.remote) in (str(bare), bare.as_uri()),
-            "Use a direct canonical local coordination remote")
-    roots = (directory, cfg.root, bare, memory.path, profile.state)
-    require(all(disjoint(a, b) for index, a in enumerate(roots) for b in roots[index + 1:]),
-            "Use separate operator, coordination, bare remote, memory and evidence paths")
-    require(all(disjoint(root, other) for root in (*roots, common)
-                for other in (*product_roots(checkout), installer_root())),
-            "Enrollment targets cannot overlap any product worktree or Git administration")
-    require(all(disjoint(common, root) for root in (directory, bare, memory.path, profile.state)),
-            "Keep enrollment and evidence outside coordination Git administration")
-    for root in (cfg.root, common, bare, memory.path, profile.state):
-        existing = next(candidate for candidate in (root, *root.parents) if candidate.exists())
-        info = existing.stat()
-        require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022,
-                "Use owner-controlled coordination and state paths")
-    author(cfg.root)
-    effects = {"enrollment_directory": str(directory), "profile": str(directory / PROFILE),
-               "intent": str(directory / INTENT), "lock": str(directory / "lock"),
-               "coordination_checkout": str(cfg.root), "coordination_git_directory": str(common),
-               "coordination_control": str(memory.control),
-               "local_bare_remote": str(bare), "memory_worktree": str(memory.path),
-               "private_evidence": str(profile.state), "enrollment_record": str(profile.state / ENROLLMENT_RECORD),
-               "memory_ref": "refs/heads/" + memory.branch,
-               "authority": "EXACT_DIGEST_AND_EXPLICIT_MEMORY_WRITE_REQUIRED"}
-    public(effects)
-    return effects, memory
+    raise ADPError("Retired mirror enrollment effects; Issue #76 D3 local namespace enrollment is not released")
 
 
 def provider_inputs(profile: OperatorProfile) -> tuple[InstalledProject, dict]:
@@ -659,7 +629,7 @@ def read_enrollment(directory: Path | None, profile_path: Path | None, trust: Pa
     require(effects == intent["effects"], "Local coordination no longer matches the retained enrollment destination")
     observed = status(profile, bound_memory=writer, recovery=True)
     report = {key: observed[key] for key in ("repository_id", "memory_health", "local_owner", "generation", "enrollment", "execution_liveness")}
-    memory = writer.inspect(recovery=True)
+    memory = writer.inspect()
     report["status"] = "ENROLLED" if completed(profile, memory) else "PENDING"
     if report["status"] == "ENROLLED":
         require(binding is not None, "Restore the original guided enrollment provenance")
@@ -669,8 +639,7 @@ def read_enrollment(directory: Path | None, profile_path: Path | None, trust: Pa
     recoverable = (command == "status" and binding is not None and observed["enrollment"] == "MATCHED"
                    and state.get("schema_version") == 3 and state["execution"]["schema_version"] == 3
                    and memory.get("local_owner") is True
-                   and (memory["health"] == "REMOTE_MISMATCH" and memory["remote_head"] is not None
-                        or memory["health"] == "RECOVERY_REQUIRED" and (journal is not None or bool(slots))))
+                   and memory["health"] == "RECOVERY_REQUIRED" and (journal is not None or bool(slots)))
     if report["status"] == "ENROLLED" or recoverable:
         require(memory["health"] == observed["memory_health"] and memory["local_owner"] == observed["local_owner"]
                 and state["generation"] == observed["generation"], "Coordination observation changed")
@@ -679,7 +648,7 @@ def read_enrollment(directory: Path | None, profile_path: Path | None, trust: Pa
         track = state["execution"].get("track")
         report["invocation"] = {"profile_digest": profile.fingerprint, "trust_digest": profile.trust.fingerprint,
                                 "checkout": checkout,
-                                "checkpoint": memory["local_head"], "remote_checkpoint": memory["remote_head"],
+                                "checkpoint": memory["checkpoint"],
                                 "recovery_journal": journal,
                                 "recovery_slots": digest(slots),
                                 "issues": [task.number for task in profile.tasks],

@@ -431,7 +431,7 @@ class PersonalProduct:
             # Observe after all preceding callbacks, at the original first-read
             # position. Generation and checkpoint belong to this same snapshot.
             observed = self.c.memory.observation()
-            view.update(generation=observed["state"]["generation"], checkpoint=observed["local_head"],
+            view.update(generation=observed["state"]["generation"], checkpoint=observed["checkpoint"],
                 issued_at=issued, expires_at=expires, nonce=nonce)
             if "availability" in facts["policy"]:
                 view["plan_disabled_rules_assent"] = PLAN_ASSENT
@@ -639,6 +639,7 @@ class PersonalProduct:
                 require(old["approval"] == reviewed, "Only observation of the original intent is supported")
             self.active = old
             bind_consent(old["view"])
+            observed = self.journal.inspect()
             with self.service.bounded():
                 self.live()
                 if retained:
@@ -649,7 +650,6 @@ class PersonalProduct:
                     if old["action"] not in self.journal.inspect()["state"]["execution"]["actions"]:
                         require(self.original() == old["view"]["original_observation"]
                                 and self.facts(merge=operation == "MERGE") == old["view"]["facts"], "Retained product subject changed")
-            observed = self.journal.upgrade_product_flow(authorized=True)
             if operation == "PR":
                 requirement = self.guard._registered(observed["state"], observed["tasks"][key(self.c.task_id)], self.specification)
                 if requirement is None:
@@ -881,7 +881,7 @@ class PersonalProduct:
                 "facts": facts, "review_binding": seal, "generation": observed["state"]["generation"],
                 "administration": digest(self.c.record()["feature_administration"]), "pull": self.record()["pull"],
                 "journal": digest(self.record()), "workers": digest(self.c.workers.records()),
-                "checkpoint": observed["local_head"], "accept_native_records": accept_native,
+                "checkpoint": observed["checkpoint"], "accept_native_records": accept_native,
                 "confirm_no_required_checks": confirm_no_checks,
                 "validation": self.validation_binding() if operation == "REVIEW" else None,
                 "original_relation_delta": getattr(self.c, "original_relation_delta", []),

@@ -73,7 +73,7 @@ class PersonalTrack:
                 "Track evidence root differs from the original enrollment")
         require((self.root / "archive").is_dir(), "Retain the original archive; observation cannot recreate missing evidence")
         self.archive = TicketArchive(self.root / "archive", protected_roots=(self.personal.feature,
-            Path(self.personal.plan["checkout"]["path"]), self.c.memory.path, Path(__file__).resolve().parents[1]))
+            Path(self.personal.plan["checkout"]["path"]), self.c.memory.directory, Path(__file__).resolve().parents[1]))
         originals = [self.archive.original(r) for r in self.index["originals"]]
         require(len({o.issue.identity for o in originals}) == len(originals)
                 and all(o.repository.id == self.personal.repository_id for o in originals)
@@ -109,7 +109,7 @@ class PersonalTrack:
         require(len(originals) == len(numbers) and c.personal.plan["issue"] in numbers
                 and all(i.state == "open" for i in originals), "Observed open original Issues required")
         view = {"schema_version": 1, "repository": c.personal.plan["repository"], "setup": c.personal.intent["approval"],
-            "numbers": sorted(numbers), "snapshot": data(snapshot), "checkpoint": c.memory.observation()["local_head"]}
+            "numbers": sorted(numbers), "snapshot": data(snapshot), "checkpoint": c.memory.observation()["checkpoint"]}
         binding = {**view, "snapshot": data(replace(snapshot, observed_at=0))}
         return view, "personal-track:" + digest(binding)
 
@@ -154,7 +154,7 @@ class PersonalTrack:
             else:
                 immutable(root / "registration.json", {"view": view, "approval": reviewed})
             archive = TicketArchive(root / "archive", protected_roots=(c.personal.feature,
-                Path(c.personal.plan["checkout"]["path"]), c.memory.path, Path(__file__).resolve().parents[1]))
+                Path(c.personal.plan["checkout"]["path"]), c.memory.directory, Path(__file__).resolve().parents[1]))
             snapshot = typed(Snapshot, view["snapshot"])
             references = [archive.frozen_reference(i.identity) or archive.freeze(snapshot, i.identity)
                 for i in sorted(snapshot.issues, key=lambda i: i.number) if i.number in numbers]
@@ -311,7 +311,7 @@ class PersonalTrack:
         require(now["health"] == "SYNCED", "Historical M1 state is not synchronized")
         if any(action["operation"] == "REPORT" for action in now["state"]["execution"]["actions"].values()):
             require((personal.state / "report.json").exists(), "Retain the private receipt for the known canonical report effect")
-        git(memory.config.root, "merge-base", "--is-ancestor", receipt["checkpoint"], now["local_head"])
+        git(memory.store, "merge-base", "--is-ancestor", receipt["checkpoint"], now["checkpoint"])
         state, tasks = memory._read_ref(receipt["checkpoint"])
         task_id = personal.task_id if episode else "personal:" + digest({"repository": personal.repository_id, "issue": personal.plan["issue_id"]})
         task = tasks[key(task_id)]
@@ -519,7 +519,7 @@ class PersonalTrack:
             "source": c.revision(), "tree": product.port._value("rev-parse", "HEAD^{tree}"),
             "merge": result["revision"], "actor": item["merged_by"]["id"], "pull": result["pull"],
             "original": digest(self.originals[typed(Issue, self.personal.intent["original"]).identity]),
-            "checkpoint": current["local_head"], "ci": product.validation_binding(_latest=latest), "review": product.record()["review"],
+            "checkpoint": current["checkpoint"], "ci": product.validation_binding(_latest=latest), "review": product.record()["review"],
             "expires_at": self.personal.plan["window"]["expires_at"]}
         if capture is not None:
             from .personal_history import _reader_binding
@@ -542,7 +542,7 @@ class PersonalTrack:
             require(proposal["approval"] == reviewed, "Exact completion evidence changed")
             view, row = proposal["result"], product.record()
             subject = self.c.memory.observation()
-            require(subject["local_head"] == view["checkpoint"], "Completion checkpoint advanced")
+            require(subject["checkpoint"] == view["checkpoint"], "Completion checkpoint advanced")
             intent = next((i for i in reversed(row["intents"]) if i["view"]["operation"] == "MERGE"), None)
             source = intent or next(i for i in row["intents"] if i["view"]["operation"] == "PR")
             v = source["view"]
@@ -807,7 +807,7 @@ class PersonalTrack:
                 "Next original version/scope changed")
         checkpoint = self.c.memory.observation()
         view = {"schema_version": 2 if self.c.episode else 1, "index": self.link["index"], "parent": self.link["identity"],
-            "parent_checkpoint": checkpoint["local_head"], "parent_generation": checkpoint["state"]["generation"],
+            "parent_checkpoint": checkpoint["checkpoint"], "parent_generation": checkpoint["state"]["generation"],
             "completions": {digest(i): digest(r) for i, r in completed.items()}, "plan": plan,
             "snapshot": data(observation.snapshot), "original": original, "governance": docs}
         # Actual observation time is retained, but it grants no scope/authority;
@@ -858,7 +858,7 @@ class PersonalTrack:
             parent = self.c.memory.observation()
             require(parent["state"]["generation"] == view["parent_generation"], "Previous generation changed")
             if parent["local_owner"]:
-                require(parent["local_head"] == view["parent_checkpoint"], "Previous window changed before release")
+                require(parent["checkpoint"] == view["parent_checkpoint"], "Previous window changed before release")
                 _, token = self.c.invocation("handoff")
                 self.c.run(reviewed=token, authorized=True, operation="handoff")
             else:

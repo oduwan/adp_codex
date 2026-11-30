@@ -75,7 +75,12 @@ def optional_config(path: Path, name: str) -> str | None:
 def author(path: Path) -> tuple[str, str]:
     name = optional_config(path, "user.name") or ""
     email = optional_config(path, "user.email") or ""
-    if (not name.strip() or len(name) > 100 or any(ord(c) < 32 for c in name)
+    return validate_author(name, email)
+
+
+def validate_author(name: str, email: str) -> tuple[str, str]:
+    """The same explicit public/project-safe author for product or canonical Git."""
+    if (type(name) is not str or type(email) is not str or not name.strip() or len(name) > 100 or any(ord(c) < 32 for c in name)
             or "<" in name or ">" in name or "/" in name or "\\" in name
             or not re.fullmatch(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", email)
             or email.endswith((".local", ".localhost", ".internal"))):

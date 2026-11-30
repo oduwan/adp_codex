@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import time
 
-from .config import Config, load_json, remote_identity, safe_path
+from .config import Config, load_json, safe_path
 from .discovery_schema import digest, typed
 from .errors import AuthorityError
 from .execution_privacy import credential_shaped
@@ -173,17 +173,8 @@ class OperatorProfile:
         require(self.identifier not in body['revoked'], 'Project delegation is revoked')
         return revocation
 
-    def memory_config(self):
-        m = self.payload['memory']
-        cfg = Config.discover(Path(m['repo']), remote=m['remote'], repository_id=self.repository_id,
-            branch=m['branch'], storage=Path(m['storage']))
-        require(cfg.root==Path(m['repo']),'Select the actual coordination Git root')
-        endpoint = value(cfg.root, 'remote', 'get-url', cfg.remote)
-        require(remote_identity(endpoint, cfg.root).startswith('file:'),
-                'Accepted network CAS requires a separate local coordination remote')
-        require(value(Path(remote_identity(endpoint, cfg.root)[5:]), 'rev-parse', '--is-bare-repository') == 'true',
-                'Select an existing local bare coordination remote')
-        return cfg
+    def memory(self):
+        raise ADPError("Current local signed Memory profile requires separately released Issue #76 D3 integration")
 
     def project_config(self, task):
         cfg = Config.discover(task.workspace, remote=self.payload['repository']['remote'], repository_id=self.repository_id)
@@ -214,7 +205,7 @@ def _load_profile(path, trust_path, *, clock=None, retain_revocation=False,recov
         if (profile.state/'revocation.json').exists(): profile.live(retain=True)
         else:
             from .memory import Memory
-            require(recover_initial_setup and Memory(profile.memory_config()).inspect()['health']=='UNINITIALIZED',
+            require(recover_initial_setup and profile.memory().inspect()['health']=='UNINITIALIZED',
                 'Retained revocation history is missing')
             profile.live()
     else: profile.live()
@@ -308,13 +299,10 @@ def _validate_profile(path, trust, raw, *, profile_class=OperatorProfile):
         require(all(not candidate.is_relative_to(root) and not root.is_relative_to(candidate) for root in roots),
                 'Operator configuration/secrets must be outside product and memory roots')
     profile=profile_class(path,verified,trust,rid,tuple(tasks),checks)
-    cfg=profile.memory_config()
-    commons=[Path(value(cfg.root,'rev-parse','--path-format=absolute','--git-common-dir')),
-        Path(remote_identity(value(cfg.root,'remote','get-url',cfg.remote),cfg.root)[5:])]
-    commons.extend(Path(value(t.workspace,'rev-parse','--path-format=absolute','--git-common-dir')) for t in tasks)
+    commons=[Path(value(t.workspace,'rev-parse','--path-format=absolute','--git-common-dir')) for t in tasks]
     require(all(not candidate.is_relative_to(common) and not common.is_relative_to(candidate)
         for candidate in [path,trust.path,*files_to_protect,profile.state] for common in commons),
-        'Keep operator authority outside all Git administration and coordination remotes')
+        'Keep operator authority outside product Git administration')
     require(all(not profile.state.is_relative_to(candidate.parent) and not candidate.is_relative_to(profile.state)
         for candidate in [path,trust.path,*files_to_protect]), 'Keep authentication/provider roots separate from private execution evidence')
     for task in tasks: profile.project_config(task)

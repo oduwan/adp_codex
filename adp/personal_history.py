@@ -50,7 +50,7 @@ def _anchor(root, memory, descriptor, master, receipt):
             and type(master["schema_version"]) is int and master["schema_version"] == 1 and master["policy"] == POLICY,
             "Unsupported historical basis encoding")
     sha(activation["checkpoint"])
-    current = memory.inspect(recovery=True)
+    current = memory.inspect()
     require(current["health"] in ("SYNCED", "RECOVERY_REQUIRED"), "Historical basis requires an observable canonical checkpoint")
     installed = memory._read_ref(activation["checkpoint"])
     relation = entry(installed[0])
@@ -69,9 +69,7 @@ def _anchor(root, memory, descriptor, master, receipt):
             "Historical Git basis, descriptor or canonical lineage differs")
     objects = verify(memory, [receipt["result"], activation["checkpoint"]],
         [(master["result_state"], master["result_tasks"]), installed])
-    for remote, _, _ in objects:
-        git(memory.pinned_local_remote if remote else memory.config.root, "--no-replace-objects", "merge-base", "--is-ancestor",
-            activation["checkpoint"], current["remote_head" if remote else "local_head"])
+    git(memory.store, "--no-replace-objects", "merge-base", "--is-ancestor", activation["checkpoint"], current["checkpoint"])
     fingerprint(master["engine"])
     require(master["engine"] == descriptor["base"]["engine"], "Original descriptor and archive engines differ")
     return {"historical_basis": {"schema_version": 1, "checkpoint": activation["checkpoint"], "relation_digest": digest(fixed)},
@@ -108,10 +106,9 @@ def current_history(memory, master, receipt, now, *, basis=None):
     if basis is not None:
         require(relation is not None and digest({k: v for k, v in relation.items() if k != "usage"}) == basis["relation_digest"],
                 "Canonical H3 relation changed")
-        for root, head in ((memory.config.root, now["local_head"]), (memory.pinned_local_remote, now["remote_head"])):
-            git(root, "--no-replace-objects", "merge-base", "--is-ancestor", basis["checkpoint"], head)
+        git(memory.store, "--no-replace-objects", "merge-base", "--is-ancestor", basis["checkpoint"], now["checkpoint"])
     else:
-        git(memory.config.root, "--no-replace-objects", "merge-base", "--is-ancestor", receipt["result"], now["local_head"])
+        git(memory.store, "--no-replace-objects", "merge-base", "--is-ancestor", receipt["result"], now["checkpoint"])
 
 
 def retained(runtime, row):
@@ -211,10 +208,10 @@ def _archived_view(personal, *, memory=None, runtime=None, _child=None, _capture
         observed = read_private(directory / (stage + "-observed.json"))
         require(observed == {"checkpoint": heads[index+1], "master": digest(master)}
                 and digest(observed) == receipt["observations"][stage], "Archived observed checkpoint differs")
-    now = memory.inspect(recovery=True)
+    now = memory.inspect()
     if anchored is not None:
         require(all(anchored["subject"][n] == now[n] for n in
-            ("health", "local_head", "remote_head", "state", "tasks", "local_owner", "inbox_count",
+            ("health", "checkpoint", "state", "tasks", "local_owner", "inbox_count",
              "recovery_slots", "recovery_journal")), "Canonical historical subject advanced")
     current_history(memory, master, receipt, now, basis=anchored["historical_basis"] if anchored else None)
     task_key = master["view"]["binding"]["task_key"]

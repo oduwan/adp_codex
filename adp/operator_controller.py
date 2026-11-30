@@ -18,7 +18,6 @@ from .errors import ADPError
 from .github_product import DelegationProfile, GitHubProductForge, GitHubForgeHTTPTransport, delegation_subject
 from .guard import ProgressGuard
 from .guard_types import Requirement, data
-from .memory import Memory
 from .network_git import GitHubCAS, GitHubGitExecutionPort, GitHubPolicyAdapter, GitHubTarget
 from .network_http import GitHubHTTPTransport
 from .operator_authority import OperatorAuthority
@@ -39,7 +38,7 @@ class InstalledProject:
         self.profile=profile
         self.authority=OperatorAuthority(profile,mutating=mutating)
         self.providers=ProjectProviders(profile,self.authority)
-        self.memory=Memory(profile.memory_config())
+        self.memory=profile.memory()
         self.journal=ExecutionJournal(self.memory)
         self.projects={}; self.adapters={}; self.policy_factories={}; self.services={}
         self.planner=DependencyPlanner(authority=self.authority,clock=profile.trust.clock)
@@ -97,7 +96,7 @@ class InstalledProject:
         c=Conductor(self.memory,guard,self.readiness,runtime,a,self.projects,clock=p.trust.clock)
         a.conductor=c
         specs=[]
-        roots=tuple([*(task.workspace for task in p.tasks),self.memory.path,self.memory.config.root])
+        roots=tuple([*(task.workspace for task in p.tasks),self.memory.directory,self.memory.store])
         for task in p.tasks:
             archive=TicketArchive(p.state/'tickets'/key(task.task_id),protected_roots=roots)
             preparer=TicketPreparer(adapters=(self.adapters[task.task_id],),planner=self.planner,
@@ -170,7 +169,7 @@ class InstalledProject:
                 return replace(observation,evidence=attest(query,observation,source))
             source=ReportedEvidence(observe)
         result=ProjectValidation(provider,task,policy,source,directory=p.state/'validation'/key(task.task_id),
-            protected_roots=tuple([*(t.workspace for t in p.tasks),self.memory.path]),maximum_observations=config['maximum_observations'],
+            protected_roots=tuple([*(t.workspace for t in p.tasks),self.memory.directory]),maximum_observations=config['maximum_observations'],
             clock=p.trust.clock,retain_requests=True)
         a.validators[(task.task_id,digest(policy))]=result
         return result

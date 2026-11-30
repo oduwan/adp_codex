@@ -627,7 +627,7 @@ class PersonalCoordinator:
     def provider(self, root, permit, request, *, _entry=None):
         """Build one local plan from its actual, closed entry observation."""
         # A selection seed only: inspect() discovers and validates actual config.
-        cfg = Config(root, self.personal.plan["checkout"]["remote"], self.personal.repository_id, None, None)
+        cfg = Config(root, self.personal.plan["checkout"]["remote"], self.personal.repository_id)
         if _entry is not None:
             actual, checkout = _entry
             require(type(actual) is Config and actual.root == root and actual.remote == cfg.remote,
@@ -740,7 +740,7 @@ class PersonalCoordinator:
                 and getattr(self.provider, "__func__", None) is PersonalCoordinator.provider):
             # Read-only pinning precedes the first real adapter discovery; no
             # proof or effect is possible before that mandatory observation.
-            cfg = Config(root, self.personal.plan["checkout"]["remote"], self.personal.repository_id, None, None)
+            cfg = Config(root, self.personal.plan["checkout"]["remote"], self.personal.repository_id)
         else:
             cfg = Config.discover(root, remote=self.personal.plan["checkout"]["remote"], repository_id=self.personal.repository_id)
         port = GitExecutionPort(cfg, bound_git_directory=Path(administration(root)["directory"]["path"]))
@@ -1179,7 +1179,7 @@ class PersonalCoordinator:
         root = self.personal.feature if self.personal.feature.exists() else Path(self.personal.plan["checkout"]["path"])
         view = {"mode": "PERSONAL", "operation": operation, "approval": self.personal.intent["approval"],
             "development_protocol": row["schema_version"] if row else 2,
-            "checkpoint": state["local_head"], "generation": state["state"]["generation"],
+            "checkpoint": state["checkpoint"], "generation": state["state"]["generation"],
             "journal": digest(row), "worker_inventory": digest(self.workers.records()),
             "workspace": str(self.personal.feature), "revision": self.revision(),
             "maximum_tasks": 1, "maximum_rounds": 1, "maximum_parallel": 1,
@@ -1293,7 +1293,7 @@ class PersonalCoordinator:
             "repository_id": self.personal.repository_id, "issue": self.personal.plan["issue"],
             "local_owner": observed["local_owner"], "generation": observed["state"]["generation"],
             "memory_health": observed["health"], "revision": self.revision(),
-            "memory_checkpoint": observed["local_head"], "observation_scope": "COHERENT_COMMITTED_M1_NOT_REMOTE_READINESS",
+            "memory_checkpoint": observed["checkpoint"], "observation_scope": "COHERENT_COMMITTED_M1_NOT_REMOTE_READINESS",
             "workers": workers, "status_authority": "OBSERVATION_ONLY_NO_REPLACEMENT_OR_CANCELLATION",
             "check_results": row["gates"] if row else [], "product_acceptance": "NOT_ACCEPTED",
             "external_operations": "NOT_DELEGATED", "merge": "MANUAL",

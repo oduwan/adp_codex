@@ -57,8 +57,8 @@ def verify_enrollment(profile):
 
 def status(profile, *, bound_memory: Memory | None = None, recovery=False):
     profile.live()
-    reader=bound_memory or Memory(profile.memory_config())
-    memory=reader.inspect(recovery=True) if recovery else reader.inspect()
+    reader=bound_memory or profile.memory()
+    memory=reader.inspect()
     state=memory.get('state',{})
     execution=state.get('execution',{})
     # No runtime construction, recovery, lock, discovery, or migration.
@@ -152,16 +152,8 @@ def setup(profile, *, authorized=False, expected_preview: PreviewBinding | None 
     require(authorized and profile.delegation['allow_setup'],'Explicit memory-write authority and project setup delegation required')
     require(profile.trust.read(profile.path, 'profile', profile.repository_id).fingerprint == profile.fingerprint,
             'Setup requires the persisted, verified operator profile')
-    cfg=profile.memory_config()
-    if expected_preview is not None:
-        require(type(bound_memory) is Memory and bound_memory.config == cfg
-                and bound_memory.control == Memory(cfg).control and bound_memory.pinned_local_remote is not None,
-                'Guided setup requires the approved local memory destination')
-        memory=bound_memory
-        memory.verify_pinned_remote()
-    else:
-        require(bound_memory is None, 'A pinned memory destination requires guided enrollment')
-        memory=Memory(cfg)
+    require(bound_memory is None, 'Guided current-format setup requires Issue #76 D3 integration')
+    memory=profile.memory()
     directory = str(profile.path.parent) if expected_preview is not None else None
     existing = guided_binding(profile)
     require(existing is None or existing==directory,'Use the original guided enrollment and its approved intent')
@@ -238,11 +230,7 @@ def setup(profile, *, authorized=False, expected_preview: PreviewBinding | None 
         else:
             require(observed['local_owner'],'BLOCKED_OPERATOR: foreign owner requires confirmed-stop handoff')
         profile.live()
-        if memory.inspect()['state']['schema_version']==1: memory.upgrade_guard(authorized=True)
         journal=ExecutionJournal(memory)
-        journal.upgrade(authorized=True)
-        journal.upgrade_product_flow(authorized=True)
-        journal.upgrade_track(authorized=True)
         profile.live()
     return {'status':'SETUP_COMPLETE','repository_id':profile.repository_id,
         'generation':memory.inspect()['state']['generation'],'execution':'NOT_STARTED',

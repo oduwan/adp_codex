@@ -176,4 +176,4 @@ class M2SafetyAdapter:
         except (GuardRefusal, AuthorityError):
             approval = None
         require(self.guard.inspect(task.task_id, task.requirement_id) == current, "Guard changed during approval inspection")
-        return Safety(decision, memory["local_owner"], tuple(item["authors"]), memory["local_head"], approval)
+        return Safety(decision, memory["local_owner"], tuple(item["authors"]), memory["checkpoint"], approval)
