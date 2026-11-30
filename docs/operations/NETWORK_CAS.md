@@ -180,7 +180,9 @@ already read by the mandatory walk are reused without another byte read.
 | Deadline exhaustion, cancellation or transport uncertainty | Original refusal/stop semantics; never an optimization fallback |
 | Denied/ambiguous/wrong-SHA remote observation | Original fail-closed remote observation contract |
 
-Local cost is one bounded configuration observation, a shallow-state observation
+Local cost is one configuration observation bounded to64KiB (the named
+partialclone/promisor key patterns refuse even if their configured value would
+disable fetching), a shallow-state observation
 when applicable, and at most a size plus byte read for each additional unique
 known-snapshot object (with existing pinned-reader administration checks). No
 per-object HTTP existence query is added. Optional work consumes the original

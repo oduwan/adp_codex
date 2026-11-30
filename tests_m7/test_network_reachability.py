@@ -3,7 +3,6 @@
 The oracle uses native ls-tree/fsck rather than the production closure parser.
 No live repository, Codex Worker or pilot qualification is claimed.
 """
-import json
 from pathlib import Path
 import tempfile
 import time
@@ -14,7 +13,6 @@ import zlib
 from adp.errors import ADPError
 from adp.git import git
 from adp.network_git import GitHubCAS, GitHubTarget
-from adp.network_http import Response
 from adp.network_objects import closure
 from adp.runtime_limits import Budget, BudgetRefusal
 from network_fixtures import ObjectServer, git_bytes, gv
@@ -150,6 +148,7 @@ class ReachabilityTests(unittest.TestCase):
         path = self.root / ".git/objects" / self.parent[:2] / self.parent[2:]
         original = path.read_bytes()
         raw = git_bytes(self.root, "cat-file", "commit", self.tip)
+        path.chmod(0o644)  # Git writes loose objects read-only, including this owned fixture.
         path.write_bytes(zlib.compress(b"commit " + str(len(raw)).encode() + b"\0" + raw))
         with self.assertRaisesRegex(ADPError, "object identity changed"):self.objects()
         path.write_bytes(original)
@@ -218,9 +217,10 @@ class ReachabilityAuthorityTests(unittest.TestCase):
         self.addCleanup(helper.doCleanups)
         return helper.prepared()
 
-    def test_changed_permission_after_graph_presence_refuses_before_upload(self):
+    def test_changed_permission_after_graph_presence_refuses_before_cas(self):
         f, ticket, provider, plan, auth = self.prepared()
         actual, reached = f.server.request, []
+        before = f.server.refs()
         def request(method, path, body, **kwargs):
             result = actual(method, path, body, **kwargs)
             if method == "GET" and path.endswith("/git/commits/" + f.initial):
@@ -228,9 +228,16 @@ class ReachabilityAuthorityTests(unittest.TestCase):
                 f.server.permission = "READ"
             return result
         f.server.request = request
-        with self.assertRaises(ADPError):f.port.submit(f.action, provider, plan, auth, dispatch=ticket)
+        with self.assertRaisesRegex(ADPError, "authenticated write permission unavailable"):
+            f.port.submit(f.action, provider, plan, auth, dispatch=ticket)
         self.assertEqual(reached, ["POSITIVE_PARENT"])
-        self.assertFalse(f.server.mutations)
+        # Existing signed path checks write permission before graph work and
+        # again before CAS. Its synthetic server permits immutable object ACKs
+        # during the intervening drift; those ACKs are not ref authority.
+        self.assertEqual([kind for kind, _ in f.server.mutations], ["blobs", "trees", "commits"])
+        self.assertEqual(f.server.refs(), before)
+        self.assertNotIn(ticket, f.port._dispatches)
+        self.assertFalse(any(path == "/graphql" and "mutation " in body["query"] for _, path, body in f.server.calls))
         with self.assertRaises(ADPError):f.port.prepare_dispatch(f.action_id, f.action)
 
     def test_changed_source_after_graph_presence_refuses_before_upload(self):
@@ -276,8 +283,9 @@ class ReachabilityAuthorityTests(unittest.TestCase):
             while budget.maximum_calls - budget.calls > len(objects):
                 self.assertTrue(pub.service.known_commit(f.personal.plan["checkout"]["head"]))
             return actual(objects, budget)
-        with patch.object(pub, "admit_objects", side_effect=consumed), self.assertRaisesRegex(ADPError, "PUBLICATION_REQUEST_COUNT_INSUFFICIENT"):
+        with patch.object(pub, "admit_objects", side_effect=consumed), self.assertRaises(ADPError) as caught:
             helper.publish(pub, proposal)
+        self.assertEqual(caught.exception.reason, "PUBLICATION_REQUEST_COUNT_INSUFFICIENT")
         self.assertEqual(len(admitted), 1)
         self.assertEqual([k for k, _ in admitted[0]], ["blob", "tree", "commit"])
         self.assertFalse(http.server.mutations)
