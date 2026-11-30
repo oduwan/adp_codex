@@ -78,12 +78,13 @@ class Memory:
                     "--path-format=absolute", "--git-common-dir").splitlines() ==
                 [b"true", b"sha1", os.fsencode(self.store)], "One explicit local bare SHA1 object store is required")
 
-    def _configuration(self):
-        # Read even a pristine interrupted init by its explicit config file.
-        # No object read may trigger a promised-object network fetch.
+    def _configuration(self, *, incomplete=False):
+        # An incomplete init may not yet be a usable repository. Once usable,
+        # inspect effective settings, including inherited/includes configuration.
         path = safe_path(self.store / "config")
-        if path.exists():
-            raw = self._write_git("config", "--file", str(path), "--includes", "--null", "--list", limit=MAX_JSON)
+        if not incomplete or path.exists():
+            raw = self._write_git("config", *(("--file", str(path)) if incomplete else ()),
+                                  "--includes", "--null", "--list", limit=MAX_JSON)
             require(not any(b"partialclone" in row.lower().partition(b"\n")[0]
                             or row.lower().partition(b"\n")[0].endswith(b".promisor") for row in raw.split(b"\0")),
                     "Local canonical objects cannot use promised or partial-clone fetches")
@@ -249,7 +250,7 @@ class Memory:
             require(self._pristine(), "Unsupported existing namespace; use fresh current storage")
             return {"health": "UNINITIALIZED", "checkpoint": None, "owner": None}
         if self._pristine() and self._no_refs():
-            self._configuration()
+            self._configuration(incomplete=True)
             return {"health": "UNINITIALIZED", "checkpoint": None, "owner": None}
         self._qualify_store()
         head = self._head()
@@ -345,6 +346,7 @@ class Memory:
             for name in ("config", "HEAD"):
                 self._sync_file(self.store / name)
             sync_directory(self.store); sync_directory(self.directory)
+            self._qualify_store()  # Effective config and actual store before any object operation.
             state = self._initial_state()
             candidate, state, _, _ = self._candidate(None, state, {}, {}, {})
             pending = {"base": None, "candidate": candidate, "purpose": None}

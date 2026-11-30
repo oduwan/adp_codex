@@ -405,6 +405,26 @@ else:m.add_task("interrupted", "a"*40)
         with self.assertRaisesRegex(ADPError, "promised or partial-clone"): self.m.initialize(authorized=True)
         self.assertEqual(files(self.m.directory), before)
 
+    def test_effective_inherited_promisor_refuses_reads_and_initial_objects(self):
+        self.owned()
+        config = self.root / "xdg/git/config"
+        config.parent.mkdir(parents=True)
+        config.write_text('[remote "unavailable-d2-fixture"]\n promisor = true\n')
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(config.parent.parent)}):
+            before = files(self.m.directory)
+            with patch.object(self.m, "_write_git", wraps=self.m._write_git) as calls:
+                with self.assertRaisesRegex(ADPError, "promised or partial-clone"): self.m.inspect()
+            self.assertFalse(any("cat-file" in c.args for c in calls.call_args_list))
+            self.assertEqual(files(self.m.directory), before)
+            fresh = Memory(self.root / "inherited-fresh", RID, ref=REF, author=AUTHOR)
+            with patch.object(fresh, "_write_git", wraps=fresh._write_git) as calls:
+                with self.assertRaisesRegex(ADPError, "promised or partial-clone"): fresh.initialize(authorized=True)
+            self.assertFalse(any(c.args[0] in ("cat-file", "hash-object", "mktree", "commit-tree", "update-ref") for c in calls.call_args_list))
+            self.assertFalse((fresh.control / "pending.json").exists())
+            self.assertIsNone(fresh._head())
+        # Genuine pristine retry remains possible once the unsupported condition ends.
+        self.assertEqual(fresh.initialize(authorized=True)["state"]["revision"], 1)
+
     def test_legacy_namespace_rejected_without_creating_new_controls(self):
         self.m.directory.mkdir(mode=0o700)
         (self.m.directory / "state.json").write_bytes(b'{}')

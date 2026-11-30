@@ -100,7 +100,11 @@ boundary gaps. Passing that selection was not treated as implementation approval
   creation. The final negative controls compare all original file bytes.
 
 Cold store configuration also rejects positively identified partial-clone/promisor
-settings before any object read, including pristine initialization. No transport
+settings before any object read, including pristine initialization. An actual
+clean `0d3a7f5` reproduction showed three object reads despite an inherited promisor
+key; it did not demonstrate a network fetch. The final boundary reads effective
+Git configuration, including inherited/includes settings, after native initialization
+and before objects. Explicit-file checking is limited to incomplete pristine setup. No transport
 or live lazy-fetch experiment is needed or performed. Runtime budgets and external
 product Git semantics remain unchanged. Existing post-callback product observation
 position is preserved mechanically when its obsolete migration call is removed.
