@@ -404,7 +404,9 @@ class PersonalCoordinator:
                 original = self.worker(row["original_review"])
                 prerequisites = review_material(original["context"])["native_prerequisites"]
                 if any(prerequisites[name] for name in ("issues", "pulls", "unresolved_targets", "completion_observations")):
-                    context["prerequisites"] = prerequisites
+                    context["prerequisites"] = {k: v for k, v in prerequisites.items() if k != "coverage"}
+                    context["prerequisites"]["unavailable_observations"] = [
+                        row for row in prerequisites["coverage"] if row["status"] != "COMPLETE"]
         if purpose == "develop":
             previous = row["developer"]
             finding = row["feedback"][-1] if row["feedback"] else None

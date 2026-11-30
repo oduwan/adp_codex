@@ -146,8 +146,8 @@ unchanged. D4 and full #58 remain NOT_RELEASED.
 
 ## Issue #81 current-format extension
 
-The existing active inventory retains all 60 accepted IDs and adds eleven
-role-context controls, for 71 current methods. The existing runner's descriptive
+The existing active inventory retains all 60 accepted IDs and adds twelve
+role-context controls, for 72 current methods. The existing runner's descriptive
 scope label becomes `CURRENT_FORMAT_FOCUSED` rather than the historical Issue76
 label; selection, inventory/source checks, outcome accounting and bounds are
 unchanged. Unselected methods stay NOTRUN in each fresh report. Source-attributed

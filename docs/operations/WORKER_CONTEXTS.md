@@ -19,6 +19,10 @@ or archived-original arrays. Relevant prerequisite/ambiguity Issues appear once
 each. Native, tentative, duplicate/sub-issue and foreign/unavailable relations
 are preserved as facts, not interpreted as successful completion. Unrelated
 inventory bodies and issue-specific coverage are excluded from model inputs.
+Coverage retains its exact endpoint identity, disposition, detail and retry fact;
+HTTP digests, repeated URLs and page counts stay in the machine snapshot. Later
+roles consume admitted prerequisite content and any unavailable observations,
+not repeated successful HTTP collection metadata.
 The full Snapshot still feeds the existing deterministic planner and current
 admission checks. Readiness attestations cover only the selected Issue and its
 actually visible native prerequisite closure; unrelated completed originals

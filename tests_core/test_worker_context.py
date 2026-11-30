@@ -147,7 +147,7 @@ class WorkerContextEntryTests(PersonalFixture):
     dispatch=previous.PersonalExecutionTests.dispatch
 
     def test_required_material_over_limit_refuses_before_new_request_or_reservation(self):
-        self.enroll();self.c.initialize_run();full=self.c.context('original')
+        self.enroll();self.c.initialize_run();full=deepcopy(self.c.context('original'))
         full['original']['body']='REQUIRED é ACCEPTANCE\n'*2000
         self.assertGreater(len(prompt('original',full).encode()),32768)
         before=snapshot(self.base);state=self.c.memory.inspect()
@@ -181,6 +181,29 @@ class WorkerContextEntryTests(PersonalFixture):
 
 
 class WorkerContextTrackTests(TrackFixture):
+    def test_actual_accepted_predecessor_next_scope_preparation_is_ready(self):
+        # Actual first-ticket lifecycle is prerequisite setup for the changed
+        # positive preparation path, not a genuine/runtime macro qualification.
+        self.enroll_track();completed=self.merged()
+        self.synchronize(completed['merge']);self.advance(2)
+        evidence=ContextAuthority.evidence;attested=[]
+        def capture(authority,purpose,payload):
+            result=evidence(authority,purpose,payload)
+            if purpose=='discovery/readiness':attested.append(payload.identity)
+            return result
+        with patch.object(ContextAuthority,'evidence',capture):
+            packet=self.scope_only()
+        by_number={o.issue.number:i for i,o in self.c.track.originals.items()}
+        self.assertEqual(packet.identity,by_number[2])
+        self.assertEqual(set(attested),{by_number[1],by_number[2]})
+        self.assertNotIn(by_number[3],attested)
+        worker=self.c.original_approval();visible=model_context('original',worker['context'])
+        material=visible['track_preparation']['native_prerequisites']
+        self.assertEqual([x['number'] for x in material['issues']],[1])
+        self.assertEqual([typed(Identity,x['identity']) for x in material['completion_observations']],[by_number[1]])
+        self.assertEqual(len(self.requests),6)
+        self.assertEqual(worker['phase'],'ACCOUNTED')
+
     def test_actual_five_role_inputs_preserve_review_binding_and_current_ci(self):
         captured=[];execute=PersonalWorkers.execute
         def observe(workers,purpose,full,workspace,**kwargs):

@@ -117,7 +117,8 @@ def review_material(context):
                 issues.append(observed)
                 pending.append(observed)
     prefixes = tuple("issue:" + digest(identity) + ":" for identity in seen)
-    coverage = [row for row in snapshot["coverage"]
+    coverage = [{k: row[k] for k in ("name", "status", "detail", "retry_after")}
+                for row in snapshot["coverage"]
                 if not row["name"].startswith("issue:") or row["name"].startswith(prefixes)]
     native = {"issues": issues, "pulls": pulls, "unresolved_targets": missing,
         "coverage": coverage, "observed_at": snapshot["observed_at"],
