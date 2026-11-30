@@ -33,9 +33,10 @@ The baseline control reproduced product service poisoning by backup uncertainty
 at `GitHubCAS._check_stop`. A second control reproduced consumption of five
 mandatory parent requests. Original baseline ERRORs/FAIL and later development
 outcomes remain in private evidence; none is overwritten or called PASS.
-The fixture wrapper in `tests_m7/personal_track_fixtures.py` now forwards the
-existing `_entry` keyword to the real `validate_dispatch`. Its earlier TypeError
-is retained as a demonstrated fixture-interface defect; no production predicate
+The fixture wrappers in `tests_m7/personal_track_fixtures.py` now forward the
+existing `_entry` keyword to the real `validate_dispatch` and acceptance capture
+operands to the real `PersonalTrack.accepted`. Both earlier TypeErrors are
+retained as demonstrated fixture-interface defects; no production predicate
 or assertion was replaced.
 
 ## Necessary current-format prerequisite correction

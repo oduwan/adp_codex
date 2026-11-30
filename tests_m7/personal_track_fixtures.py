@@ -99,9 +99,9 @@ class TrackFixture(ProductFixture):
             adapter.clock = lambda: fixture.now
         patch.object(GitHubDiscoveryAdapter, "__init__", with_clock).start()
         actual_accepted = PersonalTrack.accepted
-        def accepted(track, identity, *, transport=None, runtime=None):
+        def accepted(track, identity, *, transport=None, runtime=None, **kwargs):
             return actual_accepted(track, identity, transport=fixture.http_by_identity.get(identity, transport),
-                runtime=fixture.runtime_by_identity.get(identity, runtime))
+                runtime=fixture.runtime_by_identity.get(identity, runtime), **kwargs)
         patch.object(PersonalTrack, "accepted", accepted).start()
         self.addCleanup(patch.stopall)
 
