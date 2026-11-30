@@ -25,7 +25,7 @@ from .execution_ports import UnconfirmedValidation
 from .personal_network_child import context, validate_personal
 from .schema import decode, fields, require
 from .github_rules import checked, retained_error
-from .runtime_limits import BudgetRefusal, causal_details, reached, request_allowance, request_remaining, settings_for
+from .runtime_limits import BudgetRefusal, causal_details, reached, request_allowance, request_remaining, settings_for, http_request
 from .personal_storage import PersonalBlocked
 from .personal_rules import PERSONAL_REF_QUERY
 
@@ -33,8 +33,10 @@ from .personal_rules import PERSONAL_REF_QUERY
 class PersonalGitHubTransport:
     validator = staticmethod(validate_personal)
     http_child = "personal_network_child.py"
-    def __init__(self, target: GitHubTarget, *, protected_roots=(), authorize_write=None, runtime_settings=None):
-        require(type(target) is GitHubTarget, "Pin the exact personal target")
+    def __init__(self, target: GitHubTarget | str, *, protected_roots=(), authorize_write=None, runtime_settings=None):
+        from .discovery_schema import NAME
+        require(type(target) is GitHubTarget or type(target) is str and NAME.fullmatch(target),
+                "Pin the exact personal target or select one metadata-only repository")
         self.target, self.protected_roots = target, tuple(Path(p).resolve() for p in protected_roots)
         self.runtime_settings = settings_for(settings=runtime_settings)
         self.authorize_write = authorize_write
@@ -46,10 +48,18 @@ class PersonalGitHubTransport:
 
     def bind_repository(self, node_id, database_id):
         # This pins the chosen recipient, NOT a server-side token scope.
+        require(type(self.target) is GitHubTarget, "Observe and pin the actual repository before binding")
         expected = (self.target.node_id, self.target.database_id)
         require(type(database_id) is int and (node_id, database_id) == expected
                 and self._binding in (None, expected), "Personal HTTP recipient changed")
         self._binding = expected
+
+    @http_request
+    def get(self, path, *, seconds=None):
+        """One supervised metadata read before an explicit backup recipient is pinned."""
+        require(type(self.target) is str and path == "/repos/" + self.target,
+                "Only the selected repository metadata is available before pinning")
+        return self.request("GET", path, None, seconds=seconds)
 
     def _actor(self):
         require(os.getuid() != 0 and os.getuid() == os.geteuid() and os.getgid() == os.getegid(),
@@ -103,9 +113,15 @@ class PersonalGitHubTransport:
             deadline = started + min(seconds, self.runtime_settings.limits.request_timeout_seconds)
             self.validator(method, path, body, seconds)
             reason = "RECIPIENT_UNVERIFIED"
-            require(self._binding == (self.target.node_id, self.target.database_id), "Bind the personal recipient first")
-            require(path == "/user" or path == "/graphql" or path.partition("?")[0] == self.target.api
-                    or path.startswith(self.target.api + "/"), "Personal route targets another repository")
+            metadata_only = type(self.target) is str
+            name = self.target if metadata_only else self.target.owner + "/" + self.target.name
+            if metadata_only:
+                require(self._binding is None and method == "GET" and path == "/repos/" + name and body is None,
+                        "Only exact selected metadata may be read before actual identity pinning")
+            else:
+                require(self._binding == (self.target.node_id, self.target.database_id), "Bind the personal recipient first")
+                require(path == "/user" or path == "/graphql" or path.partition("?")[0] == self.target.api
+                        or path.startswith(self.target.api + "/"), "Personal route targets another repository")
             if path == "/graphql":
                 require(body["query"] in (REF_QUERY, PERSONAL_REF_QUERY, REFS_QUERY, UPDATE_REFS_MUTATION), "Unsupported personal GraphQL query")
                 identity = body["variables"]["input"]["repositoryId"] if body["query"] == UPDATE_REFS_MUTATION else body["variables"].get("id")
@@ -149,7 +165,7 @@ class PersonalGitHubTransport:
             native = ReadResponse(reply["status"], None, headers)
             ordinary_read = method == "GET" and (path == "/user" or bool(PATH.fullmatch(path)
                 or ENROLLMENT_PATH.fullmatch(path)) and "/rules/branches/" not in path)
-            validated = checked(SimpleNamespace(get=lambda _: native), self.target.owner + "/" + self.target.name,
+            validated = checked(SimpleNamespace(get=lambda _: native), name,
                 path, retain_final_response=ordinary_read)
             reason = "GITHUB_CONTROL_UNVERIFIED"
             require(validated.status == reply["status"], "Unknown native control headers or exhausted rate budget")

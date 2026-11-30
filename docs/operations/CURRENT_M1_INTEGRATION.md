@@ -53,24 +53,44 @@ continuation semantics are functional transitions, not format upgrades.
 Off by default. `--use-redundant-copy` selects the product repository;
 `--backup-repository owner/repo` requires explicit opt-in and is part of the
 approved personal plan or independently signed profile. NEXT retains the
-selected option only inside its new approved plan. A different repository
-without an existing authenticated recipient/immutable credential binding returns
-`UNAVAILABLE` before backup requests. Arbitrary recipient discovery and credential
-scope widening are not implemented or claimed.
+selected option only inside its new approved plan. Personal gh access observes
+only the explicitly selected repository metadata, authenticates its actual ID,
+node ID and full name, requires current push permission, and pins that identity
+before using the existing transport for export. It does not scan repositories
+or fabricate an identity. Signed installation access remains confined to its
+original immutable repository scope; an alternate destination without a matching
+approved credential is `UNAVAILABLE`, with no scope widening.
 
 Exports use existing supervised GitHub transports, the original configured
-10/150/128 limits (and any narrower active bounds), `adp/backup` and
+10/150/128 limits (and original finite personal/signed expiry), `adp/backup` and
 `.adp/backup/<repository-digest>/<identity-digest>/snapshot.json`. The Contents
 API writes one bounded file with expected existing blob SHA; an absent service
 branch uses the existing exact expected-absent, non-force native ref CAS seeded
 from an observed default commit. There is no extra local repository, reservation,
 checkpoint, persistent inventory, retry, restore or backup approval protocol.
+A backup invoked inside a mandatory network operation is skipped without
+spending or tightening that operation's Budget. Otherwise metadata, branch
+creation and export share one independent ordinary bounded backup operation.
+It creates no M2 requirement or reservation.
+
+The actual default branch is observed initially and immediately before each
+backup mutation; `adp/backup` as default refuses. Personal export also refuses
+if either the admitted original checkout or feature worktree currently uses
+that branch in the destination repository. Signed export checks all selected
+task workspaces. The branch name in another repository is a distinct ref.
 
 The bounded non-restorable snapshot contains the actual checkpoint, exact full
 committed bundle digest, repository/ticket identity, revision/generation/sequence,
-task epochs and source/status, Guard counters/disposition and effect operation/
-revision/ref/status. It excludes owner credentials/hash, active permits, raw
-Worker/context/prompt/log/receipt content, private paths and action payloads.
+task epochs, assignments and accepted outcomes; execution stages, stopped-job
+outcomes and bounded portable references; Guard counters/disposition; effect
+operation/revision/ref/status and observed references; recorded publications;
+Product flow/pull/gate/merge facts; lifecycle phase; track slot completion and
+disposition; and ticket-effect identity/status/reference. These are projections
+of the actual committed state, not a second journal or authority record.
+Opaque evidence IDs, literal refs and public GitHub references are retained;
+private reference paths become null (result evidence also reports its excluded
+count). It excludes owner credentials/hash, active permits, raw Worker/context/
+prompt/log/receipt content, summaries, feedback, private paths and action payloads.
 Existing credential-shape checks and the 64KiB JSON limit apply. Oversize is
 unavailable; no truncation or limit increase. This is observational committed
 state, not a portable restore image or execution authority.
@@ -79,16 +99,20 @@ state, not a portable restore image or execution authority.
 |---|---|---|
 | Personal PR | New PR_PRESENT with RECORDED accounting after intent returns | Existing pull / stopped accounting / reconcile-only skip |
 | Personal completion | After actual accepted completion returns | Existing exact completion receipt skips |
-| Signed ProductFlow PR | After new observed PR and saved exact pull | Existing pull returns before hook |
-| Generic Conductor PR | After new canonical observed original PR | Existing exact generation/task/source OBSERVED action skips |
+| Signed ProductFlow PR | After new observed PR, original accounting and durable finish; accepted-review early return is also covered | Existing pull skips |
+| Generic Conductor PR | After original publication/report accounting and COMPLETE checkpoint | Existing exact generation/task/source OBSERVED action skips |
 | Signed track completion | After actual first COMPLETE slot commit | Existing COMPLETE slot skips; product flow defers to track |
 | Standalone ProductFlow/Conductor completion | After actual COMPLETE checkpoint | Completed task does not re-enter publication |
 
 Status, preview, reconnect, original-effect reconciliation and ordinary M1
 checkpoints do not export. Failures return BACKUP_FAILED/UNAVAILABLE warnings;
-no product success is revoked. An unconfirmed request keeps the existing
-network-stop receipt; warning handling never clears its hazard, claims delivery
-or retries. Later actual mutation still respects that original hazard.
+no product success is revoked. Optional services never bind the product M1
+control directory. An unconfirmed backup remains UNKNOWN in its own service,
+the bounded warning and existing supervisor evidence; it does not create a
+product `network-stop` receipt or participate in mandatory quiescence, handoff
+or NEXT. There is no new backup hazard store, recovery workflow or automatic
+retry. Genuine product stop receipts remain untouched and still block mandatory
+progression. No confirmed stop is represented as confirmed remote delivery.
 No real GitHub backup or pilot effect is part of D3 verification.
 
 ## Evidence and stage limits

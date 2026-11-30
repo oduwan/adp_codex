@@ -922,6 +922,7 @@ class Conductor:
         job["receipt"] = "publication:" + job["request_id"]
         job["result"] = data(WorkerResult(Outcome.PASS, False, (), "Observed product publication"))
         project = self._project(admission)
+        opened = False
         if task["kind"] == "PRODUCT":
             qualifications = lambda provider, plan: self._qualifications(provider, plan, task["review"])
             self._action(admission, job, Request(Operation.PUSH), generation, qualifications=qualifications)
@@ -930,9 +931,7 @@ class Conductor:
                 for a in self.journal.inspect()["state"]["execution"]["actions"].values())
             pr = self._action(admission, job, Request(Operation.PR, summary=admission.summary), generation,
                 payload_extra={"revision": task["revision"], "body": admission.product_goal}, qualifications=qualifications)
-            if not prior_pr:
-                from .backup import milestone
-                milestone(self, admission.identity, "PR_OPEN")
+            opened = not prior_pr
             body = f"Completed {admission.product_goal}\n\nValidated prescribed checks and independent review at {task['revision']}.\n{pr.reference}"
             target = next(c.issue.url for c in self.readiness.observe().candidates if c.identity == admission.identity)
             report = self._action(admission, job, Request(Operation.REPORT, report_target=target, report_body=body), generation,
@@ -950,7 +949,9 @@ class Conductor:
             current["jobs"][assignment_id].update(status="COMPLETE", receipt=job["receipt"], result=job["result"])
             current["stage"] = "COMPLETE"
         self.journal.change(finish)
-
+        if opened:
+            from .backup import milestone
+            milestone(self, admission.identity, "PR_OPEN")
         if getattr(self, "track", None) is None:
             from .backup import milestone
             milestone(self, admission.identity, "TICKET_COMPLETE")

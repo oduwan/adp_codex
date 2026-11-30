@@ -160,9 +160,9 @@ class TrackFixture(ProductFixture):
         self.http.authorize_write = pub.write_authorized
         proposed = pub.preview()
         original_dispatch = pub.validate_dispatch
-        def retain_dispatch_failure():
+        def retain_dispatch_failure(*args, **kwargs):
             try:
-                return original_dispatch()
+                return original_dispatch(*args, **kwargs)
             except Exception as error:
                 # Capture the already rejected callback's actual budget while
                 # its original ContextVar is still available. No new read.

@@ -21,19 +21,21 @@ from test_canonical_memory import files
 
 class ExportTransport:
     """Controlled native responses, no live GitHub or external process."""
-    def __init__(self, *, absent=False, failure=None):
+    def __init__(self, *, absent=False, failure=None, target=None):
+        self.target=target or GitHubTarget('fixture:backup','NODE',123,'owner','project',backup.BRANCH)
         self.calls=[];self.content=None;self.absent=absent;self.failure=failure
         self.authorize_write=None
+        self.metadata={'id':self.target.database_id,'node_id':self.target.node_id,'full_name':self.target.owner+'/'+self.target.name,'permissions':{'push':True},'default_branch':'main'}
     def bind_repository(self,node,database):
-        if (node,database)!=('NODE',123):raise AssertionError('Different recipient')
+        if (node,database)!=(self.target.node_id,self.target.database_id):raise AssertionError('Different recipient')
     def request(self,method,path,body,*,seconds):
         validate_request(method,path,body,seconds)
         if method=='PUT' or body and body.get('query')==UPDATE_REFS_MUTATION:
             assert self.authorize_write() is True
         self.calls.append((method,path,body))
         if self.failure:raise self.failure
-        if path=='/repos/owner/project':
-            value={'id':123,'node_id':'NODE','full_name':'owner/project','permissions':{'push':True},'default_branch':'main'}
+        if path==self.target.api:
+            value=self.metadata
         elif path=='/graphql':
             if body['query']==UPDATE_REFS_MUTATION:
                 update=body['variables']['input']['refUpdates'][0]
@@ -45,7 +47,7 @@ class ExportTransport:
                 branch=body['variables']['ref'].removeprefix('refs/heads/')
                 item=None if self.absent and branch==backup.BRANCH else {'name':branch,'prefix':'refs/heads/',
                      'target':{'__typename':'Commit','oid':'a'*40}}
-                value={'data':{'node':{'databaseId':123,'id':'NODE','nameWithOwner':'owner/project','ref':item}}}
+                value={'data':{'node':{'databaseId':self.target.database_id,'id':self.target.node_id,'nameWithOwner':self.target.owner+'/'+self.target.name,'ref':item}}}
         elif method=='PUT':
             self.content=body['content'];raw=base64.b64decode(self.content)
             sha=hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
@@ -73,9 +75,7 @@ class BackupTests(unittest.TestCase):
         c=SimpleNamespace(personal=SimpleNamespace(plan={'backup_repository':None}))
         self.assertIsNone(backup.personal(c,'PR_OPEN'))
         before=files(self.root);backup.milestone(c,{},'TICKET_COMPLETE');self.assertEqual(files(self.root),before)
-        c.personal.plan.update(backup_repository='other/destination',repository={'name':'owner/project'})
-        result=backup.personal(c,'PR_OPEN')
-        self.assertEqual(result['status'],'UNAVAILABLE');self.assertEqual(files(self.root),before)
+
     def test_bounded_export_ack_observe_no_canonical_change_or_private_disclosure(self):
         secret='ghp_'+'z'*36
         (self.m.control/'private-secret').write_text(secret)
@@ -91,15 +91,30 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(projected['tasks'][key('issue-1')]['source_revision'],'a'*40)
         self.assertEqual([m for m,p,b in transport.calls].count('PUT'),1)
         row=list(capture['rows'])[-1]
-        self.assertEqual((row['request_attempts'],row['transport_calls']),(5,5))
+        self.assertEqual((row['request_attempts'],row['transport_calls']),(6,6))
         self.assertEqual(row['name'],'backup.export')
         self.assertGreater(row['operation_remaining_seconds'],0)
     def test_absent_branch_uses_one_expected_absent_native_cas_without_local_repo(self):
         transport=ExportTransport(absent=True);before=files(self.root)
         result,_=self.run_export(transport)
         self.assertEqual(result['status'],'BACKUP_EXPORTED');self.assertEqual(files(self.root),before)
-        self.assertEqual(len(transport.calls),7)
+        self.assertEqual(len(transport.calls),9)
         self.assertEqual(sum(b is not None and b.get('query')==UPDATE_REFS_MUTATION for _,_,b in transport.calls),1)
+    def test_actual_default_branch_collision_and_changed_default_refuse_before_mutation(self):
+        for drift in (False,True):
+            with self.subTest(drift=drift):
+                transport=ExportTransport();request=transport.request;observations=0
+                def current(method,path,body,*,seconds):
+                    nonlocal observations
+                    if path==self.target.api:
+                        observations+=1
+                        if not drift or observations==2:transport.metadata['default_branch']=backup.BRANCH
+                    return request(method,path,body,seconds=seconds)
+                transport.request=current
+                before=files(self.root);result,_=self.run_export(transport)
+                self.assertEqual(result['status'],'BACKUP_FAILED')
+                self.assertFalse(any(m=='PUT' or b and b.get('query')==UPDATE_REFS_MUTATION for m,_,b in transport.calls))
+                self.assertEqual(files(self.root),before)
     def test_network_failure_warns_and_never_retries_or_changes_m1(self):
         transport=ExportTransport(failure=NetworkTransportError('Synthetic confirmed stop',reason='RESPONSE_UNVERIFIED'))
         before=files(self.root);result,service=self.run_export(transport)
@@ -109,13 +124,15 @@ class BackupTests(unittest.TestCase):
         transport=ExportTransport(failure=OSError('Synthetic unknown stop'))
         observed=self.m.inspect();result,service=self.run_export(transport)
         self.assertEqual(result['status'],'BACKUP_FAILED');self.assertEqual(len(transport.calls),1)
-        self.assertTrue(service._hazard_path().exists());self.assertTrue(service.unconfirmed_contexts())
+        self.assertIsNone(service._hazard_path());self.assertTrue(service.unconfirmed_contexts())
+        self.assertTrue(result['unconfirmed_transport'])
+        self.assertFalse(list(self.m.control.glob('network-stop-*.json')))
         self.assertEqual(self.m.inspect(),observed)
-        original=service._hazard_path().read_bytes()
+        original=self.m.inspect()
         # A subsequent explicit export cannot clear or repeat an unknown request.
         result=backup.export(self.m,'owner/project',{},'PR_OPEN',service,lambda:True)
         self.assertEqual(result['status'],'BACKUP_FAILED');self.assertEqual(len(transport.calls),1)
-        self.assertEqual(service._hazard_path().read_bytes(),original)
+        self.assertEqual(self.m.inspect(),original)
     def test_expired_authority_or_changed_checkpoint_refuses_before_put(self):
         transport=ExportTransport();before=self.m.inspect()
         result,_=self.run_export(transport,lambda:False)

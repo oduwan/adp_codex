@@ -317,8 +317,6 @@ class GitHubProductFlow:
         require(project.forge.pull(pull, revision=task["revision"], source_ref=task["source_ref"], base_ref=profile.base_ref) is not None,
                 "Created PR identity differs")
         self._save(admission, pull=pull, phase="PENDING_VALIDATION")
-        from .backup import milestone
-        milestone(c, admission.identity, "PR_OPEN")
         return pull
 
     def qualify_review(self, admission, job, generation):
@@ -518,6 +516,8 @@ class GitHubProductFlow:
         assignment, job = c._job(admission, Role.COORDINATION, generation)
         task = c._task(admission)
         flow = c.journal.inspect()["state"]["execution"]["product_flows"].get(key(admission.task_id))
+        opened = False
+        prior_pull = (flow or {}).get("pull")
         if flow is not None and flow["acceptance"] is not None:
             self.qualify_review(admission, job, generation)
             return "VALIDATED"
@@ -538,12 +538,16 @@ class GitHubProductFlow:
                 phase = "COMPLETE"
         else:
             pull = self.draft(admission, job, generation)
+            opened = prior_pull is None and pull is not None
             phase = self._flow(admission)["phase"]
             if pull is not None:
                 gate = self.checks(admission, job, generation, Phase.AFTER_PR)
                 if gate is None or gate.qualified:
                     if c._task(admission)["review"] is None:
                         if self.qualify_review(admission, job, generation):
+                            if opened:
+                                from .backup import milestone
+                                milestone(c, admission.identity, "PR_OPEN")
                             return "VALIDATED"  # This reservation was consumed by acceptance.
                         phase = self._flow(admission)["phase"]
                     else:
@@ -565,6 +569,9 @@ class GitHubProductFlow:
             elif phase == "REQUIRES_CORRECTION":
                 current.update(stage="DEVELOP", review=None)
         c.journal.change(finish)
+        if opened:
+            from .backup import milestone
+            milestone(c, admission.identity, "PR_OPEN")
         if phase == "COMPLETE" and getattr(c, "track", None) is None:
             from .backup import milestone
             milestone(c, admission.identity, "TICKET_COMPLETE")
