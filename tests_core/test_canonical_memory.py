@@ -238,6 +238,37 @@ else:m.add_task("interrupted", "a"*40)
         with self.assertRaisesRegex(ADPError, "Missing, malformed"): self.m.recover()
         self.assertEqual(self.m._recovery_document(), pending)
 
+    def test_authority_callback_owner_drift_refuses_at_actual_commit_and_close(self):
+        for boundary in (3, 4):
+            with self.subTest(boundary=boundary):
+                self.m = Memory(self.root / ("owner-boundary-" + str(boundary)), RID, ref=REF, author=AUTHOR)
+                self.owned(); self.m.add_task("original", REV)
+                before = self.m.inspect(); owner = self.m.control / "owner.json"; secret = owner.read_bytes()
+                count = []
+                def fence():
+                    count.append(len(count) + 1)
+                    if len(count) == boundary: owner.unlink()
+                with self.m.transaction():
+                    head, state, tasks = self.m._start()
+                    tasks[key("original")]["blockers"].append("fixture:current-owner-required")
+                    with self.assertRaisesRegex(ADPError, "owner credential changed at " + ("commit" if boundary == 3 else "closing") + " fence"):
+                        self.m._checkpoint(head, state, tasks, _fence=fence,
+                            _purpose={"policy": "ACCOUNTING_EXPIRY_CONTINUATION", "stage": "guard", "subject": "f" * 64})
+                    with self.assertRaisesRegex(ADPError, "invalidated"): self.m.observation()
+                pending = self.m._recovery_document()
+                self.assertEqual(self.m._head(), before["checkpoint"] if boundary == 3 else pending["candidate"])
+                self.assertEqual(pending["base"], before["checkpoint"])
+                self.assertEqual(self.m._read_ref(before["checkpoint"])[1], before["tasks"])
+                self.assertEqual(self.m._read_ref(pending["candidate"])[1][key("original")]["blockers"], ["fixture:current-owner-required"])
+                # No Guard reservation, assignment/Worker or external-effect record was created.
+                proposed, tasks = self.m._read_ref(pending["candidate"])
+                self.assertEqual(proposed["assignment_sequence"], before["state"]["assignment_sequence"])
+                self.assertEqual(proposed["execution"], before["state"]["execution"])
+                self.assertEqual(proposed["progress_guard"], before["state"]["progress_guard"])
+                atomic(owner, secret)
+                recovered = self.m.recover(_purpose=pending["purpose"], _fence=lambda: None, before_effects=lambda: None)
+                self.assertEqual(recovered["checkpoint"], pending["candidate"])
+
     def test_exact_purpose_recovery_requires_original_fence(self):
         self.owned(); purpose = {"policy": "ACCOUNTING_EXPIRY_CONTINUATION", "stage": "guard", "subject": "f" * 64}
         calls = []
@@ -342,6 +373,37 @@ else:m.add_task("interrupted", "a"*40)
         self.m._write_git("update-ref", self.m.ref, before["checkpoint"], wrong)
         path = self.m.store / "objects/info/alternates"; path.write_text(str(self.root) + "\n")
         with self.assertRaisesRegex(ADPError, "single store"): self.reopen().inspect()
+
+    def test_pristine_store_cannot_redirect_initialization_or_mutate_foreign_store(self):
+        foreign = self.root / "foreign.git"
+        subprocess.run(["git", "init", "--bare", str(foreign)], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.m.store.mkdir(mode=0o700, parents=True)
+        self.m.directory.chmod(0o700)
+        for name in ("commondir", "objects/info/alternates"):
+            with self.subTest(name=name):
+                path = self.m.store / name; path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                path.write_text(str(foreign) + "\n")
+                before = files(self.root)
+                with self.assertRaisesRegex(ADPError, "single store"): self.m.initialize(authorized=True)
+                with self.assertRaisesRegex(ADPError, "single store"): self.reopen()
+                self.assertEqual(files(self.root), before)
+                self.assertFalse(self.m.control.exists())
+                path.unlink()
+
+    def test_promised_objects_refuse_before_any_canonical_object_read(self):
+        self.owned()
+        self.m._write_git("config", "remote.unavailable.promisor", "true")
+        before = files(self.m.directory)
+        with patch.object(self.m, "_write_git", wraps=self.m._write_git) as calls:
+            with self.assertRaisesRegex(ADPError, "promised or partial-clone"): self.m.inspect()
+        self.assertFalse(any("cat-file" in c.args for c in calls.call_args_list))
+        self.assertEqual(files(self.m.directory), before)
+        # A refs-empty interrupted initialization cannot sidestep that check.
+        self.m._write_git("update-ref", "-d", self.m.ref)
+        (self.m.control / "owner.json").unlink()
+        before = files(self.m.directory)
+        with self.assertRaisesRegex(ADPError, "promised or partial-clone"): self.m.initialize(authorized=True)
+        self.assertEqual(files(self.m.directory), before)
 
     def test_legacy_namespace_rejected_without_creating_new_controls(self):
         self.m.directory.mkdir(mode=0o700)

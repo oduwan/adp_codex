@@ -639,7 +639,6 @@ class PersonalProduct:
                 require(old["approval"] == reviewed, "Only observation of the original intent is supported")
             self.active = old
             bind_consent(old["view"])
-            observed = self.journal.inspect()
             with self.service.bounded():
                 self.live()
                 if retained:
@@ -650,6 +649,7 @@ class PersonalProduct:
                     if old["action"] not in self.journal.inspect()["state"]["execution"]["actions"]:
                         require(self.original() == old["view"]["original_observation"]
                                 and self.facts(merge=operation == "MERGE") == old["view"]["facts"], "Retained product subject changed")
+            observed = self.journal.inspect()
             if operation == "PR":
                 requirement = self.guard._registered(observed["state"], observed["tasks"][key(self.c.task_id)], self.specification)
                 if requirement is None:

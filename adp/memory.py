@@ -65,15 +65,28 @@ class Memory:
                 require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
                         and not info.st_mode & (0o077 if path == self.control else 0o022),
                         "Use owned protected canonical directories")
+        # Also applies to an interrupted, refs-empty initialization. Never let
+        # native init/config/object writes follow an existing foreign store.
+        for name in ("commondir", "objects/info/alternates", "objects/info/http-alternates"):
+            path = safe_path(self.store / name)
+            require(not path.exists() and not path.is_symlink(), "Canonical objects must belong to this single store")
 
     def _qualify_store(self):
         self._owned_directories()
+        self._configuration()
         require(self._write_git("rev-parse", "--is-bare-repository", "--show-object-format",
                     "--path-format=absolute", "--git-common-dir").splitlines() ==
                 [b"true", b"sha1", os.fsencode(self.store)], "One explicit local bare SHA1 object store is required")
-        require(not any((self.store / name).exists() or (self.store / name).is_symlink()
-                        for name in ("objects/info/alternates", "objects/info/http-alternates")),
-                "Canonical objects must belong to this single store")
+
+    def _configuration(self):
+        # Read even a pristine interrupted init by its explicit config file.
+        # No object read may trigger a promised-object network fetch.
+        path = safe_path(self.store / "config")
+        if path.exists():
+            raw = self._write_git("config", "--file", str(path), "--includes", "--null", "--list", limit=MAX_JSON)
+            require(not any(b"partialclone" in row.lower().partition(b"\n")[0]
+                            or row.lower().partition(b"\n")[0].endswith(b".promisor") for row in raw.split(b"\0")),
+                    "Local canonical objects cannot use promised or partial-clone fetches")
 
     def _pristine(self):
         # No committed/issued owner or delivery may be reset as initialization.
@@ -236,6 +249,7 @@ class Memory:
             require(self._pristine(), "Unsupported existing namespace; use fresh current storage")
             return {"health": "UNINITIALIZED", "checkpoint": None, "owner": None}
         if self._pristine() and self._no_refs():
+            self._configuration()
             return {"health": "UNINITIALIZED", "checkpoint": None, "owner": None}
         self._qualify_store()
         head = self._head()
@@ -480,14 +494,14 @@ class Memory:
         require(lock_held(self.control), "Canonical transaction lock is required")
         self._journal_fence(pending, _purpose, _fence)
         require(self._recovery_document() == pending, "Pending checkpoint identity changed")
-        if previous is not None:
-            require(self._owns(previous["owner"]) or self._owns(state["owner"]), "Recovery requires the original local owner credential")
         current = self._head()
         if current not in (pending["base"], pending["candidate"]):
             raise Conflict("Canonical ref conflicts with exact pending checkpoint")
         if _fence is not None:
             _fence()
         require(self._head() == current and self._recovery_document() == pending, "Checkpoint changed at original commit fence")
+        if previous is not None:
+            require(self._owns(previous["owner"]) or self._owns(state["owner"]), "Original owner credential changed at commit fence")
         if current == pending["base"]:
             try:
                 self._write_git("update-ref", "--no-deref", self.ref, pending["candidate"], pending["base"] or "0" * 40)
@@ -498,6 +512,8 @@ class Memory:
         if _fence is not None:
             _fence()
         require(self._head() == pending["candidate"] and self._recovery_document() == pending, "Canonical checkpoint changed before cleanup")
+        if previous is not None:
+            require(self._owns(previous["owner"]) or self._owns(state["owner"]), "Original owner credential changed at closing fence")
         (self.control / "pending.json").unlink()
         sync_directory(self.control)
         return pending["candidate"]
@@ -820,6 +836,7 @@ class Memory:
                         or job["source_revision"] != envelope["source_revision"]):
                     raise Conflict("Unprocessed/stale inbox material requires explicit disposition")
                 path.unlink()
+            sync_directory(self.inbox)
             return self.observation()
 
     def retire(self, identifier: str, *, evidence: str, confirmed: bool = False) -> dict:

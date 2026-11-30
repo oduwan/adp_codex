@@ -74,6 +74,37 @@ No full M6/M7 suite, macro RUN/publication campaign, genuine Worker/pilot or liv
 GitHub product mutation is included. Synthetic Worker envelopes and independent
 fixture attestations are explicitly synthetic.
 
+## Independent development findings preserved
+
+The first dirty development selection recorded 16 PASS / 2 ERROR; the errors were
+new-fixture defects (a heads ref cannot hold a blob; Permit does not carry the
+reservation deadline). A subsequent three-method fixture run recorded 2 PASS /
+1 ERROR from a new CLI fixture assuming an absent `status` field in dry-run output.
+Those original logs remain retained. Their correction did not change a product
+expectation or any historical test seal.
+
+An interim clean D2 candidate `dcc2d83` passed its 19-method core selection on
+both supported interpreters, but independent source review found two actual
+boundary gaps. Passing that selection was not treated as implementation approval:
+
+- An original-purpose pre-CAS callback could remove the owner credential after its
+  last check. An actual disposable reproduction returned success with local owner
+  false and advanced the ref. The final path checks the original base-or-candidate
+  owner after the last callback immediately before CAS, and again after the closing
+  callback. New controls retain pending and reject at the actual commit/closing
+  owner predicate; no Worker, Guard reservation or external effect is introduced.
+- A refs-empty store with a `commondir` redirect was classified pristine before
+  cold qualification. Reproduction using extracted exact `dcc2d83` source changed
+  an owned disposable foreign bare configuration before failing. Physical common-
+  directory/alternate redirection now refuses before initialization or controls
+  creation. The final negative controls compare all original file bytes.
+
+Cold store configuration also rejects positively identified partial-clone/promisor
+settings before any object read, including pristine initialization. No transport
+or live lazy-fetch experiment is needed or performed. Runtime budgets and external
+product Git semantics remain unchanged. Existing post-callback product observation
+position is preserved mechanically when its obsolete migration call is removed.
+
 ## Durability and remaining integration
 
 Actual supported Git2.34.1/POSIX capability is exercised by real object construction,
