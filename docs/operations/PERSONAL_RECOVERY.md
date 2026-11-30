@@ -74,14 +74,13 @@ are unchanged. No PASS or product acceptance is created.
 
 An interrupted stage uses `archive-reconcile-preview --stage guard|result`
 and its separately approved `archive-reconcile --stage ... --reviewed ...
---authorize-memory-write`. Exact pending journal/base/remote/target and
+--authorize-memory-write`. Exact local pending base/candidate/purpose and
 intermediate checkpoints are qualified before recovery; uncertain effects
 never receive blind retries. There are at most four additional reconciliation
 grants across archival/setup. They do not replenish M2 or worker budgets.
-These transactions use a closed local recovery-journal v2, bound to the exact
-original stage intent. Generic memory recovery and Conductor resume refuse to
-publish that journal without its purpose and live reconciliation fences; older
-readers fail closed. Canonical M1 state/task versions remain unchanged. A crash
+These transactions use the one current local pending journal with exact base
+and candidate OIDs plus original purpose, bound to the original stage intent. Generic memory recovery and Conductor resume refuse to
+publish that journal without its purpose and live reconciliation fences. Previous storage formats are unsupported. Canonical M1 state/task versions remain unchanged. A crash
 before the submission marker is restored under a separate current grant, with
 the original intent and actual restoration authority/time retained permanently.
 `archive-revoke` separately revokes an exact approval, without rolling back
@@ -200,16 +199,13 @@ Git-object byte replay or closed private-file inventory is retained per object.
 See [the cutover record](GIT_NATIVE_CUTOVER_STATUS.md) for writer compatibility
 and the distinction between focused evidence and unreleased #58 qualification.
 
-Episode memory retains the exact accepted `Memory` type and inherited current
-inspection/ownership/remote/status/layout/inbox/recovery/CAS behavior. A private,
-nonpersistent opt-in batches the at-most-four canonical blob reads after the
-unchanged actual tree parser. Every call reads and rehashes all actual bytes,
-validates exact bounded framing, then qualifies the same decode/schema checks.
-Every read performs the original decode/schema validation. No decoded current
-state, ref, health, owner credential, time, permission or authority verdict is
-memoized. Larger inventories use the original reader. Missing, corrupt or
-malformed input refuses. Ordinary and signed memory factories never select
-this optimization.
+Episode memory retains the exact current `Memory` type and the same local
+store/ref/control/inbox, ownership, observation, recovery and expected-old CAS.
+Current H0/H1/H2/H3 bundles and direct parents use the one canonical reader.
+There is no specialized accounting storage reader, mirror union, old-engine
+interpreter or parallel decode path. Missing or corrupt objects refuse. Current
+source/admin/consent/runtime evidence checks and opening/closing observations
+remain independent of that immutable historical qualification.
 
 The historical Git reader is stateless: it uses the native observer and actual
 bounded immutable commit/tree/blob verification, with explicit literal object
@@ -223,17 +219,17 @@ M8 execution, live archival application, installation, adoption, acceptance,
 merge and advancement remain **NOT_AUTHORIZED / ON HOLD** pending separate
 operator integration and live decisions.
 
-Accounting inspections also batch only fresh native registration queries. Normal
-HEAD remains observed after layout; final actual status stays after blob reads.
-Recovery batches its adjacent first registration/HEAD and performs another fresh
-registration after reading the blobs. Exact Git framing, selected common/ref and
-backlink checks remain; unsupported input framing takes the original path, while
-malformed output refuses. All four endpoint/remote observations stay unchanged.
-Default and writer local reads retain their original calls. This reduces native
-process overhead without caching state, ownership, URLs, time or authorization;
-whole-operation fit still needs fixed-budget qualification.
+The former mirror/worktree registration and remote-endpoint batching notes
+describe superseded implementations preserved in Git history. Current M1 has
+no coordination worktree registration, second repository, endpoint comparison
+or mirror divergence recovery. Product Git remote observations are separate.
 
 Historical H3 observation requires the exact protected activation receipt. An
 absent receipt is an explicit unactivated-episode domain refusal at its first
 consumer. Malformed receipts, unsafe paths and unrelated I/O errors retain their
 own failures; no fallback activates an episode or renews an expired grant.
+
+Current-format integration and optional export are documented in
+[the D3 integration contract](CURRENT_M1_INTEGRATION.md). Previous experiment
+files/source and nonpasses remain historical evidence; no old-state adoption
+or grant renewal is provided. D4 final qualification remains NOT_RELEASED.

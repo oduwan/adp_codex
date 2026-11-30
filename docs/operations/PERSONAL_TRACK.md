@@ -164,3 +164,13 @@ from all 577 accepted tests and the existing installation denominator. API and
 worker fixtures are synthetic. Exact source, observed failures, both Python
 versions, CI and actual independent review evidence belong to Issue #42/its Draft
 PR; historical #41 initial-publication ERROR remains UNKNOWN and unchanged.
+
+## Current storage cutover
+
+Current personal plans use version2 and actual single-store namespace selectors.
+Completion, REPORT and NEXT retain their semantic receipt/authority boundaries
+while sharing the current canonical reader. No old storage/plan import or owner
+renewal is supported. The inventories above remain historical source evidence;
+current focused controls use `CURRENT_CORE_TEST_INVENTORY.json`. Optional export
+is limited to the actual new PR/completion hooks described in
+[the current M1 integration contract](CURRENT_M1_INTEGRATION.md). D4 is NOT_RELEASED.

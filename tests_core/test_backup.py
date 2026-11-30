@@ -168,7 +168,7 @@ class BackupTests(unittest.TestCase):
             dispatch(args,None);export.assert_not_called()
             args.enroll_command='product-status';args.merge_method='merge'
             dispatch(args,None);export.assert_not_called()
-        completion=self.root/'accepted.json';identity={'repository_id':self.m.repository_id,'issue_id':'issue-1'}
+        completion=self.root/'accepted.json';identity={'repository_id':self.m.repository_id,'issue_id':'issue-1','forge':'github'}
         def complete(*a,**kw):
             completion.write_text('immutable existing completion receipt')
             return {'identity':identity,'source':'a'*40,'merge':'b'*40,'actor':1}
