@@ -97,3 +97,13 @@ original fixture/test seal, accepted exception, plan, historical denominator or
 outcome is resealed or replaced. Both closed source/inventory preflights run
 without executing their full suites. The original missing-inventory refusal is
 retained separately from the corrected preflight disposition.
+
+## Issue #78 F4 runtime closure
+
+Ten focused methods in `SOURCE_RUNTIME_CLOSING_TEST_INVENTORY.json` exercise the
+actual source stage with protected synthetic runtime/stop files. The existing
+871 M7 IDs/50 inventory bytes remain unchanged; the additive union is881 M7 IDs
+in51 inventories. Core remains211. Original seals and their fixed approved
+exceptions are unchanged. Both closed preflights enumerate only; suites NOTRUN.
+The pre-fix ALLOW-after-receipt-drift and pre-fix closing-cost assertion failures
+remain original FAIL results, never reclassified as current PASS.

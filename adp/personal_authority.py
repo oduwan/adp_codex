@@ -10,6 +10,7 @@ from dataclasses import replace
 
 from .discovery_schema import digest, typed
 from .errors import ADPError
+from .execution_types import RuntimeObservation
 from .guard_types import Attestation, Observation, Permit, Requirement, data
 from .personal_storage import LIMIT, create_private, read_private
 from .policy import PolicyProvider
@@ -307,6 +308,17 @@ class PersonalAuthority:
                     # fixed by the equal canonical subject and live window.
                     current = self.c.memory.observation(_observed=observed)
                     self.c.workers.accounted(original, current)
+                try:
+                    if original["request"]["id"] in worker_scope["runtime"]:
+                        runtime, _, _ = self.c.workers._runtime(original)
+                    else:
+                        runtime = self.c.workers.actual(original, approval=True)
+                    require(type(runtime) is RuntimeObservation and runtime.stopped is True
+                            and data(runtime) == original["observation"],
+                            "Original stopped runtime evidence changed during source qualification")
+                except BaseException:
+                    self.c.workers._invalidate()
+                    raise
                 closed = self.c.live(_history_capture=capture) if capture is not None else self.c.live()
                 require(closed == observed and self.c.personal.intent == consent and self.c.personal.plan == choices
                         and self.c.record()["original_review"] == original["request"]["id"]
