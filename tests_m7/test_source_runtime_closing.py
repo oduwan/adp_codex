@@ -173,3 +173,33 @@ class SourceRuntimeClosingTests(unittest.TestCase):
 
     def test_custom_observer_cannot_substitute_qualified_original(self):
         self.exercise("custom-result", native=False)
+
+    def test_successful_runtime_lookup_must_match_the_qualified_observation(self):
+        with self.subject() as (f, permit):
+            before = f.c.memory.observation()
+            original = f.c.worker(f.c.record()["original_review"])
+            actual_safety = PolicyProvider._safety
+            reached, proofs = [], []
+            def safety(provider, task):
+                result = actual_safety(provider, task)
+                scope = f.c.workers._scope()
+                witness = scope["runtime"][original["request"]["id"]]
+                witness["observed"] = replace(witness["observed"], context_id="synthetic:foreign-witness-context")
+                proofs.append(snapshot(f.c.authority.directory))
+                reached.append(True)
+                return result
+            with patch.object(PolicyProvider, "_safety", safety), \
+                    patch.object(f.runtime, "_read", wraps=f.runtime._read) as read, \
+                    patch.object(f.runtime, "_stop_receipt", wraps=f.runtime._stop_receipt) as stop, \
+                    patch.object(f.c.guard, "begin", wraps=f.c.guard.begin) as begin, \
+                    patch.object(GitExecutionPort, "submit", wraps=GitExecutionPort.submit) as submit, \
+                    self.assertRaisesRegex(ADPError, "Original stopped runtime evidence changed during source qualification"):
+                f.c.provider(f.a, permit, Request(Operation.STAGE, paths=("product",)))
+            self.assertEqual(reached, [True])
+            read.assert_not_called(); stop.assert_not_called()
+            begin.assert_not_called(); submit.assert_not_called()
+            self.assertEqual(f.c.memory.observation(), before)
+            self.assertEqual(len(f.requests), 1)
+            self.assertEqual(snapshot(f.c.authority.directory), proofs[0])
+            with self.assertRaisesRegex(ADPError, "qualification invalidated"):
+                f.c.workers.records()

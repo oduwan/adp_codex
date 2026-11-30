@@ -26,3 +26,24 @@ The prior #78 call-cost tables remain source-bound historical measurements for
 #76 analysis. They are not automatically final F4 operation totals. F4 component
 costs and exact retained-evidence applicability are published in Issue #78; no
 full M3 benchmark/decomposition, pilot, full qualification or #76 work is rerun.
+
+Focused F4 verification adds eleven methods to the unchanged871-ID M7 baseline:
+882 M7 IDs/51 inventories; core211 is unchanged. Real protected synthetic files
+cover changed, missing, same-byte substituted, malformed and unconfirmed receipts.
+A separate controlled malformed in-memory witness establishes that successful
+_runtime lookup is insufficient when its observation differs; this does not
+claim a new hostile same-UID defense. No safety predicate is mocked.
+
+The frozen four-source provider component at the9a6 baseline used76 Git helpers
+with or without a witness; it completed the stage and failed the new closing
+assertions. On497a912, valid warm closure still uses76 Git helpers and adds one
+_runtime call and two protected receipt-identity evaluations. It adds no complete
+actual() call, runtime/stop file parse, Guard reservation, dispatch or Git effect.
+No-witness closure uses85 helpers in that component: +9 for its additional current
+M1 observation through actual(). It adds one actual/_runtime call, one runtime
+and one stop-receipt read, four runtime-identity evaluations (entry/closing),
+and two Worker inventory identity evaluations for this one-Worker fixture.
+original_approval remains once in both paths. Identity evaluations are not OS
+syscall counts. These are bounded component observations, not revised RUN totals.
+The accepted F3 totals remain historical analytical evidence, not unchanged F4
+measurements. Timing/CPU are single instrumented observations, not speedup claims.
