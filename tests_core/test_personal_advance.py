@@ -153,6 +153,34 @@ class AdvanceTests(AdvanceFixture):
         again=self.advance(actual)
         self.assertEqual(again['status'],'REPORTED',again)
         self.assertEqual([m for m,_,_ in self.http.effects],['POST','PUT','POST'])
+        # NEXT has separate current native base and successor scope decisions.
+        original_personal=self.personal
+        old_memory=self.c.memory
+        original_id=next(i for i,o in self.track.originals.items() if o.issue.number==1)
+        receipt=self.track.accepted(original_id,transport=self.http,runtime=self.runtime)
+        successor=self.next_choices(2)
+        next_selected=replace(actual,operations=('NEXT',),stop_after='NEXT',confirm_acceptance=False,
+            completion_reviewed=None,next_choices=successor)
+        before=old_memory.inspect();workers=len(self.requests)
+        with self.assertRaisesRegex(ADPError,'Synchronize'):
+            self.advance(next_selected)
+        self.assertEqual(old_memory.inspect(),before);self.assertEqual(len(self.requests),workers)
+        self.synchronize(receipt['merge'])  # Explicit separate project actor; engine never fetches.
+        proposed=self.advance(next_selected)
+        self.assertEqual(proposed['status'],'NEXT_PROPOSED',proposed)
+        next_selected=replace(next_selected,next_reviewed=proposed['result']['approval'],
+            setup_approved=proposed['result']['setup_approval'])
+        advanced=self.advance(next_selected)
+        self.assertEqual(advanced['status'],'NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED',advanced)
+        from adp.personal_storage import load_state
+        child=load_state(Path(advanced['directory']))
+        self.assertEqual(child.plan['issue'],2)
+        self.assertEqual(child.plan['checkout']['head'],receipt['merge'])
+        self.assertIsNone(old_memory.inspect()['state']['owner'])
+        self.assertIsNotNone(child.memory().inspect()['state']['owner'])
+        self.assertEqual(len(self.requests),workers)
+        self.assertEqual(len(self.all_comments),1);self.assertEqual(len(self.all_pulls),1)
+        self.assertEqual(original_personal.intent['approval'],self.personal.intent['approval'])
 
     def test_missing_or_changed_delegation_and_pending_intents_never_launch(self):
         choices=self.start();proposed=self.c.advance_preview(choices,transport=self.http)
