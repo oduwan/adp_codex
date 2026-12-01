@@ -14,6 +14,7 @@ from adp.storage import atomic
 from adp.schema import encode
 from test_personal_advance import AdvanceFixture
 from personal_fixtures import NativePersonalReads
+from test_config import snapshot
 
 
 class ForegroundBoundaryTests(AdvanceFixture):
@@ -39,6 +40,7 @@ class ForegroundBoundaryTests(AdvanceFixture):
                 # The actual foreground writer holds M1 while a different
                 # process executes the actual personal status CLI.
                 with self.c.memory.transaction():
+                    private=snapshot(self.personal.directory)
                     code='from adp.cli import main; import sys; raise SystemExit(main(sys.argv[1:]))'
                     args=[sys.executable,'-B','-c',code,'personal','status','--repo',self.personal.plan['checkout']['path'],
                         '--remote','forge','--directory',str(self.personal.directory)]
@@ -47,6 +49,7 @@ class ForegroundBoundaryTests(AdvanceFixture):
                     self.assertEqual(report['result']['status'],'OBSERVATION_UNAVAILABLE',report)
                     self.assertEqual(report['result']['foreground'],'UNKNOWN',report)
                     self.assertEqual(diagnostics.read_bytes(),saved)
+                    self.assertEqual(snapshot(self.personal.directory),private)
                     self.assertEqual(result.returncode,0,report)
                     observations.append({'returncode':result.returncode,'status':report['status'],'result':report['result']})
             return original(request)

@@ -5,14 +5,12 @@ import hashlib
 import json
 from pathlib import Path
 import sys
-from unittest.mock import patch
 
 from adp.discovery_schema import digest
 from adp.execution_types import WorkerResult
 from adp.guard_types import Limits,Outcome,data
 from adp.personal_product import PersonalProduct
 from adp.personal_storage import INTENT
-from adp.personal_storage import read_private
 from adp.guard_schema import requirement_id
 from adp.runtime_limits import capture_measurements,causal_details
 from adp.schema import key
@@ -26,19 +24,7 @@ class CorrectionTests(AdvanceFixture):
         self.assertEqual((self.personal.plan['window']['code_reviewers'],self.personal.plan['window']['maximum_check_observations']),(4,4))
         grant=(self.personal.directory/INTENT).read_bytes()
         actual=self.dispatch;counts={};calls=[]
-        finish_ci=PersonalProduct.conclude_ci;ci_receipts=[]
-        def capture_ci(flow,entry,result):
-            state=self.c.memory.inspect();identifier=entry['reservation']['requirement']
-            before=deepcopy(state['state']['progress_guard']['requirements'][identifier])
-            evidence={'result':deepcopy(result),'entry':deepcopy(entry),'before':before}
-            if result.get('gate') is not None:
-                evidence['receipt']=read_private(self.personal.state/'product-checks'/(digest(result['gate']['request'])+'.json'))
-            try:return finish_ci(flow,entry,result)
-            finally:
-                evidence['after']=deepcopy(self.c.memory.inspect()['state']['progress_guard']['requirements'][identifier])
-                ci_receipts.append(evidence)
-                print('ACTUAL_CI_ACCOUNTING',json.dumps(evidence,sort_keys=True),flush=True)
-        patch.object(PersonalProduct,'conclude_ci',capture_ci).start()
+        ci_receipts=self.capture_ci()
         if not reject_product:self.http.conclusion='failure'
         def dispatch(request):
             observation=actual(request)

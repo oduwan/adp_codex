@@ -1,6 +1,7 @@
 """Finite actual coordinator/CLI boundaries; controlled Worker/GitHub responses."""
 from copy import deepcopy
 from dataclasses import replace
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -100,9 +101,31 @@ class AdvanceFixture(TrackFixture):
             print('ADVANCE_REFUSAL',getattr(error,'reason',None),causal_details(error),file=sys.stderr,flush=True)
             raise
 
+    def capture_ci(self):
+        """Retain the actual pre-accounting result even on a closing refusal."""
+        from adp.discovery_schema import digest
+        from adp.personal_storage import read_private
+        original=PersonalProduct.conclude_ci;receipts=[]
+        def capture(flow,entry,result):
+            identifier=entry['reservation']['requirement']
+            evidence={'result':deepcopy(result),'entry':deepcopy(entry),
+                'before':deepcopy(self.c.memory.inspect()['state']['progress_guard']['requirements'][identifier])}
+            try:
+                if result.get('gate') is not None:
+                    evidence['receipt']=read_private(self.personal.state/'product-checks'/(digest(result['gate']['request'])+'.json'))
+                return original(flow,entry,result)
+            finally:
+                try:evidence['after']=deepcopy(self.c.memory.inspect()['state']['progress_guard']['requirements'][identifier])
+                except (ADPError,OSError) as error:evidence['after_unavailable']=type(error).__name__
+                receipts.append(evidence)
+                print('ACTUAL_CI_ACCOUNTING',json.dumps(evidence,sort_keys=True),flush=True)
+        patch.object(PersonalProduct,'conclude_ci',capture).start()
+        return receipts
+
 
 class AdvanceTests(AdvanceFixture):
     def test_actual_single_lease_five_roles_and_separate_readiness_acceptance_report(self):
+        ci_receipts=self.capture_ci()
         choices=self.start();before=self.c.memory.inspect()
         proposed=self.c.advance_preview(choices,transport=self.http)
         self.assertEqual(self.c.memory.inspect(),before);self.assertEqual(self.requests,[])
@@ -134,6 +157,11 @@ class AdvanceTests(AdvanceFixture):
         self.assertEqual(self.c.memory.inspect(),state);self.assertEqual(self.c.record(),run)
         self.assertEqual((self.personal.state/'product.json').read_bytes(),intents)
         self.assertEqual(self.http.effects,effects);self.assertEqual(len(self.requests),requests)
+        print('ACTUAL_MANUAL_MERGE_WAITING',json.dumps({'status':waiting['status'],
+            'proposal_has_token':waiting['result']['approval'] is not None,
+            'before_checkpoint':state['checkpoint'],'after_checkpoint':self.c.memory.inspect()['checkpoint'],
+            'worker_count':requests,'put_count':sum(m=='PUT' for m,_,_ in self.http.effects),
+            'ci_charge':run['observations'],'product_history_unchanged':True},sort_keys=True),flush=True)
         self.all_pulls[0]['draft']=True
         later=replace(choices,operations=('MERGE','COMPLETE','REPORT'),stop_after='REPORT',delegate_merge=True,accept_envelope=True)
         waiting=self.advance(later)
@@ -158,6 +186,10 @@ class AdvanceTests(AdvanceFixture):
         old_memory=self.c.memory
         original_id=next(i for i,o in self.track.originals.items() if o.issue.number==1)
         receipt=self.track.accepted(original_id,transport=self.http,runtime=self.runtime)
+        print('ACTUAL_ORDINARY_BEFORE_NEXT',json.dumps({'source':receipt['source'],'merge':receipt['merge'],
+            'workers':len(self.requests),'ci_charges':self.c.record()['observations'],
+            'premerge_ci':ci_receipts[-1],'comment_count':len(self.all_comments),
+            'pull_count':len(self.all_pulls),'effects':[m for m,_,_ in self.http.effects]},sort_keys=True),flush=True)
         successor=self.next_choices(2)
         next_selected=replace(actual,operations=('NEXT',),stop_after='NEXT',confirm_acceptance=False,
             completion_reviewed=None,next_choices=successor)
@@ -166,7 +198,20 @@ class AdvanceTests(AdvanceFixture):
             self.advance(next_selected)
         self.assertEqual(old_memory.inspect(),before);self.assertEqual(len(self.requests),workers)
         self.synchronize(receipt['merge'])  # Explicit separate project actor; engine never fetches.
-        proposed=self.advance(next_selected)
+        from network_fixtures import gv
+        self.assertEqual(gv(self.a,'rev-parse','HEAD'),receipt['merge'])
+        self.assertEqual(gv(self.store,'rev-parse','refs/heads/trunk'),receipt['merge'])
+        before=old_memory.inspect()
+        try:proposed=self.advance(next_selected)
+        except BaseException as error:
+            after=old_memory.inspect()
+            print('ACTUAL_NEXT_ADMISSION_REFUSAL',json.dumps({'type':type(error).__name__,'predicate':str(error),
+                'original_default_head':original_personal.plan['checkout']['head'],
+                'current_default_head':gv(self.a,'rev-parse','HEAD'),'native_base':receipt['merge'],
+                'feature_source':self.c.revision(),'before_checkpoint':before['checkpoint'],
+                'after_checkpoint':after['checkpoint'],'canonical_unchanged':before==after,
+                'workers_before':workers,'workers_after':len(self.requests)},sort_keys=True),flush=True)
+            raise
         self.assertEqual(proposed['status'],'NEXT_PROPOSED',proposed)
         next_selected=replace(next_selected,next_reviewed=proposed['result']['approval'],
             setup_approved=proposed['result']['setup_approval'])
