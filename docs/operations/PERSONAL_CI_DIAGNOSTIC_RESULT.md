@@ -30,7 +30,8 @@ redaction, limited trace overhead and original limits.
 
 ## Actual one-method outcome
 
-Python3.11.10 / Git2.34.1; existing qualifier; fresh owned disposable Git/M1/M2;
+Python3.11.10 is recorded in the actual suite. Git2.34.1 is inherited tool-context
+evidence, not a fresh per-run version capture. Existing qualifier; fresh disposable Git/M1/M2;
 existing explicitly synthetic Worker and remote responses. No seeded acceptance,
 restarted prerequisite, extra observation or fake CI PASS.
 
