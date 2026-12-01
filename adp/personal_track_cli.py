@@ -74,17 +74,8 @@ def dispatch(args, personal, *, transport=None, ci_transport=None, publication_t
     if action == "completion-preview":
         return c.track.completion_preview(f)
     if action == "complete":
-        existed = c.track.completion_path(typed(Identity, c.track.link["identity"])).exists()
-        result = c.track.complete(f, reviewed=args.reviewed, authorized=args.authorize_memory_write,
+        return c.track.accept_completion(f, reviewed=args.reviewed, authorized=args.authorize_memory_write,
             confirm_acceptance=args.confirm_project_acceptance)
-        report = {"status": "ACCEPTED_COMPLETION", "result": {"identity": result["identity"], "source": result["source"],
-            "merge": result["merge"], "actor": "github-user:" + str(result["actor"]), "evidence": digest(result)}}
-        if not existed:
-            from .backup import personal as export
-            backup = export(c, "TICKET_COMPLETE")
-            if backup is not None:
-                report["result"]["backup"] = backup
-        return report
     if action == "report-preview":
         proposed = f.report_preview(); proposed.pop("binding", None)
         return proposed
@@ -96,13 +87,7 @@ def dispatch(args, personal, *, transport=None, ci_transport=None, publication_t
     if action == "report-status":
         return f.report_status()
     require(action in ("next-preview", "next"), "Unsupported track command")
-    selected = [i for i, o in c.track.originals.items() if o.issue.number == args.next_issue]
-    require(len(selected) == 1, "Next Issue must be in the frozen original inventory")
-    directory = c.track.root / "windows" / digest(selected[0])
-    choices = PersonalChoices(args.next_issue, directory, tuple(args.path), branch=args.feature_branch,
-        workspace=args.feature_workspace, commit_message=args.commit_message, commit_body=args.commit_body,
-        checks=tuple(args.check), accept_native_job_records=args.accept_native_job_records, seconds=args.seconds,
-        use_redundant_copy=personal.plan["backup_repository"] is not None, backup_repository=personal.plan["backup_repository"])
+    choices = next_choices(args, personal, c.track, seconds=args.seconds)
     c.ci_transport = ci_transport or f.read
     if action == "next-preview":
         proposed = c.track.next_preview(f, choices)
@@ -117,3 +102,13 @@ def dispatch(args, personal, *, transport=None, ci_transport=None, publication_t
     result = c.track.next(f, choices, reviewed=args.reviewed, setup_approval=args.setup_approved,
         authorized=args.authorize_memory_write)
     return {"status": result["status"], "result": result}
+
+
+def next_choices(args, personal, track, *, seconds):
+    selected = [i for i, o in track.originals.items() if o.issue.number == args.next_issue]
+    require(len(selected) == 1, "Next Issue must be in the frozen original inventory")
+    directory = track.root / "windows" / digest(selected[0])
+    return PersonalChoices(args.next_issue, directory, tuple(args.path), branch=args.feature_branch,
+        workspace=args.feature_workspace, commit_message=args.commit_message, commit_body=args.commit_body,
+        checks=tuple(args.check), accept_native_job_records=args.accept_native_job_records, seconds=seconds,
+        use_redundant_copy=personal.plan["backup_repository"] is not None, backup_repository=personal.plan["backup_repository"])

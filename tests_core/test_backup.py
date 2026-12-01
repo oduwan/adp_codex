@@ -170,6 +170,9 @@ class BackupTests(unittest.TestCase):
         c=SimpleNamespace()
         p=SimpleNamespace(record=lambda:None,intent=lambda *a,**kw:{'status':'PR_PRESENT','accounting':'RECORDED'},
             status=lambda **kw:{'status':'PR_DRAFT'})
+        from types import MethodType
+        p.c=c
+        p.create_pr=MethodType(__import__('adp.personal_product',fromlist=['PersonalProduct']).PersonalProduct.create_pr,p)
         args=SimpleNamespace(**fields)
         with patch('adp.personal_product_cli.ProductCoordinator',return_value=c), \
              patch('adp.personal_product_cli.PersonalProduct',return_value=p), \
@@ -191,6 +194,8 @@ class BackupTests(unittest.TestCase):
             return {'identity':identity,'source':'a'*40,'merge':'b'*40,'actor':1}
         track=SimpleNamespace(link={'identity':identity},completion_path=lambda i:completion,complete=complete)
         c.track=track
+        track.c=c
+        track.accept_completion=MethodType(__import__('adp.personal_track',fromlist=['PersonalTrack']).PersonalTrack.accept_completion,track)
         args=SimpleNamespace(enroll_command='complete',reviewed='exact',authorize_memory_write=True,confirm_project_acceptance=True)
         with patch('adp.personal_track_cli.ProductCoordinator',return_value=c), \
              patch('adp.personal_track_cli.PersonalProduct',return_value=p), \

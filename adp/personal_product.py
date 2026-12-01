@@ -592,17 +592,29 @@ class PersonalProduct:
         require(callable(getattr(self, "_policy_final", None)) and self._policy_final() is True,
                 "Current exact M3 final authorization required")
 
+    def create_pr(self, **choices):
+        """One actual PR operation and its existing optional post-accounting hook."""
+        prior = (self.record() or {}).get("pull")
+        result = self.intent("PR", **choices)
+        if (prior is None and not choices.get("reconcile_only", False)
+                and result["status"] == "PR_PRESENT" and result.get("accounting") == "RECORDED"):
+            from .backup import personal as export
+            backup = export(self.c, "PR_OPEN")
+            if backup is not None:
+                result["backup"] = backup
+        return result
+
     @network_operation("product.intent")
     @historical_operation
     def intent(self, operation, *, reviewed, authorized, authorize_memory, assume_quiescence, confirm_rules,
                title=None, body=None, method=None, delegate=False, accept_envelope=False, accept_plan_unavailable=False,
-               reconcile_only=False):
+               reconcile_only=False, _lease=None):
         require(reconcile_only is True and authorize_memory is True
                 or not reconcile_only and authorized is True and authorize_memory is True and assume_quiescence is True and confirm_rules is True,
                 "Separate exact operator effect, memory migration, project rules and quiescence approvals required")
         require(reconcile_only or operation != "MERGE" or delegate is True and accept_envelope is True,
                 "Merge defaults MANUAL; separately delegate the observed-base envelope")
-        with invocation_lock(self.c.memory.control, memory=self.c.memory):
+        with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory):
             original = {}
             row = self.record()
             old = next((r for r in row["intents"] if r["approval"] == reviewed), None) if row else None
@@ -895,9 +907,9 @@ class PersonalProduct:
 
     @network_operation("product.execute_ci", enabled=lambda self, operation, **k: operation == "CI")
     @historical_operation
-    def execute(self, operation, *, reviewed, authorized, accept_native=False, confirm_no_checks=False):
+    def execute(self, operation, *, reviewed, authorized, accept_native=False, confirm_no_checks=False, _lease=None):
         require(authorized is True, "Separately authorize this finite personal execution")
-        with invocation_lock(self.c.memory.control, memory=self.c.memory):
+        with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory):
             row = self.record()
             require(row is not None and row["pull"] is not None, "Original PR required")
             entry = next((r for r in row["execution"] if r["approval"] == reviewed), None)

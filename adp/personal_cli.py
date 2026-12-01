@@ -27,6 +27,7 @@ from .runtime_limits import (BUDGET_REFUSALS, DIAGNOSTIC_REASONS, REQUEST_STAGES
     BudgetRefusal, causal_details, capture_measurements, load_runtime_limits)
 
 ACTIONS = ("inspect", "plan", "apply", "status", "doctor", "preview", "reconnect", "run", "resume", "handoff")
+ADVANCE = ("advance-preview", "advance")
 STATUSES = ("status", "track-status", "publication-status", "product-status", "report-status")
 
 
@@ -78,6 +79,7 @@ def add_commands(commands):
 
 
 def publication_commands(stages, *, codex=False):
+    advance_commands(stages, codex=codex)
     from .personal_recovery_cli import commands as recovery_commands
     recovery_commands(stages, codex=codex)
     for action in ARCHIVAL:
@@ -113,6 +115,62 @@ def publication_commands(stages, *, codex=False):
             parser.add_argument("--assume-administrative-quiescence", action="store_true")
             parser.add_argument("--confirm-project-publication-rules", action="store_true")
             parser.add_argument("--accept-plan-unavailable", action="store_true", help="Separately accept the exact proposal's private personal plan limitation; waive no project requirement")
+
+
+def advance_commands(stages, *, codex=False):
+    for action in ADVANCE:
+        p = stages.add_parser(action, help="One explicitly delegated finite foreground slice of the existing personal executor")
+        p.add_argument("--repo", type=Path, required=True)
+        p.add_argument("--remote", required=True)
+        p.add_argument("--directory", type=Path, required=True)
+        p.add_argument("--github-id")
+        p.add_argument("--issue", type=int)
+        if codex:
+            p.add_argument("--personal", action="store_true", required=True)
+        p.add_argument("--stop-after", choices="RUN PUSH PR CI REVIEW MERGE COMPLETE REPORT NEXT".split(), default="REVIEW")
+        p.add_argument("--allow-operation", choices="RUN PUSH PR CI REVIEW CORRECT MERGE COMPLETE REPORT NEXT".split(), action="append", default=[])
+        p.add_argument("--title")
+        p.add_argument("--body")
+        for flag in ("authorize-memory-write", "assume-administrative-quiescence", "confirm-project-rules",
+                     "accept-plan-unavailable", "accept-native-job-records", "confirm-no-required-checks",
+                     "delegate-merge", "accept-head-atomic-base-observed", "confirm-project-acceptance"):
+            p.add_argument("--" + flag, action="store_true")
+        p.add_argument("--merge-method", choices=("merge", "squash"), default="merge")
+        p.add_argument("--completion-reviewed", help="Existing actual observed completion proposal; never future acceptance")
+        p.add_argument("--next-issue", type=int)
+        p.add_argument("--path", action="append", default=[])
+        p.add_argument("--feature-branch")
+        p.add_argument("--feature-workspace", type=Path)
+        p.add_argument("--commit-message")
+        p.add_argument("--commit-body", default="")
+        p.add_argument("--check", action="append", default=[])
+        p.add_argument("--next-seconds", type=int)
+        p.add_argument("--next-reviewed")
+        p.add_argument("--setup-approved")
+        if action == "advance":
+            p.add_argument("--reviewed", required=True)
+            p.add_argument("--authorize-execution", action="store_true")
+
+
+def advance_dispatch(args, personal, *, transport, ci_transport, runtime, clock, publication_transport):
+    from .personal_runner import AdvanceSelection
+    from .personal_product_review import ProductCoordinator
+    c = ProductCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock)
+    successor = None
+    if args.next_issue is not None:
+        require(c.track is not None and args.next_seconds is not None, "Supply exact frozen successor scope and its new finite window")
+        from .personal_track_cli import next_choices
+        successor = next_choices(args, personal, c.track, seconds=args.next_seconds)
+    selected = AdvanceSelection(operations=tuple(args.allow_operation), stop_after=args.stop_after, title=args.title, body=args.body,
+        authorize_memory=args.authorize_memory_write, assume_quiescence=args.assume_administrative_quiescence,
+        confirm_rules=args.confirm_project_rules, accept_plan_unavailable=args.accept_plan_unavailable,
+        accept_native=args.accept_native_job_records, confirm_no_checks=args.confirm_no_required_checks,
+        delegate_merge=args.delegate_merge, merge_method=args.merge_method, accept_envelope=args.accept_head_atomic_base_observed,
+        completion_reviewed=args.completion_reviewed, confirm_acceptance=args.confirm_project_acceptance,
+        next_choices=successor, next_reviewed=args.next_reviewed, setup_approved=args.setup_approved)
+    if args.enroll_command == "advance-preview":
+        return c.advance_preview(selected, transport=publication_transport)
+    return c.advance(selected, reviewed=args.reviewed, authorized=args.authorize_execution, transport=publication_transport)
 
 
 def retained(args, *, resolve=True):
@@ -177,7 +235,7 @@ def _measured_run(args, capture, *, transport, ci_transport, runtime, clock, pub
         diagnostic = _retain_measurements(personal, capture, time.monotonic() - started, command=args.enroll_command)
         # Diagnostics cannot change the ordinary result/exit code or authorize
         # anything. Unexpected product exceptions still propagate unchanged.
-        if "result" in locals() and args.enroll_command in PUBLICATION + PRODUCT + TRACK + STATUSES:
+        if "result" in locals() and args.enroll_command in PUBLICATION + PRODUCT + TRACK + ADVANCE + STATUSES:
             result[0]["runtime_diagnostics"] = diagnostic
 
 
@@ -198,7 +256,7 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
         # strings, endpoints, Worker content and credentials are never copied.
         names = {"network", "network.request", "network.inspect_ref", "network.upload", "http.request", "discovery", "enrollment.selection",
             "forge.inventory", "forge.observe", "forge.submit", "project.validation_observation",
-            "personal.validation_admission", "product.review_admission", "backup.export"}
+            "personal.validation_admission", "product.review_admission", "personal.advance_preview", "backup.export"}
         names.update("publication." + n for n in ("proposed", "preview", "publish", "status"))
         names.update("product." + n for n in ("proposed", "intent", "execution_preview", "execute_ci", "status",
             "report_preview", "report_observation", "report", "report_status"))
@@ -257,7 +315,7 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
             truncated |= bool(raw["refusals_dropped"])
             records.append(row)
         body = {"schema_version": 1, "invocation_wall_excluding_retention_seconds": number(elapsed), "operations": records,
-            "command": command if command in ACTIONS + PUBLICATION + PRODUCT + TRACK else "UNKNOWN",
+            "command": command if command in ACTIONS + ADVANCE + PUBLICATION + PRODUCT + TRACK else "UNKNOWN",
             "truncated": truncated, "operations_dropped": number(capture["dropped"]), "recording_errors": number(capture["errors"]),
             "qualification": "NOT_CLAIMED",
             "coverage": "EXISTING_OPERATION_SCOPES_ONLY", "latency_basis": "CAS_SETUP_THROUGH_TRANSPORT_OR_DECORATED_HTTP"}
@@ -291,19 +349,19 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
 
 def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, publication_transport=None):
     action = args.enroll_command
-    operation = action if action in ACTIONS + PUBLICATION + PRODUCT + TRACK + ARCHIVAL + RECOVERY else "UNKNOWN"
+    operation = action if action in ACTIONS + ADVANCE + PUBLICATION + PRODUCT + TRACK + ARCHIVAL + RECOVERY else "UNKNOWN"
     report = {"schema_version": 1, "backend": "PERSONAL", "command": action,
-        "mode": "MUTATING" if action in ("apply", "run", "resume", "handoff", "publish", "pr-create", "check-ci", "product-resume", "merge") + WRITES + RECOVERY_WRITES else "READ_ONLY",
+        "mode": "MUTATING" if action in ("apply", "run", "resume", "handoff", "publish", "pr-create", "check-ci", "product-resume", "merge", "advance") + WRITES + RECOVERY_WRITES else "READ_ONLY",
         "status": "UNKNOWN", "questions": [], "plan": None, "approval": None, "result": None, "blockers": [],
         "runtime_qualification": "NOTRUN"}
     try:
         if action == "capabilities":
-            report.update(status="AVAILABLE", result={"actions": list(ACTIONS + PUBLICATION + PRODUCT + TRACK + ARCHIVAL + RECOVERY), "scope": "LOCAL_DRAFT",
+            report.update(status="AVAILABLE", result={"actions": list(ACTIONS + ADVANCE + PUBLICATION + PRODUCT + TRACK + ARCHIVAL + RECOVERY), "scope": "LOCAL_DRAFT",
                 "providers": "NOT_REQUIRED", "external_operations": "NOT_DELEGATED",
                 "publication": {"status": "AVAILABLE_UNDER_SEPARATE_EXACT_APPROVAL", "credential_envelope": "OPERATOR_ADMINISTRATIVE_QUIESCENCE"}})
             assert_public(report)
             return report, 0
-        require(action in ACTIONS + PUBLICATION + PRODUCT + TRACK + ARCHIVAL + RECOVERY, "Unsupported personal command")
+        require(action in ACTIONS + ADVANCE + PUBLICATION + PRODUCT + TRACK + ARCHIVAL + RECOVERY, "Unsupported personal command")
         require(not any(getattr(args, name, None) for name in ("operator_trust", "operator_socket", "operator_profile")),
                 "Choose personal mode or the unchanged signed-provider mode; never convert an enrollment")
         require(getattr(args, "rounds", 1) == 1 and getattr(args, "maximum_parallel", 1) == 1,
@@ -335,6 +393,17 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
             return report, 0 if report["status"] in ("TRACK_PROPOSED", "TRACK_ENROLLED", "COMPLETE", "ACTIVE_ORIGINAL", "NEXT_SCOPE_REQUIRED",
                 "COMPLETION_PROPOSED", "ACCEPTED_COMPLETION", "REPORT_PROPOSED", "REPORTED", "NOT_DELEGATED",
                 "NEXT_PROPOSED", "NEXT_PROPOSED_RETAINED", "NEXT_ALREADY_ENROLLED", "NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED") else 4
+        if action in ADVANCE:
+            if transport is None:
+                transport, ci_transport = _read_transports(discovery_token("GH_TOKEN"))
+            result = advance_dispatch(args, retained(args), transport=transport, ci_transport=ci_transport,
+                runtime=runtime, clock=clock, publication_transport=publication_transport)
+            report.update(result)
+            assert_public(report)
+            return report, 0 if report["status"] in ("ADVANCE_PROPOSED", "LOCAL_DRAFT_CODE_REVIEWED", "PUBLISHED_UNACCEPTED",
+                "PR_PRESENT", "PASS", "NOT_REQUIRED", "PRODUCT_REVIEWED", "MERGED_DELEGATED_VERIFIED", "MERGED_EXTERNALLY_VERIFIED",
+                "AWAITING_ACCEPTANCE", "ACCEPTED_COMPLETION", "REPORTED", "NEXT_SCOPE_REQUIRED", "NEXT_PROPOSED",
+                "NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED", "NEXT_ALREADY_ENROLLED", "WAITING_HUMAN_APPROVAL", "NOT_DELEGATED") else 4
         if action in PRODUCT:
             from .personal_product_cli import dispatch
             result = dispatch(args, retained(args), runtime=runtime, clock=clock, transport=publication_transport)

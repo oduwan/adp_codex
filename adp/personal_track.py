@@ -529,12 +529,26 @@ class PersonalTrack:
         return {"status": "COMPLETION_PROPOSED", "result": view,
             "approval": ("personal-completion2:" if c.episode else "personal-completion:") + digest(view)}
 
+    def accept_completion(self, product, **choices):
+        """Actual separate acceptance; optional export follows mandatory success."""
+        from .discovery_types import Identity
+        existed = self.completion_path(typed(Identity, self.link["identity"])).exists()
+        result = self.complete(product, **choices)
+        report = {"status": "ACCEPTED_COMPLETION", "result": {"identity": result["identity"], "source": result["source"],
+            "merge": result["merge"], "actor": "github-user:" + str(result["actor"]), "evidence": digest(result)}}
+        if not existed:
+            from .backup import personal as export
+            backup = export(self.c, "TICKET_COMPLETE")
+            if backup is not None:
+                report["result"]["backup"] = backup
+        return report
+
     @network_operation("track.complete", service=lambda self, product, **k: product.service)
     @historical_operation
-    def complete(self, product, *, reviewed, authorized, confirm_acceptance):
+    def complete(self, product, *, reviewed, authorized, confirm_acceptance, _lease=None):
         require(authorized is True and confirm_acceptance is True, "Separately confirm this original's actual project acceptance")
         identity = typed(Issue, self.personal.intent["original"]).identity
-        with invocation_lock(self.c.memory.control, memory=self.c.memory):
+        with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory):
             path = self.completion_path(identity)
             if path.exists():
                 return self.accepted(identity, transport=product.transport, runtime=product.c.runtime)

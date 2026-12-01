@@ -217,13 +217,13 @@ class PersonalReport(PersonalProduct):
 
     @network_operation("product.report")
     @historical_operation
-    def report(self, *, reviewed, authorized, authorize_memory, assume_quiescence, confirm_rules, reconcile_only=False):
+    def report(self, *, reviewed, authorized, authorize_memory, assume_quiescence, confirm_rules, reconcile_only=False, _lease=None):
         require(reconcile_only is True and authorize_memory is True
                 or not reconcile_only and authorized is True and authorize_memory is True and assume_quiescence is True and confirm_rules is True,
                 "Separate exact REPORT, memory, rules and administrative-quiescence approvals required")
         if not reconcile_only:
             self.c.live()
-        with invocation_lock(self.c.memory.control, memory=self.c.memory):
+        with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory):
             row = self.report_record()
             retained = row is not None
             if row is not None and row["action"] in self.journal.inspect()["state"]["execution"]["actions"]:

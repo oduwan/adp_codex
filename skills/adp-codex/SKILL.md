@@ -84,6 +84,58 @@ For an intended later publication, explain that restriction before the approved
 local run and use its UTC environment (`TZ=UTC`). Never rewrite a preexisting
 unsupported commit or transfer review to a new SHA merely to make upload pass.
 
+## Explicit finite foreground lifecycle
+
+For an explicitly requested personal lifecycle, require `advance-preview` and
+`advance` in personal capabilities. Use the exact managed engine above for both
+`adp personal` and `adp codex ... --personal`; never probe an older launcher or
+fall back to PATH. Select only the existing enrollment and frozen original track.
+Setup and track registration remain separate; this command does not enroll tasks.
+
+Use `advance-preview` with an explicit `--allow-operation` for every delegated
+operation and `--stop-after` milestone. Present the complete conditional selection:
+original requirements/paths/governance, actual repository/owner/base/feature,
+non-force publication and credential/quiescence warrant, exact Draft PR title/body,
+check/native-record or verified no-check assent, original role/window limits,
+optional delegated merge method/envelope, reporting target/template, and original
+backup choice. Missing permission stays NOT_DELEGATED. Future source is limited
+to the actual independently reviewed RUN/CORRECT result; never an arbitrary SHA.
+The preview is not authority. After explicit approval of that exact selection,
+call `advance` once with the same choices, its `--reviewed` token and
+`--authorize-execution`. The existing executor relays actual stage tokens; do not
+recreate a shell/CLI loop or interpret successive statuses with the parent model.
+The manual commands below remain available with their separate exact approvals.
+
+Keep the original foreground process/session. Wait on that same session for its
+actual outcome. Silence or an unrelated concurrent read-only status of UNKNOWN,
+BUSY or observation-unavailable never authorizes cancellation, a replacement
+Worker, or a retry. Do not start a parallel mutating command. The actual original
+enrollment expiry governs execution: an approved 3600-second window must not be
+replaced by a fresh 1800-second supervisor default. Use a host/session able to
+supervise the actual remaining window; if unavailable, stop before launch rather
+than inventing a shorter run. There is no aggregate network budget: each existing
+operation keeps its own original10/150/128 and all narrower limits. On a genuine
+interruption or expiry retain actual confirmed-stop/accounting evidence; process
+exit alone is not proof of confirmed stop. Unknown delivery/stops require the
+existing exact observation/reconciliation path, never a new intent or token.
+
+Stop for actual pending/unknown CI, native approvals, Draft/manual readiness,
+changed base/policy/source, authority or Guard/resource refusal. There is no
+PR-ready operation or automatic base fetch/synchronization. Corrections require
+actual recorded in-scope failure and explicit CORRECT delegation, within the
+original admitted capacities; they preserve the same feature and original PR.
+Do not call a corrected SHA or green CI a completed correction lifecycle.
+
+Actual project acceptance remains a separate decision after observed merge.
+Show the returned completion proposal and ask for confirmation of that exact
+product; only a new reviewed continuation may supply `--completion-reviewed`
+and `--confirm-project-acceptance` with COMPLETE authority. REPORT may then use
+its expressly approved existing truthful deterministic template and original
+Issue target. NEXT requires the exact current native base already local and
+separately approved successor scope/setup tokens; it runs after the old invocation
+lease ends and starts no child Worker. Reconnect and approve that next invocation
+separately. Never infer acceptance or new task authority from a stop milestone.
+
 For a separately requested feature publication, follow
 [personal publication](../../docs/operations/PERSONAL_PUBLICATION.md).
 Require `publication-preview` in personal capabilities; run it with the same

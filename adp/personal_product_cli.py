@@ -53,20 +53,14 @@ def dispatch(args, personal, *, runtime=None, clock=None, transport=None):
         proposed.pop("binding", None)
         return proposed
     if action in ("pr-create", "merge"):
-        prior_pull = (f.record() or {}).get("pull") if action == "pr-create" else None
-        result = f.intent("PR" if action == "pr-create" else "MERGE", reviewed=args.reviewed,
+        execute = f.create_pr if action == "pr-create" else lambda **choices: f.intent("MERGE", **choices)
+        result = execute(reviewed=args.reviewed,
             authorized=args.authorize_pr if action == "pr-create" else args.authorize_merge,
             authorize_memory=args.authorize_memory_write, assume_quiescence=args.assume_administrative_quiescence,
             confirm_rules=args.confirm_project_rules, title=getattr(args, "title", None), body=getattr(args, "body", None),
             method=getattr(args, "merge_method", None), delegate=getattr(args, "delegate_merge", False),
             accept_envelope=getattr(args, "accept_head_atomic_base_observed", False),
             accept_plan_unavailable=getattr(args, "accept_plan_unavailable", False), reconcile_only=getattr(args, "reconcile_only", False))
-        if (action == "pr-create" and prior_pull is None and not getattr(args, "reconcile_only", False)
-                and result["status"] == "PR_PRESENT" and result.get("accounting") == "RECORDED"):
-            from .backup import personal as export
-            backup = export(c, "PR_OPEN")
-            if backup is not None:
-                result["backup"] = backup
         return {"status": result["status"], "result": result}
     if action == "product-status":
         result = f.status(manual_method=args.merge_method)

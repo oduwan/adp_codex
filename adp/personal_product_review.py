@@ -40,6 +40,305 @@ def original_with_own_relation(original, observed, identity, repository):
 
 
 class ProductCoordinator(PersonalCoordinator):
+    def _advance_proposal(self, choices, transport):
+        from .personal_runner import AdvanceSelection
+        from .network_git import GitHubCAS, GitHubTarget
+        from .personal_product_http import PersonalProductTransport, PersonalProjectRead
+        from .personal_product_policy import observe_policy, product_text
+        from .personal_publication import read_originals, WARRANT, POLICY_ASSENT
+        from .personal_github import owned_repository
+        from .personal_rules import PERSONAL_REF_QUERY, ref_value, inspect_ref
+        from .personal_storage import read_private
+        require(type(choices) is AdvanceSelection, "Exact typed advance choices required")
+        selected = choices.values()
+        if "PR" in choices.operations:
+            product_text(choices.title, choices.body)
+        invocation, _ = self.invocation()
+        p = self.personal.plan
+        target = GitHubTarget(self.personal.repository_id, p["repository"]["node_id"], p["repository"]["database_id"],
+            *p["repository"]["name"].split("/"), p["feature"]["branch"])
+        http = transport or PersonalProductTransport(target, protected_roots=(self.personal.directory,
+            self.personal.feature, p["checkout"]["path"]))
+        service = GitHubCAS(target, http, personal=True, clock=self.clock)
+        service.personal_context = (p["repository"], p["owner"])
+        service.bind_control(self.memory.control)
+        read = PersonalProjectRead(service)
+        # A distinct bounded admission observation, never the lifecycle Budget.
+        with service.bounded(name="personal.advance_preview", seconds=p["window"]["expires_at"] - self.clock()):
+            repo = {}
+            owner = owned_repository(read, p["repository"]["name"], self.personal.repository_id, _repository=repo)
+            require(owner == p["owner"] and owner["push_access"] and repo.get("node_id") == target.node_id
+                    and repo.get("default_branch") == p["repository"]["default_branch"], "Advance repository/owner changed")
+            old = inspect_ref(service, writable=True, _identity=(repo, owner))
+            remote = service._repository(PERSONAL_REF_QUERY, {"ref": target.ref})
+            base_ref = "refs/heads/" + p["repository"]["default_branch"]
+            base = ref_value({"ref": remote.get("defaultBranchRef")}, p["repository"]["default_branch"])
+            require(base is not None and ref_value(remote, target.branch) == old, "Advance ref observations differ")
+            policy = observe_policy(read, target, base_ref, personal=(p["repository"], p["owner"]),
+                expected_sha=base, expected_head=old, service=service, _identity=(repo, owner))
+            if (self.personal.state / "product.json").exists():
+                from .personal_product import PersonalProduct
+                PersonalProduct(self, transport=transport)
+            issues = []
+            read_originals(read, self.personal.repository_id, p["repository"]["name"],
+                [target.api + "/issues/" + str(p["issue"])], clock=self.clock,
+                request_limit=service.limits.request_limit, _issues=issues)
+            require(len(issues) == 1 and self.original_matches(issues[0]), "Advance original scope changed")
+            external = {"base_ref": base_ref, "base_sha": base, "expected_old": old, "policy": policy,
+                "feature_policy": service.personal_policy, "credential_provenance": http.credential_provenance,
+                "merge_methods": [m for m, k in (("merge", "allow_merge_commit"), ("squash", "allow_squash_merge")) if repo.get(k) is True]}
+            binding = http.credential_binding
+        require(self.memory.observation()["checkpoint"] == invocation["checkpoint"], "Advance canonical subject changed")
+        retained = {name: digest(read_private(self.personal.state / name, optional=True))
+            for name in ("product.json", "publication.json", "report.json", "track-link.json", "next-intent.json")}
+        view = {"invocation": invocation, "selection": selected, "external": external, "retained": retained,
+            "original": self.personal.intent["original"], "governance": self.personal.intent["governance"],
+            "paths": p["paths"], "window": p["window"], "backup_repository": p["backup_repository"],
+            "runtime_limits": service.limits.values(), "publication_warrant": WARRANT, "publication_rules_assent": POLICY_ASSENT,
+            "report_rule": "Existing PersonalReport accepted-completion summary, original Issue target only; no closure/edit",
+            "future_source": "Only the exact independently reviewed source produced by this admitted RUN/CORRECT",
+            "acceptance": "Separate actual observed completion token required", "successor": "Separate exact NEXT/setup tokens; no child Worker"}
+        identity = typed(Issue, self.personal.intent["original"]).identity
+        if self.track is not None and self.track.completion_path(identity).exists():
+            accepted = self.track.accepted(identity, transport=transport, runtime=self.runtime)
+            require(accepted is not None, "Current accepted completion unavailable")
+            view["accepted_completion"] = digest(accepted)
+        elif choices.confirm_acceptance:
+            from .personal_product import PersonalProduct
+            require(self.track is not None, "Completion requires the frozen original track")
+            completion = self.track.completion_preview(PersonalProduct(self, transport=transport))
+            require(choices.completion_reviewed == completion["approval"], "Actual accepted-completion proposal changed")
+            view["completion"] = completion
+        return view, "personal-advance:" + digest({"view": view, "credential": binding}), binding
+
+    def advance_preview(self, choices, *, transport=None):
+        view, token, _ = self._advance_proposal(choices, transport)
+        return {"status": "ADVANCE_PROPOSED", "result": view, "approval": token}
+
+    def _advance_stage(self, proposal, choices, admitted, binding, transport, revision, old):
+        """Check actual existing proposal operands against the reviewed selection."""
+        p = self.personal.plan
+        require(transport.credential_binding == binding, "Advance credential changed")
+        require(proposal.get("revision") == revision == self.revision()
+                and proposal.get("source_ref") == "refs/heads/" + p["feature"]["branch"]
+                and proposal.get("setup", proposal.get("setup_approval")) == self.personal.intent["approval"],
+                "Advance source/enrollment changed")
+        if proposal["operation"] == "PUSH":
+            require(proposal["expected_old"] == old and proposal.get("plan_policy") == admitted["feature_policy"],
+                    "Advance expected-old feature or feature policy changed")
+        else:
+            facts = proposal["facts"]
+            require(all(facts[k] == admitted[k] for k in ("base_ref", "base_sha", "policy")), "Advance base or policy changed")
+            if proposal["operation"] == "PR":
+                require(proposal["title"] == choices.title and proposal["body"] == choices.body, "Advance PR text changed")
+            if proposal["operation"] == "MERGE":
+                require(proposal["method"] == choices.merge_method and proposal["method"] in admitted["merge_methods"],
+                        "Advance merge method changed")
+
+    def advance(self, choices, *, reviewed, authorized, transport=None):
+        from .execution_memory import invocation_lock
+        require(authorized is True, "Separately approve the exact conditional foreground invocation")
+        with invocation_lock(self.memory.control, memory=self.memory) as lease:
+            view, token, binding = self._advance_proposal(choices, transport)
+            require(token == reviewed, "Advance changed under the original invocation lease")
+            try:
+                result = self._advance_selected(choices, view, binding, lease, transport)
+            finally:
+                self.stop_workers()
+        # NEXT owns its existing separate track/old-owner/child namespace path.
+        # Never pass the old owning lease/view through that transition.
+        if result["status"] == "NEXT_PROPOSED" and choices.next_reviewed is not None:
+            from .personal_product import PersonalProduct
+            require("NEXT" in choices.operations and choices.authorize_memory,
+                    "Separate successor admission is not delegated")
+            require(result["result"]["approval"] == choices.next_reviewed
+                    and result["result"]["setup_approval"] == choices.setup_approved, "Exact successor approvals changed")
+            return self.track.next(PersonalProduct(self, transport=transport), choices.next_choices,
+                reviewed=choices.next_reviewed, setup_approval=choices.setup_approved, authorized=choices.authorize_memory)
+        return result
+
+    def _advance_selected(self, choices, view, binding, lease, transport):
+        from .personal_product import PersonalProduct
+        from .personal_publication import PersonalPublication
+        from .personal_report import PersonalReport
+        stages = "RUN PUSH PR CI REVIEW MERGE COMPLETE REPORT NEXT".split()
+        through = stages.index(choices.stop_after)
+        history = []
+        def stop(status, detail=None):
+            return {"status": status, "result": detail, "stages": history,
+                "expires_at": self.personal.plan["window"]["expires_at"], "successor_execution": "NOT_AUTHORIZED"}
+        def permitted(stage):
+            return stage in choices.operations and stages.index(stage) <= through
+        def reached_stage(stage, result):
+            history.append({"stage": stage, "status": result["status"], "revision": self.revision()})
+        observed = self.live()
+        pending = [a for a in observed["state"]["execution"]["actions"].values()
+            if a["task_key"] == key(self.task_id) and a["status"] != "OBSERVED"]
+        workers = self.workers.records()
+        if pending or any(w["phase"] != "ACCOUNTED" for w in workers) or (self.record() or {}).get("coordination"):
+            return stop("RECONCILIATION_REQUIRED", {"actions": [a["operation"] for a in pending],
+                "requests": [w["request"]["id"] for w in workers if w["phase"] != "ACCOUNTED"]})
+        for identifier, item in observed["state"]["progress_guard"]["requirements"].items():
+            if key(self.task_id) in item["tasks"]:
+                self.allowed(identifier, _observed=observed)
+        if self.record() is None or self.record()["phase"] != "LOCAL_DRAFT_CODE_REVIEWED":
+            if not permitted("RUN"):
+                return stop("NOT_DELEGATED", "RUN")
+            _, run_token = self.invocation()
+            result = self.run(reviewed=run_token, authorized="RUN" in choices.operations, _lease=lease)
+            reached_stage("RUN", result)
+            if result["status"] != "LOCAL_DRAFT_CODE_REVIEWED":
+                return stop(result["status"], result)
+        revision, old = self.revision(), view["external"]["expected_old"]
+        if through == 0:
+            return stop("LOCAL_DRAFT_CODE_REVIEWED")
+        effect = dict(authorize_memory=choices.authorize_memory, assume_quiescence=choices.assume_quiescence,
+            confirm_rules=choices.confirm_rules, accept_plan_unavailable=choices.accept_plan_unavailable, _lease=lease)
+        for attempt in range(self.personal.plan["window"]["developers"]):
+            self.live()  # Original enrollment/owner/expiry, not a new window.
+            f = PersonalProduct(self, transport=transport) if (self.personal.state / "product.json").exists() else None
+            pub = f.publication_backend(transport=transport) if f is not None else PersonalPublication(self, transport=transport)
+            current = pub.record()
+            if current is None:
+                if not permitted("PUSH"):
+                    return stop("NOT_DELEGATED", "PUSH")
+                proposal = pub.preview()
+                self._advance_stage(proposal["result"], choices, view["external"], binding, pub.transport, revision, old)
+                result = pub.publish(reviewed=proposal["approval"], authorized="PUSH" in choices.operations,
+                    assume_quiescence=choices.assume_quiescence, confirm_project_rules=choices.confirm_rules,
+                    accept_plan_unavailable=choices.accept_plan_unavailable, _lease=lease)
+                reached_stage("PUSH", result)
+                if result["status"] != "PUBLISHED_UNACCEPTED" or result.get("accounting") != "RECORDED":
+                    return stop(result["status"], result)
+            else:
+                f = PersonalProduct(self, transport=transport)
+                accounting, decision = f.effect_state(current, publication=True)
+                if accounting != "RECORDED" or decision != DecisionKind.ALLOW:
+                    return stop("RECONCILIATION_REQUIRED", {"accounting": accounting, "progress_guard": decision})
+                require(current["view"]["revision"] == old == revision, "Previously published source/ref changed")
+            old = revision
+            f = PersonalProduct(self, transport=transport)  # Actual current stage writer/authority.
+            f.predecessors()
+            if through == 1:
+                return stop("PUBLISHED_UNACCEPTED")
+            row = f.record()
+            if row is None or row["pull"] is None:
+                if not permitted("PR"):
+                    return stop("NOT_DELEGATED", "PR")
+                proposal = f.proposed("PR", title=choices.title, body=choices.body)
+                self._advance_stage(proposal["result"], choices, view["external"], binding, f.transport, revision, old)
+                result = f.create_pr(reviewed=proposal["approval"], authorized="PR" in choices.operations,
+                    title=choices.title, body=choices.body, **effect)
+                reached_stage("PR", result)
+                if result["status"] != "PR_PRESENT" or result.get("accounting") != "RECORDED":
+                    return stop(result["status"], result)
+            f.predecessors()
+            if through == 2:
+                return stop("PR_PRESENT")
+            row = f.record()
+            latest = row["gates"][-1] if row["gates"] else None
+            gate_revision = latest.get("revision", (latest.get("gate") or {}).get("request", {}).get("revision")) if latest else None
+            failed = latest is not None and gate_revision == revision and latest["status"] in ("FAIL", "ERROR", "TIMEOUT", "CANCELLED")
+            needs_ci = (latest is None or gate_revision != revision or latest["status"] not in ("PASS", "NOT_REQUIRED")
+                or not 0 <= self.clock() - latest["observed_at"] <= 300)
+            if needs_ci and not failed:
+                if not permitted("CI"):
+                    return stop("NOT_DELEGATED", "CI")
+                proposal = f.execution_preview("CI", accept_native=choices.accept_native, confirm_no_checks=choices.confirm_no_checks)
+                self._advance_stage(proposal["result"], choices, view["external"], binding, f.transport, revision, old)
+                result = f.execute("CI", reviewed=proposal["approval"], authorized="CI" in choices.operations,
+                    accept_native=choices.accept_native, confirm_no_checks=choices.confirm_no_checks, _lease=lease)
+                reached_stage("CI", result)
+                failed = result["status"] in ("FAIL", "ERROR", "TIMEOUT", "CANCELLED")
+                if not failed and result["status"] not in ("PASS", "NOT_REQUIRED"):
+                    return stop(result["status"], result)
+            if through == 3:
+                return stop(f.record()["gates"][-1]["status"])
+            if not failed and f.record()["review"] is None:
+                if not permitted("REVIEW"):
+                    return stop("NOT_DELEGATED", "REVIEW")
+                proposal = f.execution_preview("REVIEW")
+                self._advance_stage(proposal["result"], choices, view["external"], binding, f.transport, revision, old)
+                result = f.execute("REVIEW", reviewed=proposal["approval"], authorized="REVIEW" in choices.operations, _lease=lease)
+                reached_stage("REVIEW", result)
+                failed = result["status"] == "REQUIRES_CORRECTION"
+                if not failed and result["status"] != "PRODUCT_REVIEWED":
+                    return stop(result["status"], result)
+            if failed or f.correction_feedback() is not None:
+                if "CORRECT" not in choices.operations:
+                    return stop("REQUIRES_CORRECTION", f.correction_feedback())
+                counts = self.workers.records();window = self.personal.plan["window"]
+                if (sum(w["purpose"] == "develop" for w in counts) >= window["developers"]
+                    or sum(w["purpose"] == "candidate" for w in counts) >= window["candidate_reviewers"]
+                    or sum(w["purpose"] in ("code", "product") for w in counts) + 2 > window["code_reviewers"]
+                    or self.record()["observations"] + 2 > window["maximum_check_observations"]):
+                    return stop("CORRECTION_CAPACITY_EXHAUSTED", "Original allowances cannot cover required independent follow-up")
+                proposal = f.execution_preview("CORRECT")
+                self._advance_stage(proposal["result"], choices, view["external"], binding, f.transport, revision, old)
+                result = f.execute("CORRECT", reviewed=proposal["approval"], authorized="CORRECT" in choices.operations, _lease=lease)
+                reached_stage("CORRECT", result)
+                if result["status"] != "CORRECTED_REQUIRES_NEW_PUBLICATION":
+                    return stop(result["status"], result)
+                revision = result["revision"]
+                self.verify_local_review()
+                continue
+            f.verify_review()
+            if through == 4:
+                return stop("PRODUCT_REVIEWED")
+            merged = any(a["task_key"] == key(self.task_id) and a["operation"] == Operation.MERGE and a["status"] == "OBSERVED"
+                for a in self.memory.observation()["state"]["execution"]["actions"].values())
+            if not merged:
+                if not permitted("MERGE"):
+                    return stop("NOT_DELEGATED", "MERGE")
+                proposal = f.proposed("MERGE", method=choices.merge_method, delegate=choices.delegate_merge)
+                if proposal["approval"] is None:
+                    return stop(proposal["status"], proposal)
+                self._advance_stage(proposal["result"], choices, view["external"], binding, f.transport, revision, old)
+                result = f.intent("MERGE", reviewed=proposal["approval"], authorized="MERGE" in choices.operations,
+                    method=choices.merge_method, delegate=choices.delegate_merge, accept_envelope=choices.accept_envelope, **effect)
+                reached_stage("MERGE", result)
+                if result["status"] != "MERGED_DELEGATED_VERIFIED":
+                    return stop(result["status"], result)
+            if through == 5:
+                return stop(f.status()["status"])
+            require(self.track is not None, "Completion/REPORT/NEXT require the frozen original track")
+            identity = typed(Issue, self.personal.intent["original"]).identity
+            accepted = self.track.accepted(identity, transport=transport, runtime=self.runtime)
+            if accepted is None:
+                completion = self.track.completion_preview(f)
+                if not permitted("COMPLETE") or not choices.confirm_acceptance:
+                    return stop("AWAITING_ACCEPTANCE", completion)
+                require(completion["approval"] == choices.completion_reviewed, "Actual completion changed; new acceptance decision required")
+                result = self.track.accept_completion(f, reviewed=choices.completion_reviewed,
+                    authorized=choices.authorize_memory, confirm_acceptance=choices.confirm_acceptance, _lease=lease)
+                reached_stage("COMPLETE", result)
+            else:
+                result = {"status": "ACCEPTED_COMPLETION", "evidence": digest(accepted)}
+            if through == 6:
+                return stop("ACCEPTED_COMPLETION", result)
+            report = PersonalReport(self, transport=transport)
+            current = report.report_record()
+            if current is None:
+                if not permitted("REPORT"):
+                    return stop("NOT_DELEGATED", "REPORT")
+                proposal = report.report_preview()
+                self._advance_stage(proposal["result"], choices, view["external"], binding, report.transport, revision, old)
+                require(proposal["result"]["target"] == self.personal.intent["original"]["url"], "Advance REPORT target changed")
+                result = report.report(reviewed=proposal["approval"], authorized="REPORT" in choices.operations,
+                    **{k: v for k, v in effect.items() if k != "accept_plan_unavailable"})
+                reached_stage("REPORT", result)
+            else:
+                result = report.report_status()
+                if result["status"] != "REPORTED":
+                    return stop("RECONCILIATION_REQUIRED", result)
+            if through == 7:
+                return stop(result["status"], result)
+            if choices.next_choices is None:
+                return stop("NEXT_SCOPE_REQUIRED", "Project owner must supply current local base and exact successor scope")
+            proposal = self.track.next_preview(report, choices.next_choices, approved=choices.setup_approved)
+            return stop("NEXT_PROPOSED", proposal)
+        return stop("CORRECTION_CAPACITY_EXHAUSTED")
+
     def original_matches(self, issue):
         if super().original_matches(issue):
             self.original_relation_delta = []

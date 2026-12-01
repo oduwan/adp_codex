@@ -6,7 +6,7 @@ project-evidence ports directly. Code review never implies product acceptance.
 """
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import hashlib
 from pathlib import Path
 import time
@@ -27,7 +27,7 @@ from .git import author, git, value
 from .guard import ProgressGuard
 from .guard_types import Action, ActionKind, DecisionKind, Observation, Outcome, Permit, Requirement, data
 from .personal_authority import PersonalAuthority
-from .personal_enrollment import governance, selection
+from .personal_enrollment import PersonalChoices, governance, selection
 from .personal_history_product_git import administration
 from .personal_storage import INTENT, LIMIT, PersonalBlocked, create_private, read_private
 from .personal_workers import PersonalWorkers
@@ -73,6 +73,50 @@ class LocalPolicyAdapter(GitPolicyAdapter):
         return [Document(document["path"], SourceKind.GOVERNANCE,
                          hashlib.sha256(document["content"].encode("utf-8")).hexdigest())
                 for document in documents]
+
+
+@dataclass(frozen=True)
+class AdvanceSelection:
+    """Explicit conditional operands for one enrolled foreground slice."""
+    operations: tuple[str, ...] = ()
+    stop_after: str = "REVIEW"
+    title: str | None = None
+    body: str | None = None
+    authorize_memory: bool = False
+    assume_quiescence: bool = False
+    confirm_rules: bool = False
+    accept_plan_unavailable: bool = False
+    accept_native: bool = False
+    confirm_no_checks: bool = False
+    delegate_merge: bool = False
+    merge_method: str = "merge"
+    accept_envelope: bool = False
+    completion_reviewed: str | None = None
+    confirm_acceptance: bool = False
+    next_choices: PersonalChoices | None = None
+    next_reviewed: str | None = None
+    setup_approved: str | None = None
+
+    def values(self):
+        require(type(self.operations) is tuple and all(type(op) is str for op in self.operations)
+                and len(set(self.operations)) == len(self.operations)
+                and set(self.operations) <= set("RUN PUSH PR CI REVIEW CORRECT MERGE COMPLETE REPORT NEXT".split())
+                and self.stop_after in "RUN PUSH PR CI REVIEW MERGE COMPLETE REPORT NEXT".split(), "Unsupported finite advance selection")
+        require(all(type(getattr(self, name)) is bool for name in (
+            "authorize_memory", "assume_quiescence", "confirm_rules", "accept_plan_unavailable", "accept_native",
+            "confirm_no_checks", "delegate_merge", "accept_envelope", "confirm_acceptance"))
+                and self.merge_method in ("merge", "squash"), "Exact advance choices required")
+        require(not self.confirm_acceptance or self.completion_reviewed is not None,
+                "Actual observed completion approval is required; future acceptance cannot be delegated")
+        require((self.next_reviewed is None) == (self.setup_approved is None)
+                and (self.next_reviewed is None or self.next_choices is not None), "Separate exact successor scope/setup approvals required")
+        choices = self.next_choices
+        require(choices is None or type(choices) is PersonalChoices, "Use exact typed successor choices")
+        plain = data(replace(self, next_choices=None))
+        if choices is not None:
+            plain["next_choices"] = data(replace(choices, directory=str(choices.directory),
+                workspace=str(choices.workspace) if choices.workspace is not None else None))
+        return plain
 
 
 class PersonalCoordinator:
@@ -1188,11 +1232,11 @@ class PersonalCoordinator:
         return view, "personal-run:" + digest(view)
 
     @historical_operation
-    def run(self, *, reviewed, authorized, operation="run"):
+    def run(self, *, reviewed, authorized, operation="run", _lease=None):
         require(authorized, "Separately approve the exact finite personal invocation")
         _, initial_token = self.invocation(operation)
         require(reviewed == initial_token, "Personal invocation changed; review it again without renewing the enrollment")
-        with invocation_lock(self.memory.control, memory=self.memory):
+        with invocation_lock(self.memory.control, lease=_lease, memory=self.memory):
             _, token = self.invocation(operation)
             require(reviewed == token, "Personal invocation changed; review it again without renewing the enrollment")
             try:

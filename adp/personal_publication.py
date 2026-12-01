@@ -707,11 +707,11 @@ class PersonalPublication:
     @network_operation("publication.publish")
     @historical_operation
     def publish(self, *, reviewed, authorized, assume_quiescence, confirm_project_rules, accept_plan_unavailable=False,
-                reconcile_only=False, authorize_memory=False):
+                reconcile_only=False, authorize_memory=False, _lease=None):
         require(reconcile_only is True and authorize_memory is True
                 or not reconcile_only and authorized is True and assume_quiescence is True and confirm_project_rules is True,
                 "Separately confirm the exact publication, project rules and finite quiescence warrant")
-        with invocation_lock(self.c.memory.control, memory=self.c.memory):
+        with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory):
             qualification = {}
             existing = self.record()
             if existing is not None:
