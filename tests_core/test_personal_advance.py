@@ -108,11 +108,13 @@ class AdvanceFixture(TrackFixture):
         original=PersonalProduct.conclude_ci;receipts=[]
         def capture(flow,entry,result):
             identifier=entry['reservation']['requirement']
-            evidence={'result':deepcopy(result),'entry':deepcopy(entry),
-                'before':deepcopy(self.c.memory.inspect()['state']['progress_guard']['requirements'][identifier])}
+            evidence={'result':deepcopy(result),'entry':deepcopy(entry)}
+            try:evidence['before']=deepcopy(self.c.memory.inspect()['state']['progress_guard']['requirements'][identifier])
+            except (ADPError,OSError) as error:evidence['before_unavailable']=type(error).__name__
+            if result.get('gate') is not None:
+                try:evidence['receipt']=read_private(self.personal.state/'product-checks'/(digest(result['gate']['request'])+'.json'))
+                except (ADPError,OSError) as error:evidence['receipt_unavailable']=type(error).__name__
             try:
-                if result.get('gate') is not None:
-                    evidence['receipt']=read_private(self.personal.state/'product-checks'/(digest(result['gate']['request'])+'.json'))
                 return original(flow,entry,result)
             finally:
                 try:evidence['after']=deepcopy(self.c.memory.inspect()['state']['progress_guard']['requirements'][identifier])
