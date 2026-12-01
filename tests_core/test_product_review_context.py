@@ -84,6 +84,14 @@ class ProductContextEntryTests(TrackFixture):
         self.observed[code['request']['id']]=replace(observed,result=replace(observed.result,outcome=Outcome.FAIL,approved=False,criteria=()))
         self.assertIn('did not approve',self.no_progress('rejected prior Code',preview))
         path.write_bytes(raw);self.observed[code['request']['id']]=observed
+        changed=deepcopy(code);changed['request']['revision']='a'*40
+        path.write_bytes(encode(changed,131072))
+        self.assertIn('unconfirmed stop',self.no_progress('wrong prior-review SHA with unchanged current source',preview))
+        path.write_bytes(raw)
+        changed=deepcopy(code);changed['observation']['stopped']=False
+        path.write_bytes(encode(changed,131072));self.observed[code['request']['id']]=replace(observed,stopped=False)
+        self.assertIn('unconfirmed stop',self.no_progress('unconfirmed prior-review stop',preview))
+        path.write_bytes(raw);self.observed[code['request']['id']]=observed
         developer=self.c.worker(self.c.record()['developer'])
         changed=deepcopy(code);changed['observation']['context_id']=developer['observation']['context_id']
         path.write_bytes(encode(changed,131072));self.observed[code['request']['id']]=replace(observed,context_id=developer['observation']['context_id'])
@@ -107,6 +115,11 @@ class ProductContextEntryTests(TrackFixture):
         run(root,'commit','--allow-empty','-m','Controlled source drift')
         new=run(root,'rev-parse','HEAD').strip();self.no_progress('changed source SHA',preview)
         run(root,'update-ref','refs/heads/'+branch,head,new)
+        run(root,'update-ref','refs/heads/controlled-other-ref',head)
+        run(root,'symbolic-ref','HEAD','refs/heads/controlled-other-ref')
+        self.no_progress('changed symbolic ref with unchanged SHA',preview)
+        run(root,'symbolic-ref','HEAD','refs/heads/'+branch)
+        run(root,'update-ref','-d','refs/heads/controlled-other-ref',head)
         body=self.personal.intent['original']['body'];self.personal.intent['original']['body']='Changed original scope'
         self.no_progress('changed original scope',preview);self.personal.intent['original']['body']=body
         oldrules=self.http.rules;self.http.rules=[{'type':'unrecognized-required-policy'}]
@@ -119,6 +132,9 @@ class ProductContextEntryTests(TrackFixture):
             altered=deepcopy(record);altered['gates'][-1]['status']=status;self.product.path.write_bytes(encode(altered,131072))
             self.assertIn('not qualified',self.no_progress('CI '+status,preview))
         self.product.path.write_bytes(savedproduct)
+        self.now+=301
+        self.assertIn('stale',self.no_progress('stale current CI with valid overall window',preview))
+        self.now-=301
         # Stop after the actual independent response and before accounting; recovery must
         # reuse exactly this request/context, not dispatch another Product Worker.
         proposal=preview()
@@ -142,6 +158,13 @@ class ProductContextEntryTests(TrackFixture):
         self.assertNotEqual(self.product.review_context()['prior_code_review']['binding'],visible['prior_code_review']['binding'])
         self.assertIn('invalidate independent review',self.no_progress('same-SHA result substitution',self.product.verify_review))
         path.write_bytes(raw)
+        # A substituted current observation exercises actual full-context equality,
+        # not a claim that arbitrary private bytes authenticate native CI.
+        current=self.product.record();currentbytes=self.product.path.read_bytes()
+        current['gates'][-1]['gate']['results'][0]['origin']='github-app:999'
+        self.product.path.write_bytes(encode(current,131072))
+        self.assertIn('invalidate independent review',self.no_progress('changed current CI provenance binding',self.product.verify_review))
+        self.product.path.write_bytes(currentbytes)
         # Distinct project approval remains required even after a valid Product result.
         with self.assertRaisesRegex(ADPError,'approvals missing'):
             self.product.native_reviews(self.all_pulls[0],{'policy':{'native_reviews':1}})
