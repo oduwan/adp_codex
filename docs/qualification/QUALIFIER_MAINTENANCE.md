@@ -166,3 +166,19 @@ original FAIL results remain unchanged; the finite shared allowance is unchanged
 seals, source-attributed receipts and nonpasses are not rewritten. Current
 prospective personal prompts use version 4; old version 3 inputs remain evidence
 at their original source, not a migration or compatibility execution path.
+
+## Issue #83 foreground and prospective capacity
+
+All original76 current IDs remain. Six additive foreground/lease properties and
+one prospective-capacity property bring the active inventory to83. D2a was
+independently reviewed at b97a395 with original2/3 allowances; its scoped evidence
+and every earlier ERROR/FAIL remain source-attributed. D2b separately issues4/4
+only in new ordinary plans, preserves protected old2/3 contracts without
+normalization, and retains signed/episode/M2 limits. The existing current-format
+manual failed-CI correction method creates a fresh grant: its formerly expected
+Product-budget refusal becomes Product success under the explicitly approved4/4
+policy. Earlier source/CI/counter/one-PR assertions remain. The original2/3
+negative and every historical nonpass stay at their original source; they are
+not reclassified as new-policy completion evidence. New controlled full
+correction, terminal/NEXT and late-boundary evidence is separately required by
+D3. Focused runner reports unselected methods NOTRUN; no complete suite is implied.

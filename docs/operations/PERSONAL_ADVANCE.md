@@ -30,8 +30,13 @@ incomplete Workers stop for their existing exact recovery path. No replacement
 intent or dispatch is manufactured. A correction requires actual failure,
 express CORRECT permission and sufficient original capacity for the required
 independent follow-up; all actual Guard gates still run. D2a intentionally
-preserves2 shared Code/Product and3 CI observations; the separately approved
-D2b prospective ordinary capacity change is independently attributable.
+preserved2 shared Code/Product and3 CI observations in its independently reviewed
+intermediate. Separately committed D2b issues4/4 only for NEW ordinary enrollments.
+Existing2/3 grants, original deadlines/counters, signed and episode allocations
+are neither upgraded nor reset. All other role, Worker, M2 and network bounds
+remain. The original validated grant bounds its actual receipt census: old7,
+new ordinary9, accounting episode at most7. Existing8 local execution entries
+and two publication revisions remain unchanged and can still refuse work.
 
 Draft/readiness, manual merge, required native approvals and pending/unknown CI
 are actual external gates. Once merge is observed/accounted, completion returns

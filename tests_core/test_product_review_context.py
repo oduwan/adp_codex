@@ -202,8 +202,9 @@ class ProductContextEntryTests(TrackFixture):
 
 
 class ProductCorrectionTests(ProductFixture):
-    # Preserve the actual historical assertion body, adapting only its obsolete
-    # message match to current typed diagnostics; original sealed source stays.
+    # This current-format fixture creates a NEW grant. Issue83 expressly
+    # releases4/4 for it; the original2/3 refusal remains historical evidence
+    # for already granted2/3 windows, never relabeled a successful correction.
     def test_failed_ci_correction_preserves_counters_review_and_one_pr(self):
         self.choices = replace(self.choices, checks=("unit",), accept_native_job_records=True)
         f = self.product_ready()
@@ -238,18 +239,13 @@ class ProductCorrectionTests(ProductFixture):
         self.assertEqual(self.execute_product("CI", accept_native=True)["status"], "PASS")
         self.assertEqual(len(self.http.pulls), 1)
         self.assertEqual(sum(method == "POST" for method, _, _ in self.http.effects), 1)
-        before = self.c.memory.inspect()
-        requests = len(self.requests)
-        with self.assertRaises(PersonalBlocked) as caught:
-            self.execute_product("REVIEW")
-        self.assertEqual(caught.exception.reason, "PERSONAL_ROLE_BUDGET_EXHAUSTED")
-        self.assertEqual(caught.exception.subreason, "ROLE_BUDGET_EXHAUSTED")
-        self.assertEqual(self.c.memory.inspect(), before)
-        self.assertEqual(len(self.requests), requests)
+        self.assertEqual(self.personal.plan["window"]["code_reviewers"], 4)
+        self.assertEqual(self.personal.plan["window"]["maximum_check_observations"], 4)
+        self.assertEqual(self.execute_product("REVIEW")["status"], "PRODUCT_REVIEWED")
         roles = [r["purpose"] for r in self.c.workers.records()]
         self.assertEqual(roles.count("develop"), 2)
         self.assertEqual(roles.count("code"), 2)
-        self.assertEqual(roles.count("product"), 0)
+        self.assertEqual(roles.count("product"), 1)
         self.assertEqual(self.c.record()["observations"], 3)
         self.assertEqual(f.record()["gates"][0]["status"], "FAIL")
         self.assertFalse(any(m == "PUT" for m, _, _ in self.http.effects))

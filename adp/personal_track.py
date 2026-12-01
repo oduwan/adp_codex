@@ -296,10 +296,14 @@ class PersonalTrack:
             sha(receipt[field])
         for field in ("run", "product"):
             fingerprint(receipt[field])
-        require(type(receipt["workers"]) is dict and 1 <= len(receipt["workers"]) <= 7, "Bounded original worker inventory required")
+        personal = load_state(Path(receipt["directory"]))
+        window = personal.plan["window"]
+        maximum = sum(window[name] for name in ("scope_reviewers", "developers", "candidate_reviewers", "code_reviewers"))
+        require(type(receipt["workers"]) is dict and 1 <= len(receipt["workers"]) <= maximum
+                and (personal.intent["kind"] != "ACCOUNTING_EPISODE" or len(receipt["workers"]) <= 7),
+                "Bounded original worker inventory required")
         for identifier, hashed in receipt["workers"].items():
             fingerprint(identifier); fingerprint(hashed)
-        personal = load_state(Path(receipt["directory"]))
         episode = personal.intent["kind"] == "ACCOUNTING_EPISODE"
         require(receipt["schema_version"] == (2 if episode else 1) and receipt["identity"] == data(identity)
                 and receipt["setup"] == personal.intent["approval"] and receipt["original"] == data(self.originals[identity])

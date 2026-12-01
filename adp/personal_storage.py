@@ -189,8 +189,13 @@ def validate_plan(plan, directory):
     integer(window["expires_at"], 1)
     require(60 <= window["expires_at"] - window["issued_at"] <= 3600
             and type(window["nonce"]) is str and re.fullmatch("[0-9a-f]{32}", window["nonce"]), "Invalid personal finite window")
-    require(all(type(window[name]) is int and window[name] == maximum for name, maximum in ROLE_LIMITS.items()),
-            "Personal role/resource limits cannot be expanded")
+    # Existing protected grants keep their actual2/3; only fresh ordinary plans
+    # issue approved4/4. The episode shadow still uses original ROLE_LIMITS.
+    require(all(type(window[name]) is int for name in ROLE_LIMITS)
+            and all(window[name] == maximum for name, maximum in ROLE_LIMITS.items()
+                    if name not in ("code_reviewers", "maximum_check_observations"))
+            and (window["code_reviewers"], window["maximum_check_observations"]) in ((2, 3), (4, 4)),
+            "Unrecognized personal role/resource limits")
     fields(effects, "directory store control inbox private marker memory_ref")
     from .guard_types import Limits, data
     require(plan["guard"] == {"limits": data(Limits()), "forensic_backend": "UNSUPPORTED_STOP", "budget_reset": "NOT_PERMITTED"}
