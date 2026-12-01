@@ -31,7 +31,7 @@ class SelectionTests(unittest.TestCase):
         from adp.schema import key
         from test_backup import ExportTransport
         with tempfile.TemporaryDirectory(prefix='adp-advance-backup-') as root:
-            memory=Memory(Path(root)/'namespace','fixture:backup',author=('Fixture','fixture@example.org'))
+            memory=Memory(Path(root)/'namespace','fixture:backup',ref='refs/heads/adp/current',author=('Fixture','fixture@example.org'))
             memory.initialize(authorized=True);memory.claim('explicit-fixture-owner');memory.add_task('original','a'*40)
             http=ExportTransport(failure=OSError('Explicit synthetic optional transport uncertainty'))
             service=GitHubCAS(http.target,http)
