@@ -16,7 +16,7 @@ from adp.personal_storage import INTENT, load_state
 from adp.personal_runner import AdvanceSelection
 from network_fixtures import gv
 from test_personal_advance import AdvanceFixture
-from personal_ci_diagnostic import initial_ci_diagnostic
+from personal_ci_diagnostic import initial_ci_diagnostic, stage1_operations
 
 
 class NextTests(AdvanceFixture):
@@ -78,6 +78,7 @@ class NextTests(AdvanceFixture):
         self.assertEqual(self.http.effects, effects)
         self.assertFalse((self.personal.state / 'next-intent.json').exists())
 
+    @stage1_operations
     def test_actual_settled_predecessor_next_proposal_exact_approvals_and_owner_transition(self):
         receipt, selected = self.predecessor(interrupt_report=True)
         old = self.c.memory

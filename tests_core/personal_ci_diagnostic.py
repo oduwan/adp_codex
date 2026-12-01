@@ -2,6 +2,7 @@
 import ast
 from contextlib import contextmanager
 from copy import deepcopy
+from functools import wraps
 import json
 from pathlib import Path
 import sys
@@ -15,6 +16,34 @@ from adp.project_validation_github import GitHubEvidenceSource
 from adp.project_validation_types import EvidenceRequest, ObservationQuery, ProjectObservation
 from adp.guard_types import data
 from adp.runtime_limits import capture_measurements, causal_details, current_budget, current_request
+
+
+def _emit(label, payload):
+    try:
+        print(label, json.dumps(payload, default=data, allow_nan=False, sort_keys=True), flush=True)
+    except Exception as error:
+        return type(error).__name__
+    return None
+
+
+def stage1_operations(method):
+    """Existing root summaries for this selected method, including later F3."""
+    @wraps(method)
+    def measured(*args, **kwargs):
+        with capture_measurements() as roots:
+            try:
+                return method(*args, **kwargs)
+            finally:
+                try:
+                    error = sys.exception()
+                    _emit('DIAGNOSTIC_STAGE1_OPERATIONS', {'operations': list(roots['rows']),
+                        'dropped': roots['dropped'], 'capture_errors': roots['errors'],
+                        'propagating_exception': None if error is None else
+                            {'type': type(error).__name__, 'causal': causal_details(error)},
+                        'scope': 'Outer collector; prerequisite roots are in DIAGNOSTIC_CI_EVIDENCE, not duplicated here.'})
+                except Exception:
+                    pass  # An observer failure cannot replace the original method outcome.
+    return measured
 
 
 @contextmanager
@@ -49,9 +78,12 @@ def initial_ci_diagnostic(accounting):
 
     def observe(flow, entry):
         captured = {'events': [], 'dropped': 0, 'capture_errors': [], 'event_callback_seconds': 0.0,
-            'overhead_scope': 'Selected event callbacks only; global trace dispatch overhead is unmeasured. No deadline subtraction.',
-            'entry_before': deepcopy({k: entry[k] for k in ('phase', 'reservation', 'checks', 'result')}),
-            'subject': deepcopy({k: entry['view'][k] for k in ('revision', 'source_ref', 'issued_at', 'expires_at', 'facts')})}
+            'overhead_scope': 'Selected event callbacks only; global trace dispatch overhead is unmeasured. No deadline subtraction.'}
+        try:
+            captured['entry_before'] = deepcopy({k: entry[k] for k in ('phase', 'reservation', 'checks', 'result')})
+            captured['subject'] = deepcopy({k: entry['view'][k] for k in ('revision', 'source_ref', 'issued_at', 'expires_at', 'facts')})
+        except Exception as error:
+            captured['capture_errors'].append(type(error).__name__)
         captures.append(captured)
         starts, exceptions = {}, {}
         began = time.monotonic()
@@ -168,15 +200,16 @@ def initial_ci_diagnostic(accounting):
         finally:
             if old is None: sys.settrace(old)
             captured['elapsed_ci_seconds'] = time.monotonic() - began
-            captured['entry_after'] = deepcopy({k: entry[k] for k in ('phase', 'reservation', 'checks', 'result')})
             try:
+                captured['entry_after'] = deepcopy({k: entry[k] for k in ('phase', 'reservation', 'checks', 'result')})
                 # Format only after the actual source query and validation finished.
                 for row in captured['events']:
                     for internal, public in (('_exception', 'exception'), ('_caught_exception', 'caught_exception')):
                         if internal in row:
                             value = row.pop(internal)
                             row[public] = exception(*value) if value is not None else None
-                print('DIAGNOSTIC_CI_OBSERVATION', json.dumps(captured, default=data, allow_nan=False, sort_keys=True), flush=True)
+                failure = _emit('DIAGNOSTIC_CI_OBSERVATION', captured)
+                if failure is not None: captured['capture_errors'].append(failure)
             except Exception as error:
                 # Failure to serialize observational evidence is not authority.
                 captures[-1]['capture_errors'].append(type(error).__name__)
@@ -186,7 +219,10 @@ def initial_ci_diagnostic(accounting):
             yield
         finally:
             # Outside the actual observation: no reobservation or new request.
-            print('DIAGNOSTIC_CI_EVIDENCE', json.dumps({'ci_observations': len(captures), 'existing_accounting': accounting,
-                'capture_errors': [item['capture_errors'] for item in captures],
-                'operations': list(roots['rows']), 'operation_capture_dropped': roots['dropped'],
-                'operation_capture_errors': roots['errors']}, sort_keys=True), flush=True)
+            try:
+                _emit('DIAGNOSTIC_CI_EVIDENCE', {'ci_observations': len(captures), 'existing_accounting': accounting,
+                    'capture_errors': [item['capture_errors'] for item in captures],
+                    'operations': list(roots['rows']), 'operation_capture_dropped': roots['dropped'],
+                    'operation_capture_errors': roots['errors']})
+            except Exception:
+                pass  # Preserve an original product exception or test assertion.

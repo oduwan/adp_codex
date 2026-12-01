@@ -33,7 +33,10 @@ unmeasured. Diagnostic overhead remains inside actual execution and no time is
 subtracted from any deadline. Each completed CI diagnostic flushes before the
 original mandatory assertion and fixture cleanup; the existing measurement
 collector retains actual bounded operation summaries after prerequisite return or
-failure. No primary cause is inferred from the last unrelated observed refusal.
+failure. The selected method's outer collector covers setup and subsequent F3;
+its roots exclude the nested prerequisite collector, with both explicitly labeled.
+Observer serialization/snapshot failures preserve the original outcome. No
+primary cause is inferred from the last unrelated observed refusal.
 
 All original assertions and the92-ID inventory remain unchanged. The single
 selected invocation uses the existing qualifier and1200s supervisor with proper
