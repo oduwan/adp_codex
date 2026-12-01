@@ -89,8 +89,8 @@ accepted completion, REPORT, synchronization or any F3 call.
 The actual qualifier, unittest log, stdout and stop receipt remain immutable in
 private evidence. The later fixture source adds the existing `capture_ci()` hook
 for future executions, without relaxing the required PASS. It cannot recover
-missing evidence from this FAIL. No second CI request or qualification retry was
-launched. No resource allowance changed.
+missing evidence from this FAIL. No additional CI request or qualification retry
+was launched after this failure. No resource allowance changed.
 
 Source-planned controls include an actually accepted predecessor, interrupted
 REPORT recording and original reconciliation, missing acceptance, missing/stale/
