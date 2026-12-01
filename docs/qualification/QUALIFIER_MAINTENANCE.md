@@ -182,3 +182,11 @@ negative and every historical nonpass stay at their original source; they are
 not reclassified as new-policy completion evidence. New controlled full
 correction, terminal/NEXT and late-boundary evidence is separately required by
 D3. Focused runner reports unselected methods NOTRUN; no complete suite is implied.
+
+D3 adds two actual automatic-correction methods, bringing the active inventory
+to85 with the original76-ID prefix intact. The CI-failure case on Python3.11
+and Product-rejection case on Python3.12 both remain ERROR: the unchanged CI
+Guard reaches its third stall in mandatory premerge accounting. Their reached
+assertions are not whole-method PASS. Remaining runtime selections stop for the
+operator's M2 accounting-contract disposition; they remain NOTRUN. No qualifier
+threshold, fixture seal or original outcome is weakened or regenerated.

@@ -63,3 +63,15 @@ Real interruption uses the existing cleanup/confirmed-stop/accounting primitives
 unconfirmed stop remains UNKNOWN. No new supervisor, daemon or scheduler exists.
 Synthetic qualification does not prove actual model quality/tokens or authorize a
 pilot, installation, integration merge or later issue.
+
+## Current qualification hold
+
+Issue83 D2a and D2b have scoped independent reviews. Final D3 is **HOLD**:
+both actual controlled correction paths reach corrected publication, qualified
+post-PR CI and independent final Product Review, then the unchanged
+`personal-post-pr-validation` M2 requirement reaches `stalls=3` during mandatory
+premerge CI accounting. It returns `FORENSIC_REQUIRED` before MERGE dispatch.
+The fourth CI observation fits the new ordinary grant; the M2 progress contract
+is a different condition. No limit, counter, progress evidence or fresh-CI gate
+was changed to bypass it. Full corrected completion/REPORT/NEXT is unqualified.
+See [the scoped qualification record](PERSONAL_ADVANCE_QUALIFICATION.md).
