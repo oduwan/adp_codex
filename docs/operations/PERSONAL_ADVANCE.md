@@ -113,3 +113,10 @@ recovery remains separate. Ordinary RUN, CORRECT and mixed selections retain
 strict original checkout admission. The engine never fetches or resets the
 project checkout; synchronizing the native default source is a separate project
 owner action.
+
+Qualification of that F3 route is stopped before reaching NEXT: the first narrow
+fixture's mandatory initial post-PR CI returned UNKNOWN. See the separate
+[F3 stopped qualification](PERSONAL_ADVANCE_NEXT_QUALIFICATION.md). Source-only
+corrections are not runtime PASS evidence. Retained foreground NEXT returns its
+existing disposition; NEXT_PROPOSED_RETAINED remains exit4/recovery-stop in the
+unchanged CLI, while existing manual NEXT recovery is unaffected.
