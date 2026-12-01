@@ -91,3 +91,25 @@ the required project-owned native-base synchronization. It refused before NEXT
 proposal/owner transition. No original checkout consent was broadened and no
 further runtime work was attempted. Full correction/terminal/NEXT qualification
 is incomplete. See [the repair record](PERSONAL_ADVANCE_REPAIR_QUALIFICATION.md).
+
+## Explicit NEXT-only continuation (Issue #83 F3)
+
+A selection containing exactly NEXT and stopping at NEXT uses the existing
+handoff descriptor. It does not readmit the completed original as RUN. The
+original live owner, consent/window, administration, accepted feature SHA/tree/ref,
+actual accepted completion and settled REPORT remain required. Fresh native
+track, base, credentials and exact successor choices are bound in the outer
+proposal. Observation timestamps do not create authority; the proposal digest
+normalizes only those timestamps. No random successor setup plan is generated
+inside that outer proposal. Actual selected execution obtains the existing NEXT
+proposal; both separately approved original NEXT/setup tokens are required for
+handoff. The old invocation lease closes before the existing track NEXT releases
+the old owner and enrolls the successor. A child Worker is never dispatched.
+
+A retained NEXT intent is an existing subject. Foreground inspection returns its
+original retained/already-enrolled disposition and cannot automatically retry it,
+issue replacement tokens or renew its window. Explicit existing manual NEXT
+recovery remains separate. Ordinary RUN, CORRECT and mixed selections retain
+strict original checkout admission. The engine never fetches or resets the
+project checkout; synchronizing the native default source is a separate project
+owner action.

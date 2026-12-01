@@ -51,6 +51,8 @@ class ProductCoordinator(PersonalCoordinator):
         from .personal_storage import read_private
         require(type(choices) is AdvanceSelection, "Exact typed advance choices required")
         selected = choices.values()
+        if choices.operations == ("NEXT",) and choices.stop_after == "NEXT":
+            return self._advance_next_proposal(choices, transport)
         if "PR" in choices.operations:
             product_text(choices.title, choices.body)
         invocation, _ = self.invocation()
@@ -117,8 +119,71 @@ class ProductCoordinator(PersonalCoordinator):
             view["completion"] = completion
         return view, "personal-advance:" + digest({"view": view, "credential": binding}), binding
 
+    def _advance_next_proposal(self, choices, transport):
+        """Accepted predecessor/current successor source, never new RUN consent."""
+        from .personal_report import PersonalReport
+        from .personal_storage import read_private
+        require(self.track is not None, "NEXT requires the frozen original track")
+        report = PersonalReport(self, transport=transport)
+        retained = self.track.next_record()
+        if retained is not None:
+            # A durable handoff is an existing subject, including after release.
+            # Foreground advance never retries it or issues replacement tokens.
+            if choices.next_choices is not None:
+                result = self.track.next_preview(report, choices.next_choices, approved=choices.setup_approved)
+            else:
+                child, complete = self.track.successor(retained["view"])
+                result = {"status": "NEXT_ALREADY_ENROLLED" if complete else "RECONCILIATION_REQUIRED",
+                    "result": {"directory": retained["view"]["plan"]["effects"]["directory"],
+                        "approval": retained["approval"], "setup_approval": retained["setup"],
+                        "recovery": "Reconnect to the original successor or use original manual NEXT recovery; no new grant."},
+                    "approval": None}
+            return result, None, None
+        self.live()  # handoff is descriptive; original execution expiry still applies.
+        self.check_administration(self.record())
+        invocation, _ = self.invocation("handoff")
+        p = self.personal.plan
+        binding = report.transport.credential_binding
+        with report.service.bounded(name="personal.advance_preview", seconds=p["window"]["expires_at"] - self.clock()):
+            report.service._check_stop()
+            current, observation, completed = self.track.status(transport=report.transport)
+            identity = typed(Issue, self.personal.intent["original"]).identity
+            accepted = completed.get(identity)
+            require(accepted is not None and accepted["setup"] == self.personal.intent["approval"],
+                    "NEXT requires the actual accepted original predecessor")
+            reported = report.report_status()
+            require(reported["status"] == "REPORTED", "NEXT requires the settled original REPORT")
+            source = invocation["actual_checkout"]
+            require(source["clean"] and source["sha"] == accepted["source"] == self.revision()
+                    and source["ref"] == accepted["merge_payload"]["head_ref"] == report.target.ref
+                    and report.port._value("--no-replace-objects", "rev-parse", "HEAD^{tree}") == accepted["tree"],
+                    "NEXT predecessor feature/source changed")
+            facts = report.facts()
+            checkout = observation.checkout
+            if current["status"] == "NEXT_SCOPE_REQUIRED" and choices.next_choices is not None:
+                from .personal_storage import PersonalBlocked
+                try:
+                    report.port._value("-C", p["checkout"]["path"], "rev-parse", "--verify", facts["base_sha"] + "^{commit}")
+                except Exception as error:
+                    raise PersonalBlocked("NEXT_BASE_UNAVAILABLE", "Synchronize the project's owned source to its actual native default/base commit, then obtain a fresh next proposal; ADP does not fetch objects.") from error
+                require(checkout["head"] == facts["base_sha"] and checkout["ref"] == facts["base_ref"]
+                        and not report.port._value("-C", p["checkout"]["path"], "status", "--porcelain", "--untracked-files=all"),
+                        "Select the clean current native default/base source; tree equivalence is insufficient")
+            self.live()
+            require(self.memory.observation()["checkpoint"] == invocation["checkpoint"]
+                    and report.transport.credential_binding == binding, "NEXT owning subject or credential changed")
+        view = {"subject": "NEXT", "invocation": invocation, "selection": choices.values(),
+            "accepted_completion": digest(accepted), "report": digest(report.report_record()),
+            "track": current, "snapshot": data(replace(observation.snapshot, observed_at=0)),
+            "checkout": checkout, "facts": facts, "window": p["window"],
+            "next_intent": digest(read_private(self.personal.state / "next-intent.json", optional=True))}
+        stable = {**view, "track": {**current, "native_observed_at": 0}}
+        return view, "personal-advance:" + digest({"view": stable, "credential": binding}), binding
+
     def advance_preview(self, choices, *, transport=None):
         view, token, _ = self._advance_proposal(choices, transport)
+        if token is None:
+            return view
         return {"status": "ADVANCE_PROPOSED", "result": view, "approval": token}
 
     def _advance_stage(self, proposal, choices, admitted, binding, transport, revision, old):
@@ -144,8 +209,14 @@ class ProductCoordinator(PersonalCoordinator):
     def advance(self, choices, *, reviewed, authorized, transport=None):
         from .execution_memory import invocation_lock
         require(authorized is True, "Separately approve the exact conditional foreground invocation")
+        if (choices.operations == ("NEXT",) and choices.stop_after == "NEXT" and self.track is not None
+                and self.track.next_record() is not None):
+            # Read-only original handoff/reconnect, no released-owner lease.
+            return self.advance_preview(choices, transport=transport)
         with invocation_lock(self.memory.control, memory=self.memory) as lease:
             view, token, binding = self._advance_proposal(choices, transport)
+            if token is None:
+                return view
             require(token == reviewed, "Advance changed under the original invocation lease")
             try:
                 result = self._advance_selected(choices, view, binding, lease, transport)
@@ -173,6 +244,12 @@ class ProductCoordinator(PersonalCoordinator):
         def stop(status, detail=None):
             return {"status": status, "result": detail, "stages": history,
                 "expires_at": self.personal.plan["window"]["expires_at"], "successor_execution": "NOT_AUTHORIZED"}
+        if view.get("subject") == "NEXT":
+            if view["track"]["status"] != "NEXT_SCOPE_REQUIRED" or choices.next_choices is None:
+                return stop(view["track"]["status"], view["track"])
+            report = PersonalReport(self, transport=transport)
+            proposal = self.track.next_preview(report, choices.next_choices, approved=choices.setup_approved)
+            return stop(proposal["status"], proposal)
         def permitted(stage):
             return stage in choices.operations and stages.index(stage) <= through
         def reached_stage(stage, result):
