@@ -81,7 +81,7 @@ class ProductCoordinator(PersonalCoordinator):
                 PersonalProduct(self, transport=transport)
             issues = []
             read_originals(read, self.personal.repository_id, p["repository"]["name"],
-                [target.api + "/issues/" + str(p["issue"])], clock=self.clock,
+                (target.api + "/issues/" + str(p["issue"]),), clock=self.clock,
                 request_limit=service.limits.request_limit, _issues=issues)
             require(len(issues) == 1 and self.original_matches(issues[0]), "Advance original scope changed")
             external = {"base_ref": base_ref, "base_sha": base, "expected_old": old, "policy": policy,
