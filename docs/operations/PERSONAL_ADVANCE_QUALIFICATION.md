@@ -1,5 +1,9 @@
 # Issue #83 — scoped implementation and D3 HOLD
 
+This is the historical ed3 handback. Its original outcomes remain unchanged.
+See [F1/F2 repair qualification](PERSONAL_ADVANCE_REPAIR_QUALIFICATION.md) for
+the separately released repair, new evidence and current NEXT admission HOLD.
+
 The released D2a/D2b implementation is present. Final qualification is blocked
 by an unchanged M2 condition. This is not REVIEW_READY, full CI, genuine Worker
 qualification, pilot authority or permission to merge.

@@ -77,12 +77,17 @@ pilot, installation, integration merge or later issue.
 
 ## Current qualification hold
 
-Issue83 D2a and D2b have scoped independent reviews. Final D3 is **HOLD**:
-both actual controlled correction paths reach corrected publication, qualified
-post-PR CI and independent final Product Review, then the unchanged
-`personal-post-pr-validation` M2 requirement reaches `stalls=3` during mandatory
-premerge CI accounting. It returns `FORENSIC_REQUIRED` before MERGE dispatch.
-The fourth CI observation fits the new ordinary grant; the M2 progress contract
-is a different condition. No limit, counter, progress evidence or fresh-CI gate
-was changed to bypass it. Full corrected completion/REPORT/NEXT is unqualified.
-See [the scoped qualification record](PERSONAL_ADVANCE_QUALIFICATION.md).
+Issue83 D2a and D2b have scoped independent reviews. Their original M2 HOLD and
+two ERROR results remain in the [historical record](PERSONAL_ADVANCE_QUALIFICATION.md).
+The released F1/F2 repair authenticates qualified native CI technical stages
+without resetting counters; focused control methods passed on both interpreters,
+with the explicitly recorded typed-case limitation. Ready manual MERGE waiting
+was demonstrated without intent creation.
+
+Final D3 remains **HOLD** at another unchanged boundary. The ordinary control
+reached fresh premerge CI, actual controlled merge, explicit accepted completion
+and REPORT, then foreground NEXT reapplied original RUN checkout admission after
+the required project-owned native-base synchronization. It refused before NEXT
+proposal/owner transition. No original checkout consent was broadened and no
+further runtime work was attempted. Full correction/terminal/NEXT qualification
+is incomplete. See [the repair record](PERSONAL_ADVANCE_REPAIR_QUALIFICATION.md).

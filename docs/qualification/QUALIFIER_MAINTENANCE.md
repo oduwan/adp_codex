@@ -190,3 +190,25 @@ Guard reaches its third stall in mandatory premerge accounting. Their reached
 assertions are not whole-method PASS. Remaining runtime selections stop for the
 operator's M2 accounting-contract disposition; they remain NOTRUN. No qualifier
 threshold, fixture seal or original outcome is weakened or regenerated.
+
+## Issue #83 F1/F2 repair and remaining D3
+
+The exact active current-format inventory is90: all85 previous IDs remain as a
+prefix, followed by four CI-stage properties and one foreground-window/status
+property. Existing qualifier/source preflights remain the only mechanism; no
+original seal or historical inventory is regenerated. All unselected methods
+remain NOTRUN.
+
+Four F1 control methods passed on each supported interpreter at source5b/401,
+with exact unchanged-dependency retention to767. The3.12 matrix's intended
+unqualified-PASS case actually returned UNKNOWN/False; its whole-method PASS is
+not fresh proof of PASS/False. The actual3.11 predicate and identical selector
+support explicitly scoped retention. The first2793 fixture ERROR and all old
+nonpasses remain. Both actual late-window/concurrent-status methods passed.
+
+The ordinary3.11 method at767 remains ERROR at foreground NEXT after actual
+merge/accepted completion/REPORT and explicit native-base synchronization.
+Reached manual-MERGE and qualified premerge-CI assertions are retained facts,
+not whole-method PASS. New correction runs, ordinary3.12 and new matched
+measurements stopped NOTRUN for operator disposition; no further product repair
+or full qualification is implied. See the [repair report](../operations/PERSONAL_ADVANCE_REPAIR_QUALIFICATION.md).
