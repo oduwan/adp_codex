@@ -16,13 +16,15 @@ from adp.personal_storage import INTENT, load_state
 from adp.personal_runner import AdvanceSelection
 from network_fixtures import gv
 from test_personal_advance import AdvanceFixture
+from personal_ci_diagnostic import initial_ci_diagnostic
 
 
 class NextTests(AdvanceFixture):
     def predecessor(self, *, interrupt_report=False):
         self.start()
-        self.capture_ci()  # Preserve actual prerequisite CI result/receipt/counters even on failure.
-        receipt = self.merged()  # Real RUN, PUSH, PR, CI, review, MERGE and explicit acceptance.
+        accounting = self.capture_ci()  # Existing actual receipt/counter capture, before initial assertion.
+        with initial_ci_diagnostic(accounting):
+            receipt = self.merged()  # Actual implementation; no restarted observation or seeded acceptance.
         self.track = self.c.track
         report = PersonalReport(self.c, transport=self.http)
         selection = AdvanceSelection(('NEXT',), 'NEXT', authorize_memory=True,
