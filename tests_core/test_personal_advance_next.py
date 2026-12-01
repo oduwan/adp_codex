@@ -4,7 +4,11 @@ from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
+import sys
 from unittest.mock import patch
+
+sys.path.extend((str(Path(__file__).resolve().parents[1] / 'tests'),
+                 str(Path(__file__).resolve().parents[1] / 'tests_m7')))
 
 from adp.errors import ADPError
 from adp.personal_report import PersonalReport
@@ -17,12 +21,23 @@ from test_personal_advance import AdvanceFixture
 class NextTests(AdvanceFixture):
     def predecessor(self, *, interrupt_report=False):
         self.start()
+        self.capture_ci()  # Preserve actual prerequisite CI result/receipt/counters even on failure.
         receipt = self.merged()  # Real RUN, PUSH, PR, CI, review, MERGE and explicit acceptance.
         self.track = self.c.track
         report = PersonalReport(self.c, transport=self.http)
         selection = AdvanceSelection(('NEXT',), 'NEXT', authorize_memory=True,
             next_choices=self.next_choices(2))
         if interrupt_report:
+            identity = next(i for i, o in self.track.originals.items() if o.issue.number == 1)
+            path = self.track.completion_path(identity); withheld = path.with_suffix('.fixture-withheld')
+            path.rename(withheld)
+            try:
+                before = self.c.memory.inspect()
+                with self.assertRaisesRegex(ADPError, 'actual accepted original predecessor'):
+                    self.c.advance_preview(selection, transport=self.http)
+                self.assertEqual(self.c.memory.inspect(), before)
+            finally:
+                withheld.rename(path)
             with self.assertRaisesRegex(ADPError, 'settled original REPORT'):
                 self.c.advance_preview(selection, transport=self.http)
         preview = report.report_preview()
@@ -38,8 +53,12 @@ class NextTests(AdvanceFixture):
             status = report.report_status()
             self.assertEqual(status['status'], 'REPORT_OBSERVED_UNACCOUNTED', status)
             before = self.c.memory.inspect()
-            with self.assertRaisesRegex(ADPError, 'settled original REPORT'):
+            with self.assertRaises(ADPError) as error:
                 self.c.advance_preview(selection, transport=self.http)
+            self.assertIn(str(error.exception), ('NEXT requires the settled original REPORT',
+                'Own comment delta lacks its canonical exact report receipt'))
+            print('ACTUAL_F3_UNSETTLED_REPORT', json.dumps({'status': status['status'],
+                'predicate': str(error.exception)}, sort_keys=True), flush=True)
             self.assertEqual(self.c.memory.inspect(), before)
             result = report.report(reviewed=preview['approval'], authorized=False, authorize_memory=True,
                 assume_quiescence=False, confirm_rules=False, reconcile_only=True)
@@ -76,7 +95,10 @@ class NextTests(AdvanceFixture):
         remote = self.personal.plan['checkout']['remote']
         endpoint = gv(root, 'remote', 'get-url', remote)
         for kind in ('stale', 'wrong_ref', 'dirty', 'wrong_repository'):
-            if kind == 'stale': gv(root, 'update-ref', 'refs/heads/trunk', self.personal.plan['checkout']['head'])
+            if kind == 'stale':
+                gv(root, 'read-tree', '--reset', '-u', self.personal.plan['checkout']['head'])
+                gv(root, 'update-ref', 'refs/heads/trunk', self.personal.plan['checkout']['head'])
+                self.assertFalse(gv(root, 'status', '--porcelain', '--untracked-files=all'))
             elif kind == 'wrong_ref': gv(root, 'checkout', '-b', 'fixture-wrong-next-ref')
             elif kind == 'dirty': (root / 'fixture-untracked-next').write_text('must refuse\n')
             else: gv(root, 'remote', 'set-url', remote, 'https://github.com/other/wrong.git')
@@ -87,6 +109,7 @@ class NextTests(AdvanceFixture):
                 self.unchanged(before, workers, effects)
             finally:
                 if kind == 'stale':
+                    gv(root, 'read-tree', '--reset', '-u', receipt['merge'])
                     gv(root, 'update-ref', 'refs/heads/trunk', receipt['merge'])
                 elif kind == 'wrong_ref': gv(root, 'checkout', 'trunk')
                 elif kind == 'dirty': (root / 'fixture-untracked-next').unlink()
@@ -111,6 +134,25 @@ class NextTests(AdvanceFixture):
         view = self.c.advance_preview(wrong, transport=self.http)
         with self.assertRaisesRegex(ADPError, 'Exact successor approvals changed'):
             self.c.advance(wrong, reviewed=view['approval'], authorized=True, transport=self.http)
+        self.unchanged(before, workers, effects)
+        wrong_setup = replace(selected, next_reviewed=proposal['result']['approval'],
+            setup_approved=proposal['result']['setup_approval'][:-64] + '0' * 64)
+        view = self.c.advance_preview(wrong_setup, transport=self.http)
+        with self.assertRaisesRegex(ADPError, 'Personal plan changed'):
+            self.c.advance(wrong_setup, reviewed=view['approval'], authorized=True, transport=self.http)
+        self.unchanged(before, workers, effects)
+        actual_preview = self.track.next_preview
+        def expire(*args, **kwargs):
+            result = actual_preview(*args, **kwargs)
+            self.c.clock = lambda: original_expiry
+            return result
+        old_clock = self.c.clock
+        try:
+            with patch.object(self.track, 'next_preview', side_effect=expire):
+                with self.assertRaisesRegex(ADPError, 'Personal consent changed or expired'):
+                    self.c.advance(selected, reviewed=second['approval'], authorized=True, transport=self.http)
+        finally:
+            self.c.clock = old_clock
         self.unchanged(before, workers, effects)
         approved = replace(selected, next_reviewed=proposal['result']['approval'],
             setup_approved=proposal['result']['setup_approval'])

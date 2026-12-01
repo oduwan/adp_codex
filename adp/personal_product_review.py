@@ -121,6 +121,9 @@ class ProductCoordinator(PersonalCoordinator):
 
     def _advance_next_proposal(self, choices, transport):
         """Accepted predecessor/current successor source, never new RUN consent."""
+        from pathlib import Path
+        from .errors import GitError
+        from .git import value
         from .personal_report import PersonalReport
         from .personal_storage import read_private
         require(self.track is not None, "NEXT requires the frozen original track")
@@ -162,12 +165,13 @@ class ProductCoordinator(PersonalCoordinator):
             checkout = observation.checkout
             if current["status"] == "NEXT_SCOPE_REQUIRED" and choices.next_choices is not None:
                 from .personal_storage import PersonalBlocked
+                root = Path(p["checkout"]["path"])
                 try:
-                    report.port._value("-C", p["checkout"]["path"], "rev-parse", "--verify", facts["base_sha"] + "^{commit}")
-                except Exception as error:
-                    raise PersonalBlocked("NEXT_BASE_UNAVAILABLE", "Synchronize the project's owned source to its actual native default/base commit, then obtain a fresh next proposal; ADP does not fetch objects.") from error
+                    value(root, "rev-parse", "--verify", facts["base_sha"] + "^{commit}")
+                except GitError as error:
+                    raise PersonalBlocked("NEXT_BASE_UNAVAILABLE", "Synchronize the project's owned source to its actual native default/base commit, then obtain a fresh next proposal; ADP does not fetch objects.", cause=error) from error
                 require(checkout["head"] == facts["base_sha"] and checkout["ref"] == facts["base_ref"]
-                        and not report.port._value("-C", p["checkout"]["path"], "status", "--porcelain", "--untracked-files=all"),
+                        and not value(root, "status", "--porcelain", "--untracked-files=all"),
                         "Select the clean current native default/base source; tree equivalence is insufficient")
             self.live()
             require(self.memory.observation()["checkpoint"] == invocation["checkpoint"]
@@ -230,7 +234,11 @@ class ProductCoordinator(PersonalCoordinator):
                     "Separate successor admission is not delegated")
             require(result["result"]["approval"] == choices.next_reviewed
                     and result["result"]["setup_approval"] == choices.setup_approved, "Exact successor approvals changed")
-            return self.track.next(PersonalProduct(self, transport=transport), choices.next_choices,
+            product = PersonalProduct(self, transport=transport)
+            if view.get("subject") == "NEXT":
+                self.live()
+                require(product.transport.credential_binding == binding, "NEXT credential changed before handoff")
+            return self.track.next(product, choices.next_choices,
                 reviewed=choices.next_reviewed, setup_approval=choices.setup_approved, authorized=choices.authorize_memory)
         return result
 
@@ -249,6 +257,8 @@ class ProductCoordinator(PersonalCoordinator):
                 return stop(view["track"]["status"], view["track"])
             report = PersonalReport(self, transport=transport)
             proposal = self.track.next_preview(report, choices.next_choices, approved=choices.setup_approved)
+            self.live()
+            require(report.transport.credential_binding == binding, "NEXT credential changed during preview")
             return stop(proposal["status"], proposal)
         def permitted(stage):
             return stage in choices.operations and stages.index(stage) <= through
