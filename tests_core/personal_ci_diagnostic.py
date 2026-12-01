@@ -12,7 +12,7 @@ from adp import personal_ci
 from adp.personal_product import PersonalProduct
 from adp.project_validation import ProjectValidation
 from adp.project_validation_github import GitHubEvidenceSource
-from adp.project_validation_types import ObservationQuery, ProjectObservation
+from adp.project_validation_types import EvidenceRequest, ObservationQuery, ProjectObservation
 from adp.guard_types import data
 from adp.runtime_limits import capture_measurements, causal_details, current_budget, current_request
 
@@ -121,6 +121,10 @@ def initial_ci_diagnostic(accounting):
                 if 'left' in local: row['admitted_source_remaining_seconds'] = local['left']
             for name in ('query', 'observed', 'observation'):
                 if type(local.get(name)) in (ObservationQuery, ProjectObservation): row[name] = local[name]
+            if type(local.get('request')) is EvidenceRequest: row['request_operand'] = local['request']
+            if frame.f_code is personal_ci.prescribed_checks.__code__:
+                row['required_names'] = tuple(local['names'])
+                row['native_inventory'] = deepcopy(local['inventory'])
             if frame.f_code in (ProjectValidation.request.__code__, ProjectValidation._evaluate.__code__):
                 row['policy'] = owner.policy
             if frame.f_code is ProjectValidation._evaluate.__code__:
