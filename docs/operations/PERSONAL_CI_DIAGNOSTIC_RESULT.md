@@ -76,6 +76,8 @@ check unit, native run72, reviewed source
 `c5214025840832fd25091f4881e4999baf883426`, ref refs/heads/work/issue-1,
 repository17, PR10 / PR-native-10. Complete actual source/policy/query identities
 are retained privately; underlying project policy digest is unchanged across CI.
+Consequently, swallowed-exception capture is source-reviewed but its negative
+branches were not dynamically exercised by this run; no new failing control ran.
 
 Both finished protected #21 receipts retain observations1, maximum4,
 inflight=False, exact original request and matching observation digest. Distinct
@@ -95,6 +97,11 @@ attempts and451 transport entries, zero collector drops/errors. Direct synthetic
 raw GET ports are not a physical HTTP census; zero counted attempts for such
 roots does not mean zero logical discovery. No single operation used451 calls.
 Maximum root count73; minimum remaining operation time117.945197 seconds.
+Existing bounded request histories retain260 request-detail records and drop191
+older records by their original per-root bound. Aggregate counts remain complete;
+this is not a full request-by-request history. All451 aggregate synthetic
+transport-stop/response-validation boundaries completed; none recorded an
+unconfirmed stop. This does not claim genuine remote delivery or process evidence.
 
 | Actual root | Attempts/transports | Remaining requests | Remaining seconds |
 |---|---:|---:|---:|
