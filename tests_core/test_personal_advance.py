@@ -146,7 +146,7 @@ class AdvanceTests(AdvanceFixture):
 
 class InterruptionTests(ProductFixture):
     def test_exact_private_ci_and_merge_prefixes_stop_before_replacement_proposals(self):
-        self.choices=replace(self.choices,seconds=3600)
+        self.choices=replace(self.choices,seconds=3600,checks=('unit',),accept_native_job_records=True)
         f=self.product_ready();self.create_pr()
         selected=AdvanceSelection(('CI','REVIEW','MERGE'),'MERGE',authorize_memory=True,
             assume_quiescence=True,confirm_rules=True,accept_native=True,delegate_merge=True,accept_envelope=True)
