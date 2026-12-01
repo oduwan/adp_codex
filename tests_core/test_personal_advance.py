@@ -39,7 +39,7 @@ class SelectionTests(unittest.TestCase):
 
 class AdvanceFixture(TrackFixture):
     def start(self):
-        self.choices=replace(self.choices,seconds=3600)
+        self.choices=replace(self.choices,seconds=3600,checks=('unit',),accept_native_job_records=True)
         self.enroll_track()
         plan=self.personal.plan
         target=GitHubTarget(self.rid,plan['repository']['node_id'],17,*self.name.split('/'),plan['feature']['branch'])
@@ -165,7 +165,9 @@ class InterruptionTests(ProductFixture):
         self.assertEqual(self.c.memory.inspect(),before);self.assertEqual(len(self.requests),requests)
         # Separately selected manual recovery uses the actual original token;
         # no Worker or external request was dispatched by that PREPARED prefix.
-        self.assertEqual(f.execute('CI',reviewed=original['approval'],authorized=True,accept_native=True)['status'],'PASS')
+        f=self.reconnect_product()
+        result=f.execute('CI',reviewed=original['approval'],authorized=True,accept_native=True)
+        self.assertEqual(result['status'],'PASS',result)
         self.product=f;self.execute_product('REVIEW')
         self.http.pulls[0]['draft']=False
         original=f.proposed('MERGE',method='merge',delegate=True)

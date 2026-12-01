@@ -83,7 +83,13 @@ class ProductCoordinator(PersonalCoordinator):
             read_originals(read, self.personal.repository_id, p["repository"]["name"],
                 (target.api + "/issues/" + str(p["issue"]),), clock=self.clock,
                 request_limit=service.limits.request_limit, _issues=issues)
-            require(len(issues) == 1 and self.original_matches(issues[0]), "Advance original scope changed")
+            require(len(issues) == 1, "Advance original scope unavailable")
+            report = read_private(self.personal.state / "report.json", optional=True)
+            if report is not None and report["after"] is not None:
+                require(self.track is not None, "Original reported track required")
+                self.track.original_issue(issues[0].identity, issues[0])
+            else:
+                require(self.original_matches(issues[0]), "Advance original scope changed")
             external = {"base_ref": base_ref, "base_sha": base, "expected_old": old, "policy": policy,
                 "feature_policy": service.personal_policy, "credential_provenance": http.credential_provenance,
                 "merge_methods": [m for m, k in (("merge", "allow_merge_commit"), ("squash", "allow_squash_merge")) if repo.get(k) is True]}
@@ -174,7 +180,7 @@ class ProductCoordinator(PersonalCoordinator):
         observed = self.live()
         from .personal_storage import read_private
         actions = observed["state"]["execution"]["actions"]
-        pending = [a for a in observed["state"]["execution"]["actions"].values()
+        pending = [{"action": identifier, "operation": a["operation"], "phase": a["status"]} for identifier, a in actions.items()
             if a["task_key"] == key(self.task_id) and a["status"] != "OBSERVED"]
         product = read_private(self.personal.state / "product.json", optional=True)
         retained = [{"approval": e["approval"], "operation": e["view"]["operation"], "phase": e["phase"]}
@@ -191,7 +197,7 @@ class ProductCoordinator(PersonalCoordinator):
             for e in intents if actions.get(e["action"], {}).get("status") != "OBSERVED"]
         workers = self.workers.records()
         if pending or retained or any(w["phase"] != "ACCOUNTED" for w in workers) or (self.record() or {}).get("coordination"):
-            return stop("RECONCILIATION_REQUIRED", {"actions": [a["operation"] for a in pending],
+            return stop("RECONCILIATION_REQUIRED", {"actions": pending,
                 "executions": retained,
                 "requests": [w["request"]["id"] for w in workers if w["phase"] != "ACCOUNTED"]})
         for identifier, item in observed["state"]["progress_guard"]["requirements"].items():
@@ -230,7 +236,8 @@ class ProductCoordinator(PersonalCoordinator):
                 f = PersonalProduct(self, transport=transport)
                 accounting, decision = f.effect_state(current, publication=True)
                 if accounting != "RECORDED" or decision != DecisionKind.ALLOW:
-                    return stop("RECONCILIATION_REQUIRED", {"accounting": accounting, "progress_guard": decision})
+                    return stop("RECONCILIATION_REQUIRED", {"accounting": accounting, "progress_guard": decision,
+                        "approval": current["approval"], "action": current["action_id"]})
                 require(current["view"]["revision"] == old == revision, "Previously published source/ref changed")
             old = revision
             f = PersonalProduct(self, transport=transport)  # Actual current stage writer/authority.
@@ -255,7 +262,7 @@ class ProductCoordinator(PersonalCoordinator):
             merged = any(a["task_key"] == key(self.task_id) and a["operation"] == Operation.MERGE and a["status"] == "OBSERVED"
                 for a in self.memory.observation()["state"]["execution"]["actions"].values())
             if merged or through > 4:
-                current_status = f.status()
+                current_status = f.status(manual_method=choices.merge_method)
                 if current_status["status"] in ("MERGED_DELEGATED_VERIFIED", "MERGED_EXTERNALLY_VERIFIED"):
                     merge_status = current_status
                 require(not merged or merge_status is not None, "Recorded merge is not currently verified/accounted")
@@ -328,7 +335,7 @@ class ProductCoordinator(PersonalCoordinator):
                 if result["status"] != "MERGED_DELEGATED_VERIFIED":
                     return stop(result["status"], result)
             if through == 5:
-                return stop(f.status()["status"])
+                return stop(f.status(manual_method=choices.merge_method)["status"])
             require(self.track is not None, "Completion/REPORT/NEXT require the frozen original track")
             identity = typed(Issue, self.personal.intent["original"]).identity
             accepted = self.track.accepted(identity, transport=transport, runtime=self.runtime)
