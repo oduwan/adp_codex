@@ -1,5 +1,16 @@
 # Finite personal foreground advance — Issue #83
 
+The operator-released F1/F2 repair uses the existing `observe_stage` only for
+authenticated ordinary post-PR native CI PASS. ProductAuthority checks the exact
+retained execution, original active CHECK permit, charged observation, current
+source/PR/policy and finished #21 receipt inside the existing canonical boundary.
+It performs no network observation or recursive CI ALLOW check there. This closes
+the reservation without changing counters or granting product acceptance. Other
+CI dispositions and accounting-episode policy retain ordinary accounting.
+Ready manual MERGE returns WAITING_HUMAN_APPROVAL even when its proposal has a
+token; only an actual explicitly delegated MERGE_PROPOSED reaches intent creation.
+The original HOLD results remain historical; repaired qualification is separate.
+
 This opt-in extends the existing ProductCoordinator/PersonalCoordinator. It is
 not a second controller or writer. Existing manual verbs and signed routing
 remain. Start from an explicitly enrolled original and, for completion/REPORT/

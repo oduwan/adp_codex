@@ -7,7 +7,7 @@ from copy import deepcopy
 from .discovery_schema import digest, typed
 from .discovery_types import Issue
 from .github_product import DelegationProfile, delegation_subject
-from .guard_types import Observation, Permit, ProgressKind, DecisionKind, data
+from .guard_types import ActionKind, Observation, Outcome, Permit, ProgressKind, DecisionKind, data
 from .execution_policy import ReservedSafety
 from .execution_types import RuntimeObservation, RuntimeStatus
 from .personal_git import administration
@@ -18,7 +18,7 @@ from .policy import PolicyProvider
 from .policy_types import (Operation, Plan, ProjectCheck, ProjectQualifications, Protection,
     Qualifications, RepositorySnapshot, Review, SourceClaim, SourceKind, Task)
 from .project_validation import observation_subject, policy_subject
-from .project_validation_types import EvidencePolicy, ObservationQuery, ProjectObservation
+from .project_validation_types import EvidencePolicy, ObservationQuery, Phase, ProjectObservation, RequiredCheck
 from .schema import require, fields, key
 from .runtime_limits import current_budget
 
@@ -326,8 +326,10 @@ class ProductCoordinator(PersonalCoordinator):
                 if not permitted("MERGE"):
                     return stop("NOT_DELEGATED", "MERGE")
                 proposal = f.proposed("MERGE", method=choices.merge_method, delegate=choices.delegate_merge)
-                if proposal["approval"] is None:
+                if proposal["status"] == "WAITING_HUMAN_APPROVAL" or proposal["approval"] is None:
                     return stop(proposal["status"], proposal)
+                require(proposal["status"] == "MERGE_PROPOSED" and choices.delegate_merge is True
+                        and choices.accept_envelope is True, "Exact delegated MERGE proposal required")
                 self._advance_stage(proposal["result"], choices, view["external"], binding, f.transport, revision, old)
                 result = f.intent("MERGE", reviewed=proposal["approval"], authorized="MERGE" in choices.operations,
                     method=choices.merge_method, delegate=choices.delegate_merge, accept_envelope=choices.accept_envelope, **effect)
@@ -523,6 +525,66 @@ class ProductAuthority(PersonalAuthority):
         # default authority (including after restart) always authenticates anew.
         self.qualification = deepcopy(qualification)
         self.operation = current_budget() if qualification is not None else None
+
+    def qualify_stage(self, state, task, identifier, permit, measured):
+        from .guard_schema import requirement_id
+        flow = self.c.product
+        if self.c.episode or identifier != requirement_id(flow.ci_specification.contract, flow.ci_specification.gate):
+            return super().qualify_stage(state, task, identifier, permit, measured)
+        observed = self.c.live()
+        require(observed["state"] == state and observed["tasks"].get(key(self.c.task_id)) == task
+                and state["repository_id"] == self.c.personal.repository_id, "CI stage canonical subject differs")
+        row = flow.record(_observed=observed)
+        matches = [e for e in row["execution"] if e["view"]["operation"] == "CI"
+            and e["reservation"] is not None and e["reservation"]["permit"] == data(permit)]
+        require(len(matches) == 1, "CI stage requires its exact retained execution")
+        entry = matches[0]
+        v, reservation, result = entry["view"], entry["reservation"], entry["result"]
+        item = flow.guard._get(state, task, identifier)
+        active = flow.guard._active(state, task, item, permit.token)
+        require(entry["phase"] == "SUBMITTED" and entry["approval"] == flow.token(v, entry["binding"])
+                and entry["binding"] == flow.transport.credential_binding
+                and v["setup"] == self.c.personal.intent["approval"]
+                and v["issued_at"] <= self.c.clock() < v["expires_at"] <= self.c.personal.plan["window"]["expires_at"]
+                and v["generation"] == state["generation"] and v["revision"] == task["source_revision"] == self.c.revision()
+                and v["source_ref"] == flow.target.ref == "refs/heads/" + self.c.personal.plan["feature"]["branch"]
+                and v["pull"] == row["pull"] and result is not None and row["gates"][-1] == result,
+                "CI stage original consent/source/result differs")
+        require(reservation["requirement"] == identifier and reservation["context"] == flow.guard._context(state, task)
+                and reservation["observation"] == data(measured) and item["mode"] == "normal"
+                and active["action"]["kind"] == ActionKind.CHECK
+                and active["action"]["actor"] == "personal:coordinator"
+                and active["action"]["hypothesis"] == digest(v)
+                and measured.outcome == Outcome.PASS and measured.progress is None and measured.finding is None
+                and measured.risk is None and measured.unresolved == tuple(item["unresolved"])
+                and measured.evidence == ("personal:post-pr-ci:" + digest(result),), "CI stage permit/observation differs")
+        before = reservation.get("observation_before")
+        require(type(before) is int and 0 <= before < self.c.personal.plan["window"]["maximum_check_observations"]
+                and self.c.record()["observations"] == before + 1, "CI stage original observation charge differs")
+        self.c.original_approval()
+        require(flow.local(genuine=False, _observed=observed) == v["review_binding"]
+                and flow.port._value("rev-parse", "HEAD") == v["revision"]
+                and flow.port._value("symbolic-ref", "HEAD") == v["source_ref"]
+                and flow.port._value("--no-replace-objects", "rev-parse", "HEAD^{tree}") == v["source_tree"],
+                "CI stage current reviewed source differs")
+        flow.service._check_stop()
+        gate = flow.qualified_ci_receipt(result, observed)
+        request = gate.request
+        checks = tuple(typed(RequiredCheck, c) for c in entry["checks"])
+        require(request.phase == Phase.AFTER_PR and request.source_ref == v["source_ref"]
+                and request.task_id == self.c.task_id and request.generation == state["generation"]
+                and request.task_epoch == state["progress_guard"]["task_epochs"][task["key"]]
+                and request.iteration == task["iteration"] and result["policy"] == v["facts"]["policy"]["digest"]
+                and v["issued_at"] <= result["observed_at"] <= self.c.clock()
+                and self.c.clock() - result["observed_at"] <= 300
+                and checks and all(c.phase == Phase.AFTER_PR for c in checks)
+                and tuple(c.name for c in checks) == tuple(v["facts"]["checks"])
+                and len(gate.results) == len(checks)
+                and all(any(r.name == c.name and r.provider == c.provider and r.origin == c.origin
+                    and r.repository_id == request.repository_id and r.revision == request.revision
+                    and r.complete and r.current and str(r.status) == "PASS" for r in gate.results) for c in checks),
+                "CI stage current policy/check receipt differs")
+        return True
 
     def _validate(self, body, *, _observed=None, _history_capture=None):
         fields(body, "schema_version purpose subject kind payload principal approval generation expires_at")

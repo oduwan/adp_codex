@@ -5,12 +5,15 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+from unittest.mock import patch
 
 from adp.discovery_schema import digest
 from adp.execution_types import WorkerResult
 from adp.guard_types import Limits,Outcome,data
 from adp.personal_product import PersonalProduct
 from adp.personal_storage import INTENT
+from adp.personal_storage import read_private
+from adp.guard_schema import requirement_id
 from adp.runtime_limits import capture_measurements,causal_details
 from adp.schema import key
 from test_personal_advance import AdvanceFixture
@@ -23,6 +26,19 @@ class CorrectionTests(AdvanceFixture):
         self.assertEqual((self.personal.plan['window']['code_reviewers'],self.personal.plan['window']['maximum_check_observations']),(4,4))
         grant=(self.personal.directory/INTENT).read_bytes()
         actual=self.dispatch;counts={};calls=[]
+        finish_ci=PersonalProduct.conclude_ci;ci_receipts=[]
+        def capture_ci(flow,entry,result):
+            state=self.c.memory.inspect();identifier=entry['reservation']['requirement']
+            before=deepcopy(state['state']['progress_guard']['requirements'][identifier])
+            evidence={'result':deepcopy(result),'entry':deepcopy(entry),'before':before}
+            if result.get('gate') is not None:
+                evidence['receipt']=read_private(self.personal.state/'product-checks'/(digest(result['gate']['request'])+'.json'))
+            try:return finish_ci(flow,entry,result)
+            finally:
+                evidence['after']=deepcopy(self.c.memory.inspect()['state']['progress_guard']['requirements'][identifier])
+                ci_receipts.append(evidence)
+                print('ACTUAL_CI_ACCOUNTING',json.dumps(evidence,sort_keys=True),flush=True)
+        patch.object(PersonalProduct,'conclude_ci',capture_ci).start()
         if not reject_product:self.http.conclusion='failure'
         def dispatch(request):
             observation=actual(request)
@@ -93,6 +109,12 @@ class CorrectionTests(AdvanceFixture):
         identity=next(iter(self.c.track.originals))
         self.assertFalse(self.c.track.completion_path(identity).exists())
         self.assertEqual(self.c.record()['observations'],4)
+        ci_item=self.c.memory.inspect()['state']['progress_guard']['requirements'][requirement_id(product.ci_specification.contract,product.ci_specification.gate)]
+        self.assertEqual((ci_item['counters']['failures'],ci_item['counters']['stalls']),(0,0) if reject_product else (1,1))
+        self.assertEqual(len(ci_receipts),3)
+        self.assertEqual((ci_receipts[-1]['result']['status'],ci_receipts[-1]['result']['qualified']),('PASS',True))
+        self.assertEqual(ci_receipts[-1]['result']['gate']['request']['revision'],source)
+        self.assertIsNone(ci_item['active'])
         self.assertEqual(len(self.requests),len(workers))
         later=replace(later,completion_reviewed=merged['result']['approval'],confirm_acceptance=True,
             stop_after='COMPLETE' if reject_product else 'NEXT')

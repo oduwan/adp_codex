@@ -121,6 +121,20 @@ class AdvanceTests(AdvanceFixture):
         self.assertEqual(self.c.memory.inspect(),state);self.assertEqual(len(self.requests),requests)
         self.assertEqual(self.http.effects,effects)
         self.http.rules=[]
+        # A ready manual proposal really has a token. It is still a waiting
+        # boundary, not delegated authority to create a MERGE intent.
+        self.all_pulls[0]['draft']=False
+        manual=replace(choices,operations=('MERGE',),stop_after='MERGE')
+        state=self.c.memory.inspect();run=deepcopy(self.c.record())
+        intents=(self.personal.state/'product.json').read_bytes();effects=deepcopy(self.http.effects)
+        with patch.object(PersonalProduct,'intent',side_effect=AssertionError('Manual MERGE intent forbidden')):
+            waiting=self.advance(manual)
+        self.assertEqual(waiting['status'],'WAITING_HUMAN_APPROVAL',waiting)
+        self.assertIsNotNone(waiting['result']['approval'])
+        self.assertEqual(self.c.memory.inspect(),state);self.assertEqual(self.c.record(),run)
+        self.assertEqual((self.personal.state/'product.json').read_bytes(),intents)
+        self.assertEqual(self.http.effects,effects);self.assertEqual(len(self.requests),requests)
+        self.all_pulls[0]['draft']=True
         later=replace(choices,operations=('MERGE','COMPLETE','REPORT'),stop_after='REPORT',delegate_merge=True,accept_envelope=True)
         waiting=self.advance(later)
         self.assertEqual(waiting['status'],'WAITING_HUMAN_APPROVAL')

@@ -1065,7 +1065,9 @@ class PersonalProduct:
             reservation["observation"] = data(Observation(outcome, ("personal:post-pr-ci:" + digest(result),), tuple(item["unresolved"])))
             self.save_execution(entry)
         if item["active"] is not None:
-            self.guard.observe(self.c.task_id, reservation["requirement"], typed(Permit, reservation["permit"]), typed(Observation, reservation["observation"]))
+            observe = (self.guard.observe_stage if not self.c.episode and result["status"] == "PASS"
+                and result.get("qualified") is True else self.guard.observe)
+            observe(self.c.task_id, reservation["requirement"], typed(Permit, reservation["permit"]), typed(Observation, reservation["observation"]))
         else:
             require(item["last"] is not None and item["last"]["observation"] == reservation["observation"], "Original CI accounting missing")
         self.c.allowed(reservation["requirement"])
@@ -1153,14 +1155,20 @@ class PersonalProduct:
         if latest["status"] == "NOT_REQUIRED":
             require(latest["verified_absence"] is True and latest["revision"] == self.c.revision(), "No-check policy is not verified")
             return latest
+        self.qualified_ci_receipt(latest, observed)
+        return latest
+
+    def qualified_ci_receipt(self, latest, observed):
+        """Authenticate retained positive #21 evidence, without CI ALLOW recursion."""
         require(latest["status"] == "PASS" and latest.get("qualified") is True, "Current exact PR CI is not qualified")
         gate = typed(EvidenceGate, latest["gate"])
         require(gate.qualified and gate.request.revision == self.c.revision() and gate.request.pull == self.ci_identity(_observed=observed)
                 and gate.request.repository_id == self.personal.repository_id, "Current exact PR CI is not qualified")
         state = read_private(self.personal.state / "product-checks" / (digest(gate.request) + ".json"))
+        ProjectValidation._validate_state(state)
         require(state["inflight"] is False and state["last_digest"] == gate.evidence.split(":", 1)[1]
                 and state["request"] == digest(gate.request) and state["original_request"] == data(gate.request), "Actual #21 evidence receipt differs")
-        return latest
+        return gate
 
     def validation_binding(self, *, _latest=None):
         latest = self.qualified() if _latest is None else _latest
