@@ -47,3 +47,8 @@ method PASS stops for operator review. No other F3/D3, Python3.12, measurements,
 product repair/F4, pilot, installation, full campaign, merge or84 is released.
 Results and exact source/review attribution are published in the Issue handback;
 this prospective procedure is not a PASS or evidence about the prior UNKNOWN.
+
+The one execution is now complete and stopped: both CI observations qualified,
+then REPORT preparation raised the existing fixture context-lifetime TypeError.
+See the [actual result and limits](PERSONAL_CI_DIAGNOSTIC_RESULT.md). No repair,
+retry or further execution follows from this prospective procedure.
