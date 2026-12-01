@@ -19,8 +19,8 @@ from personal_product_fixtures import ProductFixture
 
 
 class CIStageTests(ProductFixture):
-    def ready_ci(self):
-        self.choices=replace(self.choices,seconds=3600,checks=('unit',),accept_native_job_records=True)
+    def ready_ci(self, checks=('unit',)):
+        self.choices=replace(self.choices,seconds=3600,checks=checks,accept_native_job_records=True)
         f=self.product_ready();self.create_pr()
         return f
 
@@ -30,40 +30,47 @@ class CIStageTests(ProductFixture):
         identifier=requirement_id(f.ci_specification.contract,f.ci_specification.gate)
         before=self.c.memory.inspect()['state']['progress_guard']['requirements'][identifier]['counters']
         self.assertEqual((before['failures'],before['stalls']),(1,1))
-        self.http.conclusion='success';actual=f.conclude_ci;rejections=[]
-        def finish(entry,result):
-            original=deepcopy(entry);base=self.c.memory.inspect();run=self.c.record()
-            gate=result['gate'];receipt=f.personal.state/'product-checks'/(digest(gate['request'])+'.json')
-            original_receipt=receipt.read_bytes()
-            variants=('charge','context','source','binding','policy','checks','stale','receipt_inflight','receipt_digest','receipt_missing')
-            for name in variants:
-                candidate=deepcopy(original);value=candidate['result']
-                if name=='charge':candidate['reservation']['observation_before']-=1
-                elif name=='context':candidate['reservation']['context']['task_epoch']+=1
-                elif name=='source':candidate['view']['revision']='f'*40
-                elif name=='binding':candidate['binding']='unapproved-credential'
-                elif name=='policy':value['policy']='f'*64
-                elif name=='checks':candidate['checks'][0]['origin']='github-app:999'
-                elif name=='stale':value['observed_at']=self.now-301
-                elif name.startswith('receipt_'):
-                    state=read_private(receipt)
-                    if name=='receipt_missing':receipt.unlink()
-                    else:
-                        if name=='receipt_inflight':state['inflight']=True
-                        else:state['last_digest']='f'*64
-                        atomic(receipt,encode(state))
-                f.save_execution(candidate)
-                try:
-                    with self.assertRaises((ADPError,OSError)) as refused:actual(candidate,value)
-                    rejections.append({'case':name,'predicate':str(refused.exception)})
-                    self.assertEqual(self.c.memory.inspect(),base)
-                    self.assertEqual(self.c.record(),run)
-                finally:
-                    atomic(receipt,original_receipt)
-                    f.save_execution(original)
-            actual(entry,result)
-        with patch.object(f,'conclude_ci',finish):
-            result=self.execute_product('CI',accept_native=True)
+        self.http.conclusion='success';rejections=[]
+        proposal=f.execution_preview('CI',accept_native=True)
+        # Preserve the actual retained response before accounting, then leave
+        # this owning lease. Every refusal below opens the ORIGINAL operation.
+        with patch.object(f,'conclude_ci',side_effect=OSError('Controlled original pre-accounting prefix')):
+            with self.assertRaisesRegex(OSError,'pre-accounting'):
+                f.execute('CI',reviewed=proposal['approval'],authorized=True,accept_native=True)
+        original_row=f.record();entry=deepcopy(original_row['execution'][-1]);result=entry['result']
+        receipt=f.personal.state/'product-checks'/(digest(result['gate']['request'])+'.json')
+        original_receipt=receipt.read_bytes();base=self.c.memory.inspect();run=self.c.record()
+        variants=('charge','context','source','binding','policy','checks','stale','receipt_inflight',
+            'receipt_digest','receipt_missing','receipt_empty','receipt_stale')
+        for name in variants:
+            row=deepcopy(original_row);candidate=row['execution'][-1];value=candidate['result']
+            if name=='charge':candidate['reservation']['observation_before']-=1
+            elif name=='context':candidate['reservation']['context']['task_epoch']+=1
+            elif name=='source':candidate['view']['revision']='f'*40
+            elif name=='binding':candidate['binding']='unapproved-credential'
+            elif name=='policy':value['policy']='f'*64
+            elif name=='checks':candidate['checks'][0]['origin']='github-app:999'
+            elif name=='stale':value['observed_at']=self.now-301
+            elif name.startswith('receipt_'):
+                state=read_private(receipt)
+                if name=='receipt_missing':receipt.unlink()
+                else:
+                    if name=='receipt_inflight':state['inflight']=True
+                    elif name=='receipt_empty':state['observations']=0
+                    elif name=='receipt_stale':state['last_observed']=self.now-301
+                    else:state['last_digest']='f'*64
+                    atomic(receipt,encode(state))
+            row['gates'][-1]=deepcopy(value)
+            f.save(row)
+            try:
+                with self.assertRaises((ADPError,OSError)) as refused:
+                    f.execute('CI',reviewed=proposal['approval'],authorized=True,accept_native=True)
+                rejections.append({'case':name,'predicate':str(refused.exception)})
+                self.assertEqual(self.c.memory.inspect(),base)
+                self.assertEqual(self.c.record(),run)
+            finally:
+                atomic(receipt,original_receipt);f.save(original_row)
+        result=f.execute('CI',reviewed=proposal['approval'],authorized=True,accept_native=True)
         self.assertEqual((result['status'],result['qualified']),('PASS',True))
         state=self.c.memory.inspect();item=state['state']['progress_guard']['requirements'][identifier]
         self.assertEqual(item['counters'],before);self.assertIsNone(item['active'])
@@ -76,16 +83,23 @@ class CIStageTests(ProductFixture):
         self.assertEqual(replay,result);self.assertEqual(self.c.memory.inspect(),state)
         self.assertEqual(self.c.record()['observations'],charge);self.assertEqual(len(self.requests),workers)
         self.assertFalse(any(m=='PUT' for m,_,_ in self.http.effects))
+        self.assertEqual(self.execute_product('CI',accept_native=True)['status'],'PASS')
+        self.assertEqual(self.c.record()['observations'],4)
+        fourth=f.record();fifth=f.execution_preview('CI',accept_native=True)
+        with self.assertRaisesRegex(ADPError,'observation charge'):
+            f.execute('CI',reviewed=fifth['approval'],authorized=True,accept_native=True)
+        self.assertEqual(self.c.record()['observations'],4)
+        self.assertEqual(f.record()['gates'],fourth['gates'])
         print('CI_STAGE_EVIDENCE',json.dumps({'counters':item['counters'],'charges':charge,'rejections':rejections,
             'gate':result,'reservation':entry['reservation'],'replay':'SAME_ORIGINAL_NO_CHARGE'},sort_keys=True),flush=True)
 
     def test_actual_pending_unknown_and_unqualified_pass_keep_ordinary_accounting(self):
         # Each independent disposable setup has the original unchanged Guard;
         # no counter reset is used to get around its threshold.
-        for mode in ('pending','unknown','unqualified'):
+        for mode in ('pending','unknown','unqualified','not_required'):
             fixture=CIStageTests('runTest');fixture.setUp()
             try:
-                f=fixture.ready_ci()
+                f=fixture.ready_ci(checks=() if mode=='not_required' else ('unit',))
                 if mode=='pending':fixture.http.conclusion=None
                 if mode=='unknown':fixture.http.ci_sha='f'*40
                 actual=f.conclude_ci
@@ -103,12 +117,13 @@ class CIStageTests(ProductFixture):
                         f.retain_ci(entry,result)
                     actual(entry,result)
                 with patch.object(f,'conclude_ci',conclude),patch.object(fixture.http,'request',external):
-                    result=fixture.execute_product('CI',accept_native=True)
+                    result=fixture.execute_product('CI',accept_native=True,confirm_no_checks=mode=='not_required')
                 item=fixture.c.memory.inspect()['state']['progress_guard']['requirements'][requirement_id(f.ci_specification.contract,f.ci_specification.gate)]
                 self.assertEqual(item['counters']['stalls'],1);self.assertEqual(item['counters']['failures'],0)
                 self.assertIsNone(item['active'])
                 if mode=='pending':self.assertEqual(result['status'],'PENDING')
                 if mode=='unknown':self.assertEqual(result['status'],'UNKNOWN')
+                if mode=='not_required':self.assertEqual(result['status'],'NOT_REQUIRED')
                 print('CI_NONNEUTRAL',json.dumps({'case':mode,'result':result,'counters':item['counters']},sort_keys=True),flush=True)
             finally:fixture.doCleanups()
 

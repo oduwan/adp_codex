@@ -1168,6 +1168,11 @@ class PersonalProduct:
         ProjectValidation._validate_state(state)
         require(state["inflight"] is False and state["last_digest"] == gate.evidence.split(":", 1)[1]
                 and state["request"] == digest(gate.request) and state["original_request"] == data(gate.request), "Actual #21 evidence receipt differs")
+        require(1 <= state["observations"] <= state["maximum_observations"]
+                == self.personal.plan["window"]["maximum_check_observations"]
+                and 0 <= self.clock() - state["last_observed"] <= 300
+                and state["last_observed"] <= latest["observed_at"] <= self.clock(),
+                "Actual #21 observation is unfinished or stale")
         return gate
 
     def validation_binding(self, *, _latest=None):
