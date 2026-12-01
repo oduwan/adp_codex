@@ -12,12 +12,11 @@ sys.path.extend((str(Path(__file__).resolve().parents[1]/'tests'),
 from adp.discovery_schema import digest
 from adp.errors import ADPError
 from adp.guard_types import data, Outcome
-from adp.personal_storage import read_private
+from adp.personal_storage import PersonalBlocked
 from adp.personal_workers import model_context, prompt
 from adp.schema import encode, key
 from personal_track_fixtures import TrackFixture
 from personal_product_fixtures import ProductFixture
-import test_personal_product as previous
 from test_worker_context import context
 from test_config import run
 
@@ -203,6 +202,54 @@ class ProductContextEntryTests(TrackFixture):
 
 
 class ProductCorrectionTests(ProductFixture):
-    # Actual existing correction/republication implementation; assertion body is
-    # retained, not an altered allowance or fake successful Product review.
-    test_failed_ci_correction_preserves_counters_review_and_one_pr = previous.PersonalProductTests.test_failed_ci_correction_preserves_counters_review_and_one_pr
+    # Preserve the actual historical assertion body, adapting only its obsolete
+    # message match to current typed diagnostics; original sealed source stays.
+    def test_failed_ci_correction_preserves_counters_review_and_one_pr(self):
+        self.choices = replace(self.choices, checks=("unit",), accept_native_job_records=True)
+        f = self.product_ready()
+        self.create_pr()
+        old_sha, old_review = self.c.revision(), self.c.record()["code_review"]
+        self.http.conclusion = "failure"
+        failed = self.execute_product("CI", accept_native=True)
+        self.assertEqual(failed["status"], "FAIL")
+        self.assertIsNone(f.record()["review"])
+        base_dispatch = self.dispatch
+        def correction(request):
+            observed = base_dispatch(request)
+            context = json.loads(request.prompt.split("\n", 1)[1])
+            if context["purpose"] == "develop":
+                from pathlib import Path
+                from adp.execution_containment import source_seal
+                (Path(request.workspace) / "product").write_text("corrected original ticket\n")
+            return observed
+        self.runtime.dispatch.side_effect = correction
+        result = self.execute_product("CORRECT")
+        self.assertEqual(result["status"], "CORRECTED_REQUIRES_NEW_PUBLICATION")
+        self.assertNotEqual(self.c.revision(), old_sha)
+        self.assertNotEqual(self.c.record()["code_review"], old_review)
+        self.assertEqual(self.c.record()["observations"], 2)
+        pub = f.publication_backend(transport=self.http)
+        self.http.authorize_write = pub.write_authorized
+        proposal = pub.preview()
+        published = pub.publish(reviewed=proposal["approval"], authorized=True, assume_quiescence=True, confirm_project_rules=True)
+        self.assertEqual(published["status"], "PUBLISHED_UNACCEPTED")
+        self.product = f = self.reconnect_product()
+        self.http.conclusion = "success"
+        self.assertEqual(self.execute_product("CI", accept_native=True)["status"], "PASS")
+        self.assertEqual(len(self.http.pulls), 1)
+        self.assertEqual(sum(method == "POST" for method, _, _ in self.http.effects), 1)
+        before = self.c.memory.inspect()
+        requests = len(self.requests)
+        with self.assertRaises(PersonalBlocked) as caught:
+            self.execute_product("REVIEW")
+        self.assertEqual(caught.exception.reason, "PERSONAL_ROLE_BUDGET_EXHAUSTED")
+        self.assertEqual(caught.exception.subreason, "ROLE_BUDGET_EXHAUSTED")
+        self.assertEqual(self.c.memory.inspect(), before)
+        self.assertEqual(len(self.requests), requests)
+        roles = [r["purpose"] for r in self.c.workers.records()]
+        self.assertEqual(roles.count("develop"), 2)
+        self.assertEqual(roles.count("code"), 2)
+        self.assertEqual(roles.count("product"), 0)
+        self.assertEqual(self.c.record()["observations"], 3)
+        self.assertEqual(f.record()["gates"][0]["status"], "FAIL")
+        self.assertFalse(any(m == "PUT" for m, _, _ in self.http.effects))

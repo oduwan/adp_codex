@@ -159,8 +159,10 @@ fixture seal, method identity or historical inventory is regenerated.
 All 72 accepted current IDs remain. Four additive Product-context controls bring
 the active inventory to 76. Only directly affected selections execute; all other
 methods remain NOTRUN in each fresh report. The existing actual failed-CI
-correction assertion body is reused by one current-format method, with its
-original finite shared code/product allowance unchanged. Historical inventories,
+correction assertion body is retained by one current-format method, with only
+the obsolete public-message regex replaced by strict typed reason/subreason and
+no-new-Worker/canonical-change assertions. The sealed historical test and its
+original FAIL results remain unchanged; the finite shared allowance is unchanged. Historical inventories,
 seals, source-attributed receipts and nonpasses are not rewritten. Current
 prospective personal prompts use version 4; old version 3 inputs remain evidence
 at their original source, not a migration or compatibility execution path.
