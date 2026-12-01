@@ -1160,8 +1160,14 @@ class PersonalProduct:
 
     def review_context(self, *, _latest=None):
         context = self.c.context("code")
+        code = self.c.worker(self.c.record()["code_review"])
         latest = self.qualified() if _latest is None else _latest
         return {**context, "purpose": "product", "criterion": self.personal.plan["criterion"],
+            "source_base": self.personal.plan["checkout"]["head"],
+            "prior_code_review": {"request_id": code["request"]["id"], "revision": code["request"]["revision"],
+                "purpose": code["purpose"], "result": code["observation"]["result"],
+                "receipt": code["observation"]["receipt"],
+                "binding": digest({"request": code["request"], "observation": code["observation"]})},
             "pull": self.record()["pull"], "validation_binding": self.validation_binding(_latest=latest),
             "actual_post_pr_evidence": latest,
             "original_relation_delta": getattr(self.c, "original_relation_delta", [])}

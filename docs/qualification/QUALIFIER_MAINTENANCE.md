@@ -153,3 +153,14 @@ label; selection, inventory/source checks, outcome accounting and bounds are
 unchanged. Unselected methods stay NOTRUN in each fresh report. Source-attributed
 retained evidence remains separate, including every historical nonpass. No old
 fixture seal, method identity or historical inventory is regenerated.
+
+## Issue #82 option B current-format extension
+
+All 72 accepted current IDs remain. Four additive Product-context controls bring
+the active inventory to 76. Only directly affected selections execute; all other
+methods remain NOTRUN in each fresh report. The existing actual failed-CI
+correction assertion body is reused by one current-format method, with its
+original finite shared code/product allowance unchanged. Historical inventories,
+seals, source-attributed receipts and nonpasses are not rewritten. Current
+prospective personal prompts use version 4; old version 3 inputs remain evidence
+at their original source, not a migration or compatibility execution path.

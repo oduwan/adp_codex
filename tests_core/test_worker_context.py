@@ -31,7 +31,7 @@ def context(purpose='original'):
     rules=Rules(checks=('unit',),reviews=1)
     sources=[data(SourceClaim(kind,reference,'a'*64,rules,100,200)) for kind,reference in (
         (SourceKind.OPERATOR,'operator:scope'),(SourceKind.GOVERNANCE,'git:HEAD:AGENTS.md'))]
-    value={'prompt_version':3,'development_protocol':2,'purpose':purpose,'repository_id':native.repository.id,
+    value={'prompt_version':4,'development_protocol':2,'purpose':purpose,'repository_id':native.repository.id,
         'original':original,'governance':[{'path':'AGENTS.md','object':'b'*40,'content':'COMPLETE GOVERNANCE é\n'}],
         'paths':['product'],'feature_branch':'work/task','revision':'a'*40,'prescribed_checks':['unit'],
         'check_knowledge':'PRESENT','branch_rules':[{'required':['unit']}],
@@ -53,7 +53,10 @@ def context(purpose='original'):
             diff='EXACT DIFF é\n',index_digest='e'*64)
     if purpose=='product':
         value.update(criterion='complete original',pull={'number':7,'node_id':'PR_7'},validation_binding='f'*64,
-            actual_post_pr_evidence={'status':'PASS','provenance':'exact-SHA actual #21 fixture'},original_relation_delta=[])
+            actual_post_pr_evidence={'status':'PASS','provenance':'exact-SHA actual #21 fixture'},original_relation_delta=[],
+            source_base='b'*40,prior_code_review={'request_id':'c'*64,'revision':'a'*40,'purpose':'code',
+                'result':{'outcome':'PASS','approved':True,'criteria':['code'],'summary':'Synthetic prior judgment'},
+                'receipt':'runtime:synthetic:prior','binding':'d'*64})
     return value
 
 
@@ -68,7 +71,8 @@ class RoleProjectionTests(unittest.TestCase):
                 self.assertEqual(json.loads(prompt(purpose,full).split('\n',1)[1]),visible)
                 if purpose!='original':self.assertNotIn('commit_message',visible)
                 if purpose in ('candidate','code','product'):
-                    self.assertEqual(visible['diff'],full['diff'])
+                    if purpose=='product':self.assertNotIn('diff',visible)
+                    else:self.assertEqual(visible['diff'],full['diff'])
                     self.assertEqual(visible['developer_local_result'],full['developer_local_result'])
                 if purpose=='product':self.assertEqual(visible['actual_post_pr_evidence'],full['actual_post_pr_evidence'])
 
@@ -123,7 +127,7 @@ class RoleProjectionTests(unittest.TestCase):
 
     def test_explicit_prompt_version_refuses_old_unknown_or_foreign_role_without_rewriting(self):
         full=context();before=deepcopy(full)
-        for version in (None,2,4,True):
+        for version in (None,2,3,5,True):
             bad=deepcopy(full)
             if version is None:bad.pop('prompt_version')
             else:bad['prompt_version']=version
@@ -213,7 +217,10 @@ class WorkerContextTrackTests(TrackFixture):
                 self.assertEqual(len(full['track_preparation']['originals']),3)
                 self.assertNotIn('snapshot',visible['track_preparation'])
                 self.assertEqual(visible['track_preparation']['native_prerequisites']['issues'],[])
-            if purpose in ('candidate','code','product'):self.assertEqual(visible['diff'],full['diff'])
+            if purpose in ('candidate','code'):self.assertEqual(visible['diff'],full['diff'])
+            if purpose=='product':
+                self.assertNotIn('diff',visible)
+                self.assertTrue(full['diff'])
             if purpose=='product':self.assertEqual(visible['actual_post_pr_evidence'],full['actual_post_pr_evidence'])
             result=execute(workers,purpose,full,workspace,**kwargs)
             self.assertEqual(result['request']['prompt'],rendered)

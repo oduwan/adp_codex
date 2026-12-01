@@ -1,0 +1,185 @@
+"""Option B: real current entrypoints, disposable Git, synthetic Worker/HTTP."""
+from copy import deepcopy
+from dataclasses import replace
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.extend((str(Path(__file__).resolve().parents[1]/'tests'),
+                 str(Path(__file__).resolve().parents[1]/'tests_m7')))
+from adp.discovery_schema import digest
+from adp.errors import ADPError
+from adp.guard_types import data, Outcome
+from adp.personal_storage import read_private
+from adp.personal_workers import model_context, prompt
+from adp.schema import encode, key
+from personal_track_fixtures import TrackFixture
+from personal_product_fixtures import ProductFixture
+import test_personal_product as previous
+from test_worker_context import context
+from test_config import run
+
+
+class ProductProjectionTests(unittest.TestCase):
+    def test_complete_acceptance_material_and_actual_source_operands_without_repeated_diff(self):
+        full=context('product')
+        full.update(prerequisites={'issues':[{'body':'COMPLETE PREREQUISITE','disposition':'UNKNOWN'}]},
+            feedback=[{'outcome':'FAIL','summary':'Unresolved actual failure'}],
+            source_origin={'acceptance':'UNACCEPTED','revision':full['revision']},
+            accounting_episode={'worker_timeliness':'UNKNOWN','historical_terminal':'STOP_UNSAFE'})
+        before=deepcopy(full);visible=model_context('product',full)
+        self.assertNotIn('diff',visible);self.assertEqual(full,before)
+        for name in ('original','governance','prior_code_review','source_base','revision','index_digest',
+                     'prerequisites','feedback','developer_local_result','source_origin','accounting_episode',
+                     'criterion','pull','validation_binding','actual_post_pr_evidence','original_relation_delta'):
+            self.assertEqual(visible[name],full[name],name)
+        message=prompt('product',full)
+        self.assertIn('Prior code PASS or CI PASS alone is not product acceptance',message)
+        self.assertIn('whenever evidence is insufficient or governance requires it',message)
+        self.assertIn('criteria=["product"]',message)
+        self.assertNotIn(full['diff'],message)
+        # Required material still cannot silently disappear to fit the cap.
+        full['original']['body']='COMPLETE REQUIRED ACCEPTANCE é\n'*2000
+        self.assertGreater(len(prompt('product',full).encode()),32768)
+        self.assertEqual(model_context('product',full)['original']['body'],full['original']['body'])
+
+
+class ProductContextEntryTests(TrackFixture):
+    def ready_for_review(self):
+        self.enroll_track();self.local_and_publish();self.create_pr()
+        self.assertEqual(self.execute_product('CI',accept_native=True)['status'],'PASS')
+        return self.c.worker(self.c.record()['code_review'])
+
+    def no_progress(self, label, action):
+        before=self.c.memory.inspect();requests=len(self.requests)
+        workers=[r['request']['id'] for r in self.c.workers.records()]
+        effects=deepcopy(self.http.effects);product=self.product.path.read_bytes()
+        with self.assertRaises(ADPError) as caught:action()
+        self.assertEqual(self.c.memory.inspect(),before,label)
+        self.assertEqual(len(self.requests),requests,label)
+        self.assertEqual(self.http.effects,effects,label)
+        self.assertEqual(self.product.path.read_bytes(),product,label)
+        # A refused preview must not allocate a Worker or substitute an intent.
+        self.assertEqual(sorted(p.stem for p in self.c.workers.directory.glob('*.json')),sorted(workers),label)
+        print('ACTUAL_REFUSAL',json.dumps({'control':label,'predicate':str(caught.exception)}),flush=True)
+        return str(caught.exception)
+
+    def test_actual_prior_selection_recovery_current_boundaries_and_accepted_completion(self):
+        code=self.ready_for_review();original=deepcopy(code)
+        full=self.product.review_context();visible=model_context('product',full)
+        self.assertEqual(visible['prior_code_review'],{
+            'request_id':code['request']['id'],'revision':code['request']['revision'],'purpose':'code',
+            'result':code['observation']['result'],'receipt':code['observation']['receipt'],
+            'binding':digest({'request':code['request'],'observation':code['observation']})})
+        self.assertEqual(full['source_base'],self.personal.plan['checkout']['head'])
+        self.assertTrue(full['diff']);self.assertNotIn('diff',visible)
+        preview=lambda:self.product.execution_preview('REVIEW')
+        path=self.c.workers.directory/(code['request']['id']+'.json');raw=path.read_bytes()
+        # Actual typed runtime responses and real private records, not mocked validators.
+        observed=self.observed[code['request']['id']]
+        changed=deepcopy(code);changed['observation']['result'].update(outcome='FAIL',approved=False,criteria=[])
+        path.write_bytes(encode(changed,131072))
+        self.observed[code['request']['id']]=replace(observed,result=replace(observed.result,outcome=Outcome.FAIL,approved=False,criteria=()))
+        self.assertIn('did not approve',self.no_progress('rejected prior Code',preview))
+        path.write_bytes(raw);self.observed[code['request']['id']]=observed
+        developer=self.c.worker(self.c.record()['developer'])
+        changed=deepcopy(code);changed['observation']['context_id']=developer['observation']['context_id']
+        path.write_bytes(encode(changed,131072));self.observed[code['request']['id']]=replace(observed,context_id=developer['observation']['context_id'])
+        self.assertIn('not independent',self.no_progress('non-independent prior Code',preview))
+        path.write_bytes(raw);self.observed[code['request']['id']]=observed
+        # Missing/wrong purpose/SHA cannot be substituted through the selected pointer.
+        runrow=self.c.record();saved=self.c.path.read_bytes()
+        for label,identifier in (('missing prior Code','f'*64),('wrong-purpose prior',runrow['candidate'])):
+            altered=deepcopy(runrow);altered['code_review']=identifier;self.c.path.write_bytes(encode(altered,131072))
+            self.no_progress(label,preview)
+            self.c.path.write_bytes(saved)
+        # Current mutation-independent source/index/ref and remote policy/scope still fence admission.
+        root=self.personal.feature;head=self.c.revision();branch=self.personal.plan['feature']['branch']
+        # Replace the actual indexed blob with another valid tracked blob identity.
+        productfile=root/'product';content=productfile.read_bytes()
+        productfile.write_text('changed indexed source\n')
+        other=run(root,'hash-object','-w','product')
+        productfile.write_bytes(content)
+        run(root,'update-index','--cacheinfo','100644,'+other+',product')
+        self.no_progress('changed index',preview);run(root,'read-tree',head)
+        run(root,'commit','--allow-empty','-m','Controlled source drift')
+        new=run(root,'rev-parse','HEAD').strip();self.no_progress('changed source SHA',preview)
+        run(root,'update-ref','refs/heads/'+branch,head,new)
+        body=self.personal.intent['original']['body'];self.personal.intent['original']['body']='Changed original scope'
+        self.no_progress('changed original scope',preview);self.personal.intent['original']['body']=body
+        oldrules=self.http.rules;self.http.rules=[{'type':'unrecognized-required-policy'}]
+        self.no_progress('changed native policy',preview);self.http.rules=oldrules
+        pull=self.all_pulls[0];oldbody=pull['body'];pull['body']='Changed unapproved PR text'
+        self.assertIn('PR text',self.no_progress('changed PR',preview));pull['body']=oldbody
+        # Current qualified CI facts cannot be changed into Product acceptance.
+        record=self.product.record();savedproduct=self.product.path.read_bytes()
+        for status in ('FAIL','UNKNOWN'):
+            altered=deepcopy(record);altered['gates'][-1]['status']=status;self.product.path.write_bytes(encode(altered,131072))
+            self.assertIn('not qualified',self.no_progress('CI '+status,preview))
+        self.product.path.write_bytes(savedproduct)
+        # Stop after the actual independent response and before accounting; recovery must
+        # reuse exactly this request/context, not dispatch another Product Worker.
+        proposal=preview()
+        with patch.object(self.c.workers,'finish',side_effect=OSError('Controlled interruption before original Product accounting')):
+            with self.assertRaisesRegex(OSError,'before original Product accounting'):
+                self.product.execute('REVIEW',reviewed=proposal['approval'],authorized=True)
+        stopped=next(r for r in self.c.workers.records() if r['purpose']=='product')
+        self.assertEqual(stopped['phase'],'STOPPED');count=len(self.requests)
+        self.assertEqual(stopped['context']['prior_code_review'],visible['prior_code_review'])
+        self.assertEqual(self.product.execute('REVIEW',reviewed=proposal['approval'],authorized=True)['status'],'PRODUCT_REVIEWED')
+        self.assertEqual(len(self.requests),count)
+        self.assertEqual(self.product.verify_review()['request']['id'],stopped['request']['id'])
+        self.assertEqual(self.c.worker(self.c.record()['code_review']),original)
+        self.assertEqual([json.loads(r.prompt.split('\n',1)[1])['purpose'] for r in self.requests],['original','develop','candidate','code','product'])
+        self.assertEqual(len({o.context_id for o in self.observed.values() if o.context_id}),5)
+        # Same-SHA physical evidence substitution changes the actual selected reference.
+        # Existing canonical/runtime accounting also rejects this substituted record;
+        # no additional allowed Code invocation is fabricated under the shared cap.
+        changed=deepcopy(code);changed['observation']['result']['summary']='Substituted same-SHA result'
+        path.write_bytes(encode(changed,131072))
+        self.assertNotEqual(self.product.review_context()['prior_code_review']['binding'],visible['prior_code_review']['binding'])
+        self.assertIn('invalidate independent review',self.no_progress('same-SHA result substitution',self.product.verify_review))
+        path.write_bytes(raw)
+        # Distinct project approval remains required even after a valid Product result.
+        with self.assertRaisesRegex(ADPError,'approvals missing'):
+            self.product.native_reviews(self.all_pulls[0],{'policy':{'native_reviews':1}})
+        waiting=self.product.proposed('MERGE',method='merge',delegate=True)
+        self.assertEqual(waiting['status'],'WAITING_HUMAN_APPROVAL');self.assertIsNone(waiting['approval'])
+        self.all_pulls[0]['draft']=False  # Separate synthetic project actor.
+        merged=self.merge_product(self.product.proposed('MERGE',method='merge',delegate=True))
+        self.assertEqual(merged['status'],'MERGED_DELEGATED_VERIFIED')
+        complete=self.c.track.completion_preview(self.product)
+        with self.assertRaises(ADPError):
+            self.c.track.complete(self.product,reviewed=complete['approval'],authorized=True,confirm_acceptance=False)
+        accepted=self.c.track.complete(self.product,reviewed=complete['approval'],authorized=True,confirm_acceptance=True)
+        self.assertEqual(accepted['source'],self.c.revision())
+        self.assertIn(self.product.record()['review'],accepted['workers'])
+        print('ACTUAL_OPTION_B_BYTES',json.dumps([(json.loads(r.prompt.split('\n',1)[1])['purpose'],len(r.prompt.encode())) for r in self.requests]),flush=True)
+
+    def test_actual_product_rejection_is_not_synthesized_from_code_or_ci_pass(self):
+        self.ready_for_review();dispatch=self.runtime.dispatch
+        def reject(request):
+            result=dispatch(request)
+            if json.loads(request.prompt.split('\n',1)[1])['purpose']=='product':
+                result=replace(result,result=replace(result.result,outcome=Outcome.FAIL,approved=False,criteria=(),
+                    summary='Original acceptance unresolved despite code and CI PASS'))
+                self.observed[request.id]=result
+            return result
+        with patch.object(self.runtime,'dispatch',side_effect=reject):
+            result=self.execute_product('REVIEW')
+        self.assertEqual(result['status'],'REQUIRES_CORRECTION')
+        worker=self.c.worker(self.product.record()['review'])
+        self.assertFalse(worker['observation']['result']['approved'])
+        guard=self.c.guard._snapshot(self.c.task_id,worker['requirement'])[2]
+        self.assertIn(self.personal.plan['criterion'],guard['unresolved'])
+        self.no_progress('rejected Product cannot qualify merge',lambda:self.product.proposed('MERGE',method='merge',delegate=True))
+        self.no_progress('rejected Product cannot complete',lambda:self.c.track.completion_preview(self.product))
+        self.assertFalse(any(m=='PUT' for m,_,_ in self.http.effects))
+
+
+class ProductCorrectionTests(ProductFixture):
+    # Actual existing correction/republication implementation; assertion body is
+    # retained, not an altered allowance or fake successful Product review.
+    test_failed_ci_correction_preserves_counters_review_and_one_pr = previous.PersonalProductTests.test_failed_ci_correction_preserves_counters_review_and_one_pr

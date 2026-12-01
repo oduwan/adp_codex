@@ -12,7 +12,7 @@ governance and historical findings remain in their existing records.
 | Developer | Full selected original/governance, allowed paths and checks, current source, exact INITIAL/CORRECTION identity and concrete retained findings, admitted prerequisite observations when material. The unchanged prompt requires actual focused local testing; local PASS is not approval or CI. |
 | Candidate Reviewer | Full original/governance and findings, exact staged diff/index and actual Developer local result. No proposed commit operands unrelated to this staged-scope judgment. |
 | Exact-SHA Code Reviewer | Full original/governance and findings, exact source revision and committed diff/index, actual Developer report and applicable source-origin facts. Independent inspection and read-only containment remain mandatory. |
-| Product Reviewer | Code-review material plus criterion, exact PR identity, actual current qualified CI evidence and provenance, validation binding and original relation delta. A PASS label cannot replace native evidence. |
+| Product Reviewer | Complete original/governance/prerequisites, distinct findings and Developer report, the selected actual independent exact-SHA Code Reviewer result and stable request/receipt binding, exact base/revision/index for read-only inspection, criterion, PR, current qualified CI/provenance, validation binding and original relation delta. Prior PASS alone cannot establish product acceptance. |
 
 The selected Issue appears once, at `original`; it is not repeated inside native
 or archived-original arrays. Relevant prerequisite/ambiguity Issues appear once
@@ -33,16 +33,32 @@ material to the stopped independent Worker observation/request.
 Only exactly equal feedback observations are collapsed, preserving the latest
 occurrence and correction target. Every distinct finding remains, even if a
 later PASS exists: this change does not invent a supersession rule. Actual diffs
-are retained; no redundant second diff was established for removal. Applicable
+stay in the full machine context. Candidate and Code prompts retain their actual
+diffs. Under accepted Issue #82 option B, the Product prompt does not automatically
+repeat the committed diff: its independent judgment addresses complete original
+product acceptance using actual prior code evidence and current PR/CI. It must
+inspect relevant actual source in the existing read-only checkout whenever the
+evidence is insufficient or governance requires inspection, and reject missing,
+inconsistent, failed or unknown required evidence. Applicable
 accounting-episode candidate source, historical terminal disposition, UNKNOWN
 timeliness and unaccepted source status remain visible and unmodified.
 
-New personal requests explicitly use `prompt_version: 3`, independently of the
+New personal requests explicitly use `prompt_version: 4` (Issue #81 used 3), independently of the
 unchanged development protocol 2. Old raw prompts/receipts and source revisions
 remain historical evidence; current parsing refuses missing or foreign prompt
 versions rather than reconstructing, migrating or relabeling them. No legacy
 execution backend is added. Signed lifecycle prompts already use their compact
 prepared-packet contract and are unchanged.
+
+`PersonalProduct.review_context()` selects the existing run's `code_review`
+record. Its visible reference includes the actual request ID, exact reviewed SHA,
+purpose, full bounded result, receipt and digest of request plus observation.
+No live Guard approval/permit, private path or full prior prompt is embedded.
+Full retained context equality detects changed selected evidence even at the
+same SHA; existing cold admission, dispatch, recovery, canonical accounting and
+final evidence validators remain the authority. The pure renderer does not
+repeat full authentication or confer approval. All five roles, their result
+criteria, original independent responsibilities and finite allowances remain.
 
 The existing 32 KiB UTF-8 prompt admission limit remains before any new Worker
 request, M1 assignment or M2 reservation. Required material is never truncated.

@@ -54,7 +54,7 @@ ROLES = {"original": (Role.REVIEWER, "scope_reviewers"), "candidate": (Role.REVI
          "develop": (Role.DEVELOPER, "developers"), "code": (Role.REVIEWER, "code_reviewers"),
          "product": (Role.REVIEWER, "code_reviewers")}
 
-PROMPT_VERSION = 3
+PROMPT_VERSION = 4
 
 
 def model_context(purpose, context):
@@ -93,11 +93,11 @@ def model_context(purpose, context):
             visible["development_attempt"] = context["development_attempt"]
         else:
             visible.update({name: context[name] for name in ("developer", "developer_local_result", "diff", "index_digest")
-                            if name in context})
+                            if name in context and (name != "diff" or purpose != "product")})
             if "source_origin" in context:
                 visible["source_origin"] = context["source_origin"]
         if purpose == "product":
-            visible.update({name: context[name] for name in ("criterion", "pull", "validation_binding",
+            visible.update({name: context[name] for name in ("source_base", "prior_code_review", "criterion", "pull", "validation_binding",
                 "actual_post_pr_evidence", "original_relation_delta")})
     if "accounting_episode" in context:
         visible["accounting_episode"] = context["accounting_episode"]
@@ -111,7 +111,7 @@ def prompt(purpose, context):
         "original": "Independently assess the complete original ticket, native prerequisites, proposed paths, checks and local operations against ALL supplied project governance. Reject ambiguity, extra scope or unsupported conditions. This is scope/policy admission, not code acceptance.",
         "candidate": "Independently inspect the actual staged diff against the complete original ticket and all governance. Reject added features, tests, infrastructure or unrelated fixes outside the original scope. This is a precommit scope judgment, not exact-SHA code acceptance.",
         "code": "Independently review the exact committed source SHA and complete original ticket. Inspect the actual diff. Do not edit files or execute checks. Distinguish code correctness from project-check qualification. Approve code only after actual independent inspection; never claim unknown checks passed.",
-        "product": "Independently review the exact committed SHA, complete original ticket and supplied actual current PR/check evidence. Verify the original acceptance criterion, scope and code, and all project check obligations together. Never invent CI, waive requirements or reuse a changed-SHA review. Do not edit or execute checks. Reject incomplete evidence.",
+        "product": "Independently judge complete original product acceptance using the prior exact-SHA Code Reviewer result and current PR, CI and provenance. Prior code PASS or CI PASS alone is not product acceptance. Do not routinely repeat the complete Code Review. Inspect relevant actual source using source_base and revision in the read-only checkout whenever evidence is insufficient or governance requires it. Evaluate all original requirements, governance, prerequisites, findings and correction history. Reject missing, inconsistent, failed or unknown required evidence. Never transfer review across a changed SHA or waive project requirements. Do not edit or execute checks.",
     }[purpose] if purpose != "develop" else ""
     if purpose == "develop":
         instruction = (
