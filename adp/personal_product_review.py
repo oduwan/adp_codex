@@ -172,11 +172,27 @@ class ProductCoordinator(PersonalCoordinator):
         def reached_stage(stage, result):
             history.append({"stage": stage, "status": result["status"], "revision": self.revision()})
         observed = self.live()
+        from .personal_storage import read_private
+        actions = observed["state"]["execution"]["actions"]
         pending = [a for a in observed["state"]["execution"]["actions"].values()
             if a["task_key"] == key(self.task_id) and a["status"] != "OBSERVED"]
+        product = read_private(self.personal.state / "product.json", optional=True)
+        retained = [{"approval": e["approval"], "operation": e["view"]["operation"], "phase": e["phase"]}
+            for e in product["execution"] if e["phase"] != "COMPLETE"] if product else []
+        intents = list(product["intents"]) if product else []
+        report = read_private(self.personal.state / "report.json", optional=True)
+        publication = read_private(self.personal.state / "publication.json", optional=True)
+        if report:
+            intents.append(report)
+        if publication:
+            intents.append({**publication, "action": publication["action_id"]})
+        retained += [{"approval": e["approval"], "operation": e["view"]["operation"],
+            "action": e["action"], "phase": actions.get(e["action"], {}).get("status", "PRIVATE_INTENT")}
+            for e in intents if actions.get(e["action"], {}).get("status") != "OBSERVED"]
         workers = self.workers.records()
-        if pending or any(w["phase"] != "ACCOUNTED" for w in workers) or (self.record() or {}).get("coordination"):
+        if pending or retained or any(w["phase"] != "ACCOUNTED" for w in workers) or (self.record() or {}).get("coordination"):
             return stop("RECONCILIATION_REQUIRED", {"actions": [a["operation"] for a in pending],
+                "executions": retained,
                 "requests": [w["request"]["id"] for w in workers if w["phase"] != "ACCOUNTED"]})
         for identifier, item in observed["state"]["progress_guard"]["requirements"].items():
             if key(self.task_id) in item["tasks"]:
@@ -235,58 +251,70 @@ class ProductCoordinator(PersonalCoordinator):
             f.predecessors()
             if through == 2:
                 return stop("PR_PRESENT")
-            row = f.record()
-            latest = row["gates"][-1] if row["gates"] else None
-            gate_revision = latest.get("revision", (latest.get("gate") or {}).get("request", {}).get("revision")) if latest else None
-            failed = latest is not None and gate_revision == revision and latest["status"] in ("FAIL", "ERROR", "TIMEOUT", "CANCELLED")
-            needs_ci = (latest is None or gate_revision != revision or latest["status"] not in ("PASS", "NOT_REQUIRED")
-                or not 0 <= self.clock() - latest["observed_at"] <= 300)
-            if needs_ci and not failed:
-                if not permitted("CI"):
-                    return stop("NOT_DELEGATED", "CI")
-                proposal = f.execution_preview("CI", accept_native=choices.accept_native, confirm_no_checks=choices.confirm_no_checks)
-                self._advance_stage(proposal["result"], choices, view["external"], binding, f.transport, revision, old)
-                result = f.execute("CI", reviewed=proposal["approval"], authorized="CI" in choices.operations,
-                    accept_native=choices.accept_native, confirm_no_checks=choices.confirm_no_checks, _lease=lease)
-                reached_stage("CI", result)
-                failed = result["status"] in ("FAIL", "ERROR", "TIMEOUT", "CANCELLED")
-                if not failed and result["status"] not in ("PASS", "NOT_REQUIRED"):
-                    return stop(result["status"], result)
-            if through == 3:
-                return stop(f.record()["gates"][-1]["status"])
-            if not failed and f.record()["review"] is None:
-                if not permitted("REVIEW"):
-                    return stop("NOT_DELEGATED", "REVIEW")
-                proposal = f.execution_preview("REVIEW")
-                self._advance_stage(proposal["result"], choices, view["external"], binding, f.transport, revision, old)
-                result = f.execute("REVIEW", reviewed=proposal["approval"], authorized="REVIEW" in choices.operations, _lease=lease)
-                reached_stage("REVIEW", result)
-                failed = result["status"] == "REQUIRES_CORRECTION"
-                if not failed and result["status"] != "PRODUCT_REVIEWED":
-                    return stop(result["status"], result)
-            if failed or f.correction_feedback() is not None:
-                if "CORRECT" not in choices.operations:
-                    return stop("REQUIRES_CORRECTION", f.correction_feedback())
-                counts = self.workers.records();window = self.personal.plan["window"]
-                if (sum(w["purpose"] == "develop" for w in counts) >= window["developers"]
-                    or sum(w["purpose"] == "candidate" for w in counts) >= window["candidate_reviewers"]
-                    or sum(w["purpose"] in ("code", "product") for w in counts) + 2 > window["code_reviewers"]
-                    or self.record()["observations"] + 2 > window["maximum_check_observations"]):
-                    return stop("CORRECTION_CAPACITY_EXHAUSTED", "Original allowances cannot cover required independent follow-up")
-                proposal = f.execution_preview("CORRECT")
-                self._advance_stage(proposal["result"], choices, view["external"], binding, f.transport, revision, old)
-                result = f.execute("CORRECT", reviewed=proposal["approval"], authorized="CORRECT" in choices.operations, _lease=lease)
-                reached_stage("CORRECT", result)
-                if result["status"] != "CORRECTED_REQUIRES_NEW_PUBLICATION":
-                    return stop(result["status"], result)
-                revision = result["revision"]
-                self.verify_local_review()
-                continue
-            f.verify_review()
-            if through == 4:
-                return stop("PRODUCT_REVIEWED")
+            merge_status = None
             merged = any(a["task_key"] == key(self.task_id) and a["operation"] == Operation.MERGE and a["status"] == "OBSERVED"
                 for a in self.memory.observation()["state"]["execution"]["actions"].values())
+            if merged or through > 4:
+                current_status = f.status()
+                if current_status["status"] in ("MERGED_DELEGATED_VERIFIED", "MERGED_EXTERNALLY_VERIFIED"):
+                    merge_status = current_status
+                require(not merged or merge_status is not None, "Recorded merge is not currently verified/accounted")
+            if merge_status is None:
+                row = f.record()
+                latest = row["gates"][-1] if row["gates"] else None
+                gate_revision = latest.get("revision", (latest.get("gate") or {}).get("request", {}).get("revision")) if latest else None
+                if latest is not None and gate_revision == revision and latest["policy"] != view["external"]["policy"]["digest"]:
+                    return stop("POLICY_REASSESSMENT_REQUIRED", "Retained CI/Product evidence belongs to another native policy")
+                failed = latest is not None and gate_revision == revision and latest["status"] in ("FAIL", "ERROR", "TIMEOUT", "CANCELLED")
+                needs_ci = (latest is None or gate_revision != revision or latest["status"] not in ("PASS", "NOT_REQUIRED")
+                    or not 0 <= self.clock() - latest["observed_at"] <= 300)
+                if needs_ci and not failed:
+                    if not permitted("CI"):
+                        return stop("NOT_DELEGATED", "CI")
+                    proposal = f.execution_preview("CI", accept_native=choices.accept_native, confirm_no_checks=choices.confirm_no_checks)
+                    self._advance_stage(proposal["result"], choices, view["external"], binding, f.transport, revision, old)
+                    result = f.execute("CI", reviewed=proposal["approval"], authorized="CI" in choices.operations,
+                        accept_native=choices.accept_native, confirm_no_checks=choices.confirm_no_checks, _lease=lease)
+                    reached_stage("CI", result)
+                    failed = result["status"] in ("FAIL", "ERROR", "TIMEOUT", "CANCELLED")
+                    if not failed and result["status"] not in ("PASS", "NOT_REQUIRED"):
+                        return stop(result["status"], result)
+                if through == 3:
+                    return stop(f.record()["gates"][-1]["status"])
+                if not failed and f.record()["review"] is None:
+                    if not permitted("REVIEW"):
+                        return stop("NOT_DELEGATED", "REVIEW")
+                    proposal = f.execution_preview("REVIEW")
+                    self._advance_stage(proposal["result"], choices, view["external"], binding, f.transport, revision, old)
+                    result = f.execute("REVIEW", reviewed=proposal["approval"], authorized="REVIEW" in choices.operations, _lease=lease)
+                    reached_stage("REVIEW", result)
+                    failed = result["status"] == "REQUIRES_CORRECTION"
+                    if not failed and result["status"] != "PRODUCT_REVIEWED":
+                        return stop(result["status"], result)
+                if failed or f.correction_feedback() is not None:
+                    if "CORRECT" not in choices.operations:
+                        return stop("REQUIRES_CORRECTION", f.correction_feedback())
+                    counts = self.workers.records();window = self.personal.plan["window"]
+                    if (sum(w["purpose"] == "develop" for w in counts) >= window["developers"]
+                        or sum(w["purpose"] == "candidate" for w in counts) >= window["candidate_reviewers"]
+                        or sum(w["purpose"] in ("code", "product") for w in counts) + 2 > window["code_reviewers"]
+                        or self.record()["observations"] + 2 > window["maximum_check_observations"]):
+                        return stop("CORRECTION_CAPACITY_EXHAUSTED", "Original allowances cannot cover required independent follow-up")
+                    proposal = f.execution_preview("CORRECT")
+                    self._advance_stage(proposal["result"], choices, view["external"], binding, f.transport, revision, old)
+                    result = f.execute("CORRECT", reviewed=proposal["approval"], authorized="CORRECT" in choices.operations, _lease=lease)
+                    reached_stage("CORRECT", result)
+                    if result["status"] != "CORRECTED_REQUIRES_NEW_PUBLICATION":
+                        return stop(result["status"], result)
+                    revision = result["revision"]
+                    self.verify_local_review()
+                    continue
+                f.verify_review()
+                if through == 4:
+                    return stop("PRODUCT_REVIEWED")
+            elif through <= 4:
+                return stop(merge_status["status"], merge_status)
+            merged = merge_status is not None
             if not merged:
                 if not permitted("MERGE"):
                     return stop("NOT_DELEGATED", "MERGE")

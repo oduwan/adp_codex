@@ -18,6 +18,7 @@ from adp.personal_track import PersonalTrack
 from adp.network_git import GitHubTarget
 from personal_fixtures import NativePersonalReads
 from personal_track_fixtures import TrackFixture,TrackTransport
+from personal_product_fixtures import ProductFixture
 
 
 class SelectionTests(unittest.TestCase):
@@ -46,10 +47,15 @@ class AdvanceFixture(TrackFixture):
         self.c=ProductCoordinator(self.personal,self.transport,NativePersonalReads(self),runtime=self.runtime,clock=lambda:self.now)
         self.track=self.c.track
         pubinit=PersonalPublication.__init__;productinit=PersonalProduct.__init__
+        owners=[]
+        def authorize():
+            active=[obj for obj in owners if getattr(obj,'_dispatching',False) or getattr(obj,'_writing',None) is not None]
+            self.assertEqual(len(active),1,'Synthetic port must call the actual sole dispatching writer')
+            return active[0].write_authorized()
         def pub(obj,*a,**kw):
-            pubinit(obj,*a,**kw);obj.transport.authorize_write=obj.write_authorized
+            pubinit(obj,*a,**kw);owners.append(obj);obj.transport.authorize_write=authorize
         def product(obj,*a,**kw):
-            productinit(obj,*a,**kw);obj.transport.authorize_write=obj.write_authorized
+            productinit(obj,*a,**kw);owners.append(obj);obj.transport.authorize_write=authorize
         patch.object(PersonalPublication,'__init__',pub).start()
         patch.object(PersonalProduct,'__init__',product).start()
         self.addCleanup(patch.stopall)
@@ -59,7 +65,12 @@ class AdvanceFixture(TrackFixture):
 
     def advance(self, choices):
         proposed=self.c.advance_preview(choices,transport=self.http)
-        return self.c.advance(choices,reviewed=proposed['approval'],authorized=True,transport=self.http)
+        try:
+            return self.c.advance(choices,reviewed=proposed['approval'],authorized=True,transport=self.http)
+        except ADPError as error:
+            from adp.runtime_limits import causal_details
+            print('ADVANCE_REFUSAL',getattr(error,'reason',None),causal_details(error),file=sys.stderr,flush=True)
+            raise
 
 
 class AdvanceTests(AdvanceFixture):
@@ -75,6 +86,13 @@ class AdvanceTests(AdvanceFixture):
         self.assertEqual(len({o.context_id for o in self.observed.values() if o.context_id}),5)
         self.assertTrue(all(w['phase']=='ACCOUNTED' for w in self.c.workers.records()))
         self.assertEqual([x['stage'] for x in result['stages']],['RUN','PUSH','PR','CI','REVIEW'])
+        state=self.c.memory.inspect();requests=len(self.requests);effects=deepcopy(self.http.effects)
+        self.http.rules=[{'type':'required_linear_history'}]
+        changed=self.advance(choices)
+        self.assertEqual(changed['status'],'POLICY_REASSESSMENT_REQUIRED',changed)
+        self.assertEqual(self.c.memory.inspect(),state);self.assertEqual(len(self.requests),requests)
+        self.assertEqual(self.http.effects,effects)
+        self.http.rules=[]
         later=replace(choices,operations=('MERGE','COMPLETE','REPORT'),stop_after='REPORT',delegate_merge=True,accept_envelope=True)
         waiting=self.advance(later)
         self.assertEqual(waiting['status'],'WAITING_HUMAN_APPROVAL')
@@ -124,3 +142,49 @@ class AdvanceTests(AdvanceFixture):
             self.c.advance(choices,reviewed=proposed['approval'],authorized=True,transport=self.http)
         self.assertEqual(self.c.memory.inspect(),state);self.assertEqual(self.requests,[])
         self.assertEqual(self.personal.plan['window']['expires_at'],4600)
+
+
+class InterruptionTests(ProductFixture):
+    def test_exact_private_ci_and_merge_prefixes_stop_before_replacement_proposals(self):
+        self.choices=replace(self.choices,seconds=3600)
+        f=self.product_ready();self.create_pr()
+        selected=AdvanceSelection(('CI','REVIEW','MERGE'),'MERGE',authorize_memory=True,
+            assume_quiescence=True,confirm_rules=True,accept_native=True,delegate_merge=True,accept_envelope=True)
+        original=f.execution_preview('CI',accept_native=True)
+        before=self.c.memory.inspect();requests=len(self.requests)
+        with patch.object(f,'_execute_selected',side_effect=OSError('Controlled private CI prefix')):
+            with self.assertRaisesRegex(OSError,'private CI prefix'):
+                f.execute('CI',reviewed=original['approval'],authorized=True,accept_native=True)
+        self.assertEqual(self.c.memory.inspect(),before)
+        proposed=self.c.advance_preview(selected,transport=self.http)
+        with patch.object(PersonalProduct,'execution_preview',side_effect=AssertionError('Replacement proposal forbidden')):
+            result=self.c.advance(selected,reviewed=proposed['approval'],authorized=True,transport=self.http)
+        self.assertEqual(result['status'],'RECONCILIATION_REQUIRED',result)
+        self.assertEqual(result['result']['executions'][0]['approval'],original['approval'])
+        self.assertEqual(result['result']['executions'][0]['phase'],'PREPARED')
+        self.assertEqual(self.c.memory.inspect(),before);self.assertEqual(len(self.requests),requests)
+        # Separately selected manual recovery uses the actual original token;
+        # no Worker or external request was dispatched by that PREPARED prefix.
+        self.assertEqual(f.execute('CI',reviewed=original['approval'],authorized=True,accept_native=True)['status'],'PASS')
+        self.product=f;self.execute_product('REVIEW')
+        self.http.pulls[0]['draft']=False
+        original=f.proposed('MERGE',method='merge',delegate=True)
+        actual_live=PersonalProduct.live
+        def interrupted(obj,*args,**kwargs):
+            if obj.active is not None and obj.active['view']['operation']=='MERGE':
+                raise OSError('Controlled private MERGE prefix')
+            return actual_live(obj,*args,**kwargs)
+        with patch.object(PersonalProduct,'live',interrupted):
+            with self.assertRaisesRegex(OSError,'private MERGE prefix'):
+                self.merge_product(original)
+        state=self.c.memory.inspect();requests=len(self.requests);effects=deepcopy(self.http.effects)
+        intent=f.record()['intents'][-1]
+        self.assertNotIn(intent['action'],state['state']['execution']['actions'])
+        proposed=self.c.advance_preview(selected,transport=self.http)
+        with patch.object(PersonalProduct,'proposed',side_effect=AssertionError('Replacement effect proposal forbidden')):
+            result=self.c.advance(selected,reviewed=proposed['approval'],authorized=True,transport=self.http)
+        self.assertEqual(result['status'],'RECONCILIATION_REQUIRED',result)
+        self.assertEqual(result['result']['executions'][0]['approval'],original['approval'])
+        self.assertEqual(result['result']['executions'][0]['phase'],'PRIVATE_INTENT')
+        self.assertEqual(self.c.memory.inspect(),state);self.assertEqual(len(self.requests),requests)
+        self.assertEqual(self.http.effects,effects)
