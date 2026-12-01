@@ -31,6 +31,7 @@ def initial_ci_diagnostic(accounting):
         GitHubEvidenceSource._observe, ProjectValidation._observe_request, ProjectValidation._evaluate,
         ProjectValidation._unknown, ProjectValidation.request, ProjectValidation._verify]
     codes = {function.__code__: function.__qualname__ for function in functions}
+    unknown_code = ProjectValidation._unknown.__code__
     # The actual attestation callback is created by validation_context().
     for constant in PersonalProduct.validation_context.__code__.co_consts:
         if type(constant) is type(PersonalProduct.observe_ci.__code__) and constant.co_name == 'attest':
@@ -98,6 +99,7 @@ def initial_ci_diagnostic(accounting):
                     row['validation_budget_ms'] = outer['budget_ms']
                     if 'deadline' in outer:
                         row['validation_remaining_ms'] = (outer['deadline'] - now) * 1000
+                        row['validation_elapsed_ms'] = outer['budget_ms'] - row['validation_remaining_ms']
                     row['current_request_phase'] = 'FINAL_CURRENT_REQUEST' if frame.f_code is ProjectValidation.request.__code__ and 'gate' in outer else 'OBSERVATION'
                     break
                 parent = parent.f_back
@@ -106,13 +108,16 @@ def initial_ci_diagnostic(accounting):
                 deadline = getattr(owner, '_deadline', None)
                 row['source_remaining_ms'] = None if deadline is None else (deadline - now) * 1000
                 row['source_deadline_scope'] = 'QUERY' if 'validation_budget_ms' in row else 'NATIVE_INVENTORY_OPERATION'
+                if deadline is not None and 'validation_budget_ms' in row:
+                    row['source_elapsed_ms'] = row['validation_budget_ms'] - row['source_remaining_ms']
             path = local.get('path')
             if type(path) is str and frame.f_code is GitHubEvidenceSource._get.__code__:
                 row['route_category'] = next((name for suffix, name in (
                     ('/statuses', 'STATUSES'), ('/check-suites', 'CHECK_SUITES'), ('/check-runs', 'CHECK_RUNS'),
                     ('/git/ref/', 'REF'), ('/pulls/', 'PULL')) if suffix in path), 'REPOSITORY')
                 response = local.get('response')
-                if response is not None: row['http_status'] = response.status
+                status = getattr(response, 'status', None)
+                row['http_status'] = status if type(status) is int and 100 <= status <= 599 else None
                 if 'left' in local: row['admitted_source_remaining_seconds'] = local['left']
             for name in ('query', 'observed', 'observation'):
                 if type(local.get(name)) in (ObservationQuery, ProjectObservation): row[name] = local[name]
@@ -130,7 +135,7 @@ def initial_ci_diagnostic(accounting):
                     row['inventory_total'] = local.get('total')
                     row['page'] = local.get('page')
                 elif result is not None: row['returned'] = result
-            if frame.f_code is ProjectValidation._unknown.__code__ and event == 'call':
+            if frame.f_code is unknown_code and event == 'call':
                 row['reason'] = local['reason']
                 cause = sys.exception()
                 row['_caught_exception'] = (cause, cause.__traceback__) if cause is not None else None
