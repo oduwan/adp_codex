@@ -368,8 +368,9 @@ class ProductCoordinator(PersonalCoordinator):
                     return stop("RECONCILIATION_REQUIRED", result)
             if through == 7:
                 return stop(result["status"], result)
-            if choices.next_choices is None:
-                return stop("NEXT_SCOPE_REQUIRED", "Project owner must supply current local base and exact successor scope")
+            track, _, _ = self.track.status(transport=transport)
+            if track["status"] != "NEXT_SCOPE_REQUIRED" or choices.next_choices is None:
+                return stop(track["status"], track)
             proposal = self.track.next_preview(report, choices.next_choices, approved=choices.setup_approved)
             return stop("NEXT_PROPOSED", proposal)
         return stop("CORRECTION_CAPACITY_EXHAUSTED")

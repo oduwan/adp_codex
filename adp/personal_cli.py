@@ -403,7 +403,7 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
             return report, 0 if report["status"] in ("ADVANCE_PROPOSED", "LOCAL_DRAFT_CODE_REVIEWED", "PUBLISHED_UNACCEPTED",
                 "PR_PRESENT", "PASS", "NOT_REQUIRED", "PRODUCT_REVIEWED", "MERGED_DELEGATED_VERIFIED", "MERGED_EXTERNALLY_VERIFIED",
                 "AWAITING_ACCEPTANCE", "ACCEPTED_COMPLETION", "REPORTED", "NEXT_SCOPE_REQUIRED", "NEXT_PROPOSED",
-                "NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED", "NEXT_ALREADY_ENROLLED", "WAITING_HUMAN_APPROVAL", "NOT_DELEGATED") else 4
+                "NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED", "NEXT_ALREADY_ENROLLED", "COMPLETE", "WAITING_HUMAN_APPROVAL", "NOT_DELEGATED") else 4
         if action in PRODUCT:
             from .personal_product_cli import dispatch
             result = dispatch(args, retained(args), runtime=runtime, clock=clock, transport=publication_transport)

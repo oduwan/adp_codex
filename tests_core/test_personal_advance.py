@@ -22,6 +22,34 @@ from personal_product_fixtures import ProductFixture
 
 
 class SelectionTests(unittest.TestCase):
+    def test_optional_backup_failure_does_not_invalidate_actual_owning_lease(self):
+        import tempfile
+        from adp import backup
+        from adp.execution_memory import invocation_lock
+        from adp.memory import Memory
+        from adp.network_git import GitHubCAS
+        from adp.schema import key
+        from test_backup import ExportTransport
+        with tempfile.TemporaryDirectory(prefix='adp-advance-backup-') as root:
+            memory=Memory(Path(root)/'namespace','fixture:backup',author=('Fixture','fixture@example.org'))
+            memory.initialize(authorized=True);memory.claim('explicit-fixture-owner');memory.add_task('original','a'*40)
+            http=ExportTransport(failure=OSError('Explicit synthetic optional transport uncertainty'))
+            service=GitHubCAS(http.target,http)
+            with invocation_lock(memory.control,memory=memory) as lease:
+                view=memory._owning_view();before=memory.observation()
+                result=backup.export(memory,'owner/project',{'repository_id':memory.repository_id,'issue_id':'original'},
+                    'PR_OPEN',service,lambda:True)
+                self.assertEqual(result['status'],'BACKUP_FAILED');self.assertTrue(result['unconfirmed_transport'])
+                self.assertEqual(memory.observation(),before);self.assertIs(memory._owning_view(),view)
+                self.assertFalse(view['invalid']);self.assertIs(view['lease'],lease)
+                self.assertFalse(list(memory.control.glob('network-stop-*.json')))
+                self.assertEqual(len(http.calls),1);self.assertTrue(service.unconfirmed_contexts())
+                memory.set_revision('original','b'*40)  # Actual next canonical transition, same owner/lease.
+                current=memory.observation()
+                self.assertNotEqual(current['checkpoint'],before['checkpoint'])
+                self.assertEqual(current['tasks'][key('original')]['source_revision'],'b'*40)
+                self.assertIs(memory._owning_view(),view);self.assertFalse(view['invalid'])
+
     def test_explicit_selection_and_both_cli_routes_preserve_original_window(self):
         value=AdvanceSelection(('RUN',))
         self.assertFalse(value.authorize_memory);self.assertFalse(value.confirm_acceptance)
