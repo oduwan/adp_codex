@@ -5,12 +5,15 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+import traceback
 from unittest.mock import patch
 
 sys.path.extend((str(Path(__file__).resolve().parents[1] / 'tests'),
                  str(Path(__file__).resolve().parents[1] / 'tests_m7')))
 
 from adp.errors import ADPError
+from adp.discovery_schema import typed
+from adp.guard_types import Permit
 from adp.personal_report import PersonalReport
 from adp.personal_storage import INTENT, load_state
 from adp.personal_runner import AdvanceSelection
@@ -47,7 +50,7 @@ class NextTests(AdvanceFixture):
         actual = report.journal.update_effect
         def interrupted(*args, **kwargs):
             actual(*args, **kwargs)
-            raise OSError('Controlled interruption after actual REPORT observation/accounting, before publication recording')
+            raise OSError('Controlled interruption with REPORT observed and accounting pending, before Guard.observe')
         if interrupt_report:
             with patch.object(report.journal, 'update_effect', side_effect=interrupted):
                 with self.assertRaisesRegex(OSError, 'Controlled interruption'):
@@ -56,17 +59,84 @@ class NextTests(AdvanceFixture):
             status = report.report_status()
             self.assertEqual(status['status'], 'REPORT_OBSERVED_UNACCOUNTED', status)
             before = self.c.memory.inspect()
+            row = report.report_record()
+            action = before['state']['execution']['actions'][row['action']]
+            permit = typed(Permit, row['reservation'])
+            guard = before['state']['progress_guard']['requirements'][row['requirement']]
+            pending = self.c.record()['coordination']
+            binding = report.effect_binding(row, action)
+            response = report.journal.response(row['action'], action, binding[1], binding[2],
+                target=report.target, baseline=permit.decision.baseline)
+            self.assertEqual(action['status'], 'OBSERVED')
+            self.assertEqual(row['observation'], action['observation'])
+            self.assertEqual(row['observation']['status'], 'PRESENT')
+            self.assertEqual([row['comment']], self.all_comments)
+            self.assertTrue(response['response']['acknowledged'])
+            self.assertTrue(response['stop']['confirmed'])
+            self.assertEqual(response['action'], row['action'])
+            self.assertEqual(response['guard']['token'], permit.token)
+            self.assertEqual(pending['permit'], row['reservation'])
+            self.assertEqual(pending['observation']['outcome'], 'PASS')
+            self.assertEqual(pending['observation']['evidence'], ['personal:report:' + row['action']])
+            self.assertEqual(guard['active']['id'], permit.token)
+            self.assertEqual(guard['sequence'], permit.decision.baseline.sequence)
+            self.assertIsNone(row['after'])
+            self.assertNotIn(row['action'], before['state']['execution']['publications'])
+            response_path = self.c.memory.control / ('effect-response-' + row['action'] + '.json')
+            retained = {p: p.read_bytes() for p in (report.report_path, self.c.path, response_path)}
+            workers, effects = len(self.requests), deepcopy(self.http.effects)
             with self.assertRaises(ADPError) as error:
-                self.c.advance_preview(selection, transport=self.http)
-            self.assertIn(str(error.exception), ('NEXT requires the settled original REPORT',
-                'Own comment delta lacks its canonical exact report receipt'))
+                try:
+                    self.c.advance_preview(selection, transport=self.http)
+                except ADPError as caught:
+                    # Capture before assertRaises clears the original traceback.
+                    print('ACTUAL_F3_UNSETTLED_REPORT_EXCEPTION', json.dumps({
+                        'type': type(caught).__name__, 'predicate': str(caught)[:512],
+                        'predicate_truncated': len(str(caught)) > 512,
+                        'frames': [{'file': Path(f.filename).name, 'function': f.name, 'line': f.lineno}
+                            for f in traceback.extract_tb(caught.__traceback__)[-12:]]}, sort_keys=True), flush=True)
+                    raise
+            after = self.c.memory.inspect()
+            self.assertEqual(after, before)
+            self.assertEqual(after['checkpoint'], before['checkpoint'])
+            self.assertEqual(after['state']['owner'], before['state']['owner'])
+            self.assertEqual(after['local_owner'], before['local_owner'])
+            for path, content in retained.items():
+                self.assertEqual(path.read_bytes(), content)
+            self.assertEqual(report.report_record()['reservation'], row['reservation'])
+            self.assertEqual(self.c.record()['coordination'], pending)
+            self.assertFalse((self.personal.state / 'next-intent.json').exists())
+            self.assertEqual(len(self.requests), workers)
+            self.assertEqual(self.http.effects, effects)
+            self.assertEqual(self.all_comments, [row['comment']])
             print('ACTUAL_F3_UNSETTLED_REPORT', json.dumps({'status': status['status'],
-                'predicate': str(error.exception)}, sort_keys=True), flush=True)
-            self.assertEqual(self.c.memory.inspect(), before)
+                'predicate': str(error.exception), 'checkpoint_unchanged': True,
+                'owner_unchanged': True, 'original_report_permit_response_unchanged': True,
+                'no_next_intent_worker_or_effect': True}, sort_keys=True), flush=True)
+            self.assertIn(str(error.exception), ('NEXT requires the settled original REPORT',
+                'Own comment delta lacks its canonical exact report receipt',
+                'Original ticket has unrelated or ambiguous changes'))
             report = PersonalReport(self.c, transport=self.http)
             self.assertIs(self.c.product, report)
             result = report.report(reviewed=preview['approval'], authorized=False, authorize_memory=True,
                 assume_quiescence=False, confirm_rules=False, reconcile_only=True)
+            reconciled = report.report_record()
+            settled = self.c.memory.inspect()
+            self.assertEqual(reconciled['approval'], preview['approval'])
+            self.assertEqual(reconciled['reservation'], row['reservation'])
+            self.assertEqual(response_path.read_bytes(), retained[response_path])
+            self.assertEqual(reconciled['comment'], row['comment'])
+            self.assertEqual(reconciled['observation'], row['observation'])
+            self.assertIsNotNone(reconciled['after'])
+            self.assertIsNone(self.c.record()['coordination'])
+            self.assertIsNone(settled['state']['progress_guard']['requirements'][row['requirement']]['active'])
+            self.assertEqual(settled['state']['execution']['publications'][row['action']]['reference'],
+                row['observation']['reference'])
+            self.assertEqual(self.http.effects, effects)
+            self.assertEqual(len(self.requests), workers)
+            print('ACTUAL_F3_REPORT_RECONCILED', json.dumps({'status': result['status'],
+                'original_approval_permit_response': True, 'guard_settled': True,
+                'comment_count': len(self.all_comments), 'new_workers_or_effects': False}, sort_keys=True), flush=True)
         else:
             result = report.report(reviewed=preview['approval'], authorized=True, authorize_memory=True,
                 assume_quiescence=True, confirm_rules=True)
