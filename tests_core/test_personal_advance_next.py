@@ -26,7 +26,6 @@ class NextTests(AdvanceFixture):
         with initial_ci_diagnostic(accounting):
             receipt = self.merged()  # Actual implementation; no restarted observation or seeded acceptance.
         self.track = self.c.track
-        report = PersonalReport(self.c, transport=self.http)
         selection = AdvanceSelection(('NEXT',), 'NEXT', authorize_memory=True,
             next_choices=self.next_choices(2))
         if interrupt_report:
@@ -42,6 +41,8 @@ class NextTests(AdvanceFixture):
                 withheld.rename(path)
             with self.assertRaisesRegex(ADPError, 'settled original REPORT'):
                 self.c.advance_preview(selection, transport=self.http)
+        report = PersonalReport(self.c, transport=self.http)
+        self.assertIs(self.c.product, report)
         preview = report.report_preview()
         actual = report.journal.update_effect
         def interrupted(*args, **kwargs):
@@ -62,6 +63,8 @@ class NextTests(AdvanceFixture):
             print('ACTUAL_F3_UNSETTLED_REPORT', json.dumps({'status': status['status'],
                 'predicate': str(error.exception)}, sort_keys=True), flush=True)
             self.assertEqual(self.c.memory.inspect(), before)
+            report = PersonalReport(self.c, transport=self.http)
+            self.assertIs(self.c.product, report)
             result = report.report(reviewed=preview['approval'], authorized=False, authorize_memory=True,
                 assume_quiescence=False, confirm_rules=False, reconcile_only=True)
         else:
@@ -189,6 +192,7 @@ class NextTests(AdvanceFixture):
             'new_workers': len(self.requests) - workers, 'effects': [m for m, _, _ in effects],
             'original_expiry': original_expiry, 'retained_next_sha256': hashlib.sha256(intent).hexdigest()}, sort_keys=True), flush=True)
 
+    @stage1_operations
     def test_actual_interrupted_next_returns_original_subject_without_automatic_retry(self):
         receipt, selected = self.predecessor()
         self.synchronize(receipt['merge'])

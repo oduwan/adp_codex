@@ -36,6 +36,46 @@ def stage1_operations(method):
             finally:
                 try:
                     error = sys.exception()
+                    if error is not None:
+                        from adp.personal_storage import read_private
+                        from adp.schema import KEY
+                        fixture = args[0]
+                        failure = {'type': type(error).__name__, 'causal': causal_details(error), 'frames': []}
+                        tb = error.__traceback__
+                        while tb is not None:
+                            code = tb.tb_frame.f_code
+                            failure['frames'].append({'file': Path(code.co_filename).name,
+                                'function': code.co_name, 'line': tb.tb_lineno})
+                            tb = tb.tb_next
+                        failure['frames'] = failure['frames'][-12:]
+                        # The operation has unwound; never add reads inside its timed fence.
+                        if current_budget() is None and hasattr(fixture, 'personal') and hasattr(fixture, 'c'):
+                            private = {}
+                            for name in ('report.json', 'run.json', 'product.json', 'next-intent.json'):
+                                try:
+                                    private[name] = read_private(fixture.personal.state / name, optional=True)
+                                except Exception as unavailable:
+                                    private[name] = {'capture_unavailable': type(unavailable).__name__}
+                            failure['private'] = private
+                            report = private['report.json']
+                            if type(report) is dict and type(report.get('action')) is str and KEY.fullmatch(report['action']):
+                                try:
+                                    failure['report_response'] = read_private(fixture.c.memory.control /
+                                        ('effect-response-' + report['action'] + '.json'), optional=True)
+                                except Exception as unavailable:
+                                    failure['response_unavailable'] = type(unavailable).__name__
+                            try:
+                                failure['canonical'] = fixture.c.memory.inspect()
+                            except Exception as unavailable:
+                                failure['canonical_unavailable'] = type(unavailable).__name__
+                            flow = getattr(fixture.c, 'product', None)
+                            failure['selected_flow'] = type(flow).__name__
+                            failure['selected_active'] = deepcopy(getattr(flow, 'active', None))
+                            failure['worker_count'] = len(getattr(fixture, 'requests', ()))
+                            failure['effects'] = deepcopy(getattr(getattr(fixture, 'http', None), 'effects', ()))
+                        else:
+                            failure['snapshot_unavailable'] = 'TIMED_SCOPE_ACTIVE_OR_NO_FIXTURE'
+                        _emit('DIAGNOSTIC_STAGE1_FAILURE_STATE', failure)
                     _emit('DIAGNOSTIC_STAGE1_OPERATIONS', {'operations': list(roots['rows']),
                         'dropped': roots['dropped'], 'capture_errors': roots['errors'],
                         'propagating_exception': None if error is None else
