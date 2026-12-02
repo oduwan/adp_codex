@@ -108,8 +108,8 @@ qualifier/descendant stop/reap remain UNKNOWN. Tool143 is not authenticated
 qualifier143, confirmed SIGTERM origin, a600s platform limit, a1200s timeout,
 product failure or environment failure. No such cause is inferred.
 
-The existing supervisor would normally record its actual child return,
-interruption and wait/reap in finally. Missing evidence does not establish
+The existing supervisor performs cleanup/wait/reap in finally and writes its
+child-return/interruption/stop receipt afterward. Missing evidence does not establish
 whether that code completed, failed or never ran. Independent review identified
 only the original execution context (now unavailable) or its authentic bound
 receipt if actually produced as possible identified observations. Operator
