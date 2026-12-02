@@ -58,6 +58,10 @@ class CorrectionTests(AdvanceFixture):
                     print('CORRECTION_STAGE_EVIDENCE',json.dumps({'rejected_product':reject_product,
                         'roles':counts,'phase':run['phase'] if run else None,'observations':run['observations'] if run else None,
                         'coordination':run['coordination'] if run else None,'roots':roots,
+                        **({'product_dispatch':[{'request_id':r.id,'revision':r.revision,
+                            'result':data(self.observed[r.id].result) if r.id in self.observed else None}
+                            for r in self.requests if json.loads(r.prompt.split('\n',1)[1])['purpose']=='product']}
+                            if reject_product else {}),
                         'guards':{identifier:{field:item[field] for field in ('sequence','mode','counters','limits','active')}
                             for identifier,item in state['state']['progress_guard']['requirements'].items()}},sort_keys=True),flush=True)
             return result
@@ -78,9 +82,27 @@ class CorrectionTests(AdvanceFixture):
         self.assertEqual(row['gates'][-1]['gate']['request']['revision'],source)
         if not reject_product:self.assertEqual(row['gates'][0]['status'],'FAIL')
         else:
-            first=next(w for w in workers if w['purpose']=='product')
+            product_requests=[r for r in self.requests
+                if json.loads(r.prompt.split('\n',1)[1])['purpose']=='product']
+            by_request={w['request']['id']:w for w in workers}
+            print('CORRECTION_PRODUCT_BINDING',json.dumps({'dispatch_ids':[r.id for r in product_requests],
+                'original_revision':previous,'corrected_revision':source,'final_review':row['review']},sort_keys=True),flush=True)
+            self.assertEqual(len(product_requests),2)
+            original_request,final_request=product_requests
+            self.assertNotEqual(original_request.id,final_request.id)
+            first,last=by_request[original_request.id],by_request[final_request.id]
+            self.assertEqual((first['purpose'],last['purpose']),('product','product'))
+            self.assertEqual((original_request.revision,first['request']['revision']),(previous,previous))
+            self.assertEqual((final_request.revision,last['request']['revision']),(source,source))
+            self.assertEqual(first['observation']['request_id'],original_request.id)
+            self.assertEqual(last['observation']['request_id'],final_request.id)
             self.assertEqual(first['observation']['result']['outcome'],'FAIL')
             self.assertFalse(first['observation']['result']['approved'])
+            self.assertEqual(first['observation']['result']['criteria'],[])
+            self.assertEqual(last['observation']['result']['outcome'],'PASS')
+            self.assertTrue(last['observation']['result']['approved'])
+            self.assertEqual(last['observation']['result']['criteria'],['product'])
+            self.assertEqual(row['review'],final_request.id)
         self.assertEqual(product.review_context()['prior_code_review']['request_id'],self.c.record()['code_review'])
         actions=self.c.memory.inspect()['state']['execution']['actions'].values()
         pushes=[a for a in actions if a['operation']=='PUSH' and a['task_key']==key(self.c.task_id)]
