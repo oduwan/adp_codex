@@ -14,7 +14,7 @@ import math
 from .discovery_schema import digest
 from .enrollment import Blocked, local_checkout
 from .enrollment_cli import discovery_token
-from .errors import ADPError
+from .errors import ADPError, CanonicalPermissionError
 from .personal_enrollment import PersonalChoices, apply_personal, plan_personal, selection
 from .git import value
 from .personal_github import PersonalGitHubRead
@@ -501,6 +501,10 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
         report.update(status="BLOCKED", blockers=[{"code": exc.reason,
             "action": "Preserve the original limits and intent. Observe uncertain effects only; do not repeat or renew the operation.",
             **_cause_fields(exc)}])
+    except CanonicalPermissionError:
+        report.update(status="BLOCKED", blockers=[{"code": "LOCAL_PATH_PROTECTION_UNVERIFIED",
+            "subreason": "UNSAFE_PERMISSIONS", "operation": operation,
+            "action": "Canonical directories must be owned and not group- or world-writable; control must remain private. Preserve the original state for operator inspection; ADP does not change existing permissions."}])
     except PermissionError:
         report.update(status="BLOCKED", blockers=[{"code": "LOCAL_PERMISSION_REFUSED",
             "action": "Use the original owning account and protected paths; do not change permissions automatically."}])

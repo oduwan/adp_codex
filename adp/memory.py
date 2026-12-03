@@ -13,7 +13,7 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from .config import load_json, safe_path
-from .errors import AuthorityError, Conflict, GitError
+from .errors import AuthorityError, CanonicalPermissionError, Conflict, GitError
 from .git import SHA, git, validate_author
 from .schema import (KEY, MAX_ASSIGNMENTS, MAX_JSON, MAX_RESULT, MAX_TASKS, bundle, decode,
                      encode, fields, key, require, result_schema, string)
@@ -62,9 +62,9 @@ class Memory:
             safe_path(path)
             if path.exists():
                 info = path.stat()
-                require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
-                        and not info.st_mode & (0o077 if path == self.control else 0o022),
-                        "Use owned protected canonical directories")
+                if not (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+                        and not info.st_mode & (0o077 if path == self.control else 0o022)):
+                    raise CanonicalPermissionError("Use owned protected canonical directories")
         # Also applies to an interrupted, refs-empty initialization. Never let
         # native init/config/object writes follow an existing foreign store.
         for name in ("commondir", "objects/info/alternates", "objects/info/http-alternates"):
@@ -339,7 +339,10 @@ class Memory:
                 return self.inspect()
             require(self._pristine(), "Initialization subject changed")
             self._directory(self.inbox)
-            git(self.directory, "init", "--bare", "--object-format=sha1",
+            self._directory(self.store)
+            # Native explicit modes override ordinary umasks and inherited sharing.
+            # Canonical storage does not consume product/user repository templates.
+            git(self.directory, "init", "--bare", "--object-format=sha1", "--shared=0600", "--template=",
                 "--initial-branch=" + self.ref.removeprefix("refs/heads/"), str(self.store))
             for name, setting in (("core.fsyncObjectFiles", "true"), ("gc.auto", "0"), ("maintenance.auto", "false")):
                 self._write_git("config", name, setting)

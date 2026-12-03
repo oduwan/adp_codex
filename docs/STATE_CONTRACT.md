@@ -29,6 +29,16 @@ track/lifecycles/ticket effects, and the ordinary Guard registry v1. Claim remai
 a separate semantic checkpoint. Old state/storage formats are refused, never
 converted. Migration APIs and `guard-upgrade`/`execution-upgrade` are removed.
 
+Canonical initialization explicitly creates the store at 0700 and uses native
+`git init --shared=0600 --template=`. Git 2.34.1 applies the explicit modes to
+its directories/files and subsequent canonical writes, independently of ordinary
+0022/0002 umasks or an inherited shared-repository setting. User/product Git
+templates do not populate this purpose-built store. The process umask and global
+Git settings are unchanged. Existing unauthorized directories still refuse;
+initialization never repairs their permissions. Personal CLI identifies this
+specific ownership/mode failure as `LOCAL_PATH_PROTECTION_UNVERIFIED` with
+`UNSAFE_PERMISSIONS`, without exposing arbitrary exception contents.
+
 ## Existing semantic contracts
 
 The single owning Conductor and actual POSIX transaction/invocation locks remain.
@@ -77,6 +87,16 @@ effect occurs in this primitive, and no policy ALLOW is memoized.
 | Pending, ref equals candidate | Validate exact candidate/parent/bundle, finish durability and cleanup without a second CAS |
 | Other ref, invalid candidate/journal/owner | Refuse; retain evidence; no replacement transaction or external replay |
 | Pristine initialization interrupted before pending | Explicit authorized initialization may finish fresh setup; orphan objects confer no state |
+
+Personal setup retains its original marker and PREPARED intent before M1
+initialization. A protected, pristine pre-pending setup can resume through the
+original exact apply while its original consent is still live. A pending initial
+checkpoint requires the existing explicit M1 recovery of its exact candidate
+before setup continues. Reconnect/status do not initialize or repair state.
+Neither route renews an expired enrollment, adopts an unsafe store, replaces
+the plan/token, or launches a Worker. A failed unsafe or expired real enrollment
+requires separate operator disposition; a source correction alone is not consent
+to change its permissions or repeat setup.
 
 The owning view is invocation/transaction local, bound to process/thread, store,
 namespace, ref, repository, author, lock, owner, generation and exact checkpoint.

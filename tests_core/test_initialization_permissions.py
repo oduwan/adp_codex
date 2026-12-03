@@ -1,0 +1,176 @@
+"""Disposable native initialization and exact personal setup continuation only."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.extend((str(ROOT / 'tests'), str(ROOT / 'tests_m7')))
+from personal_fixtures import PersonalFixture
+from test_config import snapshot
+from adp.cli import parser
+from adp.errors import ADPError, CanonicalPermissionError
+from adp.git import git
+from adp.memory import Memory
+from adp.personal_cli import run as cli_run
+from adp.personal_enrollment import apply_personal
+from adp.personal_storage import approval, complete_setup, load_state
+
+
+class InitializationPermissionTests(unittest.TestCase):
+    def test_native_private_modes_override_umask_sharing_and_templates(self):
+        script = '''
+import json, os, sys
+from pathlib import Path
+from adp.memory import Memory
+p=Path(sys.argv[1]); mask=int(sys.argv[2],8); os.umask(mask)
+m=Memory(p/'namespace','fixture:private-init',ref='refs/heads/adp/current',author=('Fixture','fixture@example.org'))
+observed=m.initialize(authorized=True)
+assert observed['health']=='SYNCED' and observed['state']['revision']==1
+m.claim('fixture-owner'); m.add_task('original','a'*40)
+assert m.inspect()['local_owner']
+assert not (m.store/'template-marker').exists()
+assert m._write_git('config','--get','core.sharedRepository').strip()==b'0600'
+assert os.umask(mask)==mask
+paths=[m.directory,*[p for p in m.directory.rglob('*') if p.is_dir()]]
+assert all(p.stat().st_mode & 0o777 == 0o700 for p in paths), paths
+assert not any(p.stat().st_mode & 0o022 for p in m.store.rglob('*'))
+print(json.dumps({'health':'SYNCED','umask':oct(mask),'directories':len(paths),'store_mode':oct(m.store.stat().st_mode&0o777)}))
+'''
+        for mask in ('0022', '0002'):
+            for shared in (False, True):
+                with self.subTest(umask=mask, inherited_shared=shared), tempfile.TemporaryDirectory() as name:
+                    root = Path(name); home = root / 'home'; home.mkdir(mode=0o700)
+                    template = root / 'template'; template.mkdir(mode=0o700)
+                    (template / 'template-marker').write_text('Unrelated user template')
+                    (home / '.gitconfig').write_text('[init]\n templateDir = ' + str(template) +
+                        ('\n[core]\n sharedRepository = group\n' if shared else '\n'))
+                    env = {**os.environ, 'HOME': str(home), 'XDG_CONFIG_HOME': str(home), 'PYTHONPATH': str(ROOT)}
+                    result = subprocess.run([sys.executable, '-B', '-c', script, str(root), mask],
+                        cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout)['store_mode'], '0o700')
+
+    def test_actual_unsafe_canonical_directories_refuse_without_repair(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            for subject, mode in (('directory', 0o775), ('store', 0o775), ('control', 0o750), ('inbox', 0o777)):
+                with self.subTest(subject=subject):
+                    m = Memory(root / subject, 'fixture:unsafe', ref='refs/heads/adp/current',
+                               author=('Fixture', 'fixture@example.org'))
+                    m.directory.mkdir(mode=0o700)
+                    path = getattr(m, subject)
+                    if path != m.directory:
+                        path.mkdir(mode=0o700)
+                    path.chmod(mode)  # Deliberately unsafe disposable directory, not a mocked predicate.
+                    before = snapshot(m.directory)
+                    with self.assertRaises(CanonicalPermissionError): m.initialize(authorized=True)
+                    with self.assertRaises(CanonicalPermissionError): m.inspect()
+                    self.assertEqual(snapshot(m.directory), before)
+                    self.assertEqual(path.stat().st_mode & 0o777, mode)
+
+
+class PersonalInitializationTests(PersonalFixture):
+    def apply(self, plan, original, docs):
+        return apply_personal(plan, original, docs, approved=approval(plan), authorized=True,
+                              transport=self.transport, clock=lambda: self.now)
+
+    def test_actual_cli_apply_succeeds_under_group_umask_with_original_limits(self):
+        plan, original, docs = self.plan()
+        args = parser().parse_args(['personal', 'apply', '--repo', str(self.a), '--remote', 'forge',
+            '--github-id', self.rid, '--issue', '1', '--directory', str(self.directory), '--path', 'product',
+            '--feature-branch', plan['feature']['branch'], '--approve', approval(plan), '--authorize-memory-write'])
+        old = os.umask(0o002)
+        try:
+            report, code = cli_run(args, transport=self.transport, clock=lambda: self.now)
+        finally:
+            current = os.umask(old)
+        self.assertEqual(current, 0o002)
+        self.assertEqual((code, report['status']), (0, 'ENROLLED'), report['blockers'])
+        personal = load_state(self.directory); observed = personal.memory().inspect()
+        self.assertEqual(personal.intent['approval'], approval(plan))
+        self.assertEqual(personal.plan, plan)
+        self.assertTrue(observed['local_owner'])
+        self.assertEqual(observed['state']['generation'], 1)
+        self.assertEqual(observed['state']['revision'], 2)  # Initialization and independent claim.
+        self.assertEqual(observed['state']['progress_guard'], {'schema_version': 1, 'requirements': {}, 'task_epochs': {}})
+        self.assertEqual(observed['state']['assignment_sequence'], 0)
+        self.assertEqual(list(personal.state.iterdir()), [])
+        self.assertEqual(list(personal.memory().inbox.iterdir()), [])
+
+    def test_native_init_interruption_resumes_original_prepared_setup(self):
+        plan, original, docs = self.plan()
+        def interrupted(path, *args, **kw):
+            result = git(path, *args, **kw)
+            if args[0] == 'init': raise InterruptedError('Fixture interruption after actual native init')
+            return result
+        with patch('adp.memory.git', side_effect=interrupted):
+            with self.assertRaises(InterruptedError): self.apply(plan, original, docs)
+        personal = load_state(self.directory); m = personal.memory()
+        original_intent = (self.directory / 'personal.json').read_bytes()
+        marker = Path(plan['effects']['marker']); original_marker = marker.read_bytes()
+        self.assertEqual(personal.intent['phase'], 'PREPARED')
+        self.assertEqual(m.inspect()['health'], 'UNINITIALIZED')
+        self.assertFalse((m.control / 'pending.json').exists())
+        self.assertFalse((m.control / 'owner.json').exists())
+        self.assertEqual(m.store.stat().st_mode & 0o777, 0o700)
+        enrolled = self.apply(plan, original, docs)
+        self.assertEqual(enrolled.intent, {**personal.intent, 'phase': 'ENROLLED'})
+        self.assertEqual(marker.read_bytes(), original_marker)
+        self.assertEqual(json.loads(original_intent)['approval'], enrolled.intent['approval'])
+        observed = enrolled.memory().inspect()
+        self.assertEqual((observed['state']['revision'], observed['state']['generation']), (2, 1))
+        self.assertEqual(self.apply(plan, original, docs).memory().inspect(), observed)
+
+    def test_pending_initialization_uses_existing_exact_recovery_before_setup(self):
+        plan, original, docs = self.plan()
+        def interrupted(m, pending, previous, state, **kw):
+            raise InterruptedError('Fixture interruption after durable original pending intent')
+        with patch.object(Memory, '_finish', interrupted):
+            with self.assertRaises(InterruptedError): self.apply(plan, original, docs)
+        personal = load_state(self.directory); m = personal.memory()
+        pending = m._recovery_document(); original_intent = personal.intent
+        before = snapshot(self.directory)
+        with self.assertRaisesRegex(ADPError, 'retained M1 recovery'): complete_setup(personal, clock=lambda: self.now)
+        self.assertEqual(snapshot(self.directory), before)
+        recovered = m.recover(expected_checkpoint=None)
+        self.assertEqual(recovered['checkpoint'], pending['candidate'])
+        self.assertEqual(recovered['state']['revision'], 1)
+        self.assertIsNone(recovered['state']['owner'])
+        enrolled = self.apply(plan, original, docs)
+        self.assertEqual(enrolled.intent, {**original_intent, 'phase': 'ENROLLED'})
+        self.assertEqual(enrolled.memory().inspect()['state']['generation'], 1)
+
+    def test_expired_prepared_setup_refuses_without_renewal_or_writes(self):
+        plan, original, docs = self.plan()
+        with patch.object(Memory, 'claim', side_effect=InterruptedError('Fixture interruption before claim')):
+            with self.assertRaises(InterruptedError): self.apply(plan, original, docs)
+        personal = load_state(self.directory); before = snapshot(self.base)
+        self.now = plan['window']['expires_at']
+        with self.assertRaisesRegex(ADPError, 'expired'): complete_setup(personal, clock=lambda: self.now)
+        self.assertEqual(snapshot(self.base), before)
+        self.assertEqual(personal.intent['phase'], 'PREPARED')
+        self.assertIsNone(personal.memory().inspect()['state']['owner'])
+
+    def test_actual_cli_preserves_typed_permission_cause_and_redacts_unknown(self):
+        plan, original, docs = self.plan(); personal = self.apply(plan, original, docs)
+        personal.memory().store.chmod(0o775)
+        args = parser().parse_args(['personal', 'status', '--repo', str(self.a), '--remote', 'forge',
+            '--github-id', self.rid, '--directory', str(self.directory)])
+        before = snapshot(self.base)
+        report, code = cli_run(args, transport=self.transport, clock=lambda: self.now)
+        self.assertEqual((code, report['status']), (4, 'BLOCKED'))
+        self.assertEqual(report['blockers'][0]['code'], 'LOCAL_PATH_PROTECTION_UNVERIFIED')
+        self.assertEqual(report['blockers'][0]['subreason'], 'UNSAFE_PERMISSIONS')
+        self.assertEqual(report['blockers'][0]['operation'], 'status')
+        self.assertNotIn(str(self.directory), json.dumps(report))
+        self.assertEqual(snapshot(self.base), before)
+        with patch('adp.personal_cli.PersonalCoordinator', side_effect=ADPError('PRIVATE_UNRECOGNIZED_CAUSE')):
+            report, code = cli_run(args, transport=self.transport, clock=lambda: self.now)
+        self.assertEqual(report['blockers'][0]['subreason'], 'UNKNOWN')
+        self.assertNotIn('PRIVATE_UNRECOGNIZED_CAUSE', json.dumps(report))
+        self.assertEqual(snapshot(self.base), before)
