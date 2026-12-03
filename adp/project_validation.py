@@ -25,7 +25,7 @@ from .project_validation_types import (EvidenceGate, EvidencePolicy, EvidenceReq
     CandidateEvidenceRequest, CandidateObservationQuery, CandidateProjectResult,
     CandidateProjectObservation, CandidateEvidenceGate)
 from .schema import encode, fields, integer, require, string
-from .storage import atomic, locked
+from .storage import atomic, locked, mkdir_private
 
 COUNTS = {"PASS", "FAIL", "ERROR", "TIMEOUT", "SKIP", "NOTRUN", "UNKNOWN"}
 COVERAGE = {"COMPLETE", "PARTIAL", "UNKNOWN", "RATE_LIMITED", "FORBIDDEN", "CHANGED"}
@@ -183,7 +183,7 @@ class ProjectValidation:
         self.directory = safe_path(directory)
         require(protected_roots and all(not self.directory.is_relative_to(safe_path(p))
                     for p in protected_roots), "Private evidence must be outside protected roots")
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        mkdir_private(self.directory, parents=True, exist_ok=True)
         info = self.directory.stat()
         require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077,
                 "Private evidence directory must be owned mode0700")

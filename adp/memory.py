@@ -18,7 +18,7 @@ from .git import SHA, git, validate_author
 from .schema import (KEY, MAX_ASSIGNMENTS, MAX_JSON, MAX_RESULT, MAX_TASKS, bundle, decode,
                      encode, fields, key, require, result_schema, string)
 from .storage import (atomic, clear_slot, interrupted_slot, locked, lock_held,
-                      lock_identity, observing, sync_directory)
+                      lock_identity, mkdir_private, observing, sync_directory)
 from .runtime_limits import measured
 
 _UNREVIEWED_CHECKPOINT = object()
@@ -278,7 +278,7 @@ class Memory:
             require(path.is_dir(), "Canonical directory is not a directory")
             return
         Memory._directory(path.parent)
-        path.mkdir(mode=0o700)
+        mkdir_private(path)
         sync_directory(path.parent)
 
     @staticmethod

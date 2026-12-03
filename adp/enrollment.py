@@ -26,7 +26,7 @@ from .operator_setup import ENROLLMENT_RECORD, PreviewBinding, guided_binding, p
 from .policy_schema import branch as git_branch
 from .project_validation_types import EvidenceRequest, ProjectObservation
 from .schema import encode, fields, require, string
-from .storage import atomic, locked, temporary_slot
+from .storage import atomic, locked, mkdir_private, temporary_slot
 from .runtime_limits import BudgetRefusal
 
 SCHEMA = 2
@@ -566,7 +566,7 @@ def apply_plan(plan: Plan, *, approved: str, authorized: bool) -> dict:
     checkout = plan.summary["checkout"]
     require(local_effects(profile, directory, checkout)[0] == plan.summary["effects"], "Unsupported or changed enrollment intent")
     require(selected_directory(directory, checkout) == directory, "Enrollment directory changed")
-    directory.mkdir(mode=0o700, exist_ok=True)
+    mkdir_private(directory, exist_ok=True)
     protected_path(directory)
     check_enrollment_contents(directory)
     with locked(directory):

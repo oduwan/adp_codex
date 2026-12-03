@@ -39,6 +39,14 @@ initialization never repairs their permissions. Personal CLI identifies this
 specific ownership/mode failure as `LOCAL_PATH_PROTECTION_UNVERIFIED` with
 `UNSAFE_PERMISSIONS`, without exposing arbitrary exception contents.
 
+Native Git's shared setting can add SGID (`2700`) to its own directories;
+the existing canonical mask guards permit this. ADP's exact-private directories
+must instead have full `S_IMODE == 0700`. The existing storage module's
+`mkdir_private` creates each missing component and uses a no-follow directory
+descriptor to set and verify exact0700 only after successful creation. It clears
+inherited SGID without changing a parent, process umask or existing directory.
+See the bounded [creation inventory and controls](operations/PRIVATE_DIRECTORY_CREATION.md).
+
 ## Existing semantic contracts
 
 The single owning Conductor and actual POSIX transaction/invocation locks remain.

@@ -21,7 +21,7 @@ from .guard_types import Attestation, data
 from .policy import PolicyProvider
 from .policy_schema import product_path
 from .schema import KEY, encode, integer, require, string
-from .storage import atomic, locked
+from .storage import atomic, locked, mkdir_private
 from .ticket_types import (ChangeKind, Clause, CodexPacket, OriginalScope, OriginalTicket,
     PreparationResult, PreparationReview, Proposal, ScopeAdditionApproval)
 
@@ -115,7 +115,7 @@ class TicketArchive:
             root = safe_path(root)
             require(not self.directory.is_relative_to(root) and not root.is_relative_to(self.directory),
                     "Ticket evidence must be outside product and memory roots")
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        mkdir_private(self.directory, parents=True, exist_ok=True)
         self._directory()
 
     def _directory(self):

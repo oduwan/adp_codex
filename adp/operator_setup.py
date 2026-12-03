@@ -13,7 +13,7 @@ from .memory import Memory
 from .operator_evidence import OperatorEvidence
 from .operator_profile import private_file
 from .schema import encode, fields, require, string
-from .storage import atomic, locked, temporary_slot
+from .storage import atomic, locked, mkdir_private, temporary_slot
 import os
 import stat
 
@@ -201,7 +201,7 @@ def setup(profile, *, authorized=False, expected_preview: PreviewBinding | None 
         for task in profile.tasks:
             require(value(task.workspace,'rev-parse','HEAD')==task.expected_revision,
                 'Enrollment source changed from explicitly selected original revision')
-        profile.state.mkdir(mode=0o700,parents=True,exist_ok=True)
+        mkdir_private(profile.state, parents=True, exist_ok=True)
         with locked(profile.state):
             initial_layout()
             if not path.exists():

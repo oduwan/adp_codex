@@ -17,6 +17,38 @@ _MUTEX = threading.RLock()
 _EXCLUSIVE = ContextVar("adp_canonical_locks", default=())
 
 
+def mkdir_private(path: Path, *, parents=False, exist_ok=False):
+    """Set exact private mode only on directories this call actually creates.
+
+    mkdir's mode does not suppress inherited setgid; parents=True also applies
+    no explicit mode to intermediate directories. Existing paths are left for
+    their original caller's validation, never repaired here.
+    """
+    safe_path(path)
+    try:
+        path.mkdir(mode=0o700)
+    except FileNotFoundError:
+        if not parents:
+            raise
+        mkdir_private(path.parent, parents=True, exist_ok=True)
+        return mkdir_private(path, exist_ok=exist_ok)
+    except FileExistsError:
+        if not exist_ok or not path.is_dir():
+            raise
+        return
+    created = path.lstat()
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        actual = os.fstat(descriptor)
+        if (actual.st_dev, actual.st_ino) != (created.st_dev, created.st_ino) or actual.st_uid != os.getuid():
+            raise ADPError("New private directory changed during creation")
+        os.fchmod(descriptor, 0o700)
+        if stat.S_IMODE(os.fstat(descriptor).st_mode) != 0o700:
+            raise ADPError("New private directory permissions are unavailable")
+    finally:
+        os.close(descriptor)
+
+
 def lock_held(directory):
     return lock_identity(directory) is not None
 
@@ -125,7 +157,7 @@ def locked(directory: Path) -> Iterator[None]:
         return
     with _MUTEX:
         safe_path(directory)
-        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        mkdir_private(directory, parents=True, exist_ok=True)
         path = safe_path(directory / "lock")
         descriptor = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         identity = {"active": True}

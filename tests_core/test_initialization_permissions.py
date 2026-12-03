@@ -24,7 +24,7 @@ from adp.personal_storage import approval, complete_setup, load_state
 class InitializationPermissionTests(unittest.TestCase):
     def test_native_private_modes_override_umask_sharing_and_templates(self):
         script = '''
-import json, os, sys
+import json, os, stat, sys
 from pathlib import Path
 from adp.memory import Memory
 p=Path(sys.argv[1]); mask=int(sys.argv[2],8); os.umask(mask)
@@ -37,7 +37,10 @@ assert not (m.store/'template-marker').exists()
 assert m._write_git('config','--get','core.sharedRepository').strip()==b'0600'
 assert os.umask(mask)==mask
 paths=[m.directory,*[p for p in m.directory.rglob('*') if p.is_dir()]]
-assert all(p.stat().st_mode & 0o777 == 0o700 for p in paths), paths
+assert all(stat.S_IMODE(p.stat().st_mode)==0o700 for p in paths if not p.is_relative_to(m.store)), paths
+# Native Git deliberately sets SGID for shared0600. M1 permits it, while the
+# exact-mode personal/evidence directories above must actually be0700.
+assert all(stat.S_IMODE(p.stat().st_mode) in (0o700,0o2700) for p in paths if p.is_relative_to(m.store)), paths
 assert not any(p.stat().st_mode & 0o022 for p in m.store.rglob('*'))
 print(json.dumps({'health':'SYNCED','umask':oct(mask),'directories':len(paths),'store_mode':oct(m.store.stat().st_mode&0o777)}))
 '''

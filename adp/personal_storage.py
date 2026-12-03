@@ -18,7 +18,7 @@ from .errors import ADPError
 from .execution_privacy import credential_shaped
 from .git import value
 from .schema import encode, fields, require
-from .storage import atomic, locked
+from .storage import atomic, locked, mkdir_private
 
 LIMIT = 131072
 INTENT = "personal.json"
@@ -99,7 +99,7 @@ def create_private(path: Path) -> None:
         missing.append(current)
         current = current.parent
     for directory in reversed(missing):
-        directory.mkdir(mode=0o700)
+        mkdir_private(directory)
     private_directory(path)
 
 

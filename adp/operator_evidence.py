@@ -12,7 +12,7 @@ from .discovery_schema import digest
 from .guard_types import Attestation
 from .operator_profile import private_file, Verified
 from .schema import encode, fields, require
-from .storage import locked, sync_directory
+from .storage import locked, mkdir_private, sync_directory
 
 PREFIX = 'operator-proof:'
 SOURCE = 'operator-source:'
@@ -29,7 +29,7 @@ class OperatorEvidence:
         self.directory = safe_path(profile.state / 'authority')
 
     def prepare(self):
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        mkdir_private(self.directory, parents=True, exist_ok=True)
         self._check()
 
     def _check(self):
