@@ -54,7 +54,7 @@ ROLES = {"original": (Role.REVIEWER, "scope_reviewers"), "candidate": (Role.REVI
          "develop": (Role.DEVELOPER, "developers"), "code": (Role.REVIEWER, "code_reviewers"),
          "product": (Role.REVIEWER, "code_reviewers")}
 
-PROMPT_VERSION = 4
+PROMPT_VERSION = 5
 
 
 def model_context(purpose, context):
@@ -69,7 +69,7 @@ def model_context(purpose, context):
     visible = {name: context[name] for name in (
         "prompt_version", "development_protocol", "purpose", "repository_id", "original", "governance",
         "paths", "feature_branch", "revision", "prescribed_checks", "check_knowledge", "branch_rules",
-        "scope_limit", "evidence_limit")}
+        "scope_limit", "evidence_limit", "local_validation")}
     if purpose == "original":
         visible.update({name: context[name] for name in ("commit_message", "commit_body", "supported_operations")})
         if "track_preparation" in context:

@@ -7,6 +7,8 @@ from urllib.parse import quote
 from .discovery_schema import digest
 from .schema import integer, require, string
 
+_UNOBSERVED_HEAD = object()
+
 
 def product_text(title, body):
     string(title, 256)
@@ -109,8 +111,9 @@ def constraints(branch, rules, legacy=None):
     return {"checks": sorted(checks), "origins": origins, "native_reviews": reviews, "methods": sorted(methods)}
 
 
-def observe_policy(read, target, base_ref, *, personal=None, expected_sha=None, service=None, expected_head=None, _identity=None):
-    """Bounded complete native pages through the accepted authenticated read port."""
+def observe_policy(read, target, base_ref, *, personal=None, expected_sha=None, service=None,
+                   expected_head=_UNOBSERVED_HEAD, _identity=None):
+    """Exact None is observed prepublication absence, never an omitted operand."""
     branch = base_ref.removeprefix("refs/heads/")
     prefix = target.api
     from .github_rules import checked, plan_error
@@ -134,7 +137,7 @@ def observe_policy(read, target, base_ref, *, personal=None, expected_sha=None, 
                     and repository["name"] == target.owner + "/" + target.name
                     and base_ref == "refs/heads/" + repository["default_branch"], "Plan capability targets a different base/repository")
             identity = private_repository(read, repository, owner, _identity=_identity)
-            require(type(service) is GitHubCAS and service.target == target and expected_head is not None,
+            require(type(service) is GitHubCAS and service.target == target and expected_head is not _UNOBSERVED_HEAD,
                     "PLAN_UNAVAILABLE: current authenticated source/ref service required")
             repo = service._repository(PERSONAL_REF_QUERY, {"ref": target.ref})
             require(repo.get("viewerPermission") == "ADMIN" and ref_value(repo, target.branch) == expected_head

@@ -20,7 +20,7 @@ from adp.discovery_types import Identity, ReadinessReview
 from adp.errors import ADPError
 from adp.guard_types import data, Outcome
 from adp.personal_track_preparation import ContextAuthority, review_material, reviewed_identities, semantic_bundle, unsigned_policy
-from adp.personal_workers import model_context, prompt, PersonalWorkers
+from adp.personal_workers import model_context, prompt, PersonalWorkers, PROMPT_VERSION
 from adp.policy import PolicyProvider
 from adp.policy_types import Rules, SourceClaim, SourceKind
 
@@ -31,7 +31,7 @@ def context(purpose='original'):
     rules=Rules(checks=('unit',),reviews=1)
     sources=[data(SourceClaim(kind,reference,'a'*64,rules,100,200)) for kind,reference in (
         (SourceKind.OPERATOR,'operator:scope'),(SourceKind.GOVERNANCE,'git:HEAD:AGENTS.md'))]
-    value={'prompt_version':4,'development_protocol':2,'purpose':purpose,'repository_id':native.repository.id,
+    value={'prompt_version':PROMPT_VERSION,'development_protocol':2,'purpose':purpose,'repository_id':native.repository.id,
         'original':original,'governance':[{'path':'AGENTS.md','object':'b'*40,'content':'COMPLETE GOVERNANCE é\n'}],
         'paths':['product'],'feature_branch':'work/task','revision':'a'*40,'prescribed_checks':['unit'],
         'check_knowledge':'PRESENT','branch_rules':[{'required':['unit']}],
@@ -68,6 +68,7 @@ class RoleProjectionTests(unittest.TestCase):
                 self.assertEqual(full,before)
                 self.assertEqual(visible['original'],full['original'])
                 self.assertEqual(visible['governance'],full['governance'])
+                self.assertEqual(visible['local_validation'],full['local_validation'])
                 self.assertEqual(json.loads(prompt(purpose,full).split('\n',1)[1]),visible)
                 if purpose!='original':self.assertNotIn('commit_message',visible)
                 if purpose in ('candidate','code','product'):
@@ -127,7 +128,7 @@ class RoleProjectionTests(unittest.TestCase):
 
     def test_explicit_prompt_version_refuses_old_unknown_or_foreign_role_without_rewriting(self):
         full=context();before=deepcopy(full)
-        for version in (None,2,3,5,True):
+        for version in (None,2,3,4,6,True):
             bad=deepcopy(full)
             if version is None:bad.pop('prompt_version')
             else:bad['prompt_version']=version

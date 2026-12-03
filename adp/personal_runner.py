@@ -434,7 +434,7 @@ class PersonalCoordinator:
             "prescribed_checks": plan["required_check_names"], "check_knowledge": plan["check_requirements"],
             "branch_rules": plan["branch_rules"], "scope_limit": "Only the complete original ticket; no added features, tests or infrastructure.",
             "supported_operations": "Read-only original review; then local feature preparation, edits, staging and commit. Manual merge; no push, PR, issue edits or reporting.",
-            "evidence_limit": "Native GitHub checks only; any required precommit check unsupported by this port MUST block COMMIT. Never waive a governance requirement. Missing/pending/403 are not PASS or absence.",
+            "evidence_limit": "Authenticated project CI uses native GitHub evidence, separately from Developer local validation. Any mandatory precommit evidence unsupported by the actual ports MUST block COMMIT. Never waive governance; missing/pending/403 native evidence is not PASS or absence.",
             "revision": self.revision()}
         from .personal_workers import PROMPT_VERSION
         context.update(development_protocol=2, prompt_version=PROMPT_VERSION)

@@ -96,5 +96,7 @@
   "test_pilot_admission.PilotAdvanceTests.test_actual_scope_refusal_is_accounted_without_feature_or_replacement",
   "test_pilot_admission.ExactPolicyTests.test_exact_absence_differs_from_omitted_and_present_operands",
   "test_pilot_admission.ExactPolicyTests.test_absence_does_not_relax_owner_base_entitlement_or_response_identity",
-  "test_pilot_admission.ExactPolicyTests.test_missing_or_malformed_ref_cannot_prove_absence"
+  "test_pilot_admission.ExactPolicyTests.test_missing_or_malformed_ref_cannot_prove_absence",
+  "test_pilot_admission.PilotAdvanceTests.test_unapproved_pass_cannot_become_scope_approval",
+  "test_pilot_admission.PilotAdvanceTests.test_missing_plan_assent_refuses_before_publication_intent_or_upload"
 ]

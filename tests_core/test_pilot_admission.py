@@ -12,10 +12,13 @@ from adp.github_rules import MESSAGE, RULES_DOC, PROTECTION_DOC
 from adp.guard_types import Outcome
 from adp.network_http import Response
 from adp.personal_product_policy import observe_policy
+from adp.personal_product import PersonalProduct
+from adp.personal_publication import PersonalPublication
 from adp.schema import key
 from test_personal_advance import AdvanceFixture
 from personal_track_fixtures import TrackTransport
 from test_personal_rules import Native, BASE, HEAD, denied
+from network_fixtures import gv
 
 
 class FreePrivateTransport(TrackTransport):
@@ -63,6 +66,16 @@ class PilotAdvanceTests(AdvanceFixture):
         self.assertEqual(self.requests, [])
         self.assertEqual(self.http.effects, [])
         self.assertEqual(self.http.server.mutations, [])
+        # A feature appearing after the proposal must invalidate that proposal,
+        # before a Worker, publication intent or effect can start.
+        old = self.http.server.refs()['refs/heads/trunk']
+        gv(self.store, 'update-ref', self.http.target.ref, old, '0' * 40)
+        state = self.c.memory.inspect()
+        with self.assertRaises(ADPError):
+            self.c.advance(choices, reviewed=proposal['approval'], authorized=True, transport=self.http)
+        self.assertEqual(self.c.memory.inspect(), state)
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.http.effects, [])
 
     def test_absent_free_private_feature_runs_through_review_with_exact_cas(self):
         choices = self.free_private()
@@ -74,6 +87,11 @@ class PilotAdvanceTests(AdvanceFixture):
         self.assertEqual({w['purpose'] for w in workers}, {'original', 'develop', 'candidate', 'code', 'product'})
         self.assertEqual(len(workers), 5)
         self.assertTrue(all(w['phase'] == 'ACCOUNTED' for w in workers))
+        for worker in workers:
+            visible = json.loads(worker['request']['prompt'].split('\n', 1)[1])
+            self.assertEqual(visible['prompt_version'], 5)
+            self.assertEqual(visible['local_validation'], worker['context']['local_validation'])
+            self.assertIn('separately from Developer local validation', visible['evidence_limit'])
         refs = [row for kind, row in self.http.server.mutations if kind == 'ref']
         self.assertEqual(len(refs), 1)
         self.assertEqual(refs[0]['beforeOid'], '0' * 40)
@@ -86,14 +104,40 @@ class PilotAdvanceTests(AdvanceFixture):
         self.assertEqual(self.c.record()['original_review'], next(w['request']['id'] for w in workers if w['purpose'] == 'original'))
         print('PILOT_BLOCKER_CONTROLLED_LIFECYCLE', json.dumps({'stages': [x['stage'] for x in result['stages']],
             'workers': len(workers), 'ref_updates': refs, 'pulls': len(self.all_pulls), 'status': result['status']}))
+        # The prepublication absence operand does not weaken published facts.
+        gv(self.store, 'update-ref', '-d', self.http.target.ref, self.c.revision())
+        with self.assertRaises(ADPError):
+            PersonalProduct(self.c, transport=self.http).facts()
+
+    def test_missing_plan_assent_refuses_before_publication_intent_or_upload(self):
+        self.free_private()
+        _, token = self.c.invocation()
+        self.assertEqual(self.c.run(reviewed=token, authorized=True)['status'], 'LOCAL_DRAFT_CODE_REVIEWED')
+        publisher = PersonalPublication(self.c, transport=self.http)
+        proposal = publisher.preview()
+        state, refs = self.c.memory.inspect(), self.http.server.refs()
+        with self.assertRaisesRegex(ADPError, 'PLAN_UNAVAILABLE: separately accept'):
+            publisher.publish(reviewed=proposal['approval'], authorized=True, assume_quiescence=True,
+                              confirm_project_rules=True)
+        self.assertIsNone(publisher.record())
+        self.assertEqual(self.c.memory.inspect(), state)
+        self.assertEqual(self.http.server.refs(), refs)
+        self.assertEqual(self.http.server.mutations, [])
+        self.assertEqual(self.http.effects, [])
 
     def test_actual_scope_refusal_is_accounted_without_feature_or_replacement(self):
+        self.scope_refusal(WorkerResult(Outcome.FAIL, False, (), 'Actual synthetic independent scope rejection'))
+
+    def test_unapproved_pass_cannot_become_scope_approval(self):
+        self.scope_refusal(WorkerResult(Outcome.PASS, False, (), 'Unapproved synthetic result is not independent approval'))
+
+    def scope_refusal(self, result):
         self.start((1,))
         original = self.dispatch
         def refusing(request):
             observed = original(request)
             if json.loads(request.prompt.split('\n', 1)[1])['purpose'] == 'original':
-                observed = replace(observed, result=WorkerResult(Outcome.FAIL, False, (), 'Actual synthetic independent scope rejection'))
+                observed = replace(observed, result=result)
                 self.observed[request.id] = observed
             return observed
         self.runtime.dispatch.side_effect = refusing
@@ -110,9 +154,12 @@ class PilotAdvanceTests(AdvanceFixture):
         self.assertEqual(workers[0]['phase'], 'ACCOUNTED')
         observed = self.c.memory.inspect()
         task = observed['tasks'][key(self.c.task_id)]
-        self.assertEqual(task['assignments'][workers[0]['assignment']['assignment_id']]['result']['outcome'], 'FAIL')
+        self.assertEqual(task['assignments'][workers[0]['assignment']['assignment_id']]['result']['outcome'], result.outcome)
         guard = observed['state']['progress_guard']['requirements'][workers[0]['requirement']]
         self.assertIsNone(guard['active'])
+        self.assertIsNone(guard['approval'])
+        self.assertEqual(guard['last']['observation']['outcome'], 'FAIL')
+        self.assertEqual(guard['unresolved'], ['original'])
         self.assertEqual({k: guard['counters'][k] for k in ('failures', 'stalls', 'reviews')}, {'failures': 1, 'stalls': 1, 'reviews': 1})
         before = deepcopy(observed)
         with self.assertRaisesRegex(ADPError, 'actual independent context did not approve'):
@@ -136,14 +183,15 @@ class ExactPolicyTests(unittest.TestCase):
         self.assertEqual(observe(expected_head=HEAD)['availability']['classic']['status'], 'PLAN_UNAVAILABLE')
 
     def test_absence_does_not_relax_owner_base_entitlement_or_response_identity(self):
-        for mutation in ('permission', 'owner', 'base', 'foreign', 'unknown', 'entitlement'):
+        for mutation in ('permission', 'owner', 'base', 'foreign', 'unknown', 'entitlement', 'arbitrary403'):
             f = Native(); f.current = None
             if mutation == 'permission': f.permission = 'WRITE'
             elif mutation == 'owner': f.account = 92
             elif mutation == 'base': f.entries[f.prefix + '/branches/trunk'].body['commit']['sha'] = HEAD
             elif mutation == 'foreign': f.repository['node_id'] = 'another-repository'
             elif mutation == 'unknown': f.graph_error = [{'message': 'Unavailable'}]
-            else: f.entries[f.prefix + '/branches/trunk/protection'] = ReadResponse(200, {})
+            elif mutation == 'entitlement': f.entries[f.prefix + '/branches/trunk/protection'] = ReadResponse(200, {})
+            else: f.entries[f.prefix + '/rules/branches/trunk?per_page=100&page=1'] = ReadResponse(403, {'message': 'Access Denied'})
             with self.subTest(mutation=mutation), self.assertRaises(ADPError):
                 observe_policy(f, f.target, 'refs/heads/trunk', personal=(f.repository, f.owner),
                                expected_sha=BASE, expected_head=None, service=f.service)

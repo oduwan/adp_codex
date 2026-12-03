@@ -43,12 +43,19 @@ inconsistent, failed or unknown required evidence. Applicable
 accounting-episode candidate source, historical terminal disposition, UNKNOWN
 timeliness and unaccepted source status remain visible and unmodified.
 
-New personal requests explicitly use `prompt_version: 4` (Issue #81 used 3), independently of the
+New personal requests explicitly use `prompt_version: 5` (Issue #81 used 3 and #82 used 4), independently of the
 unchanged development protocol 2. Old raw prompts/receipts and source revisions
 remain historical evidence; current parsing refuses missing or foreign prompt
 versions rather than reconstructing, migrating or relabeling them. No legacy
 execution backend is added. Signed lifecycle prompts already use their compact
 prepared-packet contract and are unchanged.
+
+Issue #18 exposes the existing local-validation capability in every role's
+actual model input. Bounded Developer tests establish local readiness; native
+GitHub evidence independently qualifies project CI. Genuine unsupported mandatory
+precommit evidence still blocks COMMIT. The original pilot's version-4 Reviewer
+FAIL remains a refusal of its supplied context, with its original receipt and
+accounting. New instructions cannot approve or resume that stopped request.
 
 `PersonalProduct.review_context()` selects the existing run's `code_review`
 record. Its visible reference includes the actual request ID, exact reviewed SHA,
