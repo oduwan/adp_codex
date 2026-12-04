@@ -114,6 +114,12 @@ to M8 and remains NOTRUN.
 
 ## Personal single-Issue product composition (#41)
 
+New personal enrollment freezes the optional `github_ci` selection in its exact
+approved plan. Omitted/false uses NOT_REQUIRED without native identity discovery,
+observations or CI charges; true retains native exact-SHA qualification. Local
+tests, independent reviews and native protection remain binding. Existing approved
+plans retain their original semantics. See [policy and evidence](operations/OPTIONAL_GITHUB_CI.md).
+
 The [personal product path](operations/PERSONAL_PRODUCT.md) composes the actual
 M7 journal-backed forge, #40 CAS publication and #21 native evidence without an
 external provider. Separate local operator receipts authorize exact Draft PR
@@ -136,7 +142,7 @@ It preserves the original enrollment/marker/track index and canonical terminal
 parent, with an explicit linked successor in the same M1 namespace. It does not
 re-enroll, normalize STOP_UNSAFE, create a general recovery authority or dispatch
 workers. Retained source has a distinct unaccepted origin, followed by the same
-M7 scope/staged/SHA/project-CI/product/merge/acceptance gates. Track consumers
+M7 scope/staged/SHA/selected-project-CI/product/merge/acceptance gates. Track consumers
 resolve only the authenticated effective episode and cannot unblock later
 Issues from archival accounting. Same-host read-only Codex observation preserves
 machine/UID/PID-namespace authentication and returns BLOCKED where the client's

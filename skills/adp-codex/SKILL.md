@@ -57,7 +57,8 @@ question is needed when omitted. Translate true to `--github-ci` and selected
 existing `--check`/native-record choices in the normal plan/apply commands. For
 omitted/false, omit CI-specific operands (`--no-github-ci` is also supported).
 Show the selected policy in the existing exact plan approval. NOT_REQUIRED means
-not requested, never PASS or verified absence. Do not discover check identities,
+not requested, never PASS or verified absence. Already available CI may be reported
+informationally. Do not discover check identities,
 delegate CI, or request post-PR/premerge observations just to advance an off-mode
 lifecycle. Missing, pending, failed or unknown optional CI alone cannot stop it.
 Developer local tests, complete original requirements, governance, independent
@@ -187,6 +188,8 @@ Setup, run and push consent grant no PR or merge authority.
 Only when the approved plan requires GitHub CI, use `ci-preview` and the matching
 approved `check-ci` to observe actual project CI. Show any explicit native-job-record assent or no-required-check governance
 interpretation; UNKNOWN/403 is never absence, and NOT_REQUIRED is not PASS.
+Legacy no-check interpretation applies only to retained pre-option plans; never
+use it to waive a new explicit true selection.
 The CI observation command never installs a runner, executes checks, dispatches
 workflows or invents check names. This does not prohibit the Developer's admitted
 focused local development tests under its separate original delegation.
