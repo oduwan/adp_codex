@@ -25,6 +25,7 @@ import test_personal_product_ci as native_controls
 
 class PolicyChoiceTests(PersonalFixture):
     def test_omitted_and_false_plan_apply_without_native_identity_or_infrastructure(self):
+        plans=[]
         for choice in (None, False):
             with self.subTest(github_ci=choice):
                 choices = replace(self.choices, github_ci=choice, directory=self.base/str(choice))
@@ -34,13 +35,13 @@ class PolicyChoiceTests(PersonalFixture):
                 self.assertEqual(p['check_identity_status'], 'NOT_REQUESTED')
                 self.assertEqual(p['checks'], []); self.assertEqual(p['required_check_names'], [])
                 self.assertFalse(choices.directory.exists())
-                if choice is None:
-                    personal = apply_personal(p, original, docs, approved=approval(p), authorized=True,
-                        transport=self.transport, clock=lambda:self.now)
-                    self.assertTrue(personal.memory().inspect()['local_owner'])
-                    self.assertFalse((personal.state/'run.json').exists())
-                else:
-                    self.assertEqual(not_requested(p, p['checkout']['head'])['qualified'], False)
+                self.assertFalse(not_requested(p, p['checkout']['head'])['qualified'])
+                plans.append((p,original,docs))
+        p,original,docs=plans[0]
+        personal = apply_personal(p, original, docs, approved=approval(p), authorized=True,
+            transport=self.transport, clock=lambda:self.now)
+        self.assertTrue(personal.memory().inspect()['local_owner'])
+        self.assertFalse((personal.state/'run.json').exists())
 
     def test_true_preserves_discovery_exact_policy_and_approval_binding(self):
         choices = replace(self.choices, github_ci=True, checks=('unit',), accept_native_job_records=True)
@@ -58,11 +59,16 @@ class PolicyChoiceTests(PersonalFixture):
         self.assertEqual(empty['check_requirements'], 'PRESENT')  # Mandatory is not an absence assertion.
 
     def test_retained_legacy_prepared_plan_keeps_exact_policy_and_original_consent(self):
-        from adp.personal_storage import persist_intent
+        from adp.personal_storage import persist_intent, create_private
+        from adp.storage import atomic
+        from adp.schema import encode
         # An actually protected pre-option UNKNOWN plan, not a new opt-out.
         p, original, docs=self.plan(choices=replace(self.choices,github_ci=True))
         p['check_requirements']='UNKNOWN'
         validate_plan(p,Path(p['effects']['directory']))
+        # Retained legacy fixture includes its real protected marker/intent pairing.
+        pointer=Path(p['effects']['marker']);create_private(pointer.parent)
+        atomic(pointer,encode({'schema_version':1,'directory':p['effects']['directory'],'approval':approval(p)}),replace=False)
         persist_intent(Path(p['effects']['directory']),p,original,docs)
         current, current_original, current_docs=self.plan(choices=replace(self.choices,github_ci=True),approved=approval(p))
         self.assertEqual((current,current_original,current_docs),(p,original,docs))
@@ -112,6 +118,21 @@ class PolicyChoiceTests(PersonalFixture):
 
 
 class MandatoryNativeTests(unittest.TestCase):
+    def test_native_merge_readiness_matrix_keeps_required_and_unknown_states_closed(self):
+        from types import SimpleNamespace
+        from adp.personal_product import PersonalProduct
+        flow=PersonalProduct.__new__(PersonalProduct)
+        for required in (False,True):
+            flow.personal=SimpleNamespace(plan={'check_requirements':'PRESENT' if required else 'NOT_REQUIRED'})
+            for names in ([],['tests']):
+                facts={'policy':{'checks':names}}
+                for state in ('clean','unstable','blocked','behind','dirty','unknown','has_hooks',None):
+                    for draft,mergeable in ((False,True),(True,True),(False,False),(False,None)):
+                        item={'draft':draft,'mergeable':mergeable,'mergeable_state':state}
+                        expected=(draft is False and mergeable is True and (state=='clean' or
+                            (state=='unstable' and not required and not names)))
+                        self.assertEqual(flow.merge_ready(item,facts),expected,(required,names,item))
+
     def test_required_native_pass_fail_pending_unknown_and_identity_negatives(self):
         case=native_controls.PersonalProductCITests();case.setUp()
         for conclusion, state, expected, qualified in (
@@ -177,7 +198,7 @@ class OptionalLifecycleTests(AdvanceFixture):
             waiting=self.advance(later)
             self.assertEqual(waiting['status'],'WAITING_HUMAN_APPROVAL',waiting)
             self.assertEqual(self.http.effects,before)
-            self.all_pulls[0]['mergeable_state']='clean'
+            self.all_pulls[0]['mergeable_state']='unstable'
             self.http.conclusion=None  # Available PENDING/UNKNOWN still does not become a requested check.
             merged=self.advance(later)
             self.assertEqual(merged['status'],'AWAITING_ACCEPTANCE',merged)

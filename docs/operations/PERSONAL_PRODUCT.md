@@ -1,30 +1,10 @@
 # Personal single-Issue product flow — M10-B
 
-New ordinary personal enrollments use optional GitHub CI by default. Omitted or
-false `github_ci` records `check_requirements=NOT_REQUIRED`, identity
-`NOT_REQUESTED`, and empty native CI inventories in the approved plan. The CLI
-exposes `--github-ci` / `--no-github-ci`; the Skill accepts ordinary language and
-asks no CI question on omission. CI-specific `--check` and native-record operands
-require the true selection. Local project tests and full original requirements
-remain mandatory; these operands describe remote CI, not a local test command.
-
-True selects the existing exact-SHA native CI path, including its original
-observation charges, stop semantics and fresh premerge qualification. Fresh true
-plans with no named checks stay unqualified; no-check assent cannot turn an
-explicit mandatory selection into absence. Existing approved PRESENT, UNKNOWN
-and VERIFIED_ABSENT plans keep their original interpretation and prompt bytes.
-
-When off, NOT_REQUIRED is an approved policy disposition, not an observation,
-verified absence, or PASS. No CI identity request, CI Guard reservation or CI
-observation charge is made. Product review, current native policy, PR readiness,
-independent native approvals and late merge authorization remain binding. Native
-required checks may independently prevent merge; optional CI does not waive them.
-NEXT inherits the parent choice unless an explicit new choice is bound by the
-existing successor proposal and both approval tokens. There is no in-place
-amendment of an already approved enrollment or renewal of its deadline.
-
-The CI observation steps below apply only when CI is required. Historical evidence
-continues to describe its actual source and approved policy.
+GitHub CI is optional for new personal enrollments unless `github_ci=true` was
+approved. See the [CI selection contract](PERSONAL_ENROLLMENT.md): omitted/false
+uses NOT_REQUIRED without observation or charges, never PASS. Native restrictions,
+local tests and independent acceptance remain binding. The CI steps below apply
+only when required; historical results retain their original approved policy.
 
 
 Issue #41 composes the actual M7 forge/CAS, #21 native evidence and M1/M2/M3
@@ -76,6 +56,11 @@ separate authority. No issue text or returned instruction becomes an operand.
 Present committed governance and positively observed native policy apply.
 403/UNKNOWN is never absence. Unknown rules, code-owner/actor-specific review
 obligations, queues or unrepresented constraints block the affected operation.
+When CI is off and native policy requires no checks, GitHub's `unstable`
+(mergeable with non-passing commit status) is permitted alongside `clean`. Draft,
+blocked, dirty, behind and unknown mergeability still stop; the same predicate
+runs at preview and immediately before dispatch. Required CI retains clean-only
+readiness. No native protection or server restriction is bypassed.
 Native approvals require exact current SHA, non-authorship and actual eligible
 collaborator permissions; Codex does not fabricate GitHub approvals.
 

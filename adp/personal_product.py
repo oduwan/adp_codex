@@ -373,6 +373,12 @@ class PersonalProduct:
                 and str(matches[0]["id"]) == identity["id"], "Alternate or duplicate source PR")
         return item
 
+    def merge_ready(self, item, facts):
+        # GitHub's unstable state is mergeable with non-passing commit status.
+        # It is not a waiver of required native checks or unknown mergeability.
+        states = ("clean", "unstable") if not github_ci_required(self.personal.plan) and not facts["policy"]["checks"] else ("clean",)
+        return item["draft"] is False and item.get("mergeable") is True and item.get("mergeable_state") in states
+
     @network_operation("product.proposed")
     @historical_operation
     def proposed(self, operation, *, approved=None, title=None, body=None, method=None, delegate=False, _original=None):
@@ -417,7 +423,7 @@ class PersonalProduct:
                 require(method in facts["methods"], "Current project forbids this merge method")
                 require(self.port._value("merge-base", facts["base_sha"], self.c.revision()) == facts["base_sha"],
                         "Native merge requires observed base ancestry; no fetch or rewrite")
-                if item["draft"] or item.get("mergeable") is not True or item.get("mergeable_state") != "clean":
+                if not self.merge_ready(item, facts):
                     return {"status": "WAITING_HUMAN_APPROVAL", "reason": "PR_READINESS_OR_NATIVE_MERGEABILITY", "approval": None}
             view = {"operation": operation, "runtime_limits": self.service.limits.values(),
                 "setup": self.personal.intent["approval"], "repository": self.personal.plan["repository"],
@@ -586,7 +592,7 @@ class PersonalProduct:
                 and self.facts(merge=v["operation"] == "MERGE") == v["facts"], "Current original ticket/project policy/head/base changed")
         if v["operation"] == "MERGE":
             item = self.pull(expected_base=v["facts"]["base_sha"])
-            require(not item["draft"] and item.get("mergeable") is True and item.get("mergeable_state") == "clean", "PR readiness changed")
+            require(self.merge_ready(item, v["facts"]), "PR readiness changed")
             latest = self.qualified()
             self.verify_review(_latest=latest); self.native_reviews(item, v["facts"])
         else:

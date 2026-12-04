@@ -775,6 +775,7 @@ class PersonalTrack:
         from .git import SHA
         require(type(choices) is PersonalChoices, "Typed explicit next choices required")
         from .personal_ci import github_ci_required
+        require(choices.github_ci is None or type(choices.github_ci) is bool, "Select a boolean successor CI policy")
         if choices.github_ci is None:
             choices = replace(choices, github_ci=github_ci_required(self.personal.plan))
         retained = self.next_record()
@@ -852,6 +853,7 @@ class PersonalTrack:
     def next(self, product, choices, *, reviewed, setup_approval, authorized):
         require(authorized is True and type(choices) is PersonalChoices,
                 "Separately approve exactly this new original task, local setup and finite scope/window")
+        require(choices.github_ci is None or type(choices.github_ci) is bool, "Select a boolean successor CI policy")
         path = self.personal.state / "next-intent.json"
         with locked(self.root):
             admitted = []
