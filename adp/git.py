@@ -30,7 +30,10 @@ def git(path: Path, *args: str, input: bytes | None = None,
              "-c", "protocol.ext.allow=never", "-c", "core.attributesFile=/dev/null",
              "-c", "commit.gpgsign=false", "-C", str(path), *args],
             stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env) as process:
+            # Git does not apply sharedRepository permissions to every artifact
+            # (notably linked-worktree metadata). Keep creation private in this
+            # child only, without changing the Conductor/Worker/login umask.
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, umask=0o077) as process:
             try:
                 if input is not None:
                     process.stdin.write(input)
