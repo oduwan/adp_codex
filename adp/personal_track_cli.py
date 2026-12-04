@@ -45,6 +45,8 @@ def commands(stages, *, codex=False):
             p.add_argument("--feature-workspace", type=Path)
             p.add_argument("--commit-message")
             p.add_argument("--commit-body", default="")
+            from argparse import BooleanOptionalAction
+            p.add_argument("--github-ci", action=BooleanOptionalAction, default=None)
             p.add_argument("--check", action="append", default=[])
             p.add_argument("--accept-native-job-records", action="store_true")
             p.add_argument("--seconds", type=int, default=1800)
@@ -111,4 +113,5 @@ def next_choices(args, personal, track, *, seconds):
     return PersonalChoices(args.next_issue, directory, tuple(args.path), branch=args.feature_branch,
         workspace=args.feature_workspace, commit_message=args.commit_message, commit_body=args.commit_body,
         checks=tuple(args.check), accept_native_job_records=args.accept_native_job_records, seconds=seconds,
+        github_ci=getattr(args, "github_ci", None),
         use_redundant_copy=personal.plan["backup_repository"] is not None, backup_repository=personal.plan["backup_repository"])

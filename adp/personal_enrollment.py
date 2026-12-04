@@ -20,7 +20,7 @@ from .enrollment import inspect_project, installer_root, local_checkout, product
 from .errors import ADPError
 from .git import author, git, value
 from .guard_types import Limits, data
-from .personal_ci import native_inventory, prescribed_checks
+from .personal_ci import github_ci_required, native_inventory, prescribed_checks
 from .personal_github import owned_repository
 from .personal_git import administration
 from .personal_storage import (INTENT, LIMIT, PersonalBlocked, PersonalState, approval, assert_public,
@@ -48,6 +48,7 @@ class PersonalChoices:
     seconds: int = 1800
     use_redundant_copy: bool = False
     backup_repository: str | None = None
+    github_ci: bool | None = None
 
 
 @measured("project.governance")
@@ -104,7 +105,12 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
     for path in choices.paths:
         product_path(path)
     require(type(choices.accept_native_job_records) is bool, "Explicit native evidence choice is required")
+    require(choices.github_ci is None or type(choices.github_ci) is bool, "Select a boolean GitHub CI policy")
+    ci_required = choices.github_ci is True
+    require(ci_required or (not choices.checks and not choices.accept_native_job_records),
+            "GitHub CI check/provenance options require --github-ci; local tests remain required by the original ticket")
     private_directory(directory, missing=True)
+    retained = None
     if directory.exists():
         intent_path = directory / INTENT
         if intent_path.exists():
@@ -152,10 +158,10 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
         require(type(choices.seconds) is int and 60 <= choices.seconds <= 3600, "Select a finite personal window")
         issued, expires, nonce = now, now + choices.seconds, secrets.token_hex(16)
     required = tuple(sorted({name for row in observation.facts["branch_rules"] for name in row["required_check_contexts"]}))
-    check_names = tuple(sorted(set(required) | set(choices.checks)))
+    check_names = tuple(sorted(set(required) | set(choices.checks))) if ci_required else ()
     checks = ()
     inventory, identity_status = {}, "NOT_REQUESTED"
-    if check_names:
+    if ci_required and check_names:
         identity_status = "UNKNOWN"
         if ci_transport is not None:
             try:
@@ -168,9 +174,10 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
                 inventory = {}
         checks = prescribed_checks(tuple(name for name in check_names if name in inventory), inventory,
                                    accept_native_job_records=choices.accept_native_job_records)
-    rules_known = all(row["rules"] == "OBSERVED" for row in observation.facts["branch_rules"])
-    check_requirement = ("PRESENT" if check_names else "VERIFIED_ABSENT" if rules_known and not docs
-                         and not prepare_feature else "UNKNOWN")
+    check_requirement = "PRESENT" if ci_required else "NOT_REQUIRED"
+    if retained is not None:
+        require(github_ci_required(retained.plan) == ci_required, "Retain the original approved GitHub CI policy")
+        check_requirement = retained.plan["check_requirements"]
     original_data = data(original)
     document_digest = digest(docs)
     commit_message = choices.commit_message or original.title
@@ -270,7 +277,8 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
         checks=tuple(plan["required_check_names"]),
         accept_native_job_records=plan["accept_native_job_records"],
         seconds=plan["window"]["expires_at"] - plan["window"]["issued_at"],
-        use_redundant_copy=plan["backup_repository"] is not None, backup_repository=plan["backup_repository"])
+        use_redundant_copy=plan["backup_repository"] is not None, backup_repository=plan["backup_repository"],
+        github_ci=github_ci_required(plan))
     current, current_original, current_docs = plan_personal(observation, owner, choices,
         approved=approved, ci_transport=ci_transport, clock=read_clock)
     require((current, current_original, current_docs) == (plan, original, docs),

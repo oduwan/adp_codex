@@ -26,6 +26,7 @@ from .execution_containment import admin_seal, source_seal
 from .git import author, git, value
 from .guard import ProgressGuard
 from .guard_types import Action, ActionKind, DecisionKind, Observation, Outcome, Permit, Requirement, data
+from .personal_ci import github_ci_required, not_requested
 from .personal_authority import PersonalAuthority
 from .personal_enrollment import PersonalChoices, governance, selection
 from .personal_history_product_git import administration
@@ -436,6 +437,10 @@ class PersonalCoordinator:
             "supported_operations": "Read-only original review; then local feature preparation, edits, staging and commit. Manual merge; no push, PR, issue edits or reporting.",
             "evidence_limit": "Authenticated project CI uses native GitHub evidence, separately from Developer local validation. Any mandatory precommit evidence unsupported by the actual ports MUST block COMMIT. Never waive governance; missing/pending/403 native evidence is not PASS or absence.",
             "revision": self.revision()}
+        if not github_ci_required(plan):
+            context["evidence_limit"] = ("GitHub CI was not requested; NOT_REQUIRED is not PASS or absence. "
+                "Developer local tests and independent reviews remain mandatory. Never waive binding governance "
+                "or native merge restrictions; inspect relevant source and actual local failures.")
         from .personal_workers import PROMPT_VERSION
         context.update(development_protocol=2, prompt_version=PROMPT_VERSION)
         context["scope_limit"] = "Only original-ticket behavior and its scoped tests in admitted paths; no unrelated features, suites or infrastructure."
@@ -663,7 +668,7 @@ class PersonalCoordinator:
             branch_template=(p["feature"]["branch"].rpartition("/")[0] + "/" if "/" in p["feature"]["branch"] else "") + "{slug}",
             subject_template="{summary}",
             body_template=p["commit_body"].replace("{", "{{").replace("}", "}}"), subject_limit=256,
-            checks=tuple(p["required_check_names"]), reviews=1)
+            checks=tuple(p["required_check_names"]) if github_ci_required(p) else (), reviews=1)
 
     def source_subject(self, claim, *, typed_snapshot):
         return PolicyProvider(None).source_subject(claim, typed(RepositorySnapshot, typed_snapshot))
@@ -856,6 +861,8 @@ class PersonalCoordinator:
 
     def observe_checks(self, permit):
         p, row = self.personal.plan, self.record()
+        if not github_ci_required(p):
+            return not_requested(p, self.revision())
         if not p["required_check_names"]:
             return {"status": "VERIFIED_ABSENT" if p["check_requirements"] == "VERIFIED_ABSENT" else "UNKNOWN", "qualified": False}
         if p["unresolved_check_names"] or self.ci_transport is None:
@@ -1160,6 +1167,12 @@ class PersonalCoordinator:
         # Legacy lost-delivery accounting uses its original durable label,
         # without introducing a new Worker observation or approval requirement.
         attempt = self.source_origin(historical=True)["label"] if self.episode else row["developer"]
+        if row["phase"] == "CHECKS" and not github_ci_required(self.personal.plan):
+            require(row["coordination"] is None, "Settle the original action before skipping CI")
+            row["gates"].append(not_requested(self.personal.plan, self.revision()))
+            row["phase"] = "LOCAL_DRAFT_CODE_REVIEWED"
+            self.save(row)
+            return
         if row["phase"] == "CHECKS":
             # Check observation uses a new guarded action at the actual new SHA.
             # It can remain pending without accepting the original requirement.

@@ -1,5 +1,32 @@
 # Finite personal foreground advance — Issue #83
 
+New ordinary personal enrollments use optional GitHub CI by default. Omitted or
+false `github_ci` records `check_requirements=NOT_REQUIRED`, identity
+`NOT_REQUESTED`, and empty native CI inventories in the approved plan. The CLI
+exposes `--github-ci` / `--no-github-ci`; the Skill accepts ordinary language and
+asks no CI question on omission. CI-specific `--check` and native-record operands
+require the true selection. Local project tests and full original requirements
+remain mandatory; these operands describe remote CI, not a local test command.
+
+True selects the existing exact-SHA native CI path, including its original
+observation charges, stop semantics and fresh premerge qualification. Fresh true
+plans with no named checks stay unqualified; no-check assent cannot turn an
+explicit mandatory selection into absence. Existing approved PRESENT, UNKNOWN
+and VERIFIED_ABSENT plans keep their original interpretation and prompt bytes.
+
+When off, NOT_REQUIRED is an approved policy disposition, not an observation,
+verified absence, or PASS. No CI identity request, CI Guard reservation or CI
+observation charge is made. Product review, current native policy, PR readiness,
+independent native approvals and late merge authorization remain binding. Native
+required checks may independently prevent merge; optional CI does not waive them.
+NEXT inherits the parent choice unless an explicit new choice is bound by the
+existing successor proposal and both approval tokens. There is no in-place
+amendment of an already approved enrollment or renewal of its deadline.
+
+The CI observation steps below apply only when CI is required. Historical evidence
+continues to describe its actual source and approved policy.
+
+
 The operator-released F1/F2 repair uses the existing `observe_stage` only for
 authenticated ordinary post-PR native CI PASS. ProductAuthority checks the exact
 retained execution, original active CHECK permit, charged observation, current
@@ -49,7 +76,7 @@ remain. The original validated grant bounds its actual receipt census: old7,
 new ordinary9, accounting episode at most7. Existing8 local execution entries
 and two publication revisions remain unchanged and can still refuse work.
 
-Draft/readiness, manual merge, required native approvals and pending/unknown CI
+Draft/readiness, manual merge, required native approvals and required pending/unknown CI
 are actual external gates. Once merge is observed/accounted, completion returns
 AWAITING_ACCEPTANCE with the real proposal until the operator supplies that exact
 `--completion-reviewed` and `--confirm-project-acceptance` under COMPLETE

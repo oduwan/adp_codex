@@ -355,12 +355,14 @@ class ProductCoordinator(PersonalCoordinator):
                 require(not merged or merge_status is not None, "Recorded merge is not currently verified/accounted")
             if merge_status is None:
                 row = f.record()
-                latest = row["gates"][-1] if row["gates"] else None
+                from .personal_ci import github_ci_required
+                ci_required = github_ci_required(self.personal.plan)
+                latest = row["gates"][-1] if ci_required and row["gates"] else None
                 gate_revision = latest.get("revision", (latest.get("gate") or {}).get("request", {}).get("revision")) if latest else None
                 if latest is not None and gate_revision == revision and latest["policy"] != view["external"]["policy"]["digest"]:
                     return stop("POLICY_REASSESSMENT_REQUIRED", "Retained CI/Product evidence belongs to another native policy")
                 failed = latest is not None and gate_revision == revision and latest["status"] in ("FAIL", "ERROR", "TIMEOUT", "CANCELLED")
-                needs_ci = (latest is None or gate_revision != revision or latest["status"] not in ("PASS", "NOT_REQUIRED")
+                needs_ci = ci_required and (latest is None or gate_revision != revision or latest["status"] not in ("PASS", "NOT_REQUIRED")
                     or not 0 <= self.clock() - latest["observed_at"] <= 300)
                 if needs_ci and not failed:
                     if not permitted("CI"):
@@ -374,7 +376,7 @@ class ProductCoordinator(PersonalCoordinator):
                     if not failed and result["status"] not in ("PASS", "NOT_REQUIRED"):
                         return stop(result["status"], result)
                 if through == 3:
-                    return stop(f.record()["gates"][-1]["status"])
+                    return stop(f.record()["gates"][-1]["status"] if ci_required else "NOT_REQUIRED")
                 if not failed and f.record()["review"] is None:
                     if not permitted("REVIEW"):
                         return stop("NOT_DELEGATED", "REVIEW")
@@ -392,7 +394,7 @@ class ProductCoordinator(PersonalCoordinator):
                     if (sum(w["purpose"] == "develop" for w in counts) >= window["developers"]
                         or sum(w["purpose"] == "candidate" for w in counts) >= window["candidate_reviewers"]
                         or sum(w["purpose"] in ("code", "product") for w in counts) + 2 > window["code_reviewers"]
-                        or self.record()["observations"] + 2 > window["maximum_check_observations"]):
+                        or (ci_required and self.record()["observations"] + 2 > window["maximum_check_observations"])):
                         return stop("CORRECTION_CAPACITY_EXHAUSTED", "Original allowances cannot cover required independent follow-up")
                     proposal = f.execution_preview("CORRECT")
                     self._advance_stage(proposal["result"], choices, view["external"], binding, f.transport, revision, old)
@@ -772,15 +774,19 @@ class ProductAuthority(PersonalAuthority):
                 self.operation.check()
                 view, latest, worker = self.qualification
                 row = flow.record(_observed=observed)
-                require(view == digest(flow.active["view"]) and row["gates"][-1] == latest
+                from .personal_ci import github_ci_required
+                ci_required = github_ci_required(self.c.personal.plan)
+                require(view == digest(flow.active["view"])
+                        and (row["gates"][-1] == latest if ci_required else flow.qualified() == latest)
                         and flow.active["view"]["issued_at"] <= self.c.clock() < flow.active["view"]["expires_at"]
                         and row["review"] == worker["request"]["id"]
                         and self.c.worker(row["review"]) == worker
                         and worker["request"]["revision"] == self.c.revision()
-                        and 0 <= self.c.clock() - latest["observed_at"] <= 300,
+                        and (not ci_required or 0 <= self.c.clock() - latest["observed_at"] <= 300),
                         "Owning-stage review/check evidence changed or expired")
                 from .guard_schema import requirement_id
-                self.c.allowed(requirement_id(flow.ci_specification.contract, flow.ci_specification.gate), _observed=observed)
+                if ci_required:
+                    self.c.allowed(requirement_id(flow.ci_specification.contract, flow.ci_specification.gate), _observed=observed)
                 self.c.workers.accounted(worker, observed)
             if kind == "project-check":
                 value = typed(ProjectCheck, p["value"])

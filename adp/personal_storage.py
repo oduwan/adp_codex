@@ -228,7 +228,7 @@ def validate_plan(plan, directory):
     expected_ops = ["INSPECT", "EDIT", "STAGE", "COMMIT", "VALIDATE"] + (["BRANCH"] if feature["prepare"] else [])
     require(plan["operations"] == expected_ops and plan["merge_mode"] == "MANUAL"
             and plan["publication"] == "NOT_DELEGATED", "Personal mode has no implicit external effects")
-    require(plan["check_requirements"] in ("PRESENT", "VERIFIED_ABSENT", "UNKNOWN")
+    require(plan["check_requirements"] in ("PRESENT", "VERIFIED_ABSENT", "UNKNOWN", "NOT_REQUIRED")
             and plan["check_identity_status"] in ("NOT_REQUESTED", "OBSERVED", "UNKNOWN")
             and type(plan["accept_native_job_records"]) is bool, "Invalid check knowledge or provenance choice")
     checks = tuple(typed(RequiredCheck, row) for row in plan["checks"])
@@ -242,6 +242,10 @@ def validate_plan(plan, directory):
             string(item, 128)
     require(set(plan["required_check_names"]) == {row.name for row in checks} | set(plan["unresolved_check_names"]),
             "Prescribed check names cannot disappear")
+    if plan["check_requirements"] == "NOT_REQUIRED":
+        require(not checks and not plan["required_check_names"] and not plan["unresolved_check_names"]
+                and plan["accept_native_job_records"] is False and plan["check_identity_status"] == "NOT_REQUESTED",
+                "Optional GitHub CI cannot claim an observed check identity")
     if plan["check_requirements"] == "VERIFIED_ABSENT":
         require(not plan["required_check_names"] and not plan["governance"] and not feature["prepare"]
                 and plan["branch_rules"] and all(row["rules"] == "OBSERVED" for row in plan["branch_rules"]),

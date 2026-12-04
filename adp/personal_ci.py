@@ -15,6 +15,19 @@ from .schema import integer, require, string
 from .runtime_limits import current_budget, operation_scope, settings_for
 
 
+def github_ci_required(plan):
+    """Existing approved plans stay strict; only a new explicit disposition opts out."""
+    return plan["check_requirements"] != "NOT_REQUIRED"
+
+
+def not_requested(plan, revision):
+    """Approved policy, not an observation, absence claim or successful check."""
+    require(not github_ci_required(plan), "The approved plan requires GitHub CI")
+    return {"status": "NOT_REQUIRED", "qualified": False, "verified_absence": False,
+            "interpretation": "GITHUB_CI_NOT_REQUESTED", "revision": revision,
+            "policy": digest(plan), "selected_at": plan["window"]["issued_at"]}
+
+
 def native_inventory(name, repository_id, source_ref, revision, transport, *, seconds=None):
     with operation_scope(settings_for(transport), name="project.native_inventory", seconds=seconds):
         return _native_inventory(name, repository_id, source_ref, revision, transport)

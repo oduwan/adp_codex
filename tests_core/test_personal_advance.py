@@ -68,7 +68,8 @@ class SelectionTests(unittest.TestCase):
 
 class AdvanceFixture(TrackFixture):
     def start(self, numbers=(1,2,3)):
-        self.choices=replace(self.choices,seconds=3600,checks=('unit',),accept_native_job_records=True)
+        self.choices=replace(self.choices,seconds=3600,checks=('unit',) if self.choices.github_ci else (),
+            accept_native_job_records=self.choices.github_ci is True)
         self.enroll_track(numbers)
         plan=self.personal.plan
         target=GitHubTarget(self.rid,plan['repository']['node_id'],17,*self.name.split('/'),plan['feature']['branch'])

@@ -47,7 +47,26 @@ Use `adp codex <action> --personal` (or the identical `adp personal <action>`
 protocol). Do not pass signed-mode trust, profile or socket selectors. Inspect
 first; ask for the original issue and its necessary source `--path` choices.
 Read actual governance and workflows as data to propose the existing project's
-branch, commit and `--check` choices. Missing rules need no invented policy.
+branch and commit choices. Missing rules need no invented policy.
+
+GitHub CI is optional by default in new ordinary personal enrollments. The single
+optional Skill setting is `github_ci`: omitted or false skips GitHub CI; true
+requires the existing native exact-SHA qualification. Understand ordinary phrases
+such as “require GitHub CI” or “skip GitHub CI”; no JSON/configuration or additional
+question is needed when omitted. Translate true to `--github-ci` and selected
+existing `--check`/native-record choices in the normal plan/apply commands. For
+omitted/false, omit CI-specific operands (`--no-github-ci` is also supported).
+Show the selected policy in the existing exact plan approval. NOT_REQUIRED means
+not requested, never PASS or verified absence. Do not discover check identities,
+delegate CI, or request post-PR/premerge observations just to advance an off-mode
+lifecycle. Missing, pending, failed or unknown optional CI alone cannot stop it.
+Developer local tests, complete original requirements, governance, independent
+reviews, native branch protection and explicit readiness/merge/acceptance remain
+binding. If a native restriction independently prevents merge, report that actual
+restriction; this option is no waiver. Existing approved plans retain their old
+policy and receipts. NEXT inherits the selected policy when omitted; an explicit
+change requires the normal exact successor proposal and both approvals. Never
+change the current enrollment in place or renew its original deadline.
 Use the complete returned plan, setup consent and later invocation consent. CLI
 JSON is compact; `adp --pretty ...` shows the same full safe proposal. Successful
 apply omits the repeated plan but retains its exact approval and source identity;
@@ -76,7 +95,7 @@ installs, network, unrelated suites or source/Git operations outside admission.
 Developer PASS means a locally validated candidate ready for independent review,
 never approval, qualified CI or acceptance. Keep actual local commands/results
 and limitations in the bounded result. Independent staged and exact-SHA reviews
-and project-owned CI remain separate. Old protocol windows/receipts are historical;
+and explicitly required project-owned CI remain separate. Old protocol windows/receipts are historical;
 never upgrade their grants or retry them under changed instructions.
 
 The publication backend preserves M7's unsigned UTC-commit object envelope.
@@ -96,7 +115,7 @@ Use `advance-preview` with an explicit `--allow-operation` for every delegated
 operation and `--stop-after` milestone. Present the complete conditional selection:
 original requirements/paths/governance, actual repository/owner/base/feature,
 non-force publication and credential/quiescence warrant, exact Draft PR title/body,
-check/native-record or verified no-check assent, original role/window limits,
+selected GitHub CI policy (and native-record assent only when required), original role/window limits,
 optional delegated merge method/envelope, reporting target/template, and original
 backup choice. Missing permission stays NOT_DELEGATED. Future source is limited
 to the actual independently reviewed RUN/CORRECT result; never an arbitrary SHA.
@@ -119,7 +138,7 @@ interruption or expiry retain actual confirmed-stop/accounting evidence; process
 exit alone is not proof of confirmed stop. Unknown delivery/stops require the
 existing exact observation/reconciliation path, never a new intent or token.
 
-Stop for actual pending/unknown CI, native approvals, Draft/manual readiness,
+Stop for pending/unknown CI only when required, native approvals, Draft/manual readiness,
 changed base/policy/source, authority or Guard/resource refusal. There is no
 PR-ready operation or automatic base fetch/synchronization. Corrections require
 actual recorded in-scope failure and explicit CORRECT delegation, within the
@@ -165,8 +184,8 @@ reviewed SHA/tree, base, rules and finite warrant. Obtain separate confirmation
 before `pr-create` with its exact token and PR/memory/rules/quiescence flags.
 Setup, run and push consent grant no PR or merge authority.
 
-Use `ci-preview` and the matching approved `check-ci` to observe actual project
-CI. Show any explicit native-job-record assent or no-required-check governance
+Only when the approved plan requires GitHub CI, use `ci-preview` and the matching
+approved `check-ci` to observe actual project CI. Show any explicit native-job-record assent or no-required-check governance
 interpretation; UNKNOWN/403 is never absence, and NOT_REQUIRED is not PASS.
 The CI observation command never installs a runner, executes checks, dispatches
 workflows or invents check names. This does not prohibit the Developer's admitted
@@ -175,7 +194,7 @@ Ordinary FAIL/ERROR and review rejection are same-ticket correction feedback
 within the existing delegation. Use the retained `product-preview`/`product-resume`
 review or correction operation, verify the required invocation consent and keep
 the original window, scope, role and M2 budgets. A corrected SHA requires a new
-publication approval, fresh CI and independent review of that SHA. Observe the
+publication approval, fresh CI when required and independent review of that SHA. Observe the
 same PR; never create a replacement or replenish contexts.
 
 Preview merge separately. Default to human approval. A Draft needs an external,
@@ -235,7 +254,7 @@ same-Issue episode, candidate copying and later run each need their own current
 preview and explicit operator reply. Preserve original enrollment, counters,
 evidence and terminal latch; no re-enrollment or general unsafe bypass. Setup
 and adoption dispatch no worker. Retained files remain unaccepted through fresh
-independent scope, staged-diff and committed-SHA reviews, project CI and all
+independent scope, staged-diff and committed-SHA reviews, CI when required and all
 normal product acceptance/merge gates. Use only the exact recovery verb for a
 known interrupted intent, never a replacement window or blind retry. Existing
 tracks and signed mode do not acquire this exception automatically. Engineering

@@ -22,7 +22,7 @@ from .guard import ProgressGuard
 from .guard_schema import requirement_id
 from .guard_types import Action, ActionKind, DecisionKind, Observation, Outcome, Permit, Requirement, data
 from .network_git import GitHubCAS, GitHubPolicyAdapter
-from .personal_ci import native_inventory, prescribed_checks
+from .personal_ci import github_ci_required, native_inventory, not_requested, prescribed_checks
 from .personal_enrollment import governance
 from .personal_github import owned_repository
 from .personal_product_http import PersonalProductTransport, PersonalProjectRead
@@ -342,7 +342,7 @@ class PersonalProduct:
                 "Exact published HEAD and current base required")
         policy = observe_policy(self.read, self.target, base_ref, personal=(p["repository"], p["owner"]),
             expected_sha=refs[base_ref], service=self.service, expected_head=self.c.revision(), _identity=(repo, owner))
-        names = sorted(set(p["required_check_names"]) | set(policy["checks"]))
+        names = sorted((set(p["required_check_names"]) if github_ci_required(p) else set()) | set(policy["checks"]))
         require(len(names) <= 32, "Project checks exceed accepted capacity")
         methods = []
         if merge:
@@ -406,6 +406,10 @@ class PersonalProduct:
                 require(type(delegate) is bool and method in ("merge", "squash"), "Explicit supported merge method required")
                 item = self.pull(expected_base=facts["base_sha"])
                 latest = self.qualified()
+                if not github_ci_required(self.personal.plan):
+                    if facts["policy"]["checks"]:
+                        raise PersonalBlocked("NATIVE_CI_REQUIRED", "GitHub branch protection independently requires CI; the optional selection cannot waive it.")
+                    require(latest["native_policy"] == facts["policy"]["digest"], "Native policy changed; reassess approved review scope")
                 self.verify_review(_latest=latest)
                 require(not closing_directive(self.port._value("log", "--format=%B", facts["base_sha"] + "..HEAD")),
                         "Merge would cause undelegated issue closure")
@@ -883,7 +887,9 @@ class PersonalProduct:
             facts = self.facts()
             self.pull(expected_base=facts["base_sha"])
             if operation == "REVIEW":
-                self.qualified()
+                latest = self.qualified()
+                if not github_ci_required(self.personal.plan):
+                    require(latest["native_policy"] == facts["policy"]["digest"], "Native policy changed; reassess approved review scope")
             if operation == "CORRECT":
                 require(self.correction_feedback() is not None, "Only actual in-scope failure/rejection permits correction")
             observed = self.c.memory.observation()
@@ -1075,6 +1081,10 @@ class PersonalProduct:
     def observe_ci(self, entry):
         v = entry["view"]
         bind_consent(v)
+        if not github_ci_required(self.personal.plan):
+            self.c.live()
+            require(entry["reservation"] is None, "An original CI reservation must be reconciled")
+            return self.qualified()
         permit = self.reserve_ci(entry)
         if entry["phase"] == "SUBMITTED":
             # A consumed observation is never restarted, even when its caller
@@ -1090,7 +1100,8 @@ class PersonalProduct:
             self.pull(expected_base=v["facts"]["base_sha"])
             if not v["facts"]["checks"]:
                 require(not self.personal.plan["required_check_names"], "Unknown original check requirements")
-                if self.personal.plan["check_requirements"] != "VERIFIED_ABSENT" and v.get("confirm_no_required_checks") is not True:
+                if (self.personal.plan["check_requirements"] == "PRESENT"
+                    or (self.personal.plan["check_requirements"] != "VERIFIED_ABSENT" and v.get("confirm_no_required_checks") is not True)):
                     result = {"status": "UNKNOWN", "qualified": False, "reason": "PROJECT_CHECK_REQUIREMENTS_UNVERIFIED",
                         "revision": self.c.revision(), "policy": v["facts"]["policy"]["digest"], "observed_at": self.clock()}
                 else:
@@ -1148,6 +1159,11 @@ class PersonalProduct:
     def qualified(self):
         observed = self.c.memory.observation()
         row = self.record(_observed=observed)
+        if not github_ci_required(self.personal.plan):
+            require(row is not None and row["pull"] is not None, "Exact published PR identity required")
+            original = next(i for i in row["intents"] if i["view"]["operation"] == "PR")
+            return {**not_requested(self.personal.plan, self.c.revision()), "pull": row["pull"],
+                    "native_policy": original["view"]["facts"]["policy"]["digest"]}
         require(row is not None and row["gates"], "Actual current post-PR evidence missing")
         latest = row["gates"][-1]
         self.c.allowed(requirement_id(self.ci_specification.contract, self.ci_specification.gate), _observed=observed)
@@ -1178,6 +1194,8 @@ class PersonalProduct:
     def validation_binding(self, *, _latest=None):
         latest = self.qualified() if _latest is None else _latest
         if latest["status"] == "NOT_REQUIRED":
+            if not github_ci_required(self.personal.plan):
+                return digest(latest)
             return digest({"status": "NOT_REQUIRED", "policy": latest["policy"], "revision": latest["revision"]})
         gate = typed(EvidenceGate, latest["gate"])
         return digest({"policy": latest["policy"], "revision": gate.request.revision, "pull": data(gate.request.pull),
@@ -1332,7 +1350,7 @@ class PersonalProduct:
         original_active = self.active
         v = original_active["view"]
         row = self.record()
-        if not v["facts"]["checks"]:
+        if not github_ci_required(self.personal.plan) or not v["facts"]["checks"]:
             self.qualified()
             return
         previous = next(e for e in reversed(row["execution"]) if e["view"]["operation"] == "CI")
@@ -1419,5 +1437,5 @@ class PersonalProduct:
             return {"status": status, "native_state": state, "pull": row["pull"], "revision": self.c.revision(),
                 "external_observation": "PRESENT", "canonical_status": action["status"] if action else "NOT_SUBMITTED",
                 "accounting": accounting, "progress_guard": decision, "subsequent_operations": "NOT_AUTHORIZED", "product_acceptance": "NOT_ASSESSED",
-                "ci": row["gates"][-1]["status"] if row["gates"] else "NOTRUN", "merge": "MANUAL",
+                "ci": "NOT_REQUIRED" if not github_ci_required(self.personal.plan) else row["gates"][-1]["status"] if row["gates"] else "NOTRUN", "merge": "MANUAL",
                 "mutation_retry": "NOT_AUTHORIZED", "runtime_qualification": "NOTRUN"}

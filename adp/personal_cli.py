@@ -49,6 +49,9 @@ def choices(parser):
     parser.add_argument("--feature-workspace", type=Path, help="Approved isolated local feature worktree")
     parser.add_argument("--commit-message", help="Actual selected commit subject, not a new repository rule")
     parser.add_argument("--commit-body", default="")
+    from argparse import BooleanOptionalAction
+    parser.add_argument("--github-ci", action=BooleanOptionalAction, default=None,
+                        help="Require native GitHub CI; omitted/false skips CI observation")
     parser.add_argument("--check", action="append", default=[], help="Existing project-prescribed native check name")
     parser.add_argument("--accept-native-job-records", action="store_true", help="Explicitly accept native job records as attempts, preserving unknown test counts")
     parser.add_argument("--seconds", type=int, default=1800, help="Original finite personal window, 60..3600 seconds")
@@ -144,6 +147,8 @@ def advance_commands(stages, *, codex=False):
         p.add_argument("--commit-message")
         p.add_argument("--commit-body", default="")
         p.add_argument("--check", action="append", default=[])
+        from argparse import BooleanOptionalAction
+        p.add_argument("--github-ci", action=BooleanOptionalAction, default=None, help="Successor policy; omitted inherits the track")
         p.add_argument("--next-seconds", type=int)
         p.add_argument("--next-reviewed")
         p.add_argument("--setup-approved")
@@ -157,6 +162,7 @@ def advance_dispatch(args, personal, *, transport, ci_transport, runtime, clock,
     from .personal_product_review import ProductCoordinator
     c = ProductCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock)
     successor = None
+    require(args.next_issue is not None or args.github_ci is None, "CI policy changes require a separately approved successor scope")
     if args.next_issue is not None:
         require(c.track is not None and args.next_seconds is not None, "Supply exact frozen successor scope and its new finite window")
         from .personal_track_cli import next_choices
@@ -459,6 +465,7 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                     selected = PersonalChoices(args.issue, directory, tuple(args.path), branch=args.feature_branch,
                         workspace=args.feature_workspace, commit_message=args.commit_message, commit_body=args.commit_body,
                         checks=tuple(args.check), accept_native_job_records=args.accept_native_job_records, seconds=args.seconds,
+                        github_ci=args.github_ci,
                         use_redundant_copy=getattr(args, "use_redundant_copy", False), backup_repository=getattr(args, "backup_repository", None))
                     p, original, docs = plan_personal(observation, owner, selected,
                         approved=getattr(args, "approve", None), ci_transport=ci_transport, clock=clock)

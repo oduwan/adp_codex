@@ -1,5 +1,32 @@
 # Personal single-Issue product flow — M10-B
 
+New ordinary personal enrollments use optional GitHub CI by default. Omitted or
+false `github_ci` records `check_requirements=NOT_REQUIRED`, identity
+`NOT_REQUESTED`, and empty native CI inventories in the approved plan. The CLI
+exposes `--github-ci` / `--no-github-ci`; the Skill accepts ordinary language and
+asks no CI question on omission. CI-specific `--check` and native-record operands
+require the true selection. Local project tests and full original requirements
+remain mandatory; these operands describe remote CI, not a local test command.
+
+True selects the existing exact-SHA native CI path, including its original
+observation charges, stop semantics and fresh premerge qualification. Fresh true
+plans with no named checks stay unqualified; no-check assent cannot turn an
+explicit mandatory selection into absence. Existing approved PRESENT, UNKNOWN
+and VERIFIED_ABSENT plans keep their original interpretation and prompt bytes.
+
+When off, NOT_REQUIRED is an approved policy disposition, not an observation,
+verified absence, or PASS. No CI identity request, CI Guard reservation or CI
+observation charge is made. Product review, current native policy, PR readiness,
+independent native approvals and late merge authorization remain binding. Native
+required checks may independently prevent merge; optional CI does not waive them.
+NEXT inherits the parent choice unless an explicit new choice is bound by the
+existing successor proposal and both approval tokens. There is no in-place
+amendment of an already approved enrollment or renewal of its deadline.
+
+The CI observation steps below apply only when CI is required. Historical evidence
+continues to describe its actual source and approved policy.
+
+
 Issue #41 composes the actual M7 forge/CAS, #21 native evidence and M1/M2/M3
 with personal enrollment and #40 publication. No second GitHub backend,
 external trust service, manual JSON, CI runner, workflow dispatch or sandbox is
@@ -21,7 +48,7 @@ needs `--repo ABSOLUTE_PROJECT --remote SELECTED_REMOTE --directory ORIGINAL`.
    token, `--authorize-pr --authorize-memory-write --confirm-project-rules
    --assume-administrative-quiescence`. Memory approval explicitly selects the
    accepted internal execution v1→v2 migration. Reads never migrate.
-3. `ci-preview`, then `check-ci --reviewed TOKEN --authorize-execution`, observes
+3. When CI is required, `ci-preview`, then `check-ci --reviewed TOKEN --authorize-execution`, observes
    project checks. Show any selected `--accept-native-job-records` in both calls;
    it accepts actual job records with unknown counts, not invented test counts
    or Actions attempt IDs. Original selected and native required checks apply.
@@ -52,7 +79,7 @@ obligations, queues or unrepresented constraints block the affected operation.
 Native approvals require exact current SHA, non-authorship and actual eligible
 collaborator permissions; Codex does not fabricate GitHub approvals.
 
-Empty names with UNKNOWN governance stay UNKNOWN. Verified absent requirements
+For retained pre-option plans, empty names with UNKNOWN governance stay UNKNOWN. Verified absent requirements
 produce `NOT_REQUIRED`, never a fabricated zero-test PASS. An operator who has
 actually interpreted current governance as adding no checks can explicitly
 select `--confirm-no-required-checks` in the CI proposal/action. That records
@@ -63,13 +90,13 @@ to independent product review. Workflow YAML alone prescribes no status.
 ID from the same verified detail. Current SHA/repository/PR/origin, run identity,
 completeness, timestamps and unknown denominators are preserved. PENDING, FAIL,
 ERROR, SKIP, TIMEOUT, CANCELLED, UNKNOWN, missing, stale, partial and foreign
-records cannot merge. Native identity attempts consume the same original
+required records cannot authorize merge. Native identity attempts consume the same original
 observation before their first read. Missing, ambiguous or unavailable origins
 retain UNKNOWN and close that exact M2 attempt; no policy/result is invented.
 Saved live permits are validated before reads. Lost delivery never restarts the
 observation; a saved accounted result reconciles locally without another HTTP
 request, charge or begin. Counter checkpoints recover the same original charge.
-Native evidence is freshly observed again before merge,
+When CI is required, native evidence is freshly observed again before merge,
 charged to the original aggregate observation cap. Changed native result
 identities invalidate review; a new nonce for identical results invents none.
 ADP never executes or changes target CI.
@@ -181,7 +208,7 @@ SHA invalidates the old approval. M3 fallback provenance is explicitly
 `personal:operator-plan-disabled-base-policy`, never actual-native absence.
 
 The fallback's empty observed-check set and zero native-review minimum are not
-absence claims. Original governance/selected check names remain mandatory, genuine
+absence claims. Original governance and explicitly required check names remain binding, genuine
 post-PR evidence is still bound to current SHA/PR, independent Codex review is
 still required and merge remains manual without separate delegation. Missing,
 stale, failed or pending project CI never becomes PASS. No target CI is changed.

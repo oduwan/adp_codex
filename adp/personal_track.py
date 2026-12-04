@@ -354,8 +354,12 @@ class PersonalTrack:
             run = {**run, "coordination": None}
         if not settled_guards(personal, now["state"], _active=own_report):
             raise PersonalBlocked("PERSONAL_HISTORY_GUARD_UNSETTLED", "Current predecessor accounting is not settled.", subreason="UNSETTLED_GUARD")
+        from .personal_ci import github_ci_required, not_requested
+        ci = (product_record["gates"][-1] if github_ci_required(personal.plan) else {
+            **not_requested(personal.plan, receipt["source"]), "pull": product_record["pull"],
+            "native_policy": next(i for i in product_record["intents"] if i["view"]["operation"] == "PR")["view"]["facts"]["policy"]["digest"]})
         require(digest(run) == receipt["run"] and digest(product_record) == receipt["product"]
-                and product_record["gates"][-1] == receipt["ci"], "Accepted product/source ledger changed")
+                and ci == receipt["ci"], "Accepted product/source ledger changed")
         from .codex_runtime import CodexExecRuntime
         actual_runtime = runtime or CodexExecRuntime(personal.state / "runtime")
         require(type(actual_runtime) is CodexExecRuntime, "Historical genuine runtime evidence required")
@@ -398,13 +402,14 @@ class PersonalTrack:
                 and packet.allowed_paths == tuple(personal.plan["paths"])
                 and packet.checks == tuple(personal.plan["required_check_names"]), "Accepted immutable packet differs")
         gate = receipt["ci"]
-        require(gate["status"] in ("PASS", "NOT_REQUIRED") and 0 <= receipt["accepted_at"] - gate["observed_at"] <= 300,
+        require((not github_ci_required(personal.plan) and gate == ci)
+                or (gate["status"] in ("PASS", "NOT_REQUIRED") and 0 <= receipt["accepted_at"] - gate["observed_at"] <= 300),
                 "Actual project evidence was missing/stale at acceptance")
         if gate["status"] == "PASS":
             require(gate["qualified"] is True and gate["gate"]["request"]["revision"] == receipt["source"]
                     and gate["gate"]["request"]["repository_id"] == personal.repository_id,
                     "Accepted CI is not genuine exact-source evidence")
-        else:
+        elif github_ci_required(personal.plan):
             require(gate["verified_absence"] is True and gate["revision"] == receipt["source"], "No-check status is not PASS/absence proof")
         from .personal_product import PersonalProduct
         from .personal_product_review import ProductCoordinator
@@ -584,7 +589,7 @@ class PersonalTrack:
                 "original": data(self.originals[identity]), "packet": read_private(self.personal.state / "prepared-track.json")["packet"],
                 "source": view["source"], "tree": view["tree"], "merge": view["merge"], "actor": view["actor"], "pull": row["pull"],
                 "merge_payload": payload, "workers": {w["request"]["id"]: digest(w) for w in self.c.workers.records()},
-                "run": digest(self.c.record()), "product": digest(row), "ci": row["gates"][-1],
+                "run": digest(self.c.record()), "product": digest(row), "ci": product.qualified(),
                 "files": files, "acceptance": "OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE"}
             if self.c.episode:
                 from .accounting_policy import entry
@@ -769,6 +774,9 @@ class PersonalTrack:
     def next_preview(self, product, choices, *, approved=None, _observation=None):
         from .git import SHA
         require(type(choices) is PersonalChoices, "Typed explicit next choices required")
+        from .personal_ci import github_ci_required
+        if choices.github_ci is None:
+            choices = replace(choices, github_ci=github_ci_required(self.personal.plan))
         retained = self.next_record()
         if retained is not None:
             plan = retained["view"]["plan"]
@@ -777,8 +785,11 @@ class PersonalTrack:
                     and tuple(plan["paths"]) == choices.paths and choices.branch in (None, plan["feature"]["branch"])
                     and choices.workspace in (None, Path(plan["feature"]["workspace"]))
                     and choices.commit_message in (None, plan["commit_message"]) and choices.commit_body == plan["commit_body"]
-                    and set(plan["required_check_names"]) == set(choices.checks) |
+                    and set(plan["required_check_names"]) == (set(choices.checks) |
                         {name for branch in plan["branch_rules"] for name in branch["required_check_contexts"]}
+                        if choices.github_ci else set())
+                    and (choices.github_ci or (not choices.checks and not choices.accept_native_job_records))
+                    and choices.github_ci == github_ci_required(plan)
                     and choices.accept_native_job_records == plan["accept_native_job_records"]
                     and choices.seconds == plan["window"]["expires_at"] - plan["window"]["issued_at"],
                     "Retain the exact original next scope/choices; no replacement window")
@@ -850,6 +861,9 @@ class PersonalTrack:
                 require(proposal["approval"] == reviewed, "Next source, original, policy, completion or window changed")
                 retained = {"view": proposal["result"], "approval": reviewed, "setup": setup_approval}
                 immutable(path, retained)  # before releasing old ownership or claiming another Issue
+            from .personal_ci import github_ci_required
+            require(choices.github_ci is None or choices.github_ci == github_ci_required(retained["view"]["plan"]),
+                    "Retain the exact approved successor CI policy")
             require(retained["approval"] == reviewed and retained["setup"] == setup_approval
                     and retained["view"]["plan"]["effects"]["directory"] == str(choices.directory),
                     "Resume only the original next intent; no replacement window")

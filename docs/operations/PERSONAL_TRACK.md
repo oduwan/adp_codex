@@ -1,5 +1,32 @@
 # Personal native Issue track — M10-C
 
+New ordinary personal enrollments use optional GitHub CI by default. Omitted or
+false `github_ci` records `check_requirements=NOT_REQUIRED`, identity
+`NOT_REQUESTED`, and empty native CI inventories in the approved plan. The CLI
+exposes `--github-ci` / `--no-github-ci`; the Skill accepts ordinary language and
+asks no CI question on omission. CI-specific `--check` and native-record operands
+require the true selection. Local project tests and full original requirements
+remain mandatory; these operands describe remote CI, not a local test command.
+
+True selects the existing exact-SHA native CI path, including its original
+observation charges, stop semantics and fresh premerge qualification. Fresh true
+plans with no named checks stay unqualified; no-check assent cannot turn an
+explicit mandatory selection into absence. Existing approved PRESENT, UNKNOWN
+and VERIFIED_ABSENT plans keep their original interpretation and prompt bytes.
+
+When off, NOT_REQUIRED is an approved policy disposition, not an observation,
+verified absence, or PASS. No CI identity request, CI Guard reservation or CI
+observation charge is made. Product review, current native policy, PR readiness,
+independent native approvals and late merge authorization remain binding. Native
+required checks may independently prevent merge; optional CI does not waive them.
+NEXT inherits the parent choice unless an explicit new choice is bound by the
+existing successor proposal and both approval tokens. There is no in-place
+amendment of an already approved enrollment or renewal of its deadline.
+
+The CI observation steps below apply only when CI is required. Historical evidence
+continues to describe its actual source and approved policy.
+
+
 Issue #42 adds an explicitly selected finite composition of M4 discovery,
 TicketPreparer, personal publication/product flow and unchanged per-Issue
 M1/M2 histories. This candidate needs independent exact-revision review and

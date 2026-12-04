@@ -124,7 +124,8 @@ class TrackFixture(ProductFixture):
     def enroll_track(self, numbers=(1, 2, 3)):
         from dataclasses import replace
         self.transport.api.responses[self.prefix].body.update(allow_merge_commit=True, allow_squash_merge=True)
-        self.choices = replace(self.choices, checks=("unit",), accept_native_job_records=True)
+        self.choices = replace(self.choices, checks=("unit",) if self.choices.github_ci else (),
+                               accept_native_job_records=self.choices.github_ci is True)
         self.enroll(NativePersonalReads(self))
         _, token = PersonalTrack.registration(self.c, numbers)
         self.track = PersonalTrack.register(self.c, numbers, reviewed=token, authorized=True)

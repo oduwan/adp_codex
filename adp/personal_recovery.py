@@ -199,12 +199,13 @@ class Recovery:
         require(not value(Path(p["checkout"]["path"]), "for-each-ref", "--format=%(refname)", "refs/heads/" + choices["branch"]), "Child feature already exists")
         require(type(choices["paths"]) is list and choices["paths"] and set(choices["paths"]) <= set(p["paths"])
                 and type(choices["checks"]) is list and set(p["required_check_names"]) <= set(choices["checks"])
-                and "tests" in choices["checks"], "Preserve original scope and prescribed project tests")
+                and (p["check_requirements"] == "NOT_REQUIRED" or "tests" in choices["checks"]), "Preserve original scope and prescribed project tests")
         require(type(choices["seconds"]) is int and 60 <= choices["seconds"] <= 3600, "Select one finite child window")
         for n in ("developers", "candidate_reviewers", "code_reviewers", "maximum_check_observations", "worker_seconds"):
             require(type(choices[n]) is int and 0 <= choices[n] <= CAPS[n], "Child resource allocation exceeds policy")
         require(choices["candidate_reviewers"] >= 1 and choices["code_reviewers"] == 2
-                and choices["maximum_check_observations"] >= 2 and choices["worker_seconds"] >= 1,
+                and (p["check_requirements"] == "NOT_REQUIRED" or choices["maximum_check_observations"] >= 2)
+                and choices["worker_seconds"] >= 1,
                 "Fresh staged/code/product review and actual check capacity are mandatory")
         string(choices["commit_message"], 256)
         require(choices["commit_message"].strip() and type(choices["commit_body"]) is str

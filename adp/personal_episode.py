@@ -43,6 +43,9 @@ def make_plan(root, base):
         checks=base["checks"], required_check_names=sorted(choices["checks"]), unresolved_check_names=[],
         check_identity_status="OBSERVED", check_requirements="PRESENT", window=base["window"],
         discovery_digest=base["discovery_digest"])
+    if root.plan["check_requirements"] == "NOT_REQUIRED":
+        p.update(checks=[], unresolved_check_names=sorted(choices["checks"]),
+                 check_identity_status="NOT_REQUESTED", check_requirements="NOT_REQUIRED")
     p["effects"].update(directory=str(directory), private=str(directory / "private"))
     return p
 
@@ -396,6 +399,8 @@ class Continuation:
 
 
 def qualified_checks(root, choices, transport):
+    if root.plan["check_requirements"] == "NOT_REQUIRED":
+        return []
     require(transport is not None, "Actual prescribed native project check identities are required")
     p = root.plan
     inventory = native_inventory(p["repository"]["name"], root.repository_id, p["checkout"]["ref"], p["checkout"]["head"], transport)
