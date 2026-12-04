@@ -161,8 +161,9 @@ unresolved; these synthetic successes do not reconstruct it as PASS.
 
 Read-only closure under normal UID 1000 (`adp-m8`) matched the previously recorded
 canonical `474d6a817f13dd9594b8e84cd6fda0961def5b63` and all four selected file
-hashes. No `personal_grant` exists there. It retains two CI observations, no active
-reservation, the original finite window and every original allowance.
+hashes. No `personal_grant` exists there. Its shared check-observation counter
+remains 2/4, with no active reservation, the original finite window and every
+original allowance. That aggregate counter does not imply two CI executions.
 
 | Retained artifact | Unchanged SHA256 |
 |---|---|
