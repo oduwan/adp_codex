@@ -399,7 +399,7 @@ class PersonalPlanRulesTests(PersonalFixture):
         before = snapshot(self.base)
         plan, original, _ = self.plan()
         self.assertEqual(plan["branch_rules"][0]["rules"], "PLAN_UNAVAILABLE")
-        self.assertEqual(plan["check_requirements"], "UNKNOWN")
+        self.assertEqual(plan["check_requirements"], "PRESENT")  # Explicit required CI remains unqualified without identities.
         self.assertEqual(plan["merge_mode"], "MANUAL")
         self.assertEqual(plan["publication"], "NOT_DELEGATED")
         observation, _ = self.observe()

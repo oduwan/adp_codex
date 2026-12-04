@@ -227,7 +227,9 @@ class OptionalLifecycleTests(AdvanceFixture):
             observed=original(request)
             if json.loads(request.prompt.split('\n',1)[1])['purpose']=='develop':
                 report={'change':'admitted change','checks':[{'command':'python -m unittest','outcome':'FAIL','result':'failure'}], 'limitations':''}
-                return replace(observed,result=WorkerResult(Outcome.PASS,False,(),json.dumps(report)))
+                observed=replace(observed,result=WorkerResult(Outcome.PASS,False,(),json.dumps(report)))
+                self.observed[request.id]=observed
+                return observed
             return observed
         with patch.object(self.runtime,'dispatch',side_effect=failed_local):
             with self.assertRaisesRegex(ADPError,'Failed or unexecuted local checks'):

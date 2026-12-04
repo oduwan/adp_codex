@@ -96,10 +96,10 @@ class CIStageTests(ProductFixture):
     def test_actual_pending_unknown_and_unqualified_pass_keep_ordinary_accounting(self):
         # Each independent disposable setup has the original unchanged Guard;
         # no counter reset is used to get around its threshold.
-        for mode in ('pending','unknown','unqualified','not_required'):
+        for mode in ('pending','unknown','unqualified','required_empty'):
             fixture=CIStageTests('runTest');fixture.setUp()
             try:
-                f=fixture.ready_ci(checks=() if mode=='not_required' else ('unit',))
+                f=fixture.ready_ci(checks=() if mode=='required_empty' else ('unit',))
                 if mode=='pending':fixture.http.conclusion=None
                 if mode=='unknown':fixture.http.ci_sha='f'*40
                 actual=f.conclude_ci
@@ -117,13 +117,13 @@ class CIStageTests(ProductFixture):
                         f.retain_ci(entry,result)
                     actual(entry,result)
                 with patch.object(f,'conclude_ci',conclude),patch.object(fixture.http,'request',external):
-                    result=fixture.execute_product('CI',accept_native=True,confirm_no_checks=mode=='not_required')
+                    result=fixture.execute_product('CI',accept_native=True,confirm_no_checks=mode=='required_empty')
                 item=fixture.c.memory.inspect()['state']['progress_guard']['requirements'][requirement_id(f.ci_specification.contract,f.ci_specification.gate)]
                 self.assertEqual(item['counters']['stalls'],1);self.assertEqual(item['counters']['failures'],0)
                 self.assertIsNone(item['active'])
                 if mode=='pending':self.assertEqual(result['status'],'PENDING')
                 if mode=='unknown':self.assertEqual(result['status'],'UNKNOWN')
-                if mode=='not_required':self.assertEqual(result['status'],'NOT_REQUIRED')
+                if mode=='required_empty':self.assertEqual(result['status'],'UNKNOWN')
                 print('CI_NONNEUTRAL',json.dumps({'case':mode,'result':result,'counters':item['counters']},sort_keys=True),flush=True)
             finally:fixture.doCleanups()
 
