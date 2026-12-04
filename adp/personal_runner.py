@@ -437,7 +437,8 @@ class PersonalCoordinator:
             "original": self.personal.intent["original"], "governance": self.personal.intent["governance"],
             "paths": plan["paths"], "feature_branch": plan["feature"]["branch"],
             "commit_message": plan["commit_message"], "commit_body": plan["commit_body"],
-            "prescribed_checks": plan["required_check_names"], "check_knowledge": plan["check_requirements"],
+            "prescribed_checks": (self.personal.admission_plan["required_check_names"]
+                if purpose == "original" and not self.episode else plan["required_check_names"]), "check_knowledge": plan["check_requirements"],
             "branch_rules": plan["branch_rules"], "scope_limit": "Only the complete original ticket; no added features, tests or infrastructure.",
             "supported_operations": "Read-only original review; then local feature preparation, edits, staging and commit. Manual merge; no push, PR, issue edits or reporting.",
             "evidence_limit": "Authenticated project CI uses native GitHub evidence, separately from Developer local validation. Any mandatory precommit evidence unsupported by the actual ports MUST block COMMIT. Never waive governance; missing/pending/403 native evidence is not PASS or absence.",

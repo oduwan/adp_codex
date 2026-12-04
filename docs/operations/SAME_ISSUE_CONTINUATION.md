@@ -15,8 +15,8 @@ Git parents. No other store, task, quota registry or transaction manager is adde
 The existing personal preview/resume verbs acquire explicit prospective consent:
 
 ```bash
-adp codex preview --personal --repo ORIGINAL_CHECKOUT --remote ORIGINAL_REMOTE --directory ORIGINAL_STATE --for-operation resume --seconds 3600 --no-github-ci
-adp codex resume --personal --repo ORIGINAL_CHECKOUT --remote ORIGINAL_REMOTE --directory ORIGINAL_STATE --seconds 3600 --no-github-ci --reviewed EXACT_RETURNED_TOKEN --authorize-execution --authorize-memory-write
+adp codex status --personal --repo ORIGINAL_CHECKOUT --remote ORIGINAL_REMOTE --directory ORIGINAL_STATE --for-operation resume --seconds 3600 --no-github-ci
+adp codex resume --personal --repo ORIGINAL_CHECKOUT --remote ORIGINAL_REMOTE --directory ORIGINAL_STATE --seconds 3600 --no-github-ci --reviewed EXACT_RETURNED_TOKEN --authorize-execution
 ```
 
 The managed Skill translates ordinary language; these selectors and tokens are

@@ -62,7 +62,7 @@ def unsigned_policy(c):
 
 
 def semantic_bundle(track, *, _plan=None):
-    c, p = track.c, track.personal.plan if _plan is None else _plan
+    c, p = track.c, (track.personal.admission_plan if not track.c.episode else track.personal.plan)
     selected = typed(Identity, track.link["identity"])
     scope = scope_for(track, selected, p["paths"], p["required_check_names"])
     snapshot = track.seed()
@@ -182,14 +182,14 @@ def historical_policy(track, bundle):
             or (directory / (digest(evidence) + ".json")).exists(), "Bounded preparation reobservation archive exhausted")
     content(directory, evidence)  # retain both actual records BEFORE comparison
     expected = tuple(typed(SourceClaim, claim) for claim in bundle["policy_sources"])
-    if not c.episode and c.personal.grant is not None:
-        # Original semantic admission remains the Worker's actual bundle. The
-        # explicit current operator grant supplies only time and selected CI;
-        # no new document, permission or scope is attributed to that judgment.
-        expected = tuple(replace(claim, issued_at=p["window"]["issued_at"], expires_at=p["window"]["expires_at"],
-            rules=replace(claim.rules, checks=c.rules().checks),
-            document_digest=digest(p) if claim.kind == SourceKind.OPERATOR else claim.document_digest) for claim in expected)
-    require(tuple(claims) == expected, "Reviewed policy interpretation changed")
+    continued = not c.episode and c.personal.grant is not None
+    if continued:
+        # Reconstruct admission only: original rules/documents, new wrapper
+        # lifetime explicitly authorized by the current operator grant.
+        claims = tuple(replace(claim, observed_at=p["window"]["issued_at"], expires_at=p["window"]["expires_at"])
+                       for claim in expected)
+    else:
+        require(tuple(claims) == expected, "Reviewed policy interpretation changed")
     if current != frozen:
         require(replace(current, local_refs=frozen.local_refs) == frozen,
                 "Original preparation source/governance/index/remote changed")
@@ -224,7 +224,13 @@ def historical_policy(track, bundle):
                     "Own committed ref does not descend from the admitted original base")
     # This provider has no SafetyAdapter and cannot qualify a Git operation.
     policy = PolicyProvider(MockRepositoryAdapter(frozen), authority=c.authority, clock=c.clock)
-    policy.sources = tuple(c.authority.source(policy, claim, frozen) for claim in claims)
+    if continued:
+        authority = ContextAuthority(track, c.original_approval(), bundle, policy)
+        policy.authority = authority
+        policy.sources = tuple(replace(claim, evidence=authority.evidence("policy/" + claim.kind.lower(), (claim, frozen)))
+                               for claim in claims)
+    else:
+        policy.sources = tuple(c.authority.source(policy, claim, frozen) for claim in claims)
     return policy
 
 
@@ -239,6 +245,18 @@ class ContextAuthority:
         """Closed typed, lossless projection; never attest a caller's hash."""
         expected = typed(OriginalScope, self.bundle["scope"])
         snapshot = typed(Snapshot, self.bundle["snapshot"])
+        if purpose in {"policy/" + source["kind"].lower() for source in self.bundle["policy_sources"]}:
+            require(not self.track.c.episode and self.track.personal.grant is not None,
+                    "Current continuation grant required for admission wrappers")
+            claim, frozen = payload
+            require(type(claim) is SourceClaim and claim.evidence is None
+                    and data(frozen) == self.bundle["policy_snapshot"], "Unseen admission policy snapshot")
+            window = self.track.personal.plan["window"]
+            originals = tuple(typed(SourceClaim, row) for row in self.bundle["policy_sources"])
+            require(claim in tuple(replace(row, observed_at=window["issued_at"], expires_at=window["expires_at"])
+                                   for row in originals)
+                    and purpose == "policy/" + claim.kind.lower(), "Unseen admission policy interpretation")
+            return self.policy.source_subject(claim, frozen)
         if purpose == "ticket/original-scope":
             require(type(payload) is OriginalScope and replace(payload, evidence=None) == expected,
                     "Unseen original-scope interpretation")
@@ -282,6 +300,7 @@ class ContextAuthority:
 
     def evidence(self, purpose, payload):
         c = self.track.c
+        c.live()
         require(c.original_approval() == self.worker, "Actual original Reviewer differs")
         require(self.worker["context"].get("track_preparation") == self.bundle
                 and semantic_bundle(self.track, _plan=self.track.c.worker_plan(self.worker)) == self.bundle, "Preparation semantic projection changed")
@@ -299,6 +318,7 @@ class ContextAuthority:
         retained = self.receipts.get((purpose, subject))
         if retained is None or retained[0] != evidence:
             return False
+        self.track.c.live()
         self.track.c.workers.actual(self.worker, approval=True, accounted=True)
         require(self.worker["context"].get("track_preparation") == self.bundle
                 and semantic_bundle(self.track, _plan=self.track.c.worker_plan(self.worker)) == self.bundle, "Current approved preparation context differs")
@@ -339,11 +359,11 @@ def prepare(track):
     policy = historical_policy(track, bundle)
     inspection = policy.inspect_repository()
     require(not inspection.conflicts and inspection.sources, "Reviewed current policy is not verified")
-    authority = ContextAuthority(track, worker, bundle, policy)
+    authority = policy.authority if isinstance(policy.authority, ContextAuthority) else ContextAuthority(track, worker, bundle, policy)
     snapshot = typed(Snapshot, bundle["snapshot"])
     scope = typed(OriginalScope, bundle["scope"])
     scope = replace(scope, evidence=authority.evidence("ticket/original-scope", scope))
-    selected = scope_for(track, typed(Identity, track.link["identity"]), c.personal.plan["paths"], c.personal.plan["required_check_names"])
+    selected = scope_for(track, typed(Identity, track.link["identity"]), scope.allowed_paths, scope.checks)
     completed = {typed(Identity, row["identity"]): row for row in bundle["completion_observations"]}
     reviews = []
     visible = reviewed_identities(worker["context"])

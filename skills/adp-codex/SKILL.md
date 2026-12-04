@@ -113,13 +113,12 @@ If its current window remains live and the requested policy is unchanged, use th
 ordinary advance preview/approval. Do not issue another grant merely to reconnect.
 
 If the window expired, or the operator explicitly changes prospective policy, use
-`preview --for-operation resume --seconds SECONDS` with the original selectors.
+`status --for-operation resume --seconds SECONDS` with the original selectors.
 Use the requested duration, or 3600 seconds when the expired-window request gives
 none. Translate “GitHub CI is not required” to `--no-github-ci`; omission inherits
 the current policy, including an old mandatory policy. Present the returned exact
 CONTINUATION_PROPOSED window, policy change and remaining cumulative resources.
-After explicit approval, use matching `resume --reviewed TOKEN --authorize-execution
---authorize-memory-write` with identical seconds/CI choices. This commits consent
+After explicit approval, use matching `resume --reviewed TOKEN --authorize-execution` with identical seconds/CI choices. This commits consent
 only; it does not dispatch. Reconnect, then continue through the existing finite
 advance preview/approval and the originally authorized conditional operations.
 No separate manual product execution or shell lifecycle loop is involved.

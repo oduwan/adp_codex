@@ -101,9 +101,9 @@ class GrantTests(PersonalFixture):
         def command(verb, extra):
             args=parser().parse_args(['codex',verb,'--personal',*selectors,*extra])
             return run(args,transport=self.transport,ci_transport=NativePersonalReads(self),clock=lambda:self.now)
-        proposed,code=command('preview',['--for-operation','resume','--seconds','600','--no-github-ci'])
+        proposed,code=command('status',['--for-operation','resume','--seconds','600','--no-github-ci'])
         self.assertEqual((code,proposed['status']),(0,'CONTINUATION_PROPOSED'))
-        flags=['--reviewed',proposed['approval'],'--seconds','600','--no-github-ci','--authorize-execution','--authorize-memory-write']
+        flags=['--reviewed',proposed['approval'],'--seconds','600','--no-github-ci','--authorize-execution']
         applied,code=command('resume',flags)
         self.assertEqual((code,applied['status']),(0,'CONTINUATION_AUTHORIZED'))
         retained,code=command('resume',flags)
@@ -158,6 +158,20 @@ class GrantTests(PersonalFixture):
         self.assertEqual(apply(self.c,reviewed=proposed['approval'],authorized=True,seconds=300)['status'],'CONTINUATION_RETAINED')
         self.assertEqual(self.c.memory.inspect(),before)
 
+    def test_unmapped_worker_and_unsubmitted_local_effect_refuse(self):
+        row=self.c.record()
+        row['actions']['unsubmitted']={'operation':'BRANCH','revision':row['revision'],
+            'source_ref':self.personal.plan['checkout']['ref'],'target':'refs/heads/'+self.personal.plan['feature']['branch'],
+            'expected_target':None,'payload':{'start_revision':row['revision']},'status':'PREPARED','observation':None}
+        self.c.save(row)  # Negative fixture: interrupted intent, no effect submitted.
+        before=self.c.memory.inspect()
+        with self.assertRaisesRegex(ADPError,'original effects'):preview(self.c,seconds=300)
+        self.assertEqual(self.c.memory.inspect(),before)
+        self.c.memory.assign(self.c.task_id,'worker:'+'a'*64)  # Real unmatched canonical assignment, no process.
+        before=self.c.memory.inspect()
+        with self.assertRaisesRegex(ADPError,'unmapped M1 assignment'):preview(self.c,seconds=300)
+        self.assertEqual(self.c.memory.inspect(),before)
+
     def test_interrupted_checkpoint_recovers_exact_candidate_without_second_grant(self):
         proposed=preview(self.c,seconds=300)
         with patch.object(self.c.memory,'_finish',side_effect=RuntimeError('Interrupted after pending, before ref')):
@@ -172,6 +186,23 @@ class GrantTests(PersonalFixture):
 
 
 class RetainedPilotTests(AdvanceFixture):
+    def test_first_original_reviewer_after_expiry_uses_current_grant_and_original_admission(self):
+        self.start();self.assertIsNone(self.c.record())
+        self.now=self.personal.plan['window']['expires_at']+1
+        proposed=preview(self.c,seconds=3600,github_ci=False)
+        apply(self.c,reviewed=proposed['approval'],authorized=True,seconds=3600,github_ci=False)
+        self.personal=load_state(self.personal.directory)
+        self.c=ProductCoordinator(self.personal,self.transport,NativePersonalReads(self),runtime=self.runtime,clock=lambda:self.now)
+        self.track=self.c.track
+        packet=self.scope_only()
+        self.assertEqual(packet.checks,tuple(self.personal.admission_plan['required_check_names']))
+        self.assertEqual(len(self.requests),1)
+        worker=self.c.worker(self.c.record()['original_review'])
+        self.assertEqual(worker['phase'],'ACCOUNTED')
+        self.assertGreater(worker['request']['deadline'],self.personal.admission_plan['window']['expires_at'])
+        self.assertIn('grant_checkpoint',worker)
+        self.assertEqual(worker['context']['check_knowledge'],'NOT_REQUIRED')
+
     def test_expired_original_reviewer_before_packet_retains_actual_judgment(self):
         self.start()
         with patch('personal_track_fixtures.prepare',side_effect=RuntimeError('Interrupted before packet creation')):

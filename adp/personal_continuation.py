@@ -11,9 +11,6 @@ from .discovery_schema import digest
 from .schema import fields, integer, key, require, string
 
 TOKEN = re.compile(r"pc1\.(\d+)\.(\d+)\.([0-9a-f]{32})\.([0-9a-f]{64})\Z")
-CI_FIELDS = ("check_requirements", "check_identity_status", "checks", "required_check_names",
-             "unresolved_check_names", "accept_native_job_records")
-
 
 def validate(grant):
     fields(grant, "task setup previous checkpoint generation issued_at expires_at nonce ci selection subject" + (" approval" if "approval" in grant else ""))
