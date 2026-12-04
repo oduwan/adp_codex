@@ -158,7 +158,9 @@ class PersonalCoordinator:
             require(observed["state"]["execution"].get("personal_grant") == self.personal.grant,
                     "Execution grant superseded; reconnect")
             require(self.personal.grant is None or (self.personal.grant["task"] == self.task_id
-                    and self.personal.grant["generation"] == observed["state"]["generation"]), "Foreign continuation task/generation")
+                    and self.personal.grant["generation"] == observed["state"]["generation"]
+                    and self.personal.grant["subject"]["owner"] == digest(observed["state"]["owner"])),
+                    "Foreign continuation task/generation/owner")
         require(observed["health"] == "SYNCED" and observed["local_owner"], "The original synchronized M1 owner is required")
         if self.episode:
             from .personal_episode import same_observation

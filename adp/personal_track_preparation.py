@@ -239,12 +239,13 @@ class ContextAuthority:
     def __init__(self, track, worker, bundle, policy):
         self.track, self.worker, self.bundle = track, worker, bundle
         self.policy = policy
+        self.snapshot = typed(Snapshot, bundle["snapshot"])
         self.receipts = {}
 
     def subject(self, purpose, payload):
         """Closed typed, lossless projection; never attest a caller's hash."""
         expected = typed(OriginalScope, self.bundle["scope"])
-        snapshot = typed(Snapshot, self.bundle["snapshot"])
+        snapshot = self.snapshot
         if purpose in {"policy/" + source["kind"].lower() for source in self.bundle["policy_sources"]}:
             require(not self.track.c.episode and self.track.personal.grant is not None,
                     "Current continuation grant required for admission wrappers")
@@ -360,7 +361,11 @@ def prepare(track):
     inspection = policy.inspect_repository()
     require(not inspection.conflicts and inspection.sources, "Reviewed current policy is not verified")
     authority = policy.authority if isinstance(policy.authority, ContextAuthority) else ContextAuthority(track, worker, bundle, policy)
-    snapshot = typed(Snapshot, bundle["snapshot"])
+    if not c.episode and c.personal.grant is not None:
+        require(same_observation(current.snapshot, typed(Snapshot, bundle["snapshot"])),
+                "Current admission observation changed from its independent original judgment")
+        authority.snapshot = current.snapshot  # Actual c.fresh() observation; never a rewritten historical timestamp.
+    snapshot = authority.snapshot
     scope = typed(OriginalScope, bundle["scope"])
     scope = replace(scope, evidence=authority.evidence("ticket/original-scope", scope))
     selected = scope_for(track, typed(Identity, track.link["identity"]), scope.allowed_paths, scope.checks)

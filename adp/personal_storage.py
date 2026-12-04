@@ -305,6 +305,10 @@ class PersonalState:
             observed = self.memory().inspect()
             require(observed["health"] == "SYNCED" and observed["local_owner"],
                     "The original synchronized M1 owner is required")
+            if self.grant is not None:
+                require(self.grant["generation"] == observed["state"]["generation"]
+                        and self.grant["subject"]["owner"] == digest(observed["state"]["owner"]),
+                        "Continuation owner/generation changed")
         return self
 
 
