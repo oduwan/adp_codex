@@ -221,6 +221,18 @@ class RetainedPilotTests(AdvanceFixture):
         self.assertEqual(self.c.record()['original_review'],original)
         self.assertEqual(len(self.requests),1)
         self.assertEqual(prepare(self.c.track),packet)
+        from adp.personal_storage import read_private
+        from adp.schema import encode
+        from adp.storage import atomic
+        path=self.personal.state/'prepared-track.json'; retained=read_private(path)
+        before=self.c.memory.inspect()
+        for changed in (replace(packet,goal='unreviewed goal'),replace(packet,instructions=('unreviewed instruction',)),
+                        replace(packet,policy_digest='a'*64),replace(packet,exit_conditions=('unreviewed exit',))):
+            pointer=self.c.track.archive.save_packet(changed)
+            atomic(path,encode({**retained,'packet':pointer}))  # Negative content-addressed substitution, disposable only.
+            with self.assertRaises(ADPError):prepare(self.c.track)
+            self.assertEqual(self.c.memory.inspect(),before)
+        self.assertEqual(len(self.requests),1)
 
     def test_original_mandatory_unknown_expiry_new_optional_grant_review_merge_report_next(self):
         selected=self.start();self.http.conclusion='stale'

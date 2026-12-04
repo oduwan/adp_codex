@@ -347,6 +347,7 @@ def prepare(track):
                 and packet.checks == tuple(c.personal.admission_plan["required_check_names"]),
                 "Original independently prepared admission changed")
         from .ticket_types import CodexPacket
+        from .ticket_preparation import validate_proposal
         archived = track.archive.preparation(packet.preparation_reference)
         scope = typed(OriginalScope, archived["scope"])
         proposal = typed(Proposal, archived["proposal"])
@@ -370,10 +371,11 @@ def prepare(track):
         require(review.evidence == evidence, "Retained preparation is not the actual independent judgment")
         candidate = next(item for item in historical_track.candidates if item.identity == selected)
         snapshot = typed(RepositorySnapshot, bundle["policy_snapshot"])
+        clauses, paths, checks, dependencies = validate_proposal(original, scope, proposal)
         expected = CodexPacket(selected, scope.original_reference, original.issue.revision, candidate.issue.revision,
             candidate.repository, snapshot.source_ref, snapshot.revision, proposal.policy_digest, subject,
-            packet.preparation_reference, scope.goal, scope.clauses, scope.allowed_paths, scope.checks,
-            scope.dependencies, proposal.parts, proposal.instructions, proposal.exit_conditions)
+            packet.preparation_reference, scope.goal, clauses, paths, checks,
+            dependencies, proposal.parts, proposal.instructions, proposal.exit_conditions)
         require(packet == expected and candidate.status == Status.READY and not historical_track.cycles,
                 "Retained complete packet differs from its original reviewed preparation")
         c.fresh()
