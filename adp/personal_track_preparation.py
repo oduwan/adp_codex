@@ -181,7 +181,15 @@ def historical_policy(track, bundle):
     require(not directory.exists() or len(list(directory.glob("*.json"))) < 8
             or (directory / (digest(evidence) + ".json")).exists(), "Bounded preparation reobservation archive exhausted")
     content(directory, evidence)  # retain both actual records BEFORE comparison
-    require([data(claim) for claim in claims] == bundle["policy_sources"], "Reviewed policy interpretation changed")
+    expected = tuple(typed(SourceClaim, claim) for claim in bundle["policy_sources"])
+    if not c.episode and c.personal.grant is not None:
+        # Original semantic admission remains the Worker's actual bundle. The
+        # explicit current operator grant supplies only time and selected CI;
+        # no new document, permission or scope is attributed to that judgment.
+        expected = tuple(replace(claim, issued_at=p["window"]["issued_at"], expires_at=p["window"]["expires_at"],
+            rules=replace(claim.rules, checks=c.rules().checks),
+            document_digest=digest(p) if claim.kind == SourceKind.OPERATOR else claim.document_digest) for claim in expected)
+    require(tuple(claims) == expected, "Reviewed policy interpretation changed")
     if current != frozen:
         require(replace(current, local_refs=frozen.local_refs) == frozen,
                 "Original preparation source/governance/index/remote changed")
@@ -276,7 +284,7 @@ class ContextAuthority:
         c = self.track.c
         require(c.original_approval() == self.worker, "Actual original Reviewer differs")
         require(self.worker["context"].get("track_preparation") == self.bundle
-                and semantic_bundle(self.track) == self.bundle, "Preparation semantic projection changed")
+                and semantic_bundle(self.track, _plan=self.track.c.worker_plan(self.worker)) == self.bundle, "Preparation semantic projection changed")
         c.workers.actual(self.worker, approval=True, accounted=True)
         subject = self.subject(purpose, payload)
         principal = "worker:" + self.worker["request"]["id"]
@@ -293,7 +301,7 @@ class ContextAuthority:
             return False
         self.track.c.workers.actual(self.worker, approval=True, accounted=True)
         require(self.worker["context"].get("track_preparation") == self.bundle
-                and semantic_bundle(self.track) == self.bundle, "Current approved preparation context differs")
+                and semantic_bundle(self.track, _plan=self.track.c.worker_plan(self.worker)) == self.bundle, "Current approved preparation context differs")
         require(self.subject(purpose, retained[1]) == subject, "Exact typed preparation subject differs")
         return True
 

@@ -104,8 +104,12 @@ def _subject(c):
         if key(c.task_id) in item["tasks"]:
             c.allowed(identifier, _observed=observed)
     row = c.record()
-    require(row is not None and row["coordination"] is None and row["generation"] == observed["state"]["generation"],
+    require(row is not None or key(c.task_id) not in observed["tasks"], "Lost run journal cannot reset existing work")
+    row = row or {"phase": "SCOPE", "revision": p["checkout"]["head"], "coordination": None,
+                  "generation": observed["state"]["generation"], "actions": {}}
+    require(row["coordination"] is None and row["generation"] == observed["state"]["generation"],
             "Reconcile original coordination first")
+    c.workers.fence()
     workers = c.workers.records()
     require(all(w["phase"] == "ACCOUNTED" for w in workers), "Reconcile original Workers first")
     for worker in workers:

@@ -26,7 +26,8 @@ class GrantTests(PersonalFixture):
         self.personal = apply_personal(p, original, docs, approved=approval(p), authorized=True,
             transport=self.transport, clock=lambda:self.now)
         self.c = PersonalCoordinator(self.personal, self.transport, NativePersonalReads(self), clock=lambda:self.now)
-        self.c.initialize_run()
+        if self._testMethodName != "test_expiry_before_first_run_preserves_enrollment_and_can_initialize":
+            self.c.initialize_run()
 
     def grant(self, **choices):
         proposed = preview(self.c, **choices)
@@ -92,6 +93,71 @@ class GrantTests(PersonalFixture):
         state=self.c.memory.inspect()
         self.assertIsNotNone(state['state']['progress_guard']['requirements'][permit.decision.baseline.requirement_id]['active'])
 
+    def test_real_cli_preview_apply_and_reconnect_protocol(self):
+        from adp.cli import parser
+        from adp.personal_cli import run
+        self.now=self.personal.plan['window']['expires_at']+1
+        selectors=['--repo',str(self.a),'--remote','forge','--directory',str(self.directory)]
+        def command(verb, extra):
+            args=parser().parse_args(['codex',verb,'--personal',*selectors,*extra])
+            return run(args,transport=self.transport,ci_transport=NativePersonalReads(self),clock=lambda:self.now)
+        proposed,code=command('preview',['--for-operation','resume','--seconds','600','--no-github-ci'])
+        self.assertEqual((code,proposed['status']),(0,'CONTINUATION_PROPOSED'))
+        flags=['--reviewed',proposed['approval'],'--seconds','600','--no-github-ci','--authorize-execution','--authorize-memory-write']
+        applied,code=command('resume',flags)
+        self.assertEqual((code,applied['status']),(0,'CONTINUATION_AUTHORIZED'))
+        retained,code=command('resume',flags)
+        self.assertEqual((code,retained['status']),(0,'CONTINUATION_RETAINED'))
+        connected,code=command('reconnect',[])
+        self.assertEqual((code,connected['status']),(0,'RECONNECTED'))
+        self.assertEqual(self.c.workers.records(),[])
+
+    def test_expiry_before_first_run_preserves_enrollment_and_can_initialize(self):
+        self.assertIsNone(self.c.record())
+        self.now=self.personal.plan['window']['expires_at']+1
+        self.grant(seconds=600,github_ci=False)
+        self.reopen(); self.c.initialize_run()
+        self.assertEqual(self.c.record()['phase'],'SCOPE')
+        self.assertEqual(self.c.workers.records(),[])
+
+    def test_genuine_unsafe_guard_refuses_without_counter_reset(self):
+        permit=self.c.reserve('develop')
+        identifier=permit.decision.baseline.requirement_id
+        active=self.c.memory.inspect()['state']['progress_guard']['requirements'][identifier]['active']
+        self.now=active['deadline']+1
+        self.c.guard.abandon(self.c.task_id,identifier,evidence_reference='fixture:confirmed-no-worker-dispatched')
+        before=self.c.memory.inspect()
+        self.assertEqual(before['state']['progress_guard']['requirements'][identifier]['mode'],'unsafe')
+        with self.assertRaises(ADPError):preview(self.c,seconds=300)
+        self.assertEqual(self.c.memory.inspect(),before)
+
+    def test_wrong_ref_and_current_source_refuse_without_grant(self):
+        from test_config import run
+        run(self.a,'checkout','-b','unapproved-ref')
+        before=self.c.memory.inspect()
+        with self.assertRaises(ADPError):preview(self.c,seconds=300)
+        self.assertEqual(self.c.memory.inspect(),before)
+        run(self.a,'commit','--allow-empty','-m','unexpected source')
+        with self.assertRaises(ADPError):preview(self.c,seconds=300)
+        self.assertEqual(self.c.memory.inspect(),before)
+
+    def test_interruption_after_actual_cas_recovers_without_second_cas(self):
+        proposed=preview(self.c,seconds=300)
+        real=self.c.memory._write_git
+        def interrupted(*args,**kwargs):
+            result=real(*args,**kwargs)
+            if args[0]=='update-ref':raise RuntimeError('Interrupted after actual ref CAS')
+            return result
+        with patch.object(self.c.memory,'_write_git',side_effect=interrupted):
+            with self.assertRaisesRegex(RuntimeError,'actual ref CAS'):
+                apply(self.c,reviewed=proposed['approval'],authorized=True,seconds=300)
+        with patch.object(self.c.memory,'_write_git',wraps=real) as calls:
+            self.c.memory.recover()
+        self.assertFalse(any(c.args[0]=='update-ref' for c in calls.call_args_list))
+        self.reopen(); before=self.c.memory.inspect()
+        self.assertEqual(apply(self.c,reviewed=proposed['approval'],authorized=True,seconds=300)['status'],'CONTINUATION_RETAINED')
+        self.assertEqual(self.c.memory.inspect(),before)
+
     def test_interrupted_checkpoint_recovers_exact_candidate_without_second_grant(self):
         proposed=preview(self.c,seconds=300)
         with patch.object(self.c.memory,'_finish',side_effect=RuntimeError('Interrupted after pending, before ref')):
@@ -106,6 +172,25 @@ class GrantTests(PersonalFixture):
 
 
 class RetainedPilotTests(AdvanceFixture):
+    def test_expired_original_reviewer_before_packet_retains_actual_judgment(self):
+        self.start()
+        with patch('personal_track_fixtures.prepare',side_effect=RuntimeError('Interrupted before packet creation')):
+            with self.assertRaisesRegex(RuntimeError,'before packet'):self.scope_only()
+        self.assertEqual(len(self.requests),1)
+        self.assertFalse((self.personal.state/'prepared-track.json').exists())
+        original=self.c.record()['original_review']; self.now=self.personal.plan['window']['expires_at']+1
+        proposed=preview(self.c,seconds=3600,github_ci=False)
+        apply(self.c,reviewed=proposed['approval'],authorized=True,seconds=3600,github_ci=False)
+        self.personal=load_state(self.personal.directory)
+        self.c=ProductCoordinator(self.personal,self.transport,NativePersonalReads(self),runtime=self.runtime,clock=lambda:self.now)
+        self.track=self.c.track
+        from adp.personal_track_preparation import prepare
+        packet=prepare(self.c.track)
+        self.assertEqual(packet.checks,tuple(self.personal.admission_plan['required_check_names']))
+        self.assertEqual(self.c.record()['original_review'],original)
+        self.assertEqual(len(self.requests),1)
+        self.assertEqual(prepare(self.c.track),packet)
+
     def test_original_mandatory_unknown_expiry_new_optional_grant_review_merge_report_next(self):
         selected=self.start();self.http.conclusion='stale'
         stopped=self.advance(replace(selected,stop_after='CI'))
@@ -132,6 +217,18 @@ class RetainedPilotTests(AdvanceFixture):
             self.assertEqual(self.c.product.record()['gates'],[gate])
             self.assertEqual(self.c.record()['observations'],observations)
             self.assertEqual(self.c.product.qualified()['status'],'NOT_REQUIRED')
+            old_review=self.c.product.record()['review']
+            old_binding=self.c.product.validation_binding()
+            renewal=preview(self.c,seconds=600)
+            apply(self.c,reviewed=renewal['approval'],authorized=True,seconds=600)
+            self.personal=load_state(self.personal.directory)
+            self.c=ProductCoordinator(self.personal,self.transport,NativePersonalReads(self),runtime=self.runtime,clock=lambda:self.now)
+            self.track=self.c.track
+            from adp.personal_product import PersonalProduct
+            current=PersonalProduct(self.c,transport=self.http)
+            self.assertEqual(current.validation_binding(),old_binding)
+            self.assertEqual(current.verify_review()['request']['id'],old_review)
+            self.assertEqual(len(self.requests),5)
             self.all_pulls[0]['draft']=False  # Separate synthetic project-owner action.
             later=replace(selected,operations=('MERGE','COMPLETE','REPORT'),stop_after='REPORT',delegate_merge=True,accept_envelope=True)
             merged=self.advance(later);self.assertEqual(merged['status'],'AWAITING_ACCEPTANCE',merged)

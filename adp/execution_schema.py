@@ -91,6 +91,7 @@ def execution_schema(value, repository_id):
     if "personal_grant" in value:
         from .personal_continuation import validate
         validate(value["personal_grant"])
+        require("approval" in value["personal_grant"], "Canonical continuation requires exact approval")
     require(type(version) is int and version == 3
             and value["repository_id"] == repository_id, "Unsupported execution schema/repository")
     require(type(value["tasks"]) is dict and len(value["tasks"]) <= MAX_EXECUTION_TASKS, "Execution task capacity exhausted")

@@ -495,7 +495,7 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                     if proposed is not None:
                         report.update(proposed)
                         assert_public(report)
-                        return report
+                        return report, 0
                 view, token = c.invocation(getattr(args, "for_operation", None) or "run")
                 report.update(status="PREVIEW", result=view, approval=token)
             else:
@@ -551,7 +551,7 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
     except (ADPError, ValueError, TypeError):
         report.update(status="BLOCKED", plan=None, approval=None, result=None,
             blockers=[{"code": "PRIVATE_OR_OVERSIZED_OUTPUT", "action": "Inspect bounded private evidence locally; do not publish raw data."}])
-    return report, 0 if report["status"] in ("OBSERVED", "PROPOSED", "ENROLLED", "RECONNECTED", "PREVIEW", "LOCAL_DRAFT_CODE_REVIEWED", "HANDED_OFF") else 4
+    return report, 0 if report["status"] in ("OBSERVED", "PROPOSED", "ENROLLED", "RECONNECTED", "PREVIEW", "LOCAL_DRAFT_CODE_REVIEWED", "HANDED_OFF", "CONTINUATION_AUTHORIZED", "CONTINUATION_RETAINED") else 4
 
 
 def _cause_fields(error):
