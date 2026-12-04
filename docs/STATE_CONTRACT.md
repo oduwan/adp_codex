@@ -106,6 +106,11 @@ the plan/token, or launches a Worker. A failed unsafe or expired real enrollment
 requires separate operator disposition; a source correction alone is not consent
 to change its permissions or repeat setup.
 
+Separately, an already enrolled ordinary personal Issue may receive an explicitly
+approved [current execution grant](operations/SAME_ISSUE_CONTINUATION.md). This
+does not renew or rewrite admission, repeat setup or reset accounting. The sole
+current grant is canonical; prior grants remain in ordinary checkpoint history.
+
 The owning view is invocation/transaction local, bound to process/thread, store,
 namespace, ref, repository, author, lock, owner, generation and exact checkpoint.
 Pure consumers reuse decoded state only within that qualified lifetime. Fresh

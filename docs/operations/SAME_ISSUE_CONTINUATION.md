@@ -51,6 +51,10 @@ native project restrictions and all narrower limits remain. A grant adds time
 only: role consumption, check observations, M2 thresholds and historical failures
 are cumulative. Actual pilot state and PR4 are never used as test fixtures.
 
-Focused execution evidence and exact-source review are reported separately after
-the candidate is frozen. No installation or live grant application is authorized
-by this source change.
+The [focused review and evidence ledger](SAME_ISSUE_CONTINUATION_REVIEW.md) records
+the exact execution sources and independent applicability review. Qualified
+renewal positions include before Product Review and before MERGE. Renewal after
+MERGE/pre-acceptance or after acceptance/pre-REPORT remains NOTRUN: existing
+mandatory-CI freshness and open-PR observation restrictions can still stop those
+positions. A time grant does not waive them. No installation or live grant
+application is authorized by this source change.

@@ -1,5 +1,11 @@
 # Issue #18 — approved optional GitHub CI policy
 
+This is the historical, source-attributed optional-CI handback. Its existing-pilot
+limitations describe that implementation, before same-Issue execution grants.
+The subsequent approved [continuation contract](SAME_ISSUE_CONTINUATION.md) and
+[focused review](SAME_ISSUE_CONTINUATION_REVIEW.md) supersede those prospective
+capability limits; the original observations and outcomes below remain unchanged.
+
 Focused qualification is complete on the code identities below. See Issue #18
 and Draft PR #62 for the final exact-HEAD review and handback identities.
 

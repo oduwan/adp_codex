@@ -1,6 +1,6 @@
 ---
 name: adp-codex
-description: Guide first-use enrollment and finite ADP operations for an explicitly selected GitHub project. Use for ADP setup, inspection, status, doctor, preview, run, resume, handoff, or explicitly requested accounting-expiry observation and recovery.
+description: Guide first-use enrollment and finite ADP operations for an explicitly selected GitHub project. Use for ADP setup, inspection, status, doctor, preview, run, resume, same-Issue continuation, handoff, or explicitly requested accounting-expiry observation and recovery.
 ---
 
 # ADP Codex
@@ -64,8 +64,9 @@ lifecycle. Missing, pending, failed or unknown optional CI alone cannot stop it.
 Developer local tests, complete original requirements, governance, independent
 reviews, native branch protection and explicit readiness/merge/acceptance remain
 binding. If a native restriction independently prevents merge, report that actual
-restriction; this option is no waiver. Existing approved plans retain their old
-policy and receipts. NEXT inherits the selected policy when omitted; an explicit
+restriction; this option is no waiver. Original approved admissions and historical
+receipts retain their policy. A new explicit same-Issue grant may amend prospective
+policy. NEXT inherits the current selected policy when omitted; an explicit
 change requires the normal exact successor proposal and both approvals. Never
 rewrite the original enrollment. Use explicit same-Issue continuation below for a prospective amendment.
 Use the complete returned plan, setup consent and later invocation consent. CLI
@@ -156,8 +157,8 @@ The manual commands below remain available with their separate exact approvals.
 Keep the original foreground process/session. Wait on that same session for its
 actual outcome. Silence or an unrelated concurrent read-only status of UNKNOWN,
 BUSY or observation-unavailable never authorizes cancellation, a replacement
-Worker, or a retry. Do not start a parallel mutating command. The actual original
-enrollment expiry governs execution: an approved 3600-second window must not be
+Worker, or a retry. Do not start a parallel mutating command. The current explicitly
+approved execution-grant expiry governs execution: an approved 3600-second window must not be
 replaced by a fresh 1800-second supervisor default. Use a host/session able to
 supervise the actual remaining window; if unavailable, stop before launch rather
 than inventing a shorter run. There is no aggregate network budget: each existing
