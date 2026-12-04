@@ -26,8 +26,10 @@ All ADP internal native Git operations use `adp.git.git` (directly, through
 `value`, pinned port readers, Memory's `_write_git`, or historical read wrappers).
 There is one literal native Git Popen in `adp/`. The source call inventory is
 mechanical static coverage, not a claim that every branch was freshly executed.
-The baseline audit resolves 202 Git/value/port call sites across 38 ADP modules,
-including six forwarding-wrapper sites, to this one spawn boundary.
+The audit follows direct calls and forwarding consumers (`value`, `_git`,
+`_write_git` and Git-backed `_value`) to this one spawn boundary. Call-site
+counts depend on whether forwarding sites are included; they are not runtime
+Git-call measurements.
 
 | Family / owning caller | Created or replaced objects | Existing checks / disposition |
 | --- | --- | --- |
