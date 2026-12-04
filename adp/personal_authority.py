@@ -140,7 +140,14 @@ class PersonalAuthority:
                 if (approval is not None and approval["reference"] == "personal:" + digest(body)
                         and approval["subject"] == body["subject"] and approval["context"] == row["guard_context"]
                         and body["expires_at"] == old["window"]["expires_at"]):
-                    self.c.workers.actual(row, approval=True, accounted=True)
+                    task = observed["tasks"][key(self.c.task_id)]
+                    assignment = task["assignments"].get(row["assignment"]["assignment_id"])
+                    require(item["mode"] in ("normal", "running")
+                            and approval["context"] == self.c.guard._context(observed["state"], task)
+                            and row["phase"] == "ACCOUNTED" and assignment is not None
+                            and assignment["status"] == "accepted" and assignment["result"] == self.c.workers.result(row),
+                            "Historical judgment is not the unchanged canonical accepted result")
+                    self.c.workers.actual(row, approval=True)
                     return True
             return False
         return self.c.clock() < body["expires_at"] == self.c.personal.plan["window"]["expires_at"]

@@ -234,6 +234,30 @@ class RetainedPilotTests(AdvanceFixture):
             self.assertEqual(self.c.memory.inspect(),before)
         self.assertEqual(len(self.requests),1)
 
+    def test_retained_failed_ci_is_visible_but_not_automatic_correction_after_explicit_amendment(self):
+        selected=self.start();self.http.conclusion='failure'
+        failed=self.advance(replace(selected,stop_after='CI'))
+        self.assertEqual(failed['status'],'FAIL',failed)
+        gate=deepcopy(self.c.product.record()['gates'][-1]);self.assertEqual(len(self.requests),4)
+        observations=self.c.record()['observations']; effects=deepcopy(self.http.effects)
+        self.now=self.personal.plan['window']['expires_at']+1
+        proposed=preview(self.c,seconds=3600,github_ci=False)
+        apply(self.c,reviewed=proposed['approval'],authorized=True,seconds=3600,github_ci=False)
+        self.personal=load_state(self.personal.directory)
+        self.c=ProductCoordinator(self.personal,self.transport,NativePersonalReads(self),runtime=self.runtime,clock=lambda:self.now)
+        self.track=self.c.track
+        with patch('adp.personal_product.native_inventory',side_effect=AssertionError('No CI reobservation')):
+            reviewed=self.advance(replace(selected,operations=('REVIEW',)))
+        self.assertEqual(reviewed['status'],'PRODUCT_REVIEWED',reviewed)
+        self.assertEqual(len(self.requests),5)
+        self.assertEqual(self.c.record()['observations'],observations)
+        self.assertEqual(self.c.product.record()['gates'],[gate]);self.assertEqual(self.http.effects,effects)
+        worker=self.c.worker(self.c.product.record()['review'])
+        self.assertIn(gate,worker['context']['feedback'])
+        from adp.personal_workers import model_context
+        self.assertIn(gate,model_context('product',worker['context'])['feedback'])
+        self.assertIsNone(self.c.product.correction_feedback())
+
     def test_original_mandatory_unknown_expiry_new_optional_grant_review_merge_report_next(self):
         selected=self.start();self.http.conclusion='stale'
         stopped=self.advance(replace(selected,stop_after='CI'))

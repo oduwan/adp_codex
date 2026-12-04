@@ -1211,6 +1211,11 @@ class PersonalProduct:
         context = self.c.context("code")
         code = self.c.worker(self.c.record()["code_review"])
         latest = self.qualified() if _latest is None else _latest
+        if not self.c.episode and self.personal.grant is not None and not github_ci_required(self.personal.plan):
+            # Waiving a CI gate does not hide actual retained failed-check facts
+            # from the independent product judgment.
+            context["feedback"] = [*context["feedback"], *(gate for gate in self.record()["gates"]
+                if gate["status"] in ("FAIL", "ERROR", "TIMEOUT", "CANCELLED") and gate not in context["feedback"])]
         return {**context, "purpose": "product", "criterion": self.personal.plan["criterion"],
             "source_base": self.personal.plan["checkout"]["head"],
             "prior_code_review": {"request_id": code["request"]["id"], "revision": code["request"]["revision"],
@@ -1310,7 +1315,7 @@ class PersonalProduct:
 
     def correction_feedback(self):
         row = self.record()
-        if row["gates"] and row["gates"][-1]["status"] in ("FAIL", "ERROR", "TIMEOUT", "CANCELLED"):
+        if github_ci_required(self.personal.plan) and row["gates"] and row["gates"][-1]["status"] in ("FAIL", "ERROR", "TIMEOUT", "CANCELLED"):
             return row["gates"][-1]
         if row["review"] is not None:
             worker = self.c.worker(row["review"])
