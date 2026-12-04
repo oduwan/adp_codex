@@ -1168,7 +1168,7 @@ class PersonalProduct:
         if not github_ci_required(self.personal.plan):
             require(row is not None and row["pull"] is not None, "Exact published PR identity required")
             original = next(i for i in row["intents"] if i["view"]["operation"] == "PR")
-            return {**not_requested(self.personal.plan, self.c.revision()), "pull": row["pull"],
+            return {**not_requested(self.personal.plan, self.c.revision(), selection=self.personal.ci_selection if not self.c.episode else None), "pull": row["pull"],
                     "native_policy": original["view"]["facts"]["policy"]["digest"]}
         require(row is not None and row["gates"], "Actual current post-PR evidence missing")
         latest = row["gates"][-1]

@@ -154,6 +154,11 @@ class PersonalCoordinator:
                         "directory": str(self.personal.directory), "approval": self.personal.intent["approval"]}
                     and p["window"]["issued_at"] <= self.clock() < p["window"]["expires_at"], "Personal consent changed or expired")
         observed = self.memory.observation()
+        if not self.episode:
+            require(observed["state"]["execution"].get("personal_grant") == self.personal.grant,
+                    "Execution grant superseded; reconnect")
+            require(self.personal.grant is None or (self.personal.grant["task"] == self.task_id
+                    and self.personal.grant["generation"] == observed["state"]["generation"]), "Foreign continuation task/generation")
         require(observed["health"] == "SYNCED" and observed["local_owner"], "The original synchronized M1 owner is required")
         if self.episode:
             from .personal_episode import same_observation
@@ -426,8 +431,8 @@ class PersonalCoordinator:
     def accounting_material(self):
         return read_private(self.personal.root.state / "accounting-recovery" / "intent.json")["blueprint"]["material"]
 
-    def context(self, purpose):
-        plan, row = self.personal.plan, self.record()
+    def context(self, purpose, *, _plan=None):
+        plan, row = self.personal.plan if _plan is None else _plan, self.record()
         context = {"purpose": purpose, "repository_id": self.personal.repository_id,
             "original": self.personal.intent["original"], "governance": self.personal.intent["governance"],
             "paths": plan["paths"], "feature_branch": plan["feature"]["branch"],
@@ -480,7 +485,7 @@ class PersonalCoordinator:
             context["index_digest"] = index_digest(root)
         if purpose == "original" and self.track is not None:
             from .personal_track_preparation import semantic_bundle
-            context["track_preparation"] = semantic_bundle(self.track)
+            context["track_preparation"] = semantic_bundle(self.track, _plan=plan)
         if self.episode:
             from .personal_recovery import candidate_diff
             context["accounting_episode"] = {"policy": "ACCOUNTING_EXPIRY_CONTINUATION", "episode": self.personal.descriptor["episode"],
@@ -491,6 +496,12 @@ class PersonalCoordinator:
             if purpose == "original":
                 context["accounting_episode"]["candidate_source"] = candidate_diff(self.personal.root)
         return context
+
+    def worker_plan(self, worker):
+        if self.episode:
+            return self.personal.plan
+        from .personal_continuation import historical
+        return historical(self.personal, worker.get("grant_checkpoint"))
 
     def worker(self, request_id, *, _records=None):
         if _records is None:
@@ -541,12 +552,12 @@ class PersonalCoordinator:
         if worker["context"].get("development_protocol") != 2:
             return action
         if worker["purpose"] == "develop":
-            require(worker["context"] == self.context("develop"), "Original prospective development scope changed")
+            require(worker["context"] == self.context("develop", _plan=self.worker_plan(worker)), "Original prospective development scope changed")
             return replace(action, kind=self.development_kind(worker), exit_criteria=self.development_stage(worker, "DEVELOP"))
         if worker["purpose"] == "code" and worker["context"]["developer"] is not None:
             current = self.record()
             require(current["phase"] == "CODE" and current["developer"] == worker["context"]["developer"]
-                    and worker["context"] == self.context("code") and worker["request"]["revision"] == current["revision"],
+                    and worker["context"] == self.context("code", _plan=self.worker_plan(worker)) and worker["request"]["revision"] == current["revision"],
                     "Exact current logical Developer and committed review context required")
             developer = self.worker(worker["context"]["developer"])
             return replace(action, kind=self.development_kind(developer), exit_criteria=self.development_stage(developer, "CODE"))
@@ -656,7 +667,7 @@ class PersonalCoordinator:
         row = self.record()
         require(row is not None and row["original_review"] is not None, "Independent original-scope/policy admission is required")
         review = self.worker(row["original_review"])
-        require(review["purpose"] == "original" and review["context"] == {**self.context("original"), "revision": self.personal.plan["checkout"]["head"]},
+        require(review["purpose"] == "original" and review["context"] == {**self.context("original", _plan=self.worker_plan(review)), "revision": self.personal.admission_plan["checkout"]["head"]},
                 "Original scope/policy approval context differs")
         self.workers.actual(review, approval=True, accounted=True)
         return review
@@ -736,7 +747,7 @@ class PersonalCoordinator:
         if op == Operation.COMMIT:
             require(payload.subject == p["commit_message"] and payload.body == p["commit_body"], "Commit message differs from the approved local choice")
             candidate = self.worker(self.record()["candidate"])
-            require(candidate["purpose"] == "candidate" and candidate["context"] == self.context("candidate"), "Staged scope review is stale")
+            require(candidate["purpose"] == "candidate" and candidate["context"] == self.context("candidate", _plan=self.worker_plan(candidate)), "Staged scope review is stale")
             self.workers.actual(candidate, approval=True, accounted=True)
 
     def authorize_worker(self, row):

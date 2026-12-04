@@ -177,7 +177,7 @@ class PersonalWorkers:
             return None
         identity = (id(self.c), id(self.c.personal), id(self.c.runtime), self.c.task_id,
             self.c.personal.repository_id, self.c.personal.intent["approval"], digest(self.c.personal.plan["window"]),
-            self.c.runtime.host, str(self.c.runtime.directory), self.c.runtime.executable,
+            digest(getattr(self.c.personal, "grant", None)), self.c.runtime.host, str(self.c.runtime.directory), self.c.runtime.executable,
             id(getattr(self.c.runtime.observe, "__func__", self.c.runtime.observe)),
             str(self.c.runtime.supervisor), state["generation"], digest(state["owner"]), guard["task_epochs"].get(key(self.c.task_id)),
             task["source_revision"], task["iteration"])
@@ -187,7 +187,7 @@ class PersonalWorkers:
 
     def _read(self, path):
         row = read_private(path)
-        fields(row, "schema_version purpose request context assignment requirement permit phase observation source admin outside result_source result_admin expires_at host guard_context")
+        fields(row, "schema_version purpose request context assignment requirement permit phase observation source admin outside result_source result_admin expires_at host guard_context" + (" grant_checkpoint" if "grant_checkpoint" in row else ""))
         require(row["schema_version"] == 1 and type(row["schema_version"]) is int
                 and row["purpose"] in ROLES and row["phase"] in ("SEED", "PREPARED", "SUBMITTED", "STOPPED", "ACCOUNTED"),
                 "Unsupported personal worker record")
@@ -543,6 +543,8 @@ class PersonalWorkers:
                     "outside": source_seal(workspace, tuple(self.c.personal.plan["paths"])) if role == Role.DEVELOPER else full_source,
                     "result_source": None, "result_admin": None,
                     "expires_at": self.c.personal.plan["window"]["expires_at"], "host": caps.host, "guard_context": None}
+                if not self.c.episode and self.c.personal.grant is not None:
+                    row["grant_checkpoint"] = self.c.memory.observation()["checkpoint"]
                 self.save(row)  # Count the request before M1/M2 allocation or launch.
             request = typed(WorkerRequest, row["request"])
             require(request.workspace == str(workspace) and request.generation == self.c.memory.observation()["state"]["generation"],

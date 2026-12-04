@@ -1,0 +1,157 @@
+"""Same-Issue grants: real local Git/M1/M2, explicitly synthetic remote/Workers."""
+from copy import deepcopy
+from dataclasses import replace
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.extend((str(ROOT / 'tests'), str(ROOT / 'tests_m7')))
+from adp.errors import ADPError
+from adp.personal_continuation import apply, preview, identity
+from adp.personal_enrollment import apply_personal
+from adp.personal_product_review import ProductCoordinator
+from adp.personal_runner import PersonalCoordinator
+from adp.personal_storage import approval, load_state
+from adp.schema import key
+from personal_fixtures import PersonalFixture, NativePersonalReads
+from test_personal_advance import AdvanceFixture
+
+
+class GrantTests(PersonalFixture):
+    def setUp(self):
+        super().setUp()
+        p, original, docs = self.plan()
+        self.personal = apply_personal(p, original, docs, approved=approval(p), authorized=True,
+            transport=self.transport, clock=lambda:self.now)
+        self.c = PersonalCoordinator(self.personal, self.transport, NativePersonalReads(self), clock=lambda:self.now)
+        self.c.initialize_run()
+
+    def grant(self, **choices):
+        proposed = preview(self.c, **choices)
+        result = apply(self.c, reviewed=proposed['approval'], authorized=True, **choices)
+        self.assertEqual(result['status'], 'CONTINUATION_AUTHORIZED')
+        return proposed
+
+    def reopen(self):
+        self.personal = load_state(self.directory)
+        self.c = PersonalCoordinator(self.personal, self.transport, NativePersonalReads(self), clock=lambda:self.now)
+
+    def test_live_continuation_needs_no_new_grant_or_checkpoint(self):
+        before = self.c.memory.inspect()
+        self.assertIsNone(preview(self.c))
+        view, token = self.c.invocation('resume')
+        self.assertEqual(view['expires_at'], self.personal.plan['window']['expires_at'])
+        self.assertTrue(token.startswith('personal-run:'))
+        self.assertEqual(self.c.memory.inspect(), before)
+
+    def test_expired_explicit_grant_preserves_admission_owner_accounting_and_limits(self):
+        old = deepcopy(self.personal.intent); before = self.c.memory.inspect()
+        self.now = self.personal.plan['window']['expires_at'] + 1
+        with self.assertRaises(ADPError): self.c.live()
+        proposed = preview(self.c, seconds=3600, github_ci=False)
+        self.assertEqual(self.c.memory.inspect(), before)
+        for token, authorized in ((proposed['approval'], False), (proposed['approval'][:-1]+'x', True)):
+            with self.assertRaises(ADPError): apply(self.c, reviewed=token, authorized=authorized, seconds=3600, github_ci=False)
+        apply(self.c, reviewed=proposed['approval'], authorized=True, seconds=3600, github_ci=False)
+        after = self.c.memory.inspect(); self.reopen(); self.c.live()
+        self.assertEqual(self.personal.intent, old)
+        self.assertEqual(after['state']['owner'], before['state']['owner'])
+        self.assertEqual(after['state']['generation'], before['state']['generation'])
+        self.assertEqual(after['state']['progress_guard'], before['state']['progress_guard'])
+        self.assertEqual(after['tasks'], before['tasks'])
+        self.assertEqual(self.personal.plan['window']['expires_at'], self.now+3600)
+        for name,value in old['plan']['window'].items():
+            if name not in ('issued_at','expires_at','nonce'): self.assertEqual(self.personal.plan['window'][name],value)
+        self.assertEqual(self.personal.plan['check_requirements'],'NOT_REQUIRED')
+        self.assertEqual(self.personal.memory()._read_ref(before['checkpoint'])[0]['execution'].get('personal_grant'), None)
+
+    def test_supersession_stale_approval_repeat_and_policy_amendment_do_not_renew(self):
+        first = self.grant(seconds=600, github_ci=False); stale = self.c
+        self.reopen(); old_id=identity(self.personal); before=self.c.memory.inspect()
+        repeated=apply(self.c,reviewed=first['approval'],authorized=True,seconds=600,github_ci=False)
+        self.assertEqual(repeated['status'],'CONTINUATION_RETAINED')
+        self.assertEqual(self.c.memory.inspect(),before)
+        with self.assertRaises(ADPError): stale.live()
+        second=preview(self.c,seconds=300,github_ci=True)
+        with self.assertRaises(ADPError): apply(self.c,reviewed=second['approval'],authorized=True,seconds=300,github_ci=False)
+        apply(self.c,reviewed=second['approval'],authorized=True,seconds=300,github_ci=True)
+        self.reopen();self.assertNotEqual(identity(self.personal),old_id)
+        self.assertEqual(self.personal.grant['previous'],old_id)
+        self.assertEqual(self.personal.plan['check_requirements'],'PRESENT')
+        with self.assertRaises(ADPError): apply(self.c,reviewed=first['approval'],authorized=True,seconds=600,github_ci=False)
+
+    def test_changed_checkpoint_source_and_unsettled_execution_refuse_without_grant(self):
+        proposed=preview(self.c,seconds=300)
+        self.c.memory.add_task('unrelated','a'*40)
+        with self.assertRaises(ADPError): apply(self.c,reviewed=proposed['approval'],authorized=True,seconds=300)
+        self.assertNotIn('personal_grant',self.c.memory.inspect()['state']['execution'])
+        permit=self.c.reserve('develop')
+        with self.assertRaisesRegex(ADPError,'active reservations'):preview(self.c,seconds=300)
+        state=self.c.memory.inspect()
+        self.assertIsNotNone(state['state']['progress_guard']['requirements'][permit.decision.baseline.requirement_id]['active'])
+
+    def test_interrupted_checkpoint_recovers_exact_candidate_without_second_grant(self):
+        proposed=preview(self.c,seconds=300)
+        with patch.object(self.c.memory,'_finish',side_effect=RuntimeError('Interrupted after pending, before ref')):
+            with self.assertRaisesRegex(RuntimeError,'Interrupted'):apply(self.c,reviewed=proposed['approval'],authorized=True,seconds=300)
+        stopped=self.c.memory.inspect(); self.assertEqual(stopped['health'],'RECOVERY_REQUIRED')
+        self.c.memory.recover()
+        self.reopen();before=self.c.memory.inspect()
+        self.assertEqual(apply(self.c,reviewed=proposed['approval'],authorized=True,seconds=300)['status'],'CONTINUATION_RETAINED')
+        self.assertEqual(self.c.memory.inspect(),before)
+        self.now=self.personal.plan['window']['expires_at']
+        with self.assertRaises(ADPError):self.c.live()
+
+
+class RetainedPilotTests(AdvanceFixture):
+    def test_original_mandatory_unknown_expiry_new_optional_grant_review_merge_report_next(self):
+        selected=self.start();self.http.conclusion='stale'
+        stopped=self.advance(replace(selected,stop_after='CI'))
+        self.assertEqual(stopped['status'],'UNKNOWN',stopped)
+        self.assertEqual(len(self.requests),4)
+        original=deepcopy(self.personal.intent);workers=deepcopy(self.c.workers.records())
+        gate=deepcopy(self.c.product.record()['gates'][-1]);self.assertFalse(gate['qualified'])
+        counters=deepcopy(self.c.memory.inspect()['state']['progress_guard'])
+        observations=self.c.record()['observations'];effects=deepcopy(self.http.effects)
+        self.now=self.personal.plan['window']['expires_at']+1
+        proposed=preview(self.c,seconds=3600,github_ci=False)
+        apply(self.c,reviewed=proposed['approval'],authorized=True,seconds=3600,github_ci=False)
+        self.personal=load_state(self.personal.directory)
+        self.c=ProductCoordinator(self.personal,self.transport,NativePersonalReads(self),runtime=self.runtime,clock=lambda:self.now)
+        self.track=self.c.track
+        self.assertEqual(self.personal.intent,original)
+        self.assertEqual(self.c.workers.records(),workers)
+        self.assertEqual(self.c.memory.inspect()['state']['progress_guard'],counters)
+        with patch('adp.personal_product.native_inventory',side_effect=AssertionError('No CI identity observation')):
+            reviewed=self.advance(replace(selected,operations=('REVIEW',)))
+            self.assertEqual(reviewed['status'],'PRODUCT_REVIEWED',reviewed)
+            self.assertEqual(len(self.requests),5)
+            self.assertEqual(self.http.effects,effects)
+            self.assertEqual(self.c.product.record()['gates'],[gate])
+            self.assertEqual(self.c.record()['observations'],observations)
+            self.assertEqual(self.c.product.qualified()['status'],'NOT_REQUIRED')
+            self.all_pulls[0]['draft']=False  # Separate synthetic project-owner action.
+            later=replace(selected,operations=('MERGE','COMPLETE','REPORT'),stop_after='REPORT',delegate_merge=True,accept_envelope=True)
+            merged=self.advance(later);self.assertEqual(merged['status'],'AWAITING_ACCEPTANCE',merged)
+            actual=replace(later,completion_reviewed=merged['result']['approval'],confirm_acceptance=True)
+            completed=self.advance(actual);self.assertEqual(completed['status'],'REPORTED',completed)
+            identity_=next(i for i,o in self.c.track.originals.items() if o.issue.number==1)
+            receipt=self.c.track.accepted(identity_,transport=self.http,runtime=self.runtime)
+            self.assertGreater(receipt['accepted_at'],original['plan']['window']['expires_at'])
+            self.synchronize(receipt['merge'])
+            successor=replace(self.next_choices(2),checks=(),accept_native_job_records=False)
+            follow=replace(actual,operations=('NEXT',),stop_after='NEXT',confirm_acceptance=False,completion_reviewed=None,next_choices=successor)
+            next_=self.advance(follow);self.assertEqual(next_['status'],'NEXT_PROPOSED',next_)
+            approved=replace(follow,next_reviewed=next_['result']['approval'],setup_approved=next_['result']['setup_approval'])
+            result=self.advance(approved)
+            self.assertEqual(result['status'],'NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED',result)
+            child=load_state(Path(result['directory']))
+            self.assertEqual(child.plan['check_requirements'],'NOT_REQUIRED')
+            self.assertFalse((child.state/'run.json').exists())
+            self.assertEqual(len(self.requests),5)
+            self.assertEqual(self.c.product.record()['gates'],[gate])
+
+
+if __name__ == '__main__':unittest.main()

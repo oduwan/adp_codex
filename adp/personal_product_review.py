@@ -377,7 +377,10 @@ class ProductCoordinator(PersonalCoordinator):
                         return stop(result["status"], result)
                 if through == 3:
                     return stop(f.record()["gates"][-1]["status"] if ci_required else "NOT_REQUIRED")
-                if not failed and f.record()["review"] is None:
+                review = f.record()["review"]
+                changed_review = (review is not None and self.personal.grant is not None
+                    and self.worker(review)["context"]["validation_binding"] != f.validation_binding())
+                if not failed and (review is None or changed_review):
                     if not permitted("REVIEW"):
                         return stop("NOT_DELEGATED", "REVIEW")
                     proposal = f.execution_preview("REVIEW")
@@ -676,7 +679,7 @@ class ProductAuthority(PersonalAuthority):
         return True
 
     def _validate(self, body, *, _observed=None, _history_capture=None):
-        fields(body, "schema_version purpose subject kind payload principal approval generation expires_at")
+        fields(body, "schema_version purpose subject kind payload principal approval generation expires_at" + (" grant" if "grant" in body else ""))
         require(type(body["schema_version"]) is int and body["schema_version"] == 1, "Unsupported personal authority")
         kind = body.get("kind", "")
         if kind == "progress" and self.c.worker(body["payload"]["request_id"])["purpose"] == "product":
@@ -688,7 +691,7 @@ class ProductAuthority(PersonalAuthority):
             measured = typed(Observation, body["payload"]["observation"])
             state, task, item = self.c.guard._snapshot(self.c.task_id, row["requirement"])
             require(body["approval"] == self.c.personal.intent["approval"] and body["generation"] == state["generation"]
-                    and self.c.clock() < body["expires_at"] == self.c.personal.plan["window"]["expires_at"]
+                    and self._consent(body, self.c.memory.observation())
                     and body["purpose"] == "progress" and body["principal"] == "worker:" + row["request"]["id"]
                     and measured.progress is not None and measured.progress.kind == ProgressKind.REQUIREMENT_VERIFIED
                     and measured.progress.fact == self.c.personal.plan["criterion"]
@@ -706,7 +709,7 @@ class ProductAuthority(PersonalAuthority):
         flow = self.c.product
         require(body["approval"] == self.c.personal.intent["approval"]
                 and body["generation"] == observed["state"]["generation"]
-                and self.c.clock() < body["expires_at"] == self.c.personal.plan["window"]["expires_at"], "Expired product authority")
+                and self._consent(body, self.c.memory.observation()), "Expired product authority")
         purpose, subject, p = (body[k] for k in ("purpose", "subject", "payload"))
         kind = kind.removeprefix("product-")
         if kind == "admission":

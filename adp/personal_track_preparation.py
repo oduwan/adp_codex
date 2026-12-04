@@ -17,7 +17,7 @@ from .personal_track import immutable, same_observation
 from .policy import PolicyProvider
 from .policy_adapters import MockRepositoryAdapter
 from .policy_types import RepositorySnapshot, SourceClaim, SourceKind
-from .schema import key, require
+from .schema import fields, key, require
 from .ticket_preparation import (TicketPreparer, original_scope_subject, preparation_subject)
 from .ticket_types import Clause, OriginalScope, Part, PreparationReview, Proposal
 
@@ -61,8 +61,8 @@ def unsigned_policy(c):
     return adapter, snapshot, claims
 
 
-def semantic_bundle(track):
-    c, p = track.c, track.personal.plan
+def semantic_bundle(track, *, _plan=None):
+    c, p = track.c, track.personal.plan if _plan is None else _plan
     selected = typed(Identity, track.link["identity"])
     scope = scope_for(track, selected, p["paths"], p["required_check_names"])
     snapshot = track.seed()
@@ -301,9 +301,24 @@ class ContextAuthority:
 def prepare(track):
     c = track.c
     worker = c.original_approval()
-    bundle = semantic_bundle(track)
+    bundle = semantic_bundle(track, _plan=c.worker_plan(worker))
     require(worker["context"].get("track_preparation") == bundle, "Original Reviewer did not inspect this preparation")
     retained = read_private(c.personal.state / "prepared-track.json", optional=True)
+    if retained is not None and not c.episode and c.personal.grant is not None:
+        # Completed admission is an immutable fact, not an expired operation
+        # ALLOW. Current effects still use current c.live/M3/port fences.
+        fields(retained, "schema_version packet worker bundle")
+        packet = track.archive.packet(retained["packet"])
+        selected = typed(Identity, track.link["identity"])
+        require(retained["schema_version"] == 1 and retained["worker"] == worker["request"]["id"]
+                and retained["bundle"] == digest(bundle) and packet.identity == selected
+                and packet.original_reference == track.archive.frozen_reference(selected)
+                and packet.original_issue_revision == track.originals[selected].issue.revision
+                and packet.allowed_paths == tuple(c.personal.admission_plan["paths"])
+                and packet.checks == tuple(c.personal.admission_plan["required_check_names"]),
+                "Original independently prepared admission changed")
+        c.fresh()
+        return packet
     if retained is None:
         current = c.fresh()  # Full post-semantic admission, including current policy/base.
         require(current.repository == track.index["repository"]

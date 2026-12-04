@@ -297,6 +297,10 @@ class PersonalTrack:
         for field in ("run", "product"):
             fingerprint(receipt[field])
         personal = load_state(Path(receipt["directory"]))
+        if personal.intent["kind"] == "PERSONAL" and personal.grant is not None:
+            from dataclasses import replace
+            state_at_acceptance, _ = personal.memory()._read_ref(receipt["checkpoint"])
+            personal = replace(personal, grant=state_at_acceptance["execution"].get("personal_grant"))
         window = personal.plan["window"]
         maximum = sum(window[name] for name in ("scope_reviewers", "developers", "candidate_reviewers", "code_reviewers"))
         require(type(receipt["workers"]) is dict and 1 <= len(receipt["workers"]) <= maximum
@@ -356,7 +360,7 @@ class PersonalTrack:
             raise PersonalBlocked("PERSONAL_HISTORY_GUARD_UNSETTLED", "Current predecessor accounting is not settled.", subreason="UNSETTLED_GUARD")
         from .personal_ci import github_ci_required, not_requested
         ci = (product_record["gates"][-1] if github_ci_required(personal.plan) else {
-            **not_requested(personal.plan, receipt["source"]), "pull": product_record["pull"],
+            **not_requested(personal.plan, receipt["source"], selection=personal.ci_selection if not episode else None), "pull": product_record["pull"],
             "native_policy": next(i for i in product_record["intents"] if i["view"]["operation"] == "PR")["view"]["facts"]["policy"]["digest"]})
         require(digest(run) == receipt["run"] and digest(product_record) == receipt["product"]
                 and ci == receipt["ci"], "Accepted product/source ledger changed")
@@ -400,7 +404,7 @@ class PersonalTrack:
         require(packet.identity == identity and packet.original_issue_revision == self.originals[identity].issue.revision
                 and packet.original_reference == self.archive.frozen_reference(identity)
                 and packet.allowed_paths == tuple(personal.plan["paths"])
-                and packet.checks == tuple(personal.plan["required_check_names"]), "Accepted immutable packet differs")
+                and packet.checks == tuple(personal.admission_plan["required_check_names"] if not episode else personal.plan["required_check_names"]), "Accepted immutable packet differs")
         gate = receipt["ci"]
         require((not github_ci_required(personal.plan) and gate == ci)
                 or (gate["status"] in ("PASS", "NOT_REQUIRED") and 0 <= receipt["accepted_at"] - gate["observed_at"] <= 300),

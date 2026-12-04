@@ -70,6 +70,9 @@ class PersonalAuthority:
             "payload": payload, "principal": principal, "approval": self.c.personal.intent["approval"],
             "generation": observed["state"]["generation"],
             "expires_at": self.c.personal.plan["window"]["expires_at"]}
+        if not self.c.episode and self.c.personal.grant is not None:
+            from .personal_continuation import identity
+            body["grant"] = identity(self.c.personal)
         if _source_original is None:
             self._validate(body, _observed=observed, _history_capture=capture)
         else:
@@ -118,11 +121,35 @@ class PersonalAuthority:
             raise
         except (ADPError, OSError, KeyError, ValueError, TypeError):
             return False
+    def _consent(self, body, observed):
+        """Current execution authority, or an exact retained independent judgment.
+
+        The latter is not an old ALLOW: it must still be the canonical approval
+        of this unchanged task context, with its actual original stopped Worker.
+        """
+        if not self.c.episode:
+            from .personal_continuation import identity
+            current = identity(self.c.personal) if self.c.personal.grant is not None else None
+            if body.get("grant") == current and self.c.clock() < body["expires_at"] == self.c.personal.plan["window"]["expires_at"]:
+                return True
+            if body["kind"] == "progress":
+                row = self.c.worker(body["payload"]["request_id"])
+                old = self.c.worker_plan(row)
+                item = observed["state"]["progress_guard"]["requirements"][row["requirement"]]
+                approval = item["approval"]
+                if (approval is not None and approval["reference"] == "personal:" + digest(body)
+                        and approval["subject"] == body["subject"] and approval["context"] == row["guard_context"]
+                        and body["expires_at"] == old["window"]["expires_at"]):
+                    self.c.workers.actual(row, approval=True, accounted=True)
+                    return True
+            return False
+        return self.c.clock() < body["expires_at"] == self.c.personal.plan["window"]["expires_at"]
+
     def _validate(self, body, *, _observed=None, _history_capture=None, _source_original=None):
-        fields(body, "schema_version purpose subject kind payload principal approval generation expires_at")
+        fields(body, "schema_version purpose subject kind payload principal approval generation expires_at" + (" grant" if "grant" in body else ""))
         require(body["schema_version"] == 1 and body["approval"] == self.c.personal.intent["approval"]
                 and body["generation"] == (_observed if _observed is not None else self.c.memory.observation())["state"]["generation"]
-                and self.c.clock() < body["expires_at"] == self.c.personal.plan["window"]["expires_at"],
+                and self._consent(body, _observed if _observed is not None else self.c.memory.observation()),
                 "Personal authority expired or ownership changed")
         kind, payload, purpose, subject = (body[name] for name in ("kind", "payload", "purpose", "subject"))
         if kind == "admission":

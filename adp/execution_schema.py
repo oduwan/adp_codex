@@ -86,7 +86,11 @@ def worker_result(result: WorkerResult):
 
 def execution_schema(value, repository_id):
     version = value.get("schema_version") if type(value) is dict else None
-    fields(value, "schema_version repository_id tasks actions publications product_flows track lifecycles ticket_effects")
+    fields(value, "schema_version repository_id tasks actions publications product_flows track lifecycles ticket_effects"
+           + (" personal_grant" if "personal_grant" in value else ""))
+    if "personal_grant" in value:
+        from .personal_continuation import validate
+        validate(value["personal_grant"])
     require(type(version) is int and version == 3
             and value["repository_id"] == repository_id, "Unsupported execution schema/repository")
     require(type(value["tasks"]) is dict and len(value["tasks"]) <= MAX_EXECUTION_TASKS, "Execution task capacity exhausted")

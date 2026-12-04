@@ -54,7 +54,7 @@ def choices(parser):
                         help="Require native GitHub CI; omitted/false skips CI observation")
     parser.add_argument("--check", action="append", default=[], help="Existing project-prescribed native check name")
     parser.add_argument("--accept-native-job-records", action="store_true", help="Explicitly accept native job records as attempts, preserving unknown test counts")
-    parser.add_argument("--seconds", type=int, default=1800, help="Original finite personal window, 60..3600 seconds")
+    parser.add_argument("--seconds", type=int, default=None, help="Original or explicitly continued finite personal window, 60..3600 seconds")
     parser.add_argument("--use-redundant-copy", action="store_true", help="Best-effort portable backup after actual PR open/completion only")
     parser.add_argument("--backup-repository", help="Optional GitHub owner/repo; requires backup opt-in")
 
@@ -464,7 +464,7 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                         "common": str(args.repo.absolute())})
                     selected = PersonalChoices(args.issue, directory, tuple(args.path), branch=args.feature_branch,
                         workspace=args.feature_workspace, commit_message=args.commit_message, commit_body=args.commit_body,
-                        checks=tuple(args.check), accept_native_job_records=args.accept_native_job_records, seconds=args.seconds,
+                        checks=tuple(args.check), accept_native_job_records=args.accept_native_job_records, seconds=args.seconds if args.seconds is not None else 1800,
                         github_ci=args.github_ci,
                         use_redundant_copy=getattr(args, "use_redundant_copy", False), backup_repository=getattr(args, "backup_repository", None))
                     p, original, docs = plan_personal(observation, owner, selected,
@@ -480,13 +480,26 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
             personal = retained(args)
             c = PersonalCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock)
             if action in ("run", "resume", "handoff"):
-                report["result"] = c.run(reviewed=args.reviewed, authorized=args.authorize_execution, operation=action)
+                if action == "resume" and (args.reviewed or "").startswith("pc1."):
+                    from .personal_continuation import apply
+                    require(args.authorize_memory_write, "Approve canonical continuation consent")
+                    report["result"] = apply(c, reviewed=args.reviewed, authorized=args.authorize_execution,
+                        seconds=args.seconds, github_ci=args.github_ci)
+                else:
+                    report["result"] = c.run(reviewed=args.reviewed, authorized=args.authorize_execution, operation=action)
                 report["status"] = report["result"]["status"]
             elif action == "preview" or getattr(args, "for_operation", None):
+                if getattr(args, "for_operation", None) == "resume":
+                    from .personal_continuation import preview
+                    proposed = preview(c, seconds=args.seconds, github_ci=args.github_ci)
+                    if proposed is not None:
+                        report.update(proposed)
+                        assert_public(report)
+                        return report
                 view, token = c.invocation(getattr(args, "for_operation", None) or "run")
                 report.update(status="PREVIEW", result=view, approval=token)
             else:
-                if action in ("reconnect", "doctor"):
+                if action in ("reconnect", "doctor") and c.clock() < personal.plan["window"]["expires_at"]:
                     c.fresh()
                 report.update(status="RECONNECTED" if action == "reconnect" else "ENROLLED", result=c.status())
                 if action == "doctor" and getattr(args, "check_runtime", False):

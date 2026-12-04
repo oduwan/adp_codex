@@ -67,7 +67,7 @@ binding. If a native restriction independently prevents merge, report that actua
 restriction; this option is no waiver. Existing approved plans retain their old
 policy and receipts. NEXT inherits the selected policy when omitted; an explicit
 change requires the normal exact successor proposal and both approvals. Never
-change the current enrollment in place or renew its original deadline.
+rewrite the original enrollment. Use explicit same-Issue continuation below for a prospective amendment.
 Use the complete returned plan, setup consent and later invocation consent. CLI
 JSON is compact; `adp --pretty ...` shows the same full safe proposal. Successful
 apply omits the repeated plan but retains its exact approval and source identity;
@@ -103,6 +103,34 @@ The publication backend preserves M7's unsigned UTC-commit object envelope.
 For an intended later publication, explain that restriction before the approved
 local run and use its UTC environment (`TZ=UTC`). Never rewrite a preexisting
 unsupported commit or transfer review to a new SHA merely to make upload pass.
+
+## Continue the current personal Issue
+
+Treat “Continue the current Issue” as resuming the existing Conductor, with its
+retained work and cumulative allowances. Locate its original enrollment using
+normal reconnect/status; do not ask the operator for internal state paths or hashes.
+If its current window remains live and the requested policy is unchanged, use the
+ordinary advance preview/approval. Do not issue another grant merely to reconnect.
+
+If the window expired, or the operator explicitly changes prospective policy, use
+`preview --for-operation resume --seconds SECONDS` with the original selectors.
+Use the requested duration, or 3600 seconds when the expired-window request gives
+none. Translate “GitHub CI is not required” to `--no-github-ci`; omission inherits
+the current policy, including an old mandatory policy. Present the returned exact
+CONTINUATION_PROPOSED window, policy change and remaining cumulative resources.
+After explicit approval, use matching `resume --reviewed TOKEN --authorize-execution
+--authorize-memory-write` with identical seconds/CI choices. This commits consent
+only; it does not dispatch. Reconnect, then continue through the existing finite
+advance preview/approval and the originally authorized conditional operations.
+No separate manual product execution or shell lifecycle loop is involved.
+
+A continuation supersedes current execution authority but retains original
+admission, historical windows, Workers, reviews, commits and PRs. It grants time,
+not replacement role allowances, fresh counters or PASS. Preserve old CI UNKNOWN;
+new optional policy is NOT_REQUIRED. Binding governance, local tests, native merge
+restrictions, readiness and actual acceptance remain applicable. Reconcile any
+uncertain effect, unconfirmed stop or active reservation using original identities
+before requesting new execution. A safety/resource Guard refusal remains binding.
 
 ## Explicit finite foreground lifecycle
 

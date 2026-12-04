@@ -5,7 +5,7 @@ authority. Product workers never receive this directory or its contents.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import re
@@ -262,14 +262,27 @@ def validate_plan(plan, directory):
 class PersonalState:
     directory: Path
     intent: dict
+    grant: dict | None = field(default=None, kw_only=True)
 
     @property
-    def plan(self):
+    def admission_plan(self):
         return self.intent["plan"]
 
     @property
+    def plan(self):
+        if self.grant is None:
+            return self.admission_plan
+        from .personal_continuation import effective
+        return effective(self, self.grant)
+
+    @property
+    def ci_selection(self):
+        from .personal_continuation import selection
+        return selection(self)
+
+    @property
     def repository_id(self):
-        return self.plan["repository"]["repository_id"]
+        return self.admission_plan["repository"]["repository_id"]
 
     @property
     def state(self):
@@ -281,11 +294,11 @@ class PersonalState:
 
     def memory(self):
         from .memory import Memory
-        return Memory(self.directory, self.repository_id, ref=self.plan["effects"]["memory_ref"], author=tuple(self.plan["author"]))
+        return Memory(self.directory, self.repository_id, ref=self.admission_plan["effects"]["memory_ref"], author=tuple(self.admission_plan["author"]))
 
     def live(self, now, *, owner=False):
         current = load_state(self.directory)
-        require(current.intent == self.intent, "Personal enrollment changed; preserve the original intent")
+        require(current.intent == self.intent and current.grant == self.grant, "Personal enrollment changed; preserve the original intent")
         window = self.plan["window"]
         require(window["issued_at"] <= now < window["expires_at"], "Personal window expired")
         if owner:
@@ -320,7 +333,12 @@ def load_state(directory: Path) -> PersonalState:
             and row["original"]["number"] == row["plan"]["issue"]
             and row["plan"]["criterion"] == "original-ticket:" + row["original"]["revision"],
             "Original ticket and personal scope identity differ")
-    return PersonalState(directory, row)
+    personal = PersonalState(directory, row)
+    if row["phase"] == "ENROLLED":
+        observed = personal.memory().observation()
+        if observed["health"] == "SYNCED":
+            personal = PersonalState(directory, row, grant=observed["state"]["execution"].get("personal_grant"))
+    return personal
 
 
 def persist_intent(directory, plan, original, governance):
