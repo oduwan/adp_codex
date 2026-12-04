@@ -113,7 +113,7 @@ def later_windows(first):
         c.track.require_attachment()
         intent = predecessor.track.next_record()
         require(intent is not None and intent["setup"] == personal.intent["approval"]
-                and intent["view"]["plan"] == personal.plan
+                and intent["view"]["plan"] == personal.admission_plan
                 and intent["view"]["original"] == personal.intent["original"]
                 and intent["view"]["governance"] == personal.intent["governance"]
                 and link == {"schema_version": 1, "root": str(track.root), "index": track.link["index"],
@@ -139,7 +139,7 @@ def scope_proof(c):
     worker = c.worker(run["original_review"])
     retained(c.runtime, worker)
     require(worker["purpose"] == "original" and worker["phase"] == "ACCOUNTED"
-            and worker["context"] == {**c.context("original"), "revision": c.personal.plan["checkout"]["head"]}
+            and worker["context"] == {**c.context("original", _plan=c.worker_plan(worker)), "revision": c.personal.plan["checkout"]["head"]}
             and worker["observation"]["result"]["outcome"] == "PASS"
             and worker["observation"]["result"]["approved"] is True
             and worker["observation"]["result"]["criteria"] == ["original"], "Later scope judgment differs")

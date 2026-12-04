@@ -71,6 +71,10 @@ class GrantTests(PersonalFixture):
     def test_supersession_stale_approval_repeat_and_policy_amendment_do_not_renew(self):
         first = self.grant(seconds=600, github_ci=False); stale = self.c
         self.reopen(); old_id=identity(self.personal); before=self.c.memory.inspect()
+        retained_setup=apply_personal(self.personal.admission_plan,self.personal.intent['original'],self.personal.intent['governance'],
+            approved=self.personal.intent['approval'],authorized=True,transport=self.transport,clock=lambda:self.now)
+        self.assertEqual(retained_setup.grant,self.personal.grant)
+        self.assertEqual(self.c.memory.inspect(),before)  # Idempotent setup does not overwrite active consent.
         repeated=apply(self.c,reviewed=first['approval'],authorized=True,seconds=600,github_ci=False)
         self.assertEqual(repeated['status'],'CONTINUATION_RETAINED')
         self.assertEqual(self.c.memory.inspect(),before)

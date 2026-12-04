@@ -753,7 +753,8 @@ class PersonalTrack:
         if not (directory / "personal.json").exists():
             return None, False
         child = load_state(directory)
-        require(child.plan == plan and child.intent["approval"] == approval(plan), "Next enrollment differs from durable intent")
+        require((child.admission_plan if child.intent["kind"] == "PERSONAL" else child.plan) == plan
+                and child.intent["approval"] == approval(plan), "Next enrollment differs from durable intent")
         expected = {"schema_version": 1, "root": str(self.root), "index": self.link["index"],
             "identity": view["original"]["identity"], "directory": str(directory), "setup": approval(plan),
             "snapshot": digest(view["snapshot"]), "parent": self.link["identity"]}

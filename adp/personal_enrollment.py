@@ -258,7 +258,7 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
     retained = Path(plan["effects"]["directory"]) / INTENT
     if retained.exists():
         existing = load_state(retained.parent)
-        require(existing.plan == plan and existing.intent["approval"] == approved,
+        require(existing.admission_plan == plan and existing.intent["approval"] == approved,
                 "The original enrollment cannot be reapproved or replaced")
         existing.live(read_clock(), owner=existing.intent["phase"] == "ENROLLED")
         if existing.intent["phase"] == "ENROLLED":
