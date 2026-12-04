@@ -482,7 +482,10 @@ class PersonalTrack:
         from .discovery import DependencyPlanner
         from .discovery_types import Identity
         snapshot = self.seed()
-        planned = DependencyPlanner(clock=self.c.clock).plan((snapshot,))
+        # Historical graph parsing only: use its actual recorded observation
+        # time. No candidate status/READY is consumed here; raw current native
+        # originals and accepted prerequisite receipts are qualified below.
+        planned = DependencyPlanner(clock=lambda: snapshot.observed_at).plan((snapshot,))
         native = {candidate.identity: candidate.prerequisites for candidate in planned.candidates}
         issues = {issue.identity: issue for issue in snapshot.issues}
         cyclic = {identity for component in planned.cycles for identity in component}

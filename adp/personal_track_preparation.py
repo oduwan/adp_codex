@@ -346,6 +346,36 @@ def prepare(track):
                 and packet.allowed_paths == tuple(c.personal.admission_plan["paths"])
                 and packet.checks == tuple(c.personal.admission_plan["required_check_names"]),
                 "Original independently prepared admission changed")
+        from .ticket_types import CodexPacket
+        archived = track.archive.preparation(packet.preparation_reference)
+        scope = typed(OriginalScope, archived["scope"])
+        proposal = typed(Proposal, archived["proposal"])
+        review = typed(PreparationReview, archived["review"])
+        historical_track = typed(Track, archived["track"])
+        original = track.originals[selected]
+        subject = preparation_subject(original, scope, proposal, review, historical_track)
+        require(data(replace(scope, evidence=None)) == bundle["scope"]
+                and archived["original_reference"] == scope.original_reference and not archived["additions"]
+                and [data(part) for part in proposal.parts] == bundle["proposal"]["parts"]
+                and not proposal.changes and not proposal.instructions
+                and list(proposal.exit_conditions) == bundle["proposal"]["exit_conditions"]
+                and proposal.expected_issue_revision == original.issue.revision
+                and archived["subject"] == subject and len(historical_track.snapshots) == 1
+                and same_observation(historical_track.snapshots[0], typed(Snapshot, bundle["snapshot"])),
+                "Retained preparation adds unreviewed semantic material")
+        from .personal_workers import model_context
+        evidence = Attestation("worker:" + worker["request"]["id"], "personal-track:" + digest({"bundle": bundle,
+            "visible": model_context("original", worker["context"]), "worker": worker["observation"],
+            "purpose": "ticket/preparation", "subject": subject}), subject)
+        require(review.evidence == evidence, "Retained preparation is not the actual independent judgment")
+        candidate = next(item for item in historical_track.candidates if item.identity == selected)
+        snapshot = typed(RepositorySnapshot, bundle["policy_snapshot"])
+        expected = CodexPacket(selected, scope.original_reference, original.issue.revision, candidate.issue.revision,
+            candidate.repository, snapshot.source_ref, snapshot.revision, proposal.policy_digest, subject,
+            packet.preparation_reference, scope.goal, scope.clauses, scope.allowed_paths, scope.checks,
+            scope.dependencies, proposal.parts, proposal.instructions, proposal.exit_conditions)
+        require(packet == expected and candidate.status == Status.READY and not historical_track.cycles,
+                "Retained complete packet differs from its original reviewed preparation")
         c.fresh()
         return packet
     if retained is None:
