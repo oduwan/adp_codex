@@ -1,207 +1,141 @@
-# Portable working memory — accepted v1, v2 and v3
+# Current local canonical Memory — Issue #76 D2
 
-**Status:** M1 v1 memory is accepted through PR #7; M2 v2 guard integration is accepted through PR #8. M3/M4 change neither schema; M5 adds explicitly opted-in v3 through PR #11.
+D2 implements the accepted [D1 specification](https://github.com/oduwan/adp_codex/issues/76#issuecomment-7280648094).
+This branch is under review. The previously accepted distributed implementations
+and qualification results remain historical at `2627d57`; they are not a second
+supported backend. D3 integration and D4 product qualification are NOTRUN.
 
-## Physical layout
-
-One configurable Git branch dedicated to small ADP state, in a separate worktree from the product:
+## One namespace, one checkpoint
 
 ```text
-adp-memory-worktree/
-  state.json              one Conductor-owned registry
-  tasks/<stable-id>.json  one compact record per active task
-  inbox/                  ignored immutable local delivery files (not portable)
+namespace/
+  coordination.git/       sole bare SHA1 Git repository
+  control/                existing lock, invocation lock, owner, pending, effect receipts
+  inbox/                  immutable local Worker deliveries
+  private/                existing evidence destinations, where applicable
 ```
 
-`state.json` includes schema version, revision, owner identity, generation and an ordered list of active task IDs. Task entries identify repository, issue ID, iteration, phase, current exact source revision or null, worker assignments, blockers, accepted outcomes and the last published product iteration.
+`Memory(directory, repository_id, ref=..., author=(name,email))` binds explicit
+local selectors. The ref is a direct `refs/heads/...` ref, with no mirror endpoint.
+The product `Config` continues to select the actual product repository and remote.
+M1 has no checkout, linked worktree, index, materialized JSON files, fetch, push or
+ls-remote. Git trees contain exactly `state.json` and, when nonempty,
+`tasks/<sha256-task-key>.json`. Observations use one `checkpoint`, not two heads.
 
-The default storage branch may be `adp/state` but cannot be hard-coded into the portable engine. The memory worktree need not live inside the product checkout. A product repository with multiple remotes or non-GitHub origins requires explicit repository selection.
+Fresh initialization requires explicit authorization and a pristine namespace.
+It creates the complete current outer state v3 and execution v3 immediately,
+revision 1, generation 0, owner null, empty tasks/actions/publications/product flows/
+track/lifecycles/ticket effects, and the ordinary Guard registry v1. Claim remains
+a separate semantic checkpoint. Old state/storage formats are refused, never
+converted. Migration APIs and `guard-upgrade`/`execution-upgrade` are removed.
 
-## Mutation contract
+Canonical initialization explicitly creates the store at 0700 and uses native
+`git init --shared=0600 --template=`. Git 2.34.1 applies the explicit modes to
+its directories/files and subsequent canonical writes, independently of ordinary
+0022/0002 umasks or an inherited shared-repository setting. User/product Git
+templates do not populate this purpose-built store. The process umask and global
+Git settings are unchanged. Existing unauthorized directories still refuse;
+initialization never repairs their permissions. Personal CLI identifies this
+specific ownership/mode failure as `LOCAL_PATH_PROTECTION_UNVERIFIED` with
+`UNSAFE_PERMISSIONS`, without exposing arbitrary exception contents.
 
-- Only one Conductor owns canonical write authority; all canonical mutation operations are serialized.
-- Each update is validated, written atomically, committed and pushed with a remote-head precondition. A divergent remote head is a refusal, not an automatic rebase or force-push.
-- Workers deliver bounded immutable job results by no-replace atomic writes to ignored local inbox paths. A job ID must be unique across all active tasks.
-- Assignments and results bind generation, stable task ID, worker identity and exact source revision. Stale generation, mismatched SHA or duplicate terminal results must never advance the task.
-- An independent review approval becomes invalid on any subsequent source change.
-- Local-only inbox results must be processed before a voluntary machine handoff; if the old environment is destroyed, lost results remain honestly incomplete.
-- Conductor ownership is not proven by Git fast-forward rules alone. An exceptional takeover requires an explicit operator confirmation that the prior owner has stopped.
-- Retirement removes a task from the **current tree**, only after verified terminal disposition. Git history is not rewritten as a garbage-collection scheme.
+Native Git's shared setting can add SGID (`2700`) to its own directories;
+the existing canonical mask guards permit this. ADP's exact-private directories
+must instead have full `S_IMODE == 0700`. The existing storage module's
+`mkdir_private` creates each missing component and uses a no-follow directory
+descriptor to set and verify exact0700 only after successful creation. It clears
+inherited SGID without changing a parent, process umask or existing directory.
+See the bounded [creation inventory and controls](operations/PRIVATE_DIRECTORY_CREATION.md).
 
-## Recoverability
+## Existing semantic contracts
 
-The new Conductor reconstructs live work from the synced state, then revalidates remote issue and PR refs, accepted policies and nonexpired assignments. A checkpoint is a statement about coordination, not proof that an external command completed. External mutations require idempotency keys and observation of actual remote outcomes to prevent duplicate issue comments or PR actions after interruption.
+The single owning Conductor and actual POSIX transaction/invocation locks remain.
+Only the locally held owner secret authenticates ownership; its hash is canonical.
+A new secret is durably written before publishing a new owner. Confirmed local
+takeover still names the previous stopped owner, advances generation and marks
+pending assignments incomplete. Local voluntary release requires empty inbox and
+quiescent execution/effects. It does not transfer storage to another machine.
 
-## Limits
+Closed canonical JSON remains bounded to 64 KiB per blob, 64 active tasks and
+128 assignments across tasks; integers are nonboolean and below 10^18. Task IDs
+are opaque; paths hash their UTF-8 IDs. Source revision, generation, task epoch,
+iteration, assignment sequence, Worker and exact accepted result remain bound.
+Duplicate, stale or terminal deliveries cannot advance the task. Retiring a task
+removes only its current tree entry; history is retained. Unknown fields, malformed
+JSON/objects, unsupported versions, special entries and symlink paths refuse.
 
-Implement strict size caps, schema/version checks, path validation, symlink refusal, no secrets or raw traces in remote memory, and bounded disk use. Prefer short current-state descriptions and references to durable product evidence over growing archives. A portable working memory is **not** a full event log, backup service or permission broker.
+The current `ACCOUNTING_EXPIRY_CONTINUATION` Guard registry v2 is a genuine
+functional state, not a format migration. Its immutable original parent task,
+epoch, generation, historical counters and terminal Guard records remain frozen;
+consumption and permitted successor requirements remain append-only. The existing
+schema and lineage predicates remain in the core. D3 must adapt current H0→H1→H2→H3
+history and consent readers; no historical runtime is imported by D2.
 
-## Accepted M1 v1 implementation
+## Direct checkpoint sequence
 
-Issue #1 provides the accepted implementation in `adp.memory.Memory` and
-`adp.schema`, independently reviewed and integrated through PR #7. See [CLI and API](MEMORY_CLI.md) for operation and exit codes.
-No issue, PR, product-code execution or external outcome is performed by these APIs.
+Under the existing EX lock, qualify actual expected-old ref, owner and subject.
+Construct blobs/tree/one-parent commit with native `hash-object`, `mktree` and
+`commit-tree`. Reuse an unchanged task blob only from the actually decoded owning
+subject. Validate the candidate's actual types, bytes/OIDs, exact tree, bounded
+bundle and parent. Make its objects/directories durable. Persist one pending
+journal `{base,candidate,purpose}` before CAS; it contains no second state copy.
+An original-purpose transaction retains the exact policy/stage/subject and live
+fence. Recheck actual ref, journal and original fence at the commit boundary.
+Perform `update-ref --no-deref <ref> <candidate> <expected-old>` once. Confirm the
+candidate, fsync actual ref/directories, close the purpose fence, then delete and
+sync pending. Advance the owning view only after confirmed completion. No external
+effect occurs in this primitive, and no policy ALLOW is memoized.
 
-### Exact schema and bounds
+## Recovery and observations
 
-Unknown fields, duplicate JSON keys, non-finite numbers, booleans as integers,
-unsupported versions, special files and symlinks are refused. Integers are below
-10^18. Each JSON canonical file is at most 64 KiB; there are at most 64 active tasks
-and 128 assignments across them. Compact strings exclude control characters.
+| Actual state | Permitted local disposition |
+| --- | --- |
+| No pending, valid ref | Only the committed ref is canonical; orphan objects are not accepted |
+| Pending, ref equals base | Explicit recovery may CAS the exact validated candidate under original owner/purpose authority |
+| Pending, ref equals candidate | Validate exact candidate/parent/bundle, finish durability and cleanup without a second CAS |
+| Other ref, invalid candidate/journal/owner | Refuse; retain evidence; no replacement transaction or external replay |
+| Pristine initialization interrupted before pending | Explicit authorized initialization may finish fresh setup; orphan objects confer no state |
 
-`state.json` fields are `schema_version` (1), `repository_id` (opaque string),
-`revision` (positive checkpoint counter), `generation` (ownership fence),
-`owner` (null or `{id,label,token_hash}`), sorted unique `task_keys`, and
-`assignment_sequence` (monotonic across retirement and handoff). The credential
-itself stays local under Git administrative data. Owner labels are operator-chosen
-public identifiers, not inferred machine identities. Credentials prevent accidental
-cross-session ownership; they do not defend against an attacker controlling the
-same OS account or Git administration.
+Personal setup retains its original marker and PREPARED intent before M1
+initialization. A protected, pristine pre-pending setup can resume through the
+original exact apply while its original consent is still live. A pending initial
+checkpoint requires the existing explicit M1 recovery of its exact candidate
+before setup continues. Reconnect/status do not initialize or repair state.
+Neither route renews an expired enrollment, adopts an unsafe store, replaces
+the plan/token, or launches a Worker. A failed unsafe or expired real enrollment
+requires separate operator disposition; a source correction alone is not consent
+to change its permissions or repeat setup.
 
-Task filenames are the SHA-256 digest of the opaque UTF-8 task ID, never the ID
-itself. Each task has `schema_version`, `key`, `id`, `repository_id`, `iteration`,
-`phase` (`active`), `source_revision` (full Git object ID or null), `assignments`,
-`blockers` (up to eight 512-character strings), and `last_published_iteration`
-(always null in M1). Issue IDs can be nonnumeric and include path-like text.
+Separately, an already enrolled ordinary personal Issue may receive an explicitly
+approved [current execution grant](operations/SAME_ISSUE_CONTINUATION.md). This
+does not renew or rewrite admission, repeat setup or reset accounting. The sole
+current grant is canonical; prior grants remain in ordinary checkpoint history.
 
-Assignment IDs are generated as `<generation>-<global-sequence>`; callers cannot
-reuse an ID. Each assignment contains `generation`, `worker`, `source_revision`,
-`status` (`pending`, `accepted`, `incomplete`) and `result` (null unless accepted).
-An accepted result contains `outcome` (`PASS`, `FAIL`, `ERROR`, `SKIP`, `UNKNOWN`),
-`summary` (up to 2048 characters), and `evidence` (up to eight 512-character
-references). Outcomes are observations, not verified external product dispositions
-or independent approval gates. Accepted jobs are immutable even after source drift.
-Consumers must check their exact revision; an old PASS is never current approval.
+The owning view is invocation/transaction local, bound to process/thread, store,
+namespace, ref, repository, author, lock, owner, generation and exact checkpoint.
+Pure consumers reuse decoded state only within that qualified lifetime. Fresh
+ref/pending/credential/inbox boundaries remain. Owner/generation change, conflict,
+interruption, recovery or closing a lease invalidates the view. No persistent
+positive-authority cache or alternative reader exists.
 
-An inbox envelope contains `schema_version`, `task_key`, `assignment_id`,
-`generation`, `worker`, `source_revision`, `result`. At most 128 local delivery
-files of 16 KiB each are allowed; filenames hash the assignment ID. Delivery uses
-an atomic hard-link without replacement. It cannot update canonical state.
-Only the owning Conductor can accept a matching pending assignment.
+Inbox delivery uses the existing atomic no-replace hard-link primitive and bounded
+16 KiB envelope. Only exact accepted canonical results can be cleaned. A crash
+after acceptance leaves the original delivery for exact-equality cleanup; it does
+not rerun a Worker. Only known assignment inbox scratch slots can be recovered.
 
-### Transactions, recovery and handoff
+`inspect()` never creates locks, recovers, dispatches or writes evidence. It returns
+SYNCED, UNINITIALIZED, RECOVERY_REQUIRED, or bounded OBSERVATION_UNAVAILABLE under
+an actual concurrent writer, with foreground UNKNOWN. A lock does not prove RUNNING.
 
-Every canonical writer holds an OS-backed local advisory lock shared by linked
-worktrees. A bounded, atomically replaced local `pending.json` records the complete
-next checkpoint and its exact parent before touching canonical files. Bounded deterministic scratch slots permit recovery after a process dies during
-file replacement. Only destinations named in the validated owned journal (or
-known local inbox assignments) are cleaned; interrupted unpublished deliveries
-remain unaccepted. Individual
-JSON files use fsync and atomic replacement; a commit is the portable transaction
-boundary. Recovery validates and completes that same transaction without inventing
-an owner or rewriting a terminal job. The local journal is deleted only after
-remote publication is observed. Dirty files without a matching journal require
-operator inspection; arbitrary uncommitted changes are never silently adopted.
+## Durability and qualification boundary
 
-A normal explicit-ref push follows a remote-head check. Competing sibling commits
-are rejected by Git; no force, rebase or automatic divergent merge is used. Git
-fast-forward rules are not a distributed lease or proof of prior-owner cessation.
-A takeover needs an explicit confirmation naming the observed prior owner ID.
-Concurrent deletion/recreation by an external Git administrator is outside this
-coordination protocol; stop all owners and reconcile manually after such changes.
+Git 2.34.1, ordinary owned POSIX directories, flock, hard links, atomic replace and
+file/directory fsync are the supported foundation. `core.fsyncObjectFiles=true`
+and explicit actual candidate-object/ref/directory syncs are used; no newer Git
+reference-fsync option is assumed. Auto-GC/maintenance are disabled for this store.
+Process-interruption controls establish recovery ordering, not power-loss survival
+of a particular filesystem/controller. Full-product qualification is deferred.
 
-`recover` may also fast-forward a clean local memory worktree to a validated
-remote checkpoint. Divergence, missing owner credentials, stranded inbox results
-and a deleted owned memory branch are controlled refusals. A failed initial push
-of the pristine unowned root checkpoint can be explicitly republished.
-
-Voluntary release/handoff requires an empty local inbox and a synchronized remote.
-It marks pending assignments incomplete and releases ownership. The next clone
-initializes its own worktree and claims a new generation. A confirmed takeover
-also invalidates unfinished assignments. Lost or discarded results stay incomplete;
-no external side effect is inferred from a checkpoint. Stale deliveries require an
-explicit local discard acknowledgement and are never silently accepted.
-
-Retirement requires operator confirmation of an observed durable disposition and
-a compact evidence reference, with no pending assignment or inbox. M1 has no forge
-adapter to independently verify that observation. The retired task leaves the
-current tree and remains in normal Git history. There is no raw-log archive or
-history rewrite. Current assignment/file bounds fail closed when exhausted.
-
-The implementation requires a POSIX filesystem with `flock`, atomic rename,
-hard links and directory fsync. Unsupported platforms fail closed for writes.
-Read-only inspection does not acquire locks or fetch. Hostile same-user concurrent
-filesystem replacement is outside the isolation model; use OS access controls.
-
-## M2 explicit state version 2
-
-M1 has been accepted and integrated. M2 adds an explicit owner-authorized upgrade
-from closed state version 1 to closed version 2; it does not silently upgrade
-read-only commands or existing memory. Task files remain the accepted M1 version 1.
-Version 2 retains every existing state field and adds `progress_guard`, containing
-its own schema version 1, bounded requirement records and current `task_epochs`.
-
-`task_epochs` maps each current task key to its incarnation checkpoint revision.
-A retired/recreated ID receives a new epoch, fencing stale guard actions/approvals
-without changing M1 task contents. Requirement identity hashes the externally
-accepted contract/gate, so new task or worker aliases retain the same counters.
-Guard records survive retirement; capacity exhaustion requires operator disposition.
-
-Each requirement holds immutable criteria/dependencies/thresholds, task bindings,
-current sequence/mode/counters, recorded source authors, bounded verified facts,
-accepted cause, unresolved criteria/dependencies, latest structured observation,
-active exact-context reservation, latest-observation provenance, forensic
-round/request/plan, exact-context approval, and a bounded current campaign with
-one durable in-flight case and explicit interrupted-runner evidence. Historical guard context records exact repository identity, source
-SHA, task iteration/incarnation and ownership generation. Only verified progress
-may reset counters; terminal unsafe/operator states have no automatic reset API.
-
-The M1 checkpoint journal transports guard changes and migrations atomically.
-A v2-capable reader validates/replays both v1 and migration journals; no owner,
-assignment result or external action is invented. An older M1 binary refuses v2,
-so all writers must be upgraded before opting in. No downgrade/history rewrite is
-provided. See [the Guard API](GUARD_API.md) for fields, transitions, trust boundaries,
-size caps, upgrade command and complete synthetic qualification.
-
-## M5 explicit state version 3
-
-The accepted M5 v3 wrapper adds a bounded closed `execution` object while retaining
-v2 fields and unchanged M1 task/M2 guard schemas. Explicit owner-authorized
-`execution-upgrade` is required; read-only commands never migrate. Old binaries
-refuse v3. The accepted transaction/CAS/ownership protocol transports this
-extension. See [Conductor migration and journal](CONDUCTOR_API.md) for schemas,
-capacities, recovery semantics, runtime observations and handoff restrictions.
-
-## Explicit M7 internal execution version 2
-
-`ExecutionJournal.upgrade_product_flow(authorized=True)` is a separate owning
-Conductor opt-in from internal execution v1 to v2. Outer state v3, M1 task and M2
-guard schemas and their 64 KiB bound remain unchanged. V2 adds bounded product-flow
-records, original/preparation references, exact project gate provenance, one PR
-identity and a compact pending acceptance subject; only v2 permits MERGE journal
-actions. Legacy v1/default serialization is unchanged. Reads never migrate and
-old writers refuse v2. See [GitHub product flow](operations/GITHUB_PRODUCT_FLOW.md)
-for capacities, evidence, recovery and authority boundaries.
-
-## Explicit Issue #22 internal execution version 3
-
-`ExecutionJournal.upgrade_track(authorized=True)` selects internal execution v3
-only after the explicit product-flow v2 migration. The outer state remains v3;
-M1 task files, owner/generation/CAS protocol and M2 requirements, counters,
-thresholds, evidence facts and replay checks remain unchanged. The optional
-`execution-upgrade --track-lifecycle --authorize-memory-write` selects these
-existing prerequisite migrations explicitly. Reads never upgrade.
-
-The bounded new fields are `track` (one immutable configuration/deadline and
-persisted finite round/task/lane usage), `lifecycles` (packet and actual check/job
-references, current correction stage and bounded feedback), and `ticket_effects`
-(exact existing-ticket requests and observed/uncertain effects). They share the
-accepted checkpoint, owner and mutation queue; no independent canonical writer
-or counter reset exists. Ticket and Git effects share the original 32-effect
-cap. Closed validation and original memory/journal caps remain mandatory.
-
-Original/proposal and check/action payloads stay in private retained evidence;
-portable records carry bounded references/digests and honest outcomes. A missing
-private artifact cannot be replaced by its digest alone. Current code supports
-legacy internal v1/v2 and v3, while an older binary must refuse v3. See the
-[track contract](operations/AUTONOMOUS_TRACK.md) for recovery, handoff limitations
-and independently authenticated original-scope/operation gates.
-
-The corrected candidate integration recognizes historical execution-v3 lifecycle
-records without `workspace` and the closed layout containing its optional
-post-observation full-workspace hash. Reads never invent that evidence. Legacy
-worker result/outside/admin hashes retain their meaning; candidate recovery may
-only use the exact separately recorded workspace and Git-visible source for the
-same assignment. Older candidate-algorithm evidence remains historical and must
-be completed with its pinned implementation or explicitly reconciled. It is not
-silently relabeled as a current qualified candidate.
+See [D2 implementation and integration map](operations/SINGLE_CANONICAL_M1_D2.md),
+[current core inventory](operations/CURRENT_CORE_TEST_INVENTORY.json), and
+[qualifier maintenance](qualification/QUALIFIER_MAINTENANCE.md).

@@ -87,7 +87,7 @@ class AutonomousTrack:
                 and all(type(t) is TaskSpec and type(t.preparer) is TicketPreparer for t in tasks), "Bounded explicit task specifications required")
         for task in tasks:
             validate_identity(task.identity)
-            require(task.identity.repository_id == conductor.memory.config.identity, "Track cannot mix repository identities")
+            require(task.identity.repository_id == conductor.memory.repository_id, "Track cannot mix repository identities")
             string(task.task_id); string(task.workspace_key, 128)
             require(task.workspace_key in conductor.projects and task.mode in ("CANDIDATE", "COMMITTED", "POST_PR"), "Unknown project/check sequence")
             if task.ticket_publisher is not None:
@@ -127,7 +127,7 @@ class AutonomousTrack:
         observed = c.journal.inspect()
         require(observed["local_owner"], "Actual M1 ownership required")
         require(w.issued_at <= c.clock() < w.expires_at, "Track window not current")
-        require(observed["state"]["execution"]["schema_version"] == 3, "Explicit execution-track upgrade required")
+        require(observed["state"]["execution"]["schema_version"] == 3, "Current execution-track schema required")
         row = observed["state"]["execution"]["track"]
         generation = observed["state"]["generation"]
         if row is None:
@@ -136,7 +136,7 @@ class AutonomousTrack:
                 "issued_at": w.issued_at, "expires": w.expires_at, "maximum_rounds": w.maximum_rounds,
                 "used_rounds": 0, "maximum_tasks": w.maximum_tasks, "maximum_parallel": w.maximum_parallel,
                 "status": "READY", "slots": {}}
-            window_scope = {"repository": c.memory.config.identity, "generation": generation, "window": row}
+            window_scope = {"repository": c.memory.repository_id, "generation": generation, "window": row}
             c._grant("track/window", digest(window_scope), context=window_scope)
             c.journal.change(lambda execution, state, tasks: execution.update(track=row))
         require(row["id"] == w.id and row["config"] == self.configuration and row["generation"] == generation,
@@ -145,14 +145,20 @@ class AutonomousTrack:
 
     def _slot(self, spec, **changes):
         identity = digest(spec.identity)
+        completed = False
         def update(execution, state, tasks):
+            nonlocal completed
             slots = execution["track"]["slots"]
             if identity not in slots:
                 require(len(slots) < self.window.maximum_tasks, "Track task capacity exhausted")
                 slots[identity] = {"identity": data(spec.identity), "task_id": spec.task_id, "workspace_key": spec.workspace_key,
                     "packet": None, "status": "PREPARING", "disposition": None}
+            completed = changes.get("status") == "COMPLETE" and slots[identity]["status"] != "COMPLETE"
             slots[identity].update(changes)
         self.c.journal.change(update)
+        if completed:
+            from .backup import milestone
+            milestone(self.c, spec.identity, "TICKET_COMPLETE")
 
     def _attach(self, spec, packet_reference):
         packet = spec.preparer.archive.packet(packet_reference)
@@ -234,7 +240,7 @@ class AutonomousTrack:
         with lock:
             if recover:
                 from .execution_privacy import require_clean_execution
-                scope = {"expected_remote": recovery_head} if recovery_check is not None else {}
+                scope = {"expected_checkpoint": recovery_head} if recovery_check is not None else {}
                 c.memory.recover(before_effects=recovery_check, validate_states=require_clean_execution, **scope)
             c._privacy_preflight()
             self._window(create=True)

@@ -30,14 +30,14 @@ class MemoryProgressAdapter:
         observation = self.memory.inspect()
         require(observation["health"] == "SYNCED", "Current memory progress unavailable or unsynchronized")
         state, tasks = observation["state"], observation["tasks"]
-        bundle(state, tasks, self.memory.config.identity)
+        bundle(state, tasks, self.memory.repository_id)
         records = []
         for binding in self.bindings:
             validate_identity(binding.identity)
             from .schema import key as memory_key
             task = tasks.get(memory_key(binding.task_id))
             require(task is not None and task["id"] == binding.task_id, "Mapped memory task is absent")
-            records.append(ProgressRecord(binding.identity, state["repository_id"], observation["local_head"],
+            records.append(ProgressRecord(binding.identity, state["repository_id"], observation["checkpoint"],
                 state["generation"], json.dumps(task, sort_keys=True, separators=(",", ":"), ensure_ascii=True)))
         return tuple(sorted(records, key=lambda p: p.identity))
 

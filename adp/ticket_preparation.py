@@ -21,7 +21,7 @@ from .guard_types import Attestation, data
 from .policy import PolicyProvider
 from .policy_schema import product_path
 from .schema import KEY, encode, integer, require, string
-from .storage import atomic, locked
+from .storage import atomic, locked, mkdir_private
 from .ticket_types import (ChangeKind, Clause, CodexPacket, OriginalScope, OriginalTicket,
     PreparationResult, PreparationReview, Proposal, ScopeAdditionApproval)
 
@@ -115,7 +115,7 @@ class TicketArchive:
             root = safe_path(root)
             require(not self.directory.is_relative_to(root) and not root.is_relative_to(self.directory),
                     "Ticket evidence must be outside product and memory roots")
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        mkdir_private(self.directory, parents=True, exist_ok=True)
         self._directory()
 
     def _directory(self):
@@ -129,7 +129,17 @@ class TicketArchive:
         require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid()
                 and stat.S_IMODE(info.st_mode) == 0o600 and info.st_size <= MAX_ARTIFACT,
                 "Unsafe private ticket artifact")
-        return path.read_bytes()
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            actual = os.fstat(fd)
+            require(stat.S_ISREG(actual.st_mode) and actual.st_nlink == 1 and actual.st_uid == os.geteuid()
+                    and stat.S_IMODE(actual.st_mode) == 0o600 and actual.st_size <= MAX_ARTIFACT,
+                    "Unsafe opened private ticket artifact")
+            raw = os.read(fd, MAX_ARTIFACT + 1)
+            require(len(raw) == actual.st_size <= MAX_ARTIFACT, "Truncated or oversized private ticket artifact")
+            return raw
+        finally:
+            os.close(fd)
 
     def _put(self, prefix, value):
         raw = encode(value, MAX_ARTIFACT)

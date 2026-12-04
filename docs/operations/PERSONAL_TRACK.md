@@ -1,5 +1,12 @@
 # Personal native Issue track — M10-C
 
+GitHub CI is optional for new personal enrollments unless `github_ci=true` was
+approved. See the [CI selection contract](PERSONAL_ENROLLMENT.md): omitted/false
+uses NOT_REQUIRED without observation or charges, never PASS. Native restrictions,
+local tests and independent acceptance remain binding. The CI steps below apply
+only when required; historical results retain their original approved policy.
+
+
 Issue #42 adds an explicitly selected finite composition of M4 discovery,
 TicketPreparer, personal publication/product flow and unchanged per-Issue
 M1/M2 histories. This candidate needs independent exact-revision review and
@@ -84,7 +91,7 @@ accepted prerequisite verification. Its exact raw observations for every selecte
 original (including native dependency pages) are bound into publication consent.
 Both existing pre-upload/pre-CAS callbacks reobserve those complete targeted maps
 and actual accepted prerequisite receipts. This avoids repeating whole-repository
-inventories inside the unchanged 45-second/128-request batch; the raw-map limit
+inventories inside the bounded [shared operation](RUNTIME_LIMITS.md); the raw-map limit
 also stays81. No stale snapshot is called current and no cached READY grants a
 push. Standalone enrollment keeps its single-original map and prerequisite refusal.
 Each object authorization obtains a fresh actual M1 observation. Its generation
@@ -136,6 +143,14 @@ never POST again blindly. `report-status` observes; it does not manufacture guar
 accounting. The exact own comment's additive metadata is reconciled privately;
 unrelated source/version/native-edge/comment changes still stop admission.
 
+REPORT completion verification before POST checks the exact submitted reservation
+against its actual canonical snapshot. Only that coordination overlay may differ
+from accepted completion; original run, product, CI and independent Worker
+evidence remain required. This read-side predicate grants no effect authority.
+The subsequent transport callback separately requires its own in-flight marker
+and a fresh late Memory/permit/deadline check. A prior uncertain request is a
+refusal, never a reason to create another marker or submit again.
+
 Native merge remains HEAD_ATOMIC_BASE_OBSERVED, not atomic-base merge. Draft
 readiness remains a separately authorized external action. Automatic merge
 requires current project rules and its distinct explicit delegation; credentials
@@ -156,3 +171,13 @@ from all 577 accepted tests and the existing installation denominator. API and
 worker fixtures are synthetic. Exact source, observed failures, both Python
 versions, CI and actual independent review evidence belong to Issue #42/its Draft
 PR; historical #41 initial-publication ERROR remains UNKNOWN and unchanged.
+
+## Current storage cutover
+
+Current personal plans use version2 and actual single-store namespace selectors.
+Completion, REPORT and NEXT retain their semantic receipt/authority boundaries
+while sharing the current canonical reader. No old storage/plan import or owner
+renewal is supported. The inventories above remain historical source evidence;
+current focused controls use `CURRENT_CORE_TEST_INVENTORY.json`. Optional export
+is limited to the actual new PR/completion hooks described in
+[the current M1 integration contract](CURRENT_M1_INTEGRATION.md). D4 is NOT_RELEASED.

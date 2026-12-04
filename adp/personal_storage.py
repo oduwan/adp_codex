@@ -5,21 +5,20 @@ authority. Product workers never receive this directory or its contents.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import re
 import stat
 import time
 
-from .config import Config, load_json, safe_path
+from .config import load_json, safe_path
 from .discovery_schema import digest
 from .errors import ADPError
 from .execution_privacy import credential_shaped
-from .git import author, git, value
-from .memory import Memory
+from .git import value
 from .schema import encode, fields, require
-from .storage import atomic, locked
+from .storage import atomic, locked, mkdir_private
 
 LIMIT = 131072
 INTENT = "personal.json"
@@ -29,11 +28,47 @@ ROLE_LIMITS = {"maximum_tasks": 1, "maximum_rounds": 1, "maximum_parallel": 1,
                "code_reviewers": 2, "forensic_reviewers": 2,
                "maximum_check_observations": 3, "worker_seconds": 300}
 
+# Public wording is selected by known domain facts, never exception text.
+REFUSALS = {
+    "LEGACY_PROTOCOL": "Preserve the original window and receipts. Changed development instructions require separate prospective consent; do not replay or upgrade old grants.",
+    "ACTIVE_RESERVATION": "Reconcile the original active reservation and confirmed stop before new work; do not allocate a replacement.",
+    "EXPIRED_RESERVATION": "The original reservation is overdue. Preserve its deadline and stop evidence for supported accounting; do not backdate, renew or redispatch it.",
+    "FORENSIC_REQUIRED": "Independent bounded forensic disposition is required. Preserve the failed evaluations and original counters; do not retry development.",
+    "STOP_UNSAFE": "The original safety stop is terminal. Preserve its evidence and obtain the supported operator disposition; do not reset budgets.",
+    "OPERATOR_DECISION_REQUIRED": "The guard requires an explicit operator decision. Preserve its original disposition, evidence and finite budgets; do not reset or retry.",
+    "ACTIVE_CAMPAIGN": "Finish or reconcile the original finite diagnostic campaign before ordinary development; preserve all outcomes and limits.",
+    "UNSETTLED_GUARD": "Historical acceptance has an unfinished or terminal guard. Observe its original disposition; do not infer accepted completion or advance dependencies.",
+    "ROLE_BUDGET_EXHAUSTED": "The original finite role allowance is consumed. Preserve all requests and results; do not allocate a replacement or renew the window.",
+    "REVIEW_PURPOSE_MISMATCH": "The stopped Reviewer did not approve this exact code-review purpose. Preserve the original result and accounting; do not advance checks or allocate a replacement.",
+    "UNSAFE_PERMISSIONS": "Restore the original owning account and protected path permissions under operator control; ADP does not change permissions automatically.",
+    "STALE_SOURCE_OR_REVIEW": "The selected source or exact-SHA review no longer matches. Preserve the original receipt and obtain the required current review; do not reuse approval.",
+    "UNSETTLED_EFFECT": "The original effect is not canonically observed/accounted. Inspect its exact status and authorized reconciliation; do not submit a replacement.",
+    "NETWORK_BOUNDARY_UNRESOLVED": "An original transport boundary is in flight or unresolved. Inspect its stop evidence; status alone is not a reason to cancel foreground work or repeat delivery.",
+}
+
+
+def guard_observation(item, now):
+    """Read-only disposition, never a substitute for the actual Guard decision."""
+    active, mode = item["active"], item["mode"]
+    disposition = ("STOP_UNSAFE" if mode == "unsafe" else "OPERATOR_DECISION_REQUIRED" if mode == "operator" else
+        ("EXPIRED_RESERVATION" if now > active["deadline"] else "ACTIVE_RESERVATION") if active is not None else
+        "ACTIVE_CAMPAIGN" if item["campaign"] and item["campaign"]["stopped"] is None and None in item["campaign"]["results"] else
+        "FORENSIC_REQUIRED" if mode == "forensic" else "BOUNDED_RECOVERY_READY" if mode == "ready" else "NO_ACTIVE_RESERVATION")
+    exhausted = [name for name, limit in item["limits"].items()
+        if (item["counters"][name] > limit if name == "explorations" else item["counters"][name] >= limit)]
+    return {"disposition": disposition, "exhausted_counters": exhausted,
+        "reservation_remaining_seconds": active["deadline"] - now if active else None, "reservation_clock": "UTC_UNIX_SECONDS"}
+
 
 class PersonalBlocked(ADPError):
-    def __init__(self, code, action, *, status="BLOCKED"):
-        super().__init__(action)
+    def __init__(self, code, action, *, status="BLOCKED", subreason=None, cause=None):
+        require(subreason is None or subreason in REFUSALS, "Unsupported public refusal detail")
+        super().__init__(REFUSALS[subreason] if subreason is not None else action)
         self.reason, self.status = code, status
+        self.subreason = subreason
+        from .runtime_limits import causal_details
+        details = causal_details(cause)
+        self.causal = tuple(details.items()) if details else None
 
 
 def disjoint(a: Path, b: Path) -> bool:
@@ -48,11 +83,11 @@ def private_directory(path: Path, *, missing=False) -> Path:
         require(missing, "Retained personal state is unavailable")
         current = current.parent
     info = current.stat()
-    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
-            and not info.st_mode & 0o022, "Use an owned directory without group/other write access")
+    if not (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022):
+        raise PersonalBlocked("LOCAL_PATH_PROTECTION_UNVERIFIED", "", subreason="UNSAFE_PERMISSIONS")
     if path.exists():
-        require(stat.S_IMODE(path.stat().st_mode) == 0o700,
-                "Personal state requires an owned mode-0700 directory")
+        if stat.S_IMODE(path.stat().st_mode) != 0o700:
+            raise PersonalBlocked("LOCAL_PATH_PROTECTION_UNVERIFIED", "", subreason="UNSAFE_PERMISSIONS")
     return path
 
 
@@ -64,7 +99,7 @@ def create_private(path: Path) -> None:
         missing.append(current)
         current = current.parent
     for directory in reversed(missing):
-        directory.mkdir(mode=0o700)
+        mkdir_private(directory)
     private_directory(path)
 
 
@@ -73,6 +108,27 @@ def read_private(path: Path, *, optional=False):
     if not path.exists() and optional:
         return None
     return load_json(path, LIMIT, protected=True)
+
+
+def evidence_identity(path: Path):
+    """Current protected-file metadata, never an authentication verdict.
+
+    Immutable bytes may be reused only in the qualified owning lifetime. The
+    cooperative local-storage contract excludes malicious same-signature ABA.
+    Directory timestamps bind inventory membership; a file's parent identity
+    excludes timestamps so adding another runtime receipt does not replace it.
+    """
+    safe_path(path)
+    info = path.lstat()
+    directory = stat.S_ISDIR(info.st_mode)
+    private_directory(path if directory else path.parent)
+    require(directory or stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+            and not info.st_mode & 0o077 and info.st_nlink == 1 and info.st_size <= LIMIT,
+            "Worker/runtime evidence is not a protected regular file")
+    parent = path.parent.stat()
+    return (str(path), info.st_dev, info.st_ino, info.st_uid, info.st_mode, info.st_nlink,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+            parent.st_dev, parent.st_ino, parent.st_uid, parent.st_mode)
 
 
 def token_parts(token: str, now: int):
@@ -106,8 +162,8 @@ def validate_plan(plan, directory):
     fields(plan, "schema_version mode repository owner checkout administration issue issue_id original_digest discovery_digest "
         "governance_digest governance native_prerequisites admission feature paths criterion commit_message commit_body "
         "checks check_requirements required_check_names check_identity_status unresolved_check_names accept_native_job_records "
-        "branch_rules operations merge_mode publication author window guard effects")
-    require(type(plan["schema_version"]) is int and plan["schema_version"] == 1 and plan["mode"] == "PERSONAL",
+        "branch_rules operations merge_mode publication author window guard effects backup_repository")
+    require(type(plan["schema_version"]) is int and plan["schema_version"] == 2 and plan["mode"] == "PERSONAL",
             "Unsupported personal plan")
     repository, checkout, feature, window, effects = (plan[name] for name in ("repository", "checkout", "feature", "window", "effects"))
     fields(repository, "repository_id database_id node_id name default_branch")
@@ -133,15 +189,19 @@ def validate_plan(plan, directory):
     integer(window["expires_at"], 1)
     require(60 <= window["expires_at"] - window["issued_at"] <= 3600
             and type(window["nonce"]) is str and re.fullmatch("[0-9a-f]{32}", window["nonce"]), "Invalid personal finite window")
-    require(all(type(window[name]) is int and window[name] == maximum for name, maximum in ROLE_LIMITS.items()),
-            "Personal role/resource limits cannot be expanded")
-    fields(effects, "directory coordination coordination_remote memory private marker memory_ref")
+    # Existing protected grants keep their actual2/3; only fresh ordinary plans
+    # issue approved4/4. The episode shadow still uses original ROLE_LIMITS.
+    require(all(type(window[name]) is int for name in ROLE_LIMITS)
+            and all(window[name] == maximum for name, maximum in ROLE_LIMITS.items()
+                    if name not in ("code_reviewers", "maximum_check_observations"))
+            and (window["code_reviewers"], window["maximum_check_observations"]) in ((2, 3), (4, 4)),
+            "Unrecognized personal role/resource limits")
+    fields(effects, "directory store control inbox private marker memory_ref")
     from .guard_types import Limits, data
     require(plan["guard"] == {"limits": data(Limits()), "forensic_backend": "UNSUPPORTED_STOP", "budget_reset": "NOT_PERMITTED"}
             and effects["memory_ref"] == "refs/heads/adp/personal", "Accepted guard limits or original coordination ref changed")
-    require(effects["directory"] == str(directory) and effects["coordination"] == str(directory / "coordination")
-            and effects["coordination_remote"] == str(directory / "coordination.git")
-            and effects["memory"] == str(directory / "memory") and effects["private"] == str(directory / "private"),
+    require(effects["directory"] == str(directory) and effects["store"] == str(directory / "coordination.git")
+            and effects["control"] == str(directory / "control") and effects["inbox"] == str(directory / "inbox") and effects["private"] == str(directory / "private"),
             "Personal coordination destinations changed")
     common = Path(value(Path(checkout["path"]), "rev-parse", "--path-format=absolute", "--git-common-dir"))
     require(disjoint(directory, Path(checkout["path"])) and disjoint(directory, common)
@@ -168,7 +228,7 @@ def validate_plan(plan, directory):
     expected_ops = ["INSPECT", "EDIT", "STAGE", "COMMIT", "VALIDATE"] + (["BRANCH"] if feature["prepare"] else [])
     require(plan["operations"] == expected_ops and plan["merge_mode"] == "MANUAL"
             and plan["publication"] == "NOT_DELEGATED", "Personal mode has no implicit external effects")
-    require(plan["check_requirements"] in ("PRESENT", "VERIFIED_ABSENT", "UNKNOWN")
+    require(plan["check_requirements"] in ("PRESENT", "VERIFIED_ABSENT", "UNKNOWN", "NOT_REQUIRED")
             and plan["check_identity_status"] in ("NOT_REQUESTED", "OBSERVED", "UNKNOWN")
             and type(plan["accept_native_job_records"]) is bool, "Invalid check knowledge or provenance choice")
     checks = tuple(typed(RequiredCheck, row) for row in plan["checks"])
@@ -182,6 +242,10 @@ def validate_plan(plan, directory):
             string(item, 128)
     require(set(plan["required_check_names"]) == {row.name for row in checks} | set(plan["unresolved_check_names"]),
             "Prescribed check names cannot disappear")
+    if plan["check_requirements"] == "NOT_REQUIRED":
+        require(not checks and not plan["required_check_names"] and not plan["unresolved_check_names"]
+                and plan["accept_native_job_records"] is False and plan["check_identity_status"] == "NOT_REQUESTED",
+                "Optional GitHub CI cannot claim an observed check identity")
     if plan["check_requirements"] == "VERIFIED_ABSENT":
         require(not plan["required_check_names"] and not plan["governance"] and not feature["prepare"]
                 and plan["branch_rules"] and all(row["rules"] == "OBSERVED" for row in plan["branch_rules"]),
@@ -189,6 +253,8 @@ def validate_plan(plan, directory):
     require(type(plan["author"]) is list and len(plan["author"]) == 2, "Approved Git author required")
     for item in plan["author"]:
         string(item, 256)
+    from .backup import validate_selection
+    validate_selection(plan["backup_repository"])
     assert_public(plan)
 
 
@@ -196,14 +262,27 @@ def validate_plan(plan, directory):
 class PersonalState:
     directory: Path
     intent: dict
+    grant: dict | None = field(default=None, kw_only=True)
 
     @property
-    def plan(self):
+    def admission_plan(self):
         return self.intent["plan"]
 
     @property
+    def plan(self):
+        if self.grant is None:
+            return self.admission_plan
+        from .personal_continuation import effective
+        return effective(self, self.grant)
+
+    @property
+    def ci_selection(self):
+        from .personal_continuation import selection
+        return selection(self)
+
+    @property
     def repository_id(self):
-        return self.plan["repository"]["repository_id"]
+        return self.admission_plan["repository"]["repository_id"]
 
     @property
     def state(self):
@@ -214,30 +293,30 @@ class PersonalState:
         return Path(self.plan["feature"]["workspace"])
 
     def memory(self):
-        cfg = Config.discover(self.directory / "coordination", remote="memory",
-                              repository_id=self.repository_id, branch="adp/personal",
-                              storage=self.directory / "memory")
-        require(cfg.root == self.directory / "coordination", "Coordination root changed")
-        require(value(cfg.root, "remote", "get-url", "memory") == str(self.directory / "coordination.git"),
-                "Coordination endpoint changed")
-        require(value(self.directory / "coordination.git", "rev-parse", "--is-bare-repository") == "true",
-                "The original owned coordination remote is required")
-        return Memory(cfg, pinned_local_remote=self.directory / "coordination.git")
+        from .memory import Memory
+        return Memory(self.directory, self.repository_id, ref=self.admission_plan["effects"]["memory_ref"], author=tuple(self.admission_plan["author"]))
 
     def live(self, now, *, owner=False):
         current = load_state(self.directory)
-        require(current.intent == self.intent, "Personal enrollment changed; preserve the original intent")
+        require(current.intent == self.intent and current.grant == self.grant, "Personal enrollment changed; preserve the original intent")
         window = self.plan["window"]
         require(window["issued_at"] <= now < window["expires_at"], "Personal window expired")
         if owner:
             observed = self.memory().inspect()
             require(observed["health"] == "SYNCED" and observed["local_owner"],
                     "The original synchronized M1 owner is required")
+            if self.grant is not None:
+                require(self.grant["generation"] == observed["state"]["generation"]
+                        and self.grant["subject"]["owner"] == digest(observed["state"]["owner"]),
+                        "Continuation owner/generation changed")
         return self
 
 
 def load_state(directory: Path) -> PersonalState:
     private_directory(directory)
+    if (directory / "episode.json").exists():
+        from .personal_episode import load_episode
+        return load_episode(directory)
     row = read_private(directory / INTENT)
     fields(row, "schema_version kind phase plan original governance approval")
     require(type(row["schema_version"]) is int and row["schema_version"] == 1
@@ -258,7 +337,12 @@ def load_state(directory: Path) -> PersonalState:
             and row["original"]["number"] == row["plan"]["issue"]
             and row["plan"]["criterion"] == "original-ticket:" + row["original"]["revision"],
             "Original ticket and personal scope identity differ")
-    return PersonalState(directory, row)
+    personal = PersonalState(directory, row)
+    if row["phase"] == "ENROLLED":
+        observed = personal.memory().observation()
+        if observed["health"] == "SYNCED":
+            personal = PersonalState(directory, row, grant=observed["state"]["execution"].get("personal_grant"))
+    return personal
 
 
 def persist_intent(directory, plan, original, governance):
@@ -281,46 +365,12 @@ def persist_intent(directory, plan, original, governance):
 
 
 def initialize_coordination(personal: PersonalState, *, clock=None):
-    """Create only exact, approved local destinations, retaining partial intent.
-
-    An existing Git root is accepted only after verifying the immutable intent
-    and its exact destination/configuration. Canonical M1 initialization and
-    ownership are deliberately separate and use their existing initial-only CAS.
-    """
-    root = personal.directory
     read_clock = clock or (lambda: int(time.time()))
+    validate_plan(personal.plan, personal.directory)
     personal.live(read_clock())
-    require(load_state(root).intent == personal.intent, "Original personal intent is required")
-    name, email = personal.plan["author"]
-    for leaf in ("coordination", "coordination.git", "private"):
-        personal.live(read_clock())
-        path = root / leaf
-        if not path.exists():
-            path.mkdir(mode=0o700)
-        private_directory(path)
-    bare, checkout = root / "coordination.git", root / "coordination"
-    if not (bare / "HEAD").exists():
-        personal.live(read_clock())
-        require(not any(bare.iterdir()), "Unknown partial coordination remote requires reconciliation")
-        git(bare, "init", "--bare", "--initial-branch=coordination")
-    require(value(bare, "rev-parse", "--is-bare-repository") == "true", "Coordination remote changed")
-    if not (checkout / ".git").exists():
-        personal.live(read_clock())
-        require(not any(checkout.iterdir()), "Unknown coordination checkout requires reconciliation")
-        git(checkout, "init", "--initial-branch=coordination")
-    require(value(checkout, "rev-parse", "--show-toplevel") == str(checkout), "Coordination root changed")
-    require(value(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir") == str(checkout / ".git")
-            and value(checkout, "rev-parse", "--absolute-git-dir") == str(checkout / ".git"),
-            "Coordination Git administration differs from the approved destination")
-    from .git import optional_config
-    for key, expected in (("user.name", name), ("user.email", email),
-                          ("remote.memory.url", str(bare))):
-        actual = optional_config(checkout, key)
-        require(actual in (None, expected), "An existing coordination setting differs from the approved plan")
-        if actual is None:
-            personal.live(read_clock())
-            git(checkout, "config", key, expected)
-    require(author(checkout) == (name, email), "Approved coordination author changed")
+    create_private(personal.state)
+    # The accepted Memory core initializes its single store/control/inbox.
+    return personal.memory()
 
 
 def complete_setup(personal: PersonalState, *, clock=None):
@@ -345,11 +395,7 @@ def complete_setup(personal: PersonalState, *, clock=None):
             memory.claim("personal-operator", initial_only=True)
         else:
             require(observed["local_owner"], "A foreign M1 owner cannot be adopted")
-        if memory.inspect()["state"]["schema_version"] == 1:
-            personal.live(read_clock())
-            memory.upgrade_guard(authorized=True)
         personal.live(read_clock())
-        ExecutionJournal(memory).upgrade(authorized=True)
         current = load_state(personal.directory)
         if current.intent["phase"] != "ENROLLED":
             personal.live(read_clock())

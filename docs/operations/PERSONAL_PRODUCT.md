@@ -1,5 +1,12 @@
 # Personal single-Issue product flow — M10-B
 
+GitHub CI is optional for new personal enrollments unless `github_ci=true` was
+approved. See the [CI selection contract](PERSONAL_ENROLLMENT.md): omitted/false
+uses NOT_REQUIRED without observation or charges, never PASS. Native restrictions,
+local tests and independent acceptance remain binding. The CI steps below apply
+only when required; historical results retain their original approved policy.
+
+
 Issue #41 composes the actual M7 forge/CAS, #21 native evidence and M1/M2/M3
 with personal enrollment and #40 publication. No second GitHub backend,
 external trust service, manual JSON, CI runner, workflow dispatch or sandbox is
@@ -21,7 +28,7 @@ needs `--repo ABSOLUTE_PROJECT --remote SELECTED_REMOTE --directory ORIGINAL`.
    token, `--authorize-pr --authorize-memory-write --confirm-project-rules
    --assume-administrative-quiescence`. Memory approval explicitly selects the
    accepted internal execution v1→v2 migration. Reads never migrate.
-3. `ci-preview`, then `check-ci --reviewed TOKEN --authorize-execution`, observes
+3. When CI is required, `ci-preview`, then `check-ci --reviewed TOKEN --authorize-execution`, observes
    project checks. Show any selected `--accept-native-job-records` in both calls;
    it accepts actual job records with unknown counts, not invented test counts
    or Actions attempt IDs. Original selected and native required checks apply.
@@ -49,10 +56,15 @@ separate authority. No issue text or returned instruction becomes an operand.
 Present committed governance and positively observed native policy apply.
 403/UNKNOWN is never absence. Unknown rules, code-owner/actor-specific review
 obligations, queues or unrepresented constraints block the affected operation.
+When CI is off and native policy requires no checks, GitHub's `unstable`
+(mergeable with non-passing commit status) is permitted alongside `clean`. Draft,
+blocked, dirty, behind and unknown mergeability still stop; the same predicate
+runs at preview and immediately before dispatch. Required CI retains clean-only
+readiness. No native protection or server restriction is bypassed.
 Native approvals require exact current SHA, non-authorship and actual eligible
 collaborator permissions; Codex does not fabricate GitHub approvals.
 
-Empty names with UNKNOWN governance stay UNKNOWN. Verified absent requirements
+For retained pre-option plans, empty names with UNKNOWN governance stay UNKNOWN. Verified absent requirements
 produce `NOT_REQUIRED`, never a fabricated zero-test PASS. An operator who has
 actually interpreted current governance as adding no checks can explicitly
 select `--confirm-no-required-checks` in the CI proposal/action. That records
@@ -63,13 +75,13 @@ to independent product review. Workflow YAML alone prescribes no status.
 ID from the same verified detail. Current SHA/repository/PR/origin, run identity,
 completeness, timestamps and unknown denominators are preserved. PENDING, FAIL,
 ERROR, SKIP, TIMEOUT, CANCELLED, UNKNOWN, missing, stale, partial and foreign
-records cannot merge. Native identity attempts consume the same original
+required records cannot authorize merge. Native identity attempts consume the same original
 observation before their first read. Missing, ambiguous or unavailable origins
 retain UNKNOWN and close that exact M2 attempt; no policy/result is invented.
 Saved live permits are validated before reads. Lost delivery never restarts the
 observation; a saved accounted result reconciles locally without another HTTP
 request, charge or begin. Counter checkpoints recover the same original charge.
-Native evidence is freshly observed again before merge,
+When CI is required, native evidence is freshly observed again before merge,
 charged to the original aggregate observation cap. Changed native result
 identities invalidate review; a new nonce for identical results invents none.
 ADP never executes or changes target CI.
@@ -78,12 +90,15 @@ ADP never executes or changes target CI.
 
 Actual failed checks/rejected review are same-ticket feedback. Use
 `product-preview --for-operation correct` and its authorized `product-resume`.
-Original scope, paths, task, role counts and expiry remain. One prospectively
-defined compound correction holds the existing Developer permit through scoped
-staging/candidate review and one commit, under the same deadline. Actual worker
-metrics and whole-attempt elapsed time are accounted before source transition.
-The candidate has its own semantic guard within that remaining deadline; the
-new committed SHA needs a fresh code review. Historical attempts never combine.
+Original scope, paths, task, role counts and expiry remain. Protocol-2 Product
+corrections use the same [logical development accounting](../PROGRESS_GUARD.md)
+as local personal development. The separate Product compound-correction path is
+removed. A prospective logical attempt includes Developer, independently scoped
+staging/commit and exact-SHA evaluation, with separate bounded stage permits.
+Successful internal stages preserve counters until independent evaluation;
+failed stages account normally. Actual Worker metrics are charged once, without
+adding overlapping whole-attempt elapsed time. No old permit is extended or
+rebound across a source transition. Historical attempts never combine.
 
 Original publication receipts stay immutable. A corrected-SHA publication needs
 new exact consent and an append-only revision intent, reusing #40 expected-old
@@ -132,8 +147,11 @@ unknown mergeability and unsupported protections need a supported alternative
 or human action. A Draft waits for separately authorized external readiness;
 no PR_READY endpoint is added.
 
-Normal-user stored `gh auth`, private pipes, fixed origin, supervised five-second
-requests/45-second dispatch and durable unknown-stop fencing are reused. Product
+Normal-user stored `gh auth`, private pipes, fixed origin, supervised requests
+and durable unknown-stop fencing are reused. The centralized
+[runtime profile](RUNTIME_LIMITS.md) bounds fresh operations; old consent/M2
+reservations retain their original ceilings. Reviewer/Developer execution budgets
+remain separate; these preferences never grant or extend Worker execution. Product
 mutation selection permits only Draft PR POST and exact-head merge PUT, not
 Git uploads, reports or issue writes. The [personal quiescence
 warrant](PERSONAL_PUBLICATION.md) remains conditional; it is not signed-App
@@ -175,7 +193,7 @@ SHA invalidates the old approval. M3 fallback provenance is explicitly
 `personal:operator-plan-disabled-base-policy`, never actual-native absence.
 
 The fallback's empty observed-check set and zero native-review minimum are not
-absence claims. Original governance/selected check names remain mandatory, genuine
+absence claims. Original governance and explicitly required check names remain binding, genuine
 post-PR evidence is still bound to current SHA/PR, independent Codex review is
 still required and merge remains manual without separate delegation. Missing,
 stale, failed or pending project CI never becomes PASS. No target CI is changed.

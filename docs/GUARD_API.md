@@ -1,3 +1,9 @@
+> Current storage cutover: Issue #76 D2 directly initializes the complete current
+> schema. The format-migration and mirror-storage examples below are historical;
+> their APIs/CLI commands are removed. Current semantic Guard/execution contracts
+> remain required. See [current state contract](STATE_CONTRACT.md); full consumer
+> integration and product qualification remain D3/D4, NOTRUN in D2.
+
 # Executable Progress Guard API and migration
 
 M2 is accepted through PR #8 for Issue #2. The accepted M1 behavior remains

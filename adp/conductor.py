@@ -23,7 +23,7 @@ from .guard_types import (Action, ActionKind, Attestation, DecisionKind, Observa
     Permit, Progress, ProgressKind, data)
 from .policy import PolicyProvider
 from .policy_types import Check, Effect, Operation, Qualifications, Request, Review
-from .schema import MAX_JOURNAL, integer, key, require, string
+from .schema import integer, key, require, string
 from .storage import _MUTEX
 
 
@@ -73,7 +73,11 @@ class Conductor:
         return evidence
 
     def status(self):
-        observed = self.journal.inspect()
+        observed = self.memory.inspect()
+        if observed["health"] != "SYNCED":
+            return {"mode": "READ_ONLY", "status": "OBSERVATION_UNAVAILABLE",
+                    "memory_health": observed["health"], "foreground": "UNKNOWN"}
+        require(observed["state"]["schema_version"] == 3, "Current execution schema is required")
         execution = copy.deepcopy(observed["state"]["execution"])
         # A checkpoint is no promise that a process is still running.
         for task in execution["tasks"].values():
@@ -81,8 +85,10 @@ class Conductor:
                 if job["status"] in ("PREPARED", "RUNNING"):
                     observation = self.runtime.observe(job["request_id"])
                     job["observed_runtime"] = observation.status
+        self.memory._view_boundary(observed)
         return {"mode": "READ_ONLY", "generation": observed["state"]["generation"],
-                "local_owner": observed["local_owner"], "execution": execution}
+                "local_owner": observed["local_owner"], "execution": execution,
+                "memory_checkpoint": observed["checkpoint"], "observation_scope": "COHERENT_COMMITTED_M1_NOT_REMOTE_READINESS"}
 
     def _task(self, admission):
         return self.journal.inspect()["state"]["execution"]["tasks"][key(admission.task_id)]
@@ -90,8 +96,8 @@ class Conductor:
     def _project(self, admission):
         require(admission.workspace_key in self.projects, "Select an explicit project workspace")
         project = self.projects[admission.workspace_key]
-        require(project.root.is_dir() and project.root.resolve() != self.memory.path.resolve()
-                and not self.memory.path.resolve().is_relative_to(project.root.resolve()), "Worker workspace overlaps canonical memory")
+        require(project.root.is_dir() and not project.root.resolve().is_relative_to(self.memory.directory)
+                and not self.memory.directory.is_relative_to(project.root.resolve()), "Worker workspace overlaps canonical memory")
         require(not Path(__file__).resolve().is_relative_to(project.root.resolve()), "Install the trusted Conductor outside product workspaces")
         return project
 
@@ -113,12 +119,11 @@ class Conductor:
     def _admit(self, admission, track, generation):
         self._validate_admission(admission)
         execution = self.journal.inspect()["state"]["execution"]
-        if execution["schema_version"] == 3:
-            for effect in execution["ticket_effects"].values():
-                if effect["task_id"] == admission.task_id or effect["request"]["issue_id"] == admission.identity.issue_id:
-                    require(effect["task_id"] == admission.task_id and effect["status"] == "OBSERVED" and self.guard.inspect(effect["task_id"],
-                        effect["requirement"]).kind == DecisionKind.ALLOW,
-                        "Ticket effects/finite preparation guard must be reconciled before code admission")
+        for effect in execution["ticket_effects"].values():
+            if effect["task_id"] == admission.task_id or effect["request"]["issue_id"] == admission.identity.issue_id:
+                require(effect["task_id"] == admission.task_id and effect["status"] == "OBSERVED" and self.guard.inspect(effect["task_id"],
+                    effect["requirement"]).kind == DecisionKind.ALLOW,
+                    "Ticket effects/finite preparation guard must be reconciled before code admission")
         project = self._project(admission)
         candidates = [c for c in track.candidates if c.identity == admission.identity]
         require(len(candidates) == 1, "Admitted issue identity is not in the current track")
@@ -129,7 +134,7 @@ class Conductor:
             project.product_flow.authorize_scope(admission, candidate,
                 value(project.root, "rev-parse", "HEAD"), initial=prior is None,
                 completed=prior is not None and prior["stage"] == "COMPLETE")
-        require(candidate.repository.memory_id == self.memory.config.identity, "Provider/memory identity binding differs")
+        require(candidate.repository.memory_id == self.memory.repository_id, "Provider/memory identity binding differs")
         existing = self.journal.inspect()["state"]["execution"]["tasks"].get(key(admission.task_id))
         if existing:
             require(existing["admission"] == digest(admission) and existing["identity"] == data(admission.identity), "Resumed admission changed")
@@ -155,7 +160,7 @@ class Conductor:
         require(candidate.status == Status.READY, "Only independently qualified current M4 READY tasks may start")
         require(value(project.root, "rev-parse", "HEAD") == admission.expected_revision
                 and candidate.repository.checkout_sha == admission.expected_revision, "Admission source SHA is stale")
-        observed = self.memory.inspect()
+        observed = self.memory.observation()
         if key(admission.task_id) not in observed["tasks"]:
             self.memory.add_task(admission.task_id, admission.expected_revision)
         else:
@@ -224,7 +229,7 @@ class Conductor:
         observed = self.journal.inspect()
         require(observed["local_owner"], "Current M1 Conductor ownership is required")
         generation = observed["state"]["generation"]
-        run_scope = {"repository": self.memory.config.identity, "generation": generation,
+        run_scope = {"repository": self.memory.repository_id, "generation": generation,
             "admissions": [data(a) for a in admissions], "track": digest(track), "parallel": maximum_parallel,
             "rounds": rounds, "runtime": data(capabilities)}
         self._grant("execution/run", digest(run_scope), context=run_scope)
@@ -414,7 +419,7 @@ class Conductor:
             head = value(project.root, "rev-parse", "HEAD")
             allowed_head = head == job["revision"]
             if job["role"] == Role.DEVELOPER and not allowed_head:
-                action_id = digest({"repository": self.memory.config.identity, "task": admission.task_id,
+                action_id = digest({"repository": self.memory.repository_id, "task": admission.task_id,
                     "iteration": self._task(admission)["product_iteration"], "attempt": job["request_id"], "operation": Operation.COMMIT})
                 action = self.journal.inspect()["state"]["execution"]["actions"].get(action_id)
                 observed_commit = project.git_port.observe(action) if action else None
@@ -479,12 +484,12 @@ class Conductor:
     def _privacy_preflight(self):
         # A legacy tainted checkpoint/journal needs operator remediation. Any
         # ordinary checkpoint would otherwise copy the disclosure again.
-        observed = self.memory.inspect()
+        observed = self.memory.observation()
         snapshots = [observed.get("state", {})]
         pending = self.memory.control / "pending.json"
         if pending.exists():
-            from .config import load_json
-            snapshots.append(load_json(pending, MAX_JOURNAL).get("state", {}))
+            journal = self.memory._recovery_document()
+            snapshots.append(self.memory._read_ref(journal["candidate"])[0])
         require_clean_execution(*snapshots)
 
     def _public_worker_output(self, admission, job, payload, *, cached=False):
@@ -505,7 +510,7 @@ class Conductor:
                     Observation(Outcome.UNKNOWN, (reference,), tuple(item["unresolved"]), risk=risk))
 
     def _deliver(self, admission, assignment_id, job, outcome, *, evidence=(), summary=None):
-        observed = self.memory.inspect()
+        observed = self.memory.observation()
         task = observed["tasks"][key(admission.task_id)]
         assignment = task["assignments"][assignment_id]
         result = {"outcome": outcome if outcome in ("PASS", "FAIL", "ERROR", "SKIP", "UNKNOWN") else "ERROR",
@@ -513,7 +518,7 @@ class Conductor:
         envelope = {"schema_version": 1, "task_key": key(admission.task_id), "assignment_id": assignment_id,
             "generation": job["generation"], "worker": "worker:" + job["request_id"], "source_revision": job["revision"], "result": result}
         from .config import load_json
-        inbox = self.memory.path / "inbox" / (key(assignment_id) + ".json")
+        inbox = self.memory.inbox / (key(assignment_id) + ".json")
         if assignment["status"] == "accepted":
             require(assignment["result"] == result, "Duplicate delivery contradicts immutable accepted result")
             if inbox.exists():
@@ -557,7 +562,7 @@ class Conductor:
             project.product_flow.authorize_scope(admission, candidate, self._task(admission)["revision"])
         permit = typed(Permit, job["permit"])
         task_key = key(admission.task_id)
-        action_id = digest({"repository": self.memory.config.identity, "task": admission.task_id,
+        action_id = digest({"repository": self.memory.repository_id, "task": admission.task_id,
             "iteration": self._task(admission)["product_iteration"], "attempt": "publication" if request.operation in (Operation.PR, Operation.REPORT, Operation.MERGE) else job["request_id"],
             "operation": request.operation})
         existing = self.journal.inspect()["state"]["execution"]["actions"].get(action_id)
@@ -700,7 +705,7 @@ class Conductor:
 
     def _recover_orphans(self, admission, generation):
         """Account interrupted pre-dispatch reservations, never replace them silently."""
-        observed = self.memory.inspect()
+        observed = self.memory.observation()
         task = observed["tasks"][key(admission.task_id)]
         recorded = self._task(admission)["jobs"]
         for aid, assignment in task["assignments"].items():
@@ -738,7 +743,7 @@ class Conductor:
         paths = tuple(sorted({p.decode() for p in changed if p}))
         require(all(any(path == allowed or path.startswith(allowed + "/") for allowed in admission.allowed_paths) for path in paths), "Worker edited outside admitted source paths")
         revision = job["revision"]
-        commit_id = digest({"repository": self.memory.config.identity, "task": admission.task_id,
+        commit_id = digest({"repository": self.memory.repository_id, "task": admission.task_id,
             "iteration": self._task(admission)["product_iteration"], "attempt": job["request_id"], "operation": Operation.COMMIT})
         committed = self.journal.inspect()["state"]["execution"]["actions"].get(commit_id)
         if committed is not None:
@@ -917,17 +922,22 @@ class Conductor:
         job["receipt"] = "publication:" + job["request_id"]
         job["result"] = data(WorkerResult(Outcome.PASS, False, (), "Observed product publication"))
         project = self._project(admission)
+        opened = False
         if task["kind"] == "PRODUCT":
             qualifications = lambda provider, plan: self._qualifications(provider, plan, task["review"])
             self._action(admission, job, Request(Operation.PUSH), generation, qualifications=qualifications)
+            prior_pr = any(a["operation"] == Operation.PR and a["task_key"] == key(admission.task_id)
+                and a["revision"] == task["revision"] and a["generation"] == generation and a["status"] == "OBSERVED"
+                for a in self.journal.inspect()["state"]["execution"]["actions"].values())
             pr = self._action(admission, job, Request(Operation.PR, summary=admission.summary), generation,
                 payload_extra={"revision": task["revision"], "body": admission.product_goal}, qualifications=qualifications)
+            opened = not prior_pr
             body = f"Completed {admission.product_goal}\n\nValidated prescribed checks and independent review at {task['revision']}.\n{pr.reference}"
             target = next(c.issue.url for c in self.readiness.observe().candidates if c.identity == admission.identity)
             report = self._action(admission, job, Request(Operation.REPORT, report_target=target, report_body=body), generation,
                 payload_extra={"revision": task["revision"]},
                 qualifications=qualifications)
-            publication_id = digest({"repository": self.memory.config.identity, "task": admission.task_id, "iteration": task["product_iteration"]})
+            publication_id = digest({"repository": self.memory.repository_id, "task": admission.task_id, "iteration": task["product_iteration"]})
             def saved(execution, state, tasks):
                 matching = next(k for k, a in execution["actions"].items() if a["operation"] == Operation.REPORT and a["task_key"] == key(admission.task_id))
                 execution["publications"][publication_id] = {"action": matching, "body_digest": digest(body), "reference": report.reference}
@@ -939,6 +949,12 @@ class Conductor:
             current["jobs"][assignment_id].update(status="COMPLETE", receipt=job["receipt"], result=job["result"])
             current["stage"] = "COMPLETE"
         self.journal.change(finish)
+        if opened:
+            from .backup import milestone
+            milestone(self, admission.identity, "PR_OPEN")
+        if getattr(self, "track", None) is None:
+            from .backup import milestone
+            milestone(self, admission.identity, "TICKET_COMPLETE")
 
     def _forensic(self, admission, generation):
         request = self.guard.request_forensic(admission.task_id, self._requirement(admission))
@@ -967,14 +983,12 @@ class Conductor:
                         if hasattr(project.forge, "unconfirmed_contexts")), "Unconfirmed forge transport stop refuses handoff")
         observed = self.journal.inspect()
         require(observed["local_owner"], "Only the owning Conductor may hand off")
-        if observed["state"]["execution"]["schema_version"] in (2, 3):
-            require(not any(a["operation"] in (Operation.PR, Operation.MERGE, Operation.REPORT)
-                            and a["status"] in ("SUBMITTED", "UNKNOWN")
-                            for a in observed["state"]["execution"]["actions"].values()),
-                    "Unreconciled forge delivery refuses handoff")
-        if observed["state"]["execution"]["schema_version"] == 3:
-            require(all(e["status"] == "OBSERVED" for e in observed["state"]["execution"]["ticket_effects"].values()),
-                    "Unreconciled ticket effect refuses handoff")
+        require(not any(a["operation"] in (Operation.PR, Operation.MERGE, Operation.REPORT)
+                        and a["status"] in ("SUBMITTED", "UNKNOWN")
+                        for a in observed["state"]["execution"]["actions"].values()),
+                "Unreconciled forge delivery refuses handoff")
+        require(all(e["status"] == "OBSERVED" for e in observed["state"]["execution"]["ticket_effects"].values()),
+                "Unreconciled ticket effect refuses handoff")
         for task in observed["state"]["execution"]["tasks"].values():
             for assignment_id, job in task["jobs"].items():
                 require(job["validation_stop"] not in ("RUNNING", "UNKNOWN"), "Unconfirmed validation descendants refuse handoff")
@@ -1001,5 +1015,5 @@ class Conductor:
                 refs = value(project.root, "ls-remote", "--refs", remote, task["source_ref"]).splitlines()
                 published = refs[0].split()[0] if len(refs) == 1 else None
             require(published == task["revision"], "Unpublished product source is not portable; handoff refused")
-        require(self.memory.inspect()["inbox_count"] == 0, "Process immutable inbox results before handoff")
+        require(self.memory.observation()["inbox_count"] == 0, "Process immutable inbox results before handoff")
         return self.memory.handoff()

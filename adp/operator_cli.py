@@ -93,7 +93,7 @@ def run(args, *, expected_binding=None, before_effects=None):
         return invoke()
     from .execution_memory import invocation_lock
     from .memory import Memory
-    with invocation_lock(Memory(p.memory_config()).control) as lease:
+    with invocation_lock(p.memory().control) as lease:
         before_effects()
         return invoke(lease)
 
@@ -126,7 +126,10 @@ def exit_report(profile,controller,result,command):
         'Inspect the specific task blocker; supply required authority/provider evidence or correct within original scope and remaining M2 budget')
     if track and track['used_rounds']>=track['maximum_rounds'] and outcome!='COMPLETE':
         action='Finite track budget exhausted; obtain operator disposition without resetting counters or silently renewing the window'
-    return {'status':outcome,'tasks':rows,'next_action':action,'generation':observed['state']['generation'],
+    report = {'status':outcome,'tasks':rows,'next_action':action,'generation':observed['state']['generation'],
         'window':{'id':track['id'],'used_rounds':track['used_rounds'],'maximum_rounds':track['maximum_rounds'],
             'expires_at':track['expires']} if track else None,
         'background_work':result.get('background_work','UNKNOWN'),'unconfirmed_contexts':result.get('unconfirmed_contexts',[])}
+    if getattr(controller.conductor, 'backup_results', None):
+        report['backup'] = controller.conductor.backup_results
+    return report

@@ -45,7 +45,7 @@ class TicketPublisher:
     def __init__(self, conductor, admission, service, *, envelope="OBSERVED_VERSION"):
         from .conductor import Conductor
         require(type(conductor) is Conductor and type(service) is GitHubCAS
-                and service.target.memory_id == conductor.memory.config.identity
+                and service.target.memory_id == conductor.memory.repository_id
                 and admission.identity.repository_id == service.target.memory_id, "Actual pinned ticket execution ports required")
         self.c, self.admission, self.service, self.envelope = conductor, admission, service, envelope
         self.service.bind_control(conductor.memory.control)
@@ -258,7 +258,7 @@ class TicketPublisher:
                 "generation": row["generation"], "worker": assignment["worker"], "source_revision": assignment["source_revision"],
                 "result": {"outcome": "PASS", "summary": "Observed the authorized ticket effect", "evidence": [receipt]}}
         from .config import load_json
-        inbox = c.memory.path / "inbox" / (key(row["assignment"]) + ".json")
+        inbox = c.memory.inbox / (key(row["assignment"]) + ".json")
         if inbox.exists():
             require(load_json(inbox) == envelope, "Conflicting immutable ticket delivery")
         if assignment["status"] == "pending":

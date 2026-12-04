@@ -112,9 +112,9 @@ def _proposal(c, request_id: str, *, checkpoint: str | None = None, expected: st
             "Only the same stopped unapproved NOTRUN Developer can be proposed")
     observed = c.memory.inspect()
     require(observed["health"] == "SYNCED" and observed["local_owner"], "The original synchronized canonical owner is required")
-    base = checkpoint or observed["local_head"]
+    base = checkpoint or observed["checkpoint"]
     sha(base)
-    git(c.memory.config.root, "merge-base", "--is-ancestor", base, observed["local_head"])
+    c.memory._write_git("merge-base", "--is-ancestor", base, observed["checkpoint"])
     state, tasks = c.memory._read_ref(base)
     task = tasks[key(c.task_id)]
     require(len(tasks) == 1 and len(task["assignments"]) == 2 and len(c.workers.records()) == 2,
@@ -172,10 +172,10 @@ def _proposal(c, request_id: str, *, checkpoint: str | None = None, expected: st
         stage, steps = "TERMINAL_UNKNOWN_OBSERVED", 2
     else:
         raise PersonalBlocked("ARCHIVAL_STATE_CHANGED", "Preserve the exact checkpoint and effects for operator disposition.")
-    require(int(value(c.memory.config.root, "rev-list", "--count", base + ".." + observed["local_head"])) == steps,
+    require(int(c.memory._write_git("rev-list", "--count", base + ".." + observed["checkpoint"]).decode().strip()) == steps,
             "Canonical history contains unrelated changes")
     if steps:
-        history = value(c.memory.config.root, "rev-list", "--parents", "--max-count=" + str(steps), observed["local_head"]).splitlines()
+        history = c.memory._write_git("rev-list", "--parents", "--max-count=" + str(steps), observed["checkpoint"]).decode().strip().splitlines()
         require(all(len(line.split()) == 2 for line in history) and history[-1].split()[1] == base,
                 "Archival history must contain only the exact linear checkpoints")
         if steps == 2:
@@ -192,7 +192,7 @@ def _proposal(c, request_id: str, *, checkpoint: str | None = None, expected: st
             and _stopped(c, row) == evidence["developer"] and _stopped(c, original) == evidence["original"]
             and _seals(c, row, original) == evidence["seals"], "Evidence changed during read-only archival inspection")
     view = {"schema_version": 1, "status": "ARCHIVAL_PROPOSAL_ONLY", "mode": "READ_ONLY", "reference": reference,
-        "checkpoint": base, "observed_checkpoint": observed["local_head"], "binding": binding, "stage": stage,
+        "checkpoint": base, "observed_checkpoint": observed["checkpoint"], "binding": binding, "stage": stage,
         "worker_outcome": "NOTRUN", "delivery_outcome": "UNKNOWN", "product_acceptance": "NOT_ACCEPTED",
         "abandon_evidence_reference": result["evidence"][0],
         "m2_disposition": {"outcome": "UNKNOWN", "decision": "STOP_UNSAFE", "reason": EXPIRED_REASON,

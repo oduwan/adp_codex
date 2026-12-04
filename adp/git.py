@@ -9,10 +9,12 @@ import time
 from pathlib import Path
 
 from .errors import ConfigurationError, GitError
+from .runtime_limits import measured
 
 SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 
 
+@measured("git.native")
 def git(path: Path, *args: str, input: bytes | None = None,
         limit: int = 8 * 1024 * 1024) -> bytes:
     env = os.environ.copy()
@@ -28,7 +30,10 @@ def git(path: Path, *args: str, input: bytes | None = None,
              "-c", "protocol.ext.allow=never", "-c", "core.attributesFile=/dev/null",
              "-c", "commit.gpgsign=false", "-C", str(path), *args],
             stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env) as process:
+            # Git does not apply sharedRepository permissions to every artifact
+            # (notably linked-worktree metadata). Keep creation private in this
+            # child only, without changing the Conductor/Worker/login umask.
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, umask=0o077) as process:
             try:
                 if input is not None:
                     process.stdin.write(input)
@@ -73,7 +78,12 @@ def optional_config(path: Path, name: str) -> str | None:
 def author(path: Path) -> tuple[str, str]:
     name = optional_config(path, "user.name") or ""
     email = optional_config(path, "user.email") or ""
-    if (not name.strip() or len(name) > 100 or any(ord(c) < 32 for c in name)
+    return validate_author(name, email)
+
+
+def validate_author(name: str, email: str) -> tuple[str, str]:
+    """The same explicit public/project-safe author for product or canonical Git."""
+    if (type(name) is not str or type(email) is not str or not name.strip() or len(name) > 100 or any(ord(c) < 32 for c in name)
             or "<" in name or ">" in name or "/" in name or "\\" in name
             or not re.fullmatch(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", email)
             or email.endswith((".local", ".localhost", ".internal"))):

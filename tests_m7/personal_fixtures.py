@@ -38,7 +38,7 @@ class PersonalFixture(GitFixture):
         entries[self.prefix + "/rules/branches/trunk"] = Response(200, [])
         self.transport = PersonalReads(entries)
         self.directory = self.base / "personal-state"
-        self.choices = PersonalChoices(1, self.directory, ("product",), branch="work/issue-1")
+        self.choices = PersonalChoices(1, self.directory, ("product",), branch="work/issue-1", github_ci=True)
         self.now = 1000
 
     def observe(self):

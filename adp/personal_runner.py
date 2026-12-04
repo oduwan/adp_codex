@@ -6,16 +6,18 @@ project-evidence ports directly. Code review never implies product acceptance.
 """
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
+import hashlib
 from pathlib import Path
 import time
 
+from .personal_read_frame import qualified as historical_operation
 from .codex_runtime import CodexExecRuntime
 from .config import Config
 from .discovery_schema import digest, typed
 from .discovery_types import Identity
 from .enrollment import local_checkout
-from .errors import ADPError, GitError
+from .errors import ADPError, Conflict, GitError
 from .execution_memory import invocation_lock
 from .execution_policy import ReservedSafety
 from .execution_ports import GitExecutionPort, index_digest
@@ -24,14 +26,15 @@ from .execution_containment import admin_seal, source_seal
 from .git import author, git, value
 from .guard import ProgressGuard
 from .guard_types import Action, ActionKind, DecisionKind, Observation, Outcome, Permit, Requirement, data
+from .personal_ci import github_ci_required, not_requested
 from .personal_authority import PersonalAuthority
-from .personal_enrollment import governance, selection
-from .personal_git import administration
+from .personal_enrollment import PersonalChoices, governance, selection
+from .personal_history_product_git import administration
 from .personal_storage import INTENT, LIMIT, PersonalBlocked, create_private, read_private
 from .personal_workers import PersonalWorkers
 from .policy import PolicyProvider
 from .policy_adapters import GitPolicyAdapter
-from .policy_types import Authorization, Effect, Operation, Permission, RepositorySnapshot, Request, Rules, SourceClaim, SourceKind, Task
+from .policy_types import Authorization, Document, Effect, Operation, Permission, RepositorySnapshot, Request, Rules, SourceClaim, SourceKind, Task
 from .project_validation import ProjectValidation
 from .project_validation_github import GitHubEvidenceSource
 from .project_validation_types import EvidencePolicy, Phase, RequiredCheck
@@ -41,8 +44,80 @@ from .storage import atomic
 
 class LocalPolicyAdapter(GitPolicyAdapter):
     """Inspect actual local Git state; remote refs stay honestly UNKNOWN."""
+    def __init__(self, config, *, _governance_digest=None, **kwargs):
+        super().__init__(config, **kwargs)
+        self._governance_digest = _governance_digest
+
     def _remote_refs(self, config):
         raise GitError("Personal local-draft mode does not contact a Git remote")
+
+    def inspect_entry(self, config, checkout):
+        """Consume this call's actual checkout/config, never an ALLOW result."""
+        fields(checkout, "path remote repository ref head")
+        require(type(config) is Config and config == self.config
+                and checkout["path"] == str(config.root) and checkout["remote"] == config.remote,
+                "Local policy entry belongs to another checkout/configuration")
+        # local_checkout accepts only the canonical HTTPS GitHub spelling.
+        # Its parsed name has already removed ONE optional .git suffix.
+        fingerprint = hashlib.sha256(("https://github.com/" + checkout["repository"]).encode()).hexdigest()
+        return self._inspect(config, _source=(checkout["head"], checkout["ref"], fingerprint))
+
+    def _documents(self, root, head):
+        if self._governance_digest is None:
+            return super()._documents(root, head)
+        require(not self.injected and len(self.paths) <= 15
+                and all(kind == SourceKind.GOVERNANCE for _, kind in self.paths),
+                "The local governance observation cannot include other policy sources")
+        documents = governance(root, _revision=head, _regular_modes=("100644",))
+        require({document["path"] for document in documents} == {path for path, _ in self.paths}
+                and digest(documents) == self._governance_digest, "Project governance changed")
+        return [Document(document["path"], SourceKind.GOVERNANCE,
+                         hashlib.sha256(document["content"].encode("utf-8")).hexdigest())
+                for document in documents]
+
+
+@dataclass(frozen=True)
+class AdvanceSelection:
+    """Explicit conditional operands for one enrolled foreground slice."""
+    operations: tuple[str, ...] = ()
+    stop_after: str = "REVIEW"
+    title: str | None = None
+    body: str | None = None
+    authorize_memory: bool = False
+    assume_quiescence: bool = False
+    confirm_rules: bool = False
+    accept_plan_unavailable: bool = False
+    accept_native: bool = False
+    confirm_no_checks: bool = False
+    delegate_merge: bool = False
+    merge_method: str = "merge"
+    accept_envelope: bool = False
+    completion_reviewed: str | None = None
+    confirm_acceptance: bool = False
+    next_choices: PersonalChoices | None = None
+    next_reviewed: str | None = None
+    setup_approved: str | None = None
+
+    def values(self):
+        require(type(self.operations) is tuple and all(type(op) is str for op in self.operations)
+                and len(set(self.operations)) == len(self.operations)
+                and set(self.operations) <= set("RUN PUSH PR CI REVIEW CORRECT MERGE COMPLETE REPORT NEXT".split())
+                and self.stop_after in "RUN PUSH PR CI REVIEW MERGE COMPLETE REPORT NEXT".split(), "Unsupported finite advance selection")
+        require(all(type(getattr(self, name)) is bool for name in (
+            "authorize_memory", "assume_quiescence", "confirm_rules", "accept_plan_unavailable", "accept_native",
+            "confirm_no_checks", "delegate_merge", "accept_envelope", "confirm_acceptance"))
+                and self.merge_method in ("merge", "squash"), "Exact advance choices required")
+        require(not self.confirm_acceptance or self.completion_reviewed is not None,
+                "Actual observed completion approval is required; future acceptance cannot be delegated")
+        require((self.next_reviewed is None) == (self.setup_approved is None)
+                and (self.next_reviewed is None or self.next_choices is not None), "Separate exact successor scope/setup approvals required")
+        choices = self.next_choices
+        require(choices is None or type(choices) is PersonalChoices, "Use exact typed successor choices")
+        plain = data(replace(self, next_choices=None))
+        if choices is not None:
+            plain["next_choices"] = data(replace(choices, directory=str(choices.directory),
+                workspace=str(choices.workspace) if choices.workspace is not None else None))
+        return plain
 
 
 class PersonalCoordinator:
@@ -52,6 +127,9 @@ class PersonalCoordinator:
         self.memory = personal.memory()
         self.runtime = runtime or CodexExecRuntime(personal.state / "runtime")
         self.task_id = "personal:" + digest({"repository": personal.repository_id, "issue": personal.plan["issue_id"]})
+        self.episode = personal.intent["kind"] == "ACCOUNTING_EPISODE"
+        if self.episode:
+            self.task_id = personal.task_id
         self.authority = PersonalAuthority(self)
         self.guard = ProgressGuard(self.memory, authority=self.authority, clock=self.clock)
         self.workers = PersonalWorkers(self)
@@ -61,23 +139,54 @@ class PersonalCoordinator:
             from .personal_track import PersonalTrack
             self.track = PersonalTrack(self)
 
-    def live(self):
+    @historical_operation
+    def live(self, *, _history_capture=None):
         # Recheck immutable retained consent and the actual owner. Do not rerun
         # Git configuration discovery for every nested evidence verification.
         p = self.personal.plan
         if self.track is not None:
             self.track.require_attachment()
-        require(read_private(self.personal.directory / INTENT) == self.personal.intent
-                and read_private(Path(p["effects"]["marker"])) == {"schema_version": 1,
-                    "directory": str(self.personal.directory), "approval": self.personal.intent["approval"]}
-                and p["window"]["issued_at"] <= self.clock() < p["window"]["expires_at"], "Personal consent changed or expired")
-        observed = self.memory.inspect()
+        if self.episode:
+            _, _, subject = self.personal._active_view(memory=self.memory, allow_expired=False, now=self.clock(), _capture=_history_capture)
+        else:
+            require(read_private(self.personal.directory / INTENT) == self.personal.intent
+                    and read_private(Path(p["effects"]["marker"])) == {"schema_version": 1,
+                        "directory": str(self.personal.directory), "approval": self.personal.intent["approval"]}
+                    and p["window"]["issued_at"] <= self.clock() < p["window"]["expires_at"], "Personal consent changed or expired")
+        observed = self.memory.observation()
+        if not self.episode:
+            require(observed["state"]["execution"].get("personal_grant") == self.personal.grant,
+                    "Execution grant superseded; reconnect")
+            require(self.personal.grant is None or (self.personal.grant["task"] == self.task_id
+                    and self.personal.grant["generation"] == observed["state"]["generation"]
+                    and self.personal.grant["subject"]["owner"] == digest(observed["state"]["owner"])),
+                    "Foreign continuation task/generation/owner")
         require(observed["health"] == "SYNCED" and observed["local_owner"], "The original synchronized M1 owner is required")
+        if self.episode:
+            from .personal_episode import same_observation
+            same_observation(subject, observed)
         row = self.record()
         require(row is None or row["generation"] == observed["state"]["generation"], "Personal execution generation changed")
-        self.check_administration(row)
+        publication = getattr(self, "publication", None)
+        if publication is None:
+            self.check_administration(row)  # Unselected local runner retains its original contract.
+        else:
+            require(publication.c is self and publication.personal is self.personal
+                    and publication.cfg.root == self.personal.feature
+                    and publication.target.memory_id == self.personal.repository_id,
+                    "Selected personal port differs from the admitted worktree/repository")
         require(self.personal.intent["phase"] == "ENROLLED", "Complete the original personal setup first")
+        if self.episode:
+            self.episode_fence()
         return observed
+
+    def episode_fence(self):
+        """Final nonblocking consent/owner check after full evidence validation."""
+        from .accounting_policy import entry
+        window = self.personal.plan["window"]
+        require(window["issued_at"] <= self.clock() < window["expires_at"]
+                and read_private(self.personal.root.state / "accounting-recovery" / "revoked" /
+                         (digest(self.personal.intent["approval"]) + ".json"), optional=True) is None, "Episode consent expired or revoked")
 
     def seconds_left(self):
         self.live()
@@ -87,7 +196,7 @@ class PersonalCoordinator:
         row = read_private(self.path, optional=True)
         if row is not None:
             fields(row, "schema_version approval generation phase revision original_review developer candidate code_review actions coordination gates feedback observations feature_administration")
-            require(row["schema_version"] == 1 and type(row["schema_version"]) is int
+            require(row["schema_version"] == 2 and type(row["schema_version"]) is int
                     and row["approval"] == self.personal.intent["approval"]
                     and type(row["generation"]) is int and row["generation"] > 0,
                     "Personal execution journal or generation changed")
@@ -98,13 +207,19 @@ class PersonalCoordinator:
                     and type(row["gates"]) is list and len(row["gates"]) <= 3, "Malformed personal phase or finite accounting")
         return row
 
-    def check_administration(self, row=None):
-        require(administration(Path(self.personal.plan["checkout"]["path"])) == self.personal.plan["administration"],
+    def check_administration(self, row=None, *, _reader=None):
+        reader = _reader or administration
+        root = Path(self.personal.plan["checkout"]["path"])
+        observed = reader(root)
+        require(observed == self.personal.plan["administration"],
                 "Original product Git administration changed")
         if row is not None and row["feature_administration"] is not None:
-            require(administration(self.personal.feature) == row["feature_administration"], "Feature Git administration changed")
+            feature = observed if self.personal.feature == root else reader(self.personal.feature)
+            require(feature == row["feature_administration"], "Feature Git administration changed")
 
     def save(self, row):
+        from .personal_read_frame import forbid_writes
+        forbid_writes()
         self.live()
         create_private(self.personal.state)
         atomic(self.path, encode(row, LIMIT))
@@ -113,6 +228,67 @@ class PersonalCoordinator:
         row = self.record()
         return row["revision"] if row else self.personal.plan["checkout"]["head"]
 
+    def source_origin(self, *, historical=False):
+        row = self.record()
+        if row is not None and row["developer"] is not None:
+            worker = self.worker(row["developer"])
+            require(worker["purpose"] == "develop" and worker["observation"]["result"]["outcome"] == "PASS",
+                    "Source origin must be its actual successful unapproved Developer")
+            if historical:
+                from .personal_history import retained
+                retained(self.runtime, worker)
+                current = self.memory.observation()
+                job = current["tasks"][key(self.task_id)]["assignments"].get(worker["assignment"]["assignment_id"])
+                require(worker["phase"] == "ACCOUNTED" and worker["observation"]["result"]["approved"] is False
+                        and worker["observation"]["result"]["criteria"] == [] and job is not None
+                        and job["status"] == "accepted" and job["result"] == self.workers.result(worker)
+                        and job["worker"] == "worker:" + row["developer"]
+                        and job["generation"] == worker["request"]["generation"] == current["state"]["generation"]
+                        and job["source_revision"] == worker["request"]["revision"], "Historical source author evidence differs")
+            else:
+                self.workers.actual(worker, accounted=True)
+            return {"kind": "DEVELOPER", "label": row["developer"], "authors": ["worker:" + row["developer"]],
+                    "source": worker["result_source"]}
+        require(self.episode, "An actual Developer or qualified retained candidate origin is required")
+        from .personal_adoption import adopted
+        return adopted(self, historical=historical)
+
+    def source_authors(self):
+        if not self.episode:
+            # Existing M7 proves the exact current code Reviewer separately.
+            # Its Developer author was at the precommit SHA, not the active
+            # MERGE reservation's committed SHA. Preserve that author contract.
+            identifier = self.record()["developer"]
+            require(type(identifier) is str, "Actual source author is missing")
+            return ("worker:" + identifier,)
+        return tuple(self.source_origin(historical=True)["authors"])
+
+    def assign_worker(self, row):
+        if not self.episode:
+            return self.memory.assign(self.task_id, "worker:" + row["request"]["id"])
+        from .accounting_policy import consume_request
+        with self.memory.transaction():
+            self.live()
+            head, state, tasks = self.memory._start()
+            consume_request(state, key(self.task_id), row["request"]["id"], row["purpose"])
+            result = self.memory._assign(state, tasks, self.task_id, "worker:" + row["request"]["id"])
+            self.memory._checkpoint(head, state, tasks, _fence=self.episode_fence)
+            return result
+
+    def charge_check(self, identifier):
+        if not self.episode:
+            return
+        from .accounting_policy import entry
+        with self.memory.transaction():
+            self.live()
+            head, state, tasks = self.memory._start()
+            usage = entry(state)["usage"]
+            hashed = digest(identifier)
+            if hashed not in usage["check_ids"]:
+                usage["check_ids"].append(hashed)
+                usage["checks"] += 1
+                self.memory._checkpoint(head, state, tasks, _fence=self.episode_fence)
+
     def specification(self, purpose):
         if purpose == "feature":
             return Requirement(self.task_id, "local-feature", ("feature-prepared",))
@@ -120,90 +296,381 @@ class PersonalCoordinator:
         return Requirement(self.task_id, "semantic-" + purpose if semantic else "product",
                            (purpose,) if semantic else (self.personal.plan["criterion"],))
 
-    def requirement(self, purpose):
+    def requirement(self, purpose, *, _admit=False):
+        """Read the exact admitted identity; only prospective callers may admit."""
         spec = self.specification(purpose)
+        observed = self.memory.observation()
+        row = self.record()
+        require(observed["health"] == "SYNCED" and observed["local_owner"]
+                and observed["state"]["repository_id"] == self.personal.repository_id
+                and row is not None and row["generation"] == observed["state"]["generation"],
+                "The current original owning requirement subject is required")
+        task = self.memory._task(observed["tasks"], self.task_id)
+        identifier = self.guard._registered(observed["state"], task, spec)
+        if identifier is not None:
+            return identifier
+        from .guard_schema import requirement_id
+        expected = requirement_id(spec.contract, spec.gate)
+        workers = self.workers.records() if _admit is True else []
+        assignments = {worker["assignment"]["assignment_id"] for worker in workers if worker["assignment"] is not None}
+        require(_admit is True and not (row["coordination"] is not None and row["coordination"]["requirement"] == expected)
+                and set(task["assignments"]) <= assignments
+                and not any(worker["requirement"] == expected for worker in workers)
+                and not (purpose == "feature" and ("feature" in row["actions"] or (self.personal.state / "adoption.json").exists()))
+                and not (purpose not in ("feature", "original", "candidate") and
+                         (row["developer"] is not None or row["candidate"] is not None
+                          or row["code_review"] is not None or row["gates"]
+                          or any(label != "feature" for label in row["actions"]))),
+                "The existing exact requirement is missing; do not repair or reset admission")
+        from .personal_read_frame import forbid_writes
+        forbid_writes()
         proof = self.authority.operator_evidence("admission", self.guard.admission_subject(self.task_id, spec),
             {"task_id": self.task_id, "requirement": data(spec)})
         return self.guard.register(self.task_id, spec, proof)
 
-    def allowed(self, requirement):
-        decision = self.guard.inspect(self.task_id, requirement)
+    def review_requirement(self, *, _observation_only=False):
+        """Verification cannot admit/repair a missing episode baseline."""
+        return self.requirement("develop")
+
+    def allowed(self, requirement, *, _observed=None):
+        if _observed is None:
+            state, task, item = self.guard._snapshot(self.task_id, requirement)
+            decision = self.guard._decision(requirement, state, task, item)
+        else:
+            require(_observed["health"] == "SYNCED" and _observed["local_owner"], "Current owning canonical snapshot required")
+            state, task = _observed["state"], _observed["tasks"][key(self.task_id)]
+            item = self.guard._get(state, task, requirement)
+            decision = self.guard._decision(requirement, state, task, item)
         if decision.kind != DecisionKind.ALLOW:
             code = "PERSONAL_FORENSIC_RECOVERY_UNSUPPORTED" if decision.kind == DecisionKind.FORENSIC_REQUIRED else "PROGRESS_GUARD_STOPPED"
-            raise PersonalBlocked(code, "Follow the retained M2 disposition; this minimal backend cannot bypass or automatically replace its forensic/terminal recovery boundary.")
+            detail = decision.kind.value
+            if item["active"] is not None and decision.kind == DecisionKind.FORENSIC_REQUIRED:
+                detail = "EXPIRED_RESERVATION" if self.guard._now() > item["active"]["deadline"] else "ACTIVE_RESERVATION"
+            elif item["campaign"] and item["campaign"]["stopped"] is None and None in item["campaign"]["results"] and decision.kind == DecisionKind.FORENSIC_REQUIRED:
+                detail = "ACTIVE_CAMPAIGN"
+            raise PersonalBlocked(code, "Follow the retained M2 disposition.",
+                subreason=detail)
 
-    def fresh(self):
-        self.live()
+    def _checkout_identity(self, checkout):
+        """Current original checkout and exact own commit recovery."""
         plan = self.personal.plan
-        observation, owner = selection(Path(plan["checkout"]["path"]), plan["checkout"]["remote"], self.personal.repository_id, self.transport)
-        original = [i for i in observation.snapshot.issues if i.identity.issue_id == plan["issue_id"]]
         expected_checkout = dict(plan["checkout"])
         if not plan["feature"]["prepare"] and self.record() is not None:
             expected_checkout["head"] = self.revision()
             current = self.record()["actions"].get("commit:" + (self.record()["developer"] or ""))
-            if current is not None and observation.checkout["head"] != expected_checkout["head"]:
+            if current is not None and checkout["head"] != expected_checkout["head"]:
                 observed = GitExecutionPort(Config.discover(Path(expected_checkout["path"]), remote=plan["checkout"]["remote"],
                     repository_id=self.personal.repository_id), bound_git_directory=Path(plan["administration"]["directory"]["path"])).observe(current)
-                require(observed.status == "PRESENT" and observed.revision == observation.checkout["head"],
+                require(observed.status == "PRESENT" and observed.revision == checkout["head"],
                         "Source advanced without the exact current bound commit")
                 expected_checkout["head"] = observed.revision
-        require(observation.checkout == expected_checkout and owner == plan["owner"] and len(original) == 1
-                and self.original_matches(original[0])
-                and digest(governance(Path(plan["checkout"]["path"]))) == plan["governance_digest"],
-                "The original source, issue, native prerequisites, ownership or governance changed")
+        require(checkout == expected_checkout, "Original checkout or committed governance changed")
+
+    def _clean_checkout(self):
+        plan = self.personal.plan
+        if self.record() is None or self.record()["phase"] in ("SCOPE", "FEATURE", "FEATURE_TRANSITION"):
+            require(not value(Path(plan["checkout"]["path"]), "status", "--porcelain", "--untracked-files=all"),
+                    "Original checkout changed before scope admission or feature preparation")
+
+    def _check_checkout(self, checkout):
+        """The full original admission order remains identity, governance, clean."""
+        self._checkout_identity(checkout)
+        plan = self.personal.plan
+        require(digest(governance(Path(plan["checkout"]["path"]))) == plan["governance_digest"],
+                "Original checkout or committed governance changed")
+        self._clean_checkout()
+
+    def _local_entry(self, root):
+        """Same-root fresh policy entry; the adapter must establish governance."""
+        view = self.memory._owning_view()
+        if (not self.episode and root == Path(self.personal.plan["checkout"]["path"])
+                and view is not None and view["lease"] is not None
+                and all(getattr(getattr(self, name), "__func__", None) is getattr(PersonalCoordinator, name)
+                        for name in ("local", "_check_checkout", "_checkout_identity", "_clean_checkout", "provider"))):
+            self.live()
+            remote = self.personal.plan["checkout"]["remote"]
+            config = Config.discover(root, remote=remote)  # Preserve file/default identity validation first.
+            checkout = local_checkout(root, remote, _config=config)
+            self._checkout_identity(checkout)
+            self._clean_checkout()
+            self.live()
+            return config, checkout
+        self.local()  # Recovery, other roots, H3, custom and cold callers stay fresh.
+        return None
+
+    @historical_operation
+    def local(self):
+        """Current local execution subject, never a current GitHub ALLOW."""
+        self.live()
+        p = self.personal.plan
+        self._check_checkout(local_checkout(Path(p["checkout"]["path"]), p["checkout"]["remote"]))
+        self.live()
+
+    @historical_operation
+    def fresh(self, *, _history_capture=None):
+        """Complete remote admission; routine local transitions use local()."""
+        self.live()
+        plan = self.personal.plan
+        observation, owner = selection(Path(plan["checkout"]["path"]), plan["checkout"]["remote"], self.personal.repository_id, self.transport)
+        self._check_checkout(observation.checkout)
+        original = [i for i in observation.snapshot.issues if i.identity.issue_id == plan["issue_id"]]
+        require(owner == plan["owner"] and len(original) == 1 and self.original_matches(original[0]),
+                "The original issue, native prerequisites or ownership changed")
         if self.track is not None:
             self.track.prerequisites(observation)
             if self.record() is None or self.record()["phase"] in ("SCOPE", "FEATURE", "FEATURE_TRANSITION"):
                 self.track.native_base(self)
         else:
             require(not plan["native_prerequisites"], "Native prerequisites need independent acceptance before this task can be READY")
-        if self.record() is None or self.record()["phase"] in ("SCOPE", "FEATURE", "FEATURE_TRANSITION"):
-            require(not value(Path(plan["checkout"]["path"]), "status", "--porcelain", "--untracked-files=all"),
-                    "Original checkout changed before scope admission or feature preparation")
-        # Protections and declared requirements may tighten; never discard them.
-        current_rules = observation.facts["branch_rules"]
-        require(current_rules == plan["branch_rules"], "Branch requirements changed; preserve this enrollment and obtain an operator disposition")
-        self.live()
+        require(observation.facts["branch_rules"] == plan["branch_rules"],
+                "Branch requirements changed; preserve this enrollment and obtain an operator disposition")
+        self.live(_history_capture=_history_capture) if _history_capture is not None else self.live()
         return observation
 
     def original_matches(self, issue):
         return digest(data(issue)) == self.personal.plan["original_digest"]
 
-    def context(self, purpose):
-        plan, row = self.personal.plan, self.record()
+    def accounting_material(self):
+        return read_private(self.personal.root.state / "accounting-recovery" / "intent.json")["blueprint"]["material"]
+
+    def context(self, purpose, *, _plan=None):
+        plan, row = self.personal.plan if _plan is None else _plan, self.record()
         context = {"purpose": purpose, "repository_id": self.personal.repository_id,
             "original": self.personal.intent["original"], "governance": self.personal.intent["governance"],
             "paths": plan["paths"], "feature_branch": plan["feature"]["branch"],
             "commit_message": plan["commit_message"], "commit_body": plan["commit_body"],
-            "prescribed_checks": plan["required_check_names"], "check_knowledge": plan["check_requirements"],
+            "prescribed_checks": (self.personal.admission_plan["required_check_names"]
+                if purpose == "original" and not self.episode else plan["required_check_names"]), "check_knowledge": plan["check_requirements"],
             "branch_rules": plan["branch_rules"], "scope_limit": "Only the complete original ticket; no added features, tests or infrastructure.",
             "supported_operations": "Read-only original review; then local feature preparation, edits, staging and commit. Manual merge; no push, PR, issue edits or reporting.",
-            "evidence_limit": "Native GitHub checks only; any required precommit check unsupported by this port MUST block COMMIT. Never waive a governance requirement. Missing/pending/403 are not PASS or absence.",
+            "evidence_limit": "Authenticated project CI uses native GitHub evidence, separately from Developer local validation. Any mandatory precommit evidence unsupported by the actual ports MUST block COMMIT. Never waive governance; missing/pending/403 native evidence is not PASS or absence.",
             "revision": self.revision()}
+        if not github_ci_required(plan):
+            context["evidence_limit"] = ("GitHub CI was not requested; NOT_REQUIRED is not PASS or absence. "
+                "Developer local tests and independent reviews remain mandatory. Never waive binding governance "
+                "or native merge restrictions; inspect relevant source and actual local failures.")
+        from .personal_workers import PROMPT_VERSION
+        context.update(development_protocol=2, prompt_version=PROMPT_VERSION)
+        context["scope_limit"] = "Only original-ticket behavior and its scoped tests in admitted paths; no unrelated features, suites or infrastructure."
+        context["local_validation"] = "Developer must run newly written tests and affected focused regressions locally; temporary workspace artifacts must be removed. Local PASS is not independent approval or CI."
         if purpose != "original":
             context["feedback"] = row["feedback"]
             context["project_gates"] = row["gates"]
+            if self.track is not None:
+                from .personal_track_preparation import review_material
+                original = self.worker(row["original_review"])
+                prerequisites = review_material(original["context"])["native_prerequisites"]
+                if any(prerequisites[name] for name in ("issues", "pulls", "unresolved_targets", "completion_observations")):
+                    context["prerequisites"] = {k: v for k, v in prerequisites.items() if k != "coverage"}
+                    context["prerequisites"]["unavailable_observations"] = [
+                        row for row in prerequisites["coverage"] if row["status"] != "COMPLETE"]
+        if purpose == "develop":
+            previous = row["developer"]
+            finding = row["feedback"][-1] if row["feedback"] else None
+            require(previous is None or finding is not None, "A correction requires a retained finding or failure")
+            if previous is None and finding is not None:
+                require(self.episode, "A finding without its source origin cannot authorize correction")
+                from .personal_adoption import adopted
+                previous = adopted(self, historical=True)["label"]
+            context["development_attempt"] = {"kind": "INITIAL" if finding is None else "CORRECTION",
+                "predecessor": previous, "finding": None if finding is None else digest(finding)}
         if purpose in ("candidate", "code"):
             context["developer"] = row["developer"]
+            if row["developer"] is not None:
+                context["developer_local_result"] = self.worker(row["developer"])["observation"]["result"]
+            if self.episode:
+                # Immutable authorship evidence only. A new-SHA CODE permit
+                # must not ask the old-SHA author for current authorization.
+                context["source_origin"] = self.source_origin(historical=True)
             root = self.personal.feature
             context["diff"] = git(root, "diff", "--no-ext-diff", "--no-textconv", "--binary",
                 *( ("--cached",) if purpose == "candidate" else (self.personal.plan["checkout"]["head"], "HEAD")), limit=16384).decode("utf-8", "strict")
             context["index_digest"] = index_digest(root)
         if purpose == "original" and self.track is not None:
             from .personal_track_preparation import semantic_bundle
-            context["track_preparation"] = semantic_bundle(self.track)
+            context["track_preparation"] = semantic_bundle(self.track, _plan=plan)
+        if self.episode:
+            from .personal_recovery import candidate_diff
+            context["accounting_episode"] = {"policy": "ACCOUNTING_EXPIRY_CONTINUATION", "episode": self.personal.descriptor["episode"],
+                "historical_terminal": "PERMANENT_STOP_UNSAFE_OVERDUE_ACCOUNTING", "worker_timeliness": "UNKNOWN",
+                "candidate_material": self.personal.descriptor["base"]["choices"]["paths"],
+                "adoption_scope": self.accounting_material(),
+                "source_acceptance": "UNACCEPTED; new staged-diff and committed-SHA review and actual project CI required"}
+            if purpose == "original":
+                context["accounting_episode"]["candidate_source"] = candidate_diff(self.personal.root)
         return context
 
-    def worker(self, request_id):
-        matches = [row for row in self.workers.records() if row["request"]["id"] == request_id]
+    def worker_plan(self, worker):
+        if self.episode:
+            return self.personal.plan
+        from .personal_continuation import historical
+        return historical(self.personal, worker.get("grant_checkpoint"))
+
+    def worker(self, request_id, *, _records=None):
+        if _records is None:
+            return self.workers.record(request_id)
+        matches = [row for row in _records
+                   if row["request"]["id"] == request_id]
         require(len(matches) == 1, "The genuine purpose-bound worker record is missing")
         return matches[0]
+
+    def development_kind(self, worker):
+        """The original prospective logical attempt, never inferred from PASS."""
+        context = worker["context"]
+        require(context.get("development_protocol") == 2 and worker["purpose"] == "develop",
+                "Prospective Developer definition required")
+        attempt = context["development_attempt"]
+        fields(attempt, "kind predecessor finding")
+        if attempt["kind"] == "INITIAL":
+            require(attempt["predecessor"] is None and attempt["finding"] is None, "Initial implementation is not a correction")
+            return ActionKind.CHECK
+        require(attempt["kind"] == "CORRECTION" and context["feedback"]
+                and attempt["finding"] == digest(context["feedback"][-1]), "Correction needs its concrete retained feedback")
+        if type(attempt["predecessor"]) is str and attempt["predecessor"].startswith("adoption-"):
+            require(self.episode, "Adoption correction requires the original accounting episode")
+            from .personal_adoption import adopted
+            require(adopted(self, historical=True)["label"] == attempt["predecessor"], "Original retained candidate identity changed")
+        else:
+            prior = self.worker(attempt["predecessor"])
+            require(prior["phase"] == "ACCOUNTED" and prior["purpose"] == "develop"
+                    and prior["request"]["id"] != worker["request"]["id"], "Correction predecessor is not accounted")
+        finding = context["feedback"][-1]
+        recorded = any(r["observation"] is not None and r["phase"] == "ACCOUNTED"
+            and r["purpose"] in ("develop", "candidate", "code", "product")
+            and r["observation"]["result"] == finding
+            and (finding["outcome"] != Outcome.PASS or r["purpose"] != "develop" and finding["approved"] is not True)
+            for r in self.workers.records())
+        product = getattr(self, "product", None)
+        product_record = product.record() if product is not None else None
+        recorded = recorded or any(g == finding and g["status"] in ("FAIL", "ERROR", "TIMEOUT", "CANCELLED")
+            for g in self.record()["gates"] + (product_record["gates"] if product_record else []))
+        require(recorded, "Correction feedback has no actual retained failed evaluation")
+        return ActionKind.CORRECTION
+
+    @staticmethod
+    def development_stage(worker, stage):
+        return "personal-development/2:" + worker["request"]["id"] + ":" + stage
+
+    def worker_action(self, worker, action):
+        if worker["context"].get("development_protocol") != 2:
+            return action
+        if worker["purpose"] == "develop":
+            require(worker["context"] == self.context("develop", _plan=self.worker_plan(worker)), "Original prospective development scope changed")
+            return replace(action, kind=self.development_kind(worker), exit_criteria=self.development_stage(worker, "DEVELOP"))
+        if worker["purpose"] == "code" and worker["context"]["developer"] is not None:
+            current = self.record()
+            require(current["phase"] == "CODE" and current["developer"] == worker["context"]["developer"]
+                    and worker["context"] == self.context("code", _plan=self.worker_plan(worker)) and worker["request"]["revision"] == current["revision"],
+                    "Exact current logical Developer and committed review context required")
+            developer = self.worker(worker["context"]["developer"])
+            return replace(action, kind=self.development_kind(developer), exit_criteria=self.development_stage(developer, "CODE"))
+        return action
+
+    def worker_accounted(self, worker):
+        """Save the actual result pointer before a terminal M2 decision returns."""
+        if worker["context"].get("development_protocol") != 2 or worker["purpose"] not in ("develop", "code"):
+            return
+        row = self.record()
+        if row["phase"] != ("DEVELOP" if worker["purpose"] == "develop" else "CODE"):
+            return  # A retained read must never rewind a later phase.
+        _, task, item = self.guard._snapshot(self.task_id, worker["requirement"])
+        assignment = task["assignments"].get(worker["assignment"]["assignment_id"])
+        require(worker["phase"] == "ACCOUNTED" and assignment is not None and assignment["status"] == "accepted"
+                and assignment["result"] == self.workers.result(worker) and item["last"] is not None
+                and item["last"]["context"] == worker["guard_context"]
+                and worker["observation"]["receipt"] in item["last"]["observation"]["evidence"], "Exact accounted logical result is missing")
+        result = worker["observation"]["result"]
+        if (worker["purpose"] == "code" and result["outcome"] == Outcome.PASS and result["approved"] is True
+                and result["criteria"] != ["code"]):
+            raise PersonalBlocked("INDEPENDENT_REVIEW_PURPOSE_MISMATCH", "The stopped Reviewer approved another purpose.",
+                subreason="REVIEW_PURPOSE_MISMATCH")
+        if worker["purpose"] == "develop":
+            require(item["last"]["action"]["kind"] == self.development_kind(worker)
+                    and item["last"]["action"]["exit_criteria"] == self.development_stage(worker, "DEVELOP"),
+                    "Accounted result belongs to another prospective logical attempt")
+            predecessor = worker["context"]["development_attempt"]["predecessor"]
+            if self.episode and type(predecessor) is str and predecessor.startswith("adoption-"):
+                predecessor = None  # Exact retained adoption was checked above, never a fabricated Developer.
+            require(row["developer"] in (predecessor, worker["request"]["id"]),
+                    "Another Developer already owns this transition")
+            row.update(developer=worker["request"]["id"], phase="STAGE" if result["outcome"] == Outcome.PASS else "DEVELOP")
+        elif result["outcome"] == Outcome.PASS and result["approved"] is True:
+            row.update(code_review=worker["request"]["id"], phase="CHECKS")
+        else:
+            row.update(code_review=None, phase="DEVELOP")
+        if row["phase"] == "DEVELOP" and (not row["feedback"] or row["feedback"][-1] != result):
+            row["feedback"].append(result)
+        self.save(row)
+
+    def qualify_development_stage(self, state, task, identifier, permit, measured):
+        """Read-only, lock-held qualification of two fixed intermediate stages.
+
+        No review verdict is fabricated here. CODE and failed stages always
+        use ordinary M2 accounting; this only settles observed local progress
+        on the way to the independent exact-SHA evaluation.
+        """
+        row = self.record()
+        from .guard_schema import requirement_id
+        spec = self.specification("develop")
+        item = self.guard._get(state, task, identifier)
+        active = self.guard._active(state, task, item, permit.token)
+        require(row["schema_version"] == 2 and row["generation"] == state["generation"]
+                and task["key"] == key(self.task_id) and identifier == requirement_id(spec.contract, spec.gate)
+                and item["mode"] == "normal" and active["bounded"] is False,
+                "Only the current normal prospective personal attempt can close an internal stage")
+        hypothesis = active["action"]["hypothesis"]
+        stage = "DEVELOP" if hypothesis.startswith("worker:") else "COMMIT"
+        identifier = hypothesis.removeprefix("worker:") if stage == "DEVELOP" else hypothesis.removeprefix("personal:commit:")
+        developer = self.worker(identifier)
+        require(active["action"]["exit_criteria"] == self.development_stage(developer, stage)
+                and active["action"]["kind"] == self.development_kind(developer)
+                and developer["request"]["generation"] == state["generation"]
+                and developer["request"]["revision"] == task["source_revision"], "Logical stage/source identity differs")
+        actual = self.workers.actual(developer)
+        assignment = task["assignments"].get(developer["assignment"]["assignment_id"])
+        require(assignment is not None and assignment["status"] == "accepted"
+                and assignment["result"] == self.workers.result(developer)
+                and actual.result.outcome == Outcome.PASS and actual.result.approved is False,
+                "Internal stage requires the actual stopped, accepted, unapproved Developer result")
+        if stage == "DEVELOP":
+            root = self.personal.feature
+            predecessor = developer["context"]["development_attempt"]["predecessor"]
+            if self.episode and type(predecessor) is str and predecessor.startswith("adoption-"):
+                predecessor = None
+            require(row["phase"] == "DEVELOP" and row["developer"] == predecessor
+                    and row["revision"] == task["source_revision"]
+                    and row["feedback"] == developer["context"]["feedback"] and row["gates"] == developer["context"]["project_gates"]
+                    and developer["phase"] == "STOPPED" and developer["permit"]["token"] == permit.token
+                    and measured.evidence == (actual.receipt,)
+                    and value(root, "rev-parse", "HEAD") == task["source_revision"]
+                    and source_seal(root) == developer["result_source"] and admin_seal(root) == developer["result_admin"],
+                    "Developer completion/source receipt differs")
+        else:
+            coordination = row["coordination"]
+            commit = row["actions"].get("commit:" + identifier)
+            candidate = self.worker(row["candidate"])
+            self.workers.actual(candidate, approval=True, accounted=True)
+            require(row["phase"] == "SOURCE_TRANSITION" and coordination is not None
+                    and coordination["label"] == "commit:" + identifier and coordination["permit"]["token"] == permit.token
+                    and coordination["action"] == active["action"] and coordination["context"] == active["context"]
+                    and row["developer"] == identifier and developer["phase"] == "ACCOUNTED"
+                    and candidate["purpose"] == "candidate" and candidate["context"]["developer"] == identifier
+                    and candidate["request"]["revision"] == task["source_revision"]
+                    and commit is not None and commit["operation"] == Operation.COMMIT and commit["status"] == "OBSERVED"
+                    and commit["payload"]["index_digest"] == candidate["context"]["index_digest"]
+                    and commit["source_ref"] == commit["target"] == "refs/heads/" + self.personal.plan["feature"]["branch"]
+                    and commit["revision"] == task["source_revision"] and commit["observation"]["status"] == "PRESENT"
+                    and commit["observation"]["revision"] == row["revision"] == value(self.personal.feature, "rev-parse", "HEAD")
+                    and measured.evidence == ("personal:commit:" + row["revision"],), "Original reviewed Git commit is not observed")
+        if self.episode:
+            self.episode_fence()
+        return True
 
     def original_approval(self):
         row = self.record()
         require(row is not None and row["original_review"] is not None, "Independent original-scope/policy admission is required")
         review = self.worker(row["original_review"])
-        require(review["purpose"] == "original" and review["context"] == {**self.context("original"), "revision": self.personal.plan["checkout"]["head"]},
+        require(review["purpose"] == "original" and review["context"] == {**self.context("original", _plan=self.worker_plan(review)), "revision": self.personal.admission_plan["checkout"]["head"]},
                 "Original scope/policy approval context differs")
         self.workers.actual(review, approval=True, accounted=True)
         return review
@@ -215,39 +682,58 @@ class PersonalCoordinator:
             branch_template=(p["feature"]["branch"].rpartition("/")[0] + "/" if "/" in p["feature"]["branch"] else "") + "{slug}",
             subject_template="{summary}",
             body_template=p["commit_body"].replace("{", "{{").replace("}", "}}"), subject_limit=256,
-            checks=tuple(p["required_check_names"]), reviews=1)
+            checks=tuple(p["required_check_names"]) if github_ci_required(p) else (), reviews=1)
 
     def source_subject(self, claim, *, typed_snapshot):
         return PolicyProvider(None).source_subject(claim, typed(RepositorySnapshot, typed_snapshot))
 
-    def provider(self, root, permit, purpose="develop"):
-        cfg = Config.discover(root, remote=self.personal.plan["checkout"]["remote"], repository_id=self.personal.repository_id)
+    def provider(self, root, permit, request, *, _entry=None):
+        """Build one local plan from its actual, closed entry observation."""
+        # A selection seed only: inspect() discovers and validates actual config.
+        cfg = Config(root, self.personal.plan["checkout"]["remote"], self.personal.repository_id)
+        if _entry is not None:
+            actual, checkout = _entry
+            require(type(actual) is Config and actual.root == root and actual.remote == cfg.remote,
+                    "Policy entry configuration differs from the selected repository")
+            cfg = replace(actual, identity=self.personal.repository_id)
         documents = self.personal.intent["governance"]
         require(len(documents) <= 15, "The supported bounded personal policy inventory is exceeded")
-        require(digest(governance(root)) == self.personal.plan["governance_digest"], "Project governance changed")
-        adapter = LocalPolicyAdapter(cfg, governance=tuple(d["path"] for d in documents), fingerprint_worktree=True)
+        adapter = LocalPolicyAdapter(cfg, governance=tuple(d["path"] for d in documents), fingerprint_worktree=True,
+                                     _governance_digest=self.personal.plan["governance_digest"])
         provider = PolicyProvider(adapter, authority=self.authority, safety=ReservedSafety(self.guard, permit), clock=self.clock)
-        snapshot = adapter.inspect()
+        snapshot = adapter.inspect() if _entry is None else adapter.inspect_entry(cfg, checkout)
         expires, issued = (self.personal.plan["window"][n] for n in ("expires_at", "issued_at"))
-        claims = [SourceClaim(SourceKind.OPERATOR, "personal:exact-local-choices", digest(self.personal.plan), self.rules(), issued, expires)]
-        claims += [SourceClaim(d.kind, d.reference, d.digest, self.rules(), issued, expires) for d in snapshot.documents]
-        provider.sources = tuple(self.authority.source(provider, claim, snapshot) for claim in claims)
-        observed = self.memory.inspect()
-        memory_task = observed["tasks"][key(self.task_id)]
-        requirement = permit.decision.baseline.requirement_id
-        item = self.guard._snapshot(self.task_id, requirement)[2]
-        task = Task(self.personal.repository_id, self.task_id, self.personal.plan["feature"]["branch"].split("/")[-1], memory_task["source_revision"],
-            value(root, "symbolic-ref", "HEAD"), requirement, observed["state"]["generation"],
-            observed["state"]["progress_guard"]["task_epochs"][key(self.task_id)], memory_task["iteration"],
-            tuple(item["authors"]) or ("personal:coordinator",))
-        return provider, task
+        rules = self.rules()
+        claims = [SourceClaim(SourceKind.OPERATOR, "personal:exact-local-choices", digest(self.personal.plan), rules, issued, expires)]
+        claims += [SourceClaim(d.kind, d.reference, d.digest, rules, issued, expires) for d in snapshot.documents]
+        def build(observed, verify=None):
+            if observed["health"] != "SYNCED":
+                raise Conflict("Guard needs a synchronized canonical checkpoint; inspect recovery")
+            memory_task = self.memory._task(observed["tasks"], self.task_id)
+            requirement = permit.decision.baseline.requirement_id
+            item = self.guard._get(observed["state"], memory_task, requirement)
+            task = Task(self.personal.repository_id, self.task_id, self.personal.plan["feature"]["branch"].split("/")[-1], memory_task["source_revision"],
+                snapshot.source_ref, requirement, observed["state"]["generation"],
+                observed["state"]["progress_guard"]["task_epochs"][key(self.task_id)], memory_task["iteration"],
+                tuple(item["authors"]) or ("personal:coordinator",))
+            return provider.plan(task, request, _snapshot=snapshot, _verify=verify)
 
+
+        if (type(self.authority) is PersonalAuthority
+                and (self.memory._owning_view() or {}).get("lease") is not None
+                and self.workers._scope() is not None):
+            return provider, self.authority._sources(provider, snapshot, build=build, claims=tuple(claims))
+        provider.sources = tuple(self.authority.source(provider, claim, snapshot) for claim in claims)
+        return provider, build(self.memory.observation())
     def validate_operation(self, plan):
-        self.live()
+        return self._validate_operation(plan, self.live())
+
+    def _validate_operation(self, plan, observed):
         self.original_approval()
+        current = self.memory.observation(_observed=observed)
         p = self.personal.plan
         require(plan.policy_effect == Effect.ALLOW and plan.task.repository_id == self.personal.repository_id
-                and plan.task.task_id == self.task_id and plan.task.generation == self.memory.inspect()["state"]["generation"]
+                and plan.task.task_id == self.task_id and plan.task.generation == current["state"]["generation"]
                 and plan.request.operation in p["operations"], "Personal operation is not delegated")
         op, payload = plan.request.operation, plan.payload
         root = Path(p["checkout"]["path"]) if op == Operation.BRANCH else self.personal.feature
@@ -264,11 +750,18 @@ class PersonalCoordinator:
         if op == Operation.COMMIT:
             require(payload.subject == p["commit_message"] and payload.body == p["commit_body"], "Commit message differs from the approved local choice")
             candidate = self.worker(self.record()["candidate"])
-            require(candidate["purpose"] == "candidate" and candidate["context"] == self.context("candidate"), "Staged scope review is stale")
+            require(candidate["purpose"] == "candidate" and candidate["context"] == self.context("candidate", _plan=self.worker_plan(candidate)), "Staged scope review is stale")
             self.workers.actual(candidate, approval=True, accounted=True)
 
     def authorize_worker(self, row):
-        self.fresh()
+        entry = None
+        if (row["purpose"] != "original" and
+                getattr(self.runtime.observe, "__func__", None) is CodexExecRuntime.observe):
+            # The exact native observer only reads receipts/process identity.
+            # fence still authenticates stops; it cannot mutate these operands.
+            entry = self._local_entry(self.personal.feature)
+        else:
+            self.local()
         self.workers.fence()
         request = row["request"]
         if self.track is not None:
@@ -281,23 +774,39 @@ class PersonalCoordinator:
         if row["purpose"] == "develop":
             prior = self.record()["developer"]
             if prior is None:
-                require(not value(self.personal.feature, "status", "--porcelain", "--untracked-files=all"),
-                        "First Developer needs the approved pristine feature checkout")
+                if self.episode and (self.personal.state / "adoption.json").exists():
+                    require(source_seal(self.personal.feature) == self.source_origin()["source"], "Adopted candidate source changed")
+                else:
+                    require(not value(self.personal.feature, "status", "--porcelain", "--untracked-files=all"),
+                            "First Developer needs the approved pristine feature checkout")
             else:
                 require(source_seal(self.personal.feature) == self.worker(prior)["result_source"],
                         "Source changed outside the retained previous Developer result")
-        provider, task = self.provider(self.personal.feature, typed(Permit, row["permit"]), row["purpose"])
         operation = Request(Operation.EDIT if row["purpose"] == "develop" else Operation.INSPECT,
                             summary=request["id"], paths=tuple(self.personal.plan["paths"]))
-        plan = provider.plan(task, operation)
+        provider, plan = (self.provider(self.personal.feature, typed(Permit, row["permit"]), operation) if entry is None else
+            self.provider(self.personal.feature, typed(Permit, row["permit"]), operation, _entry=entry))
         require(provider.decide(plan, self.authority.authorize(plan)).effect == Effect.ALLOW, "M3 refused the exact worker operation")
 
     def effect(self, name, root, permit, request):
-        self.fresh()
         row = self.record()
-        cfg = Config.discover(root, remote=self.personal.plan["checkout"]["remote"], repository_id=self.personal.repository_id)
-        port = GitExecutionPort(cfg, bound_git_directory=Path(administration(root)["directory"]["path"]))
         existing = row["actions"].get(name)
+        expected = Path(self.personal.plan["checkout"]["path"]) if request.operation == Operation.BRANCH else self.personal.feature
+        require(root == expected, "Local effect must use the exact admitted checkout root")
+        entry = self._local_entry(root) if existing is None else None
+        if existing is not None:
+            self.local()
+        if entry is not None:
+            cfg = replace(entry[0], identity=self.personal.repository_id)
+        elif (existing is None and not self.episode
+                and (self.memory._owning_view() or {}).get("lease") is not None
+                and getattr(self.provider, "__func__", None) is PersonalCoordinator.provider):
+            # Read-only pinning precedes the first real adapter discovery; no
+            # proof or effect is possible before that mandatory observation.
+            cfg = Config(root, self.personal.plan["checkout"]["remote"], self.personal.repository_id)
+        else:
+            cfg = Config.discover(root, remote=self.personal.plan["checkout"]["remote"], repository_id=self.personal.repository_id)
+        port = GitExecutionPort(cfg, bound_git_directory=Path(administration(root)["directory"]["path"]))
         if existing is not None:
             observation = port.observe(existing)
             require(observation.status in ("PRESENT", "ABSENT"), "Git effect is uncertain; never blindly retry")
@@ -305,10 +814,11 @@ class PersonalCoordinator:
                 existing.update(status="OBSERVED", observation=data(observation))
                 self.save(row)
                 return observation
-        provider, task = self.provider(root, permit)
-        plan = provider.plan(task, request)
+        provider, plan = (self.provider(root, permit, request) if entry is None else
+                          self.provider(root, permit, request, _entry=entry))
         authorization = self.authority.authorize(plan)
-        require(provider.decide(plan, authorization).effect == Effect.ALLOW, "M3 refused the exact local Git effect")
+        require(provider._decide(plan, replace(plan, safety=provider._safety(plan.task)), authorization).effect == Effect.ALLOW,
+                "M3 refused the exact local Git effect")
         action = {"operation": request.operation, "revision": plan.task.revision, "source_ref": plan.task.source_ref,
             "target": plan.target_ref, "expected_target": plan.expected_target, "payload": data(plan.payload),
             "status": "PREPARED", "observation": None}
@@ -329,21 +839,61 @@ class PersonalCoordinator:
     def checks(self):
         return tuple(typed(RequiredCheck, row) for row in self.personal.plan["checks"])
 
+    def validation_subject(self, permit):
+        """Fresh relevant native scope/policy; no unrelated project inventory."""
+        from .enrollment import canonical
+        from .personal_github import owned_repository
+        from .personal_publication import read_originals
+        from .personal_rules import enrollment_rules
+        from .runtime_limits import operation_scope, settings_for
+        self.local()
+        p = self.personal.plan
+        state, task, item = self.guard._snapshot(self.task_id, permit.decision.baseline.requirement_id)
+        active = self.guard._active(state, task, item, permit.token)
+        remaining = min(p["window"]["expires_at"], active["deadline"]) - self.clock()
+        require(item["mode"] in ("normal", "running") and active["started"] <= self.clock() and remaining > 0,
+                "Original native validation permit expired or stopped")
+        with operation_scope(settings_for(self.transport), name="personal.validation_admission", seconds=remaining) as budget:
+            owner = owned_repository(self.transport, p["repository"]["name"], self.personal.repository_id)
+            require(owner == p["owner"] and canonical(self.transport, p["repository"]["name"], self.personal.repository_id) == p["repository"],
+                    "Current validation repository, permissions or default branch changed")
+            prerequisites = self.track.publication_prerequisites() if self.track is not None else ()
+            numbers = [p["issue"], *(sorted(self.track.originals[i].issue.number for i in prerequisites) if self.track is not None else ())]
+            issues = []
+            read_originals(self.transport, self.personal.repository_id, p["repository"]["name"], tuple("/repos/" + p["repository"]["name"] + "/issues/" + str(n) for n in numbers),
+                clock=self.clock, request_limit=budget.maximum_calls, _issues=issues)
+            selected = [i for i in issues if i.identity.issue_id == p["issue_id"]]
+            require(len(selected) == 1 and self.original_matches(selected[0]), "Original scope or native dependencies changed")
+            if self.track is None:
+                require(not p["native_prerequisites"], "Native prerequisites need actual accepted completion")
+            else:
+                for issue in issues:
+                    self.track.original_issue(issue.identity, issue)
+            require([enrollment_rules(self.transport, p["repository"], owner, item["ref"].removeprefix("refs/heads/"))
+                for item in p["branch_rules"]] == p["branch_rules"], "Original branch requirements changed")
+        self.live()
+
     def observe_checks(self, permit):
         p, row = self.personal.plan, self.record()
+        if not github_ci_required(p):
+            return not_requested(p, self.revision())
         if not p["required_check_names"]:
             return {"status": "VERIFIED_ABSENT" if p["check_requirements"] == "VERIFIED_ABSENT" else "UNKNOWN", "qualified": False}
         if p["unresolved_check_names"] or self.ci_transport is None:
             return {"status": "UNKNOWN", "qualified": False, "missing": p["required_check_names"]}
         require(row["observations"] < p["window"]["maximum_check_observations"], "Personal check observation budget is exhausted")
-        provider, task = self.provider(self.personal.feature, permit)
-        plan = provider.plan(task, Request(Operation.VALIDATE))
+        self.validation_subject(permit)  # Before charging or querying actual project CI.
+        # Episode usage is canonical M1 state. Charge before creating the
+        # exact M3 plan: a later checkpoint would invalidate its authorization.
+        # Legacy personal mode keeps the same no-op charge behavior.
+        self.charge_check("local:" + permit.token)
+        provider, plan = self.provider(self.personal.feature, permit, Request(Operation.VALIDATE))
         authorization = self.authority.authorize(plan)
         policy = self.authority.check_policy(plan, EvidencePolicy(plan.policy_digest, self.checks(),
             p["window"]["issued_at"], p["window"]["expires_at"]))
         source = GitHubEvidenceSource(p["repository"]["name"], self.personal.repository_id, self.personal.repository_id,
             self.checks(), self.ci_transport, attest=self.authority.native_observation, clock=self.clock)
-        validation = ProjectValidation(provider, task, policy, source, directory=self.personal.state / "checks",
+        validation = ProjectValidation(provider, plan.task, policy, source, directory=self.personal.state / "checks",
             protected_roots=(self.personal.feature,), maximum_observations=p["window"]["maximum_check_observations"], clock=self.clock,
             retain_requests=True)
         row["observations"] += 1  # Consume before observation; lost results stay consumed.
@@ -357,24 +907,34 @@ class PersonalCoordinator:
     def initialize_run(self):
         row = self.record()
         if row is None:
-            require(key(self.task_id) not in self.memory.inspect()["tasks"], "Lost private execution journal cannot reset existing M1 work")
-            row = {"schema_version": 1, "approval": self.personal.intent["approval"],
-                "generation": self.memory.inspect()["state"]["generation"], "phase": "SCOPE", "revision": self.revision(),
+            require(key(self.task_id) not in self.memory.observation()["tasks"], "Lost private execution journal cannot reset existing M1 work")
+            row = {"schema_version": 2, "approval": self.personal.intent["approval"],
+                "generation": self.memory.observation()["state"]["generation"], "phase": "SCOPE", "revision": self.revision(),
                 "original_review": None, "developer": None, "candidate": None, "code_review": None,
                 "actions": {}, "coordination": None, "gates": [], "feedback": [], "observations": 0,
                 "feature_administration": None if self.personal.plan["feature"]["prepare"] else self.personal.plan["administration"]}
             self.save(row)
-        if key(self.task_id) not in self.memory.inspect()["tasks"]:
+        if key(self.task_id) not in self.memory.observation()["tasks"]:
             self.memory.add_task(self.task_id, row["revision"])
         return row
 
     def reserve(self, label):
+        observed = self.live()  # Forward authority is current; lookup grants none.
         row = self.record()
-        requirement = self.requirement("feature" if label == "feature" else "develop")
-        state, task, item = self.guard._snapshot(self.task_id, requirement)
+        purpose = "feature" if label == "feature" or label.startswith("adoption:") else "develop"
+        state, task = observed["state"], self.memory._task(observed["tasks"], self.task_id)
+        requirement = self.guard._registered(state, task, self.specification(purpose))
+        if requirement is None:
+            requirement = self.requirement(purpose, _admit=row["coordination"] is None and row["developer"] is None)
+            state, task, _ = self.guard._snapshot(self.task_id, requirement)
+        item = self.guard._get(state, task, requirement)
         if row["coordination"] is None:
             action = Action("personal:coordinator", ActionKind.CHECK, "personal:" + label,
                 "One observed local operation and project-check disposition", seconds=min(300, self.seconds_left()))
+            if row["schema_version"] == 2 and label.startswith("commit:") and row["developer"] is not None:
+                developer = self.worker(row["developer"])
+                require(label == "commit:" + developer["request"]["id"], "Commit belongs to another logical attempt")
+                action = replace(action, kind=self.development_kind(developer), exit_criteria=self.development_stage(developer, "COMMIT"))
             row["coordination"] = {"label": label, "requirement": requirement, "permit": None,
                 "action": data(action), "context": self.guard._context(state, task), "sequence": item["sequence"],
                 "observation": None, "next_phase": None, "check_state": None}
@@ -414,10 +974,15 @@ class PersonalCoordinator:
         require(measured.evidence == (reference,) and measured.outcome == outcome and coordination["next_phase"] == next_phase,
                 "Retained coordinator result differs")
         if item["active"] is not None:
-            self.guard.observe(self.task_id, requirement, permit, measured)
+            internal = (row["schema_version"] == 2 and row["phase"] == "SOURCE_TRANSITION"
+                and row["developer"] is not None and coordination["label"] == "commit:" + row["developer"]
+                and measured.outcome == Outcome.PASS)
+            observe = self.guard.observe_stage if internal else self.guard.observe
+            observe(self.task_id, requirement, permit, measured)
         else:
             require(item["last"] is not None and item["last"]["observation"] == coordination["observation"]
-                    and item["last"]["context"] == coordination["context"], "Local operation guard observation is missing")
+                    and item["last"]["context"] == coordination["context"] and item["last"]["action"] == coordination["action"],
+                    "Local operation guard observation is missing")
         row["coordination"] = None
         if next_phase is not None:
             row["phase"] = next_phase
@@ -457,11 +1022,11 @@ class PersonalCoordinator:
             else:
                 require(self.record()["actions"]["feature"].get("worktree") is None,
                         "A submitted worktree effect has no complete result; do not launch it again")
-                self.fresh()
+                entry = self._local_entry(Path(p["checkout"]["path"]))
                 # Worktree creation is a distinct local mutation under the
                 # original bounded feature reservation, not just an outer lease.
-                provider, task = self.provider(Path(p["checkout"]["path"]), permit)
-                plan = provider.plan(task, Request(Operation.BRANCH))
+                provider, plan = (self.provider(Path(p["checkout"]["path"]), permit, Request(Operation.BRANCH)) if entry is None else
+                    self.provider(Path(p["checkout"]["path"]), permit, Request(Operation.BRANCH), _entry=entry))
                 require(provider.decide(plan, self.authority.authorize(plan)).effect == Effect.ALLOW,
                         "Feature preparation lost current M3/M2 authority")
                 from .config import safe_path
@@ -494,7 +1059,8 @@ class PersonalCoordinator:
         if not all((caps.independent_contexts, caps.workspace_write, caps.observe, caps.cancel)):
             raise PersonalBlocked("UNSUPPORTED_RUNTIME", "Use the supported genuine independent Codex CLI.", status="UNSUPPORTED_RUNTIME")
         row = self.initialize_run()
-        if row["phase"] == "SCOPE":
+        scope_admission = row["phase"] == "SCOPE"
+        if scope_admission:
             review = self.workers.execute("original", self.context("original"), Path(self.personal.plan["checkout"]["path"]))
             self.workers.actual(review, approval=True, accounted=True)
             row = self.record()
@@ -504,21 +1070,26 @@ class PersonalCoordinator:
         if self.track is not None:
             from .personal_track_preparation import prepare
             prepare(self.track)
+        elif scope_admission:
+            self.fresh()  # Reobserve after the independent scope judgment.
         if self.record()["phase"] in ("CHECKS_TRANSITION", "CANDIDATE_REJECTED"):
             self.finish_transition()
         if self.record()["phase"] in ("FEATURE", "FEATURE_TRANSITION"):
             self.prepare_feature()
+        if self.episode and self.record()["phase"] == "DEVELOP" and self.record()["developer"] is None:
+            if not (self.personal.state / "adoption.json").exists():
+                return {**self.status(), "status": "CANDIDATE_ADOPTION_REQUIRED", "execution": "STOPPED"}
         # One task iteration; ordinary correction remains in the same M1/M2
         # requirement and original role/time budgets, never a new campaign.
-        for _ in range(self.personal.plan["window"]["developers"]):
+        for _ in range(max(1, self.personal.plan["window"]["developers"])):
             row = self.record()
             if row["phase"] == "DEVELOP":
-                self.allowed(self.requirement("develop"))
+                self.allowed(self.requirement("develop", _admit=row["developer"] is None))
                 developer = self.workers.execute("develop", self.context("develop"), self.personal.feature)
                 row = self.record()
                 row["developer"] = developer["request"]["id"]
                 row["phase"] = "STAGE" if developer["observation"]["result"]["outcome"] == Outcome.PASS else "DEVELOP"
-                if row["phase"] == "DEVELOP":
+                if row["phase"] == "DEVELOP" and (not row["feedback"] or row["feedback"][-1] != developer["observation"]["result"]):
                     row["feedback"].append(developer["observation"]["result"])
                 self.save(row)
                 if row["phase"] == "DEVELOP":
@@ -535,7 +1106,8 @@ class PersonalCoordinator:
                     row.update(code_review=reviewer["request"]["id"], phase="CHECKS")
                 else:
                     row.update(code_review=None, phase="DEVELOP")
-                    row["feedback"].append(result)
+                    if not row["feedback"] or row["feedback"][-1] != result:
+                        row["feedback"].append(result)
                 self.save(row)
                 if row["phase"] == "DEVELOP":
                     continue
@@ -550,15 +1122,14 @@ class PersonalCoordinator:
 
     def commit_and_checks(self):
         row = self.record()
-        attempt = row["developer"]
+        origin = self.source_origin()
+        attempt = origin["label"]
         if row["phase"] == "SOURCE_TRANSITION":
             return self.source_transition()
         permit = self.reserve("commit:" + attempt)
         row = self.record()
         if row["phase"] == "STAGE":
-            developer = self.worker(attempt)
-            self.workers.actual(developer, accounted=True)
-            require(source_seal(self.personal.feature) == developer["result_source"], "Developer content changed before staging")
+            require(source_seal(self.personal.feature) == origin["source"], "Authenticated source origin changed before staging")
             changed = git(self.personal.feature, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "HEAD", "-z")
             changed += git(self.personal.feature, "ls-files", "--others", "--exclude-standard", "-z")
             paths = tuple(sorted({p.decode("utf-8", "strict") for p in changed.split(b"\0") if p}))
@@ -599,7 +1170,7 @@ class PersonalCoordinator:
         require(any(a["operation"] == Operation.COMMIT and a["status"] == "OBSERVED"
                     and a["observation"]["revision"] == row["revision"] for a in row["actions"].values()),
                 "Canonical source transition requires its observed original Git CAS")
-        if self.memory.inspect()["tasks"][key(self.task_id)]["source_revision"] != row["revision"]:
+        if self.memory.observation()["tasks"][key(self.task_id)]["source_revision"] != row["revision"]:
             self.memory.set_revision(self.task_id, row["revision"])
         row = self.record()
         row["phase"] = "CODE"
@@ -607,11 +1178,19 @@ class PersonalCoordinator:
 
     def check_stage(self):
         row = self.record()
-        attempt = row["developer"]
+        # Legacy lost-delivery accounting uses its original durable label,
+        # without introducing a new Worker observation or approval requirement.
+        attempt = self.source_origin(historical=True)["label"] if self.episode else row["developer"]
+        if row["phase"] == "CHECKS" and not github_ci_required(self.personal.plan):
+            require(row["coordination"] is None, "Settle the original action before skipping CI")
+            row["gates"].append(not_requested(self.personal.plan, self.revision()))
+            row["phase"] = "LOCAL_DRAFT_CODE_REVIEWED"
+            self.save(row)
+            return
         if row["phase"] == "CHECKS":
             # Check observation uses a new guarded action at the actual new SHA.
             # It can remain pending without accepting the original requirement.
-            if self.memory.inspect()["tasks"][key(self.task_id)]["source_revision"] != row["revision"]:
+            if self.memory.observation()["tasks"][key(self.task_id)]["source_revision"] != row["revision"]:
                 self.memory.set_revision(self.task_id, row["revision"])
             permit = self.reserve("checks:" + attempt)
             row = self.record()
@@ -638,34 +1217,38 @@ class PersonalCoordinator:
             self.finish_transition()
 
     def verify_draft(self):
-        self.fresh()
+        self.local()
         self.verify_local_review()
 
-    def verify_local_review(self):
+    def verify_local_review(self, *, _observation_only=False):
         self.check_administration(self.record())
         row = self.record()
         review = self.worker(row["code_review"])
-        require(review["purpose"] == "code" and review["request"]["revision"] == row["revision"]
+        valid = (review["purpose"] == "code" and review["request"]["revision"] == row["revision"]
                 and value(self.personal.feature, "rev-parse", "HEAD") == row["revision"]
                 and value(self.personal.feature, "symbolic-ref", "HEAD") == "refs/heads/" + self.personal.plan["feature"]["branch"]
-                and not value(self.personal.feature, "status", "--porcelain", "--untracked-files=all"),
-                "Local draft or exact-SHA review is stale")
+                and not value(self.personal.feature, "status", "--porcelain", "--untracked-files=all"))
+        if not valid:
+            raise PersonalBlocked("LOCAL_SOURCE_OR_REVIEW_CHANGED", "", subreason="STALE_SOURCE_OR_REVIEW")
         self.workers.actual(review, approval=True, accounted=True)
-        self.guard.require_approval(self.task_id, self.requirement("develop"))
+        requirement = self.review_requirement(_observation_only=True) if _observation_only else self.review_requirement()
+        self.guard.require_approval(self.task_id, requirement)
 
+    @historical_operation
     def invocation(self, operation="run"):
         require(operation in ("run", "resume", "handoff"), "Unsupported personal invocation")
         if operation == "handoff":
             # Expiry revokes execution, not a safe explicit owner release.
-            observed = self.memory.inspect()
+            observed = self.memory.observation()
             require(observed["health"] == "SYNCED" and observed["local_owner"], "Original M1 owner is required for handoff")
         else:
-            self.fresh()
+            self.local()  # Descriptive consent; _run admits remotely under the lease.
         row = self.record()
-        state = self.memory.inspect()
+        state = self.memory.observation()
         root = self.personal.feature if self.personal.feature.exists() else Path(self.personal.plan["checkout"]["path"])
         view = {"mode": "PERSONAL", "operation": operation, "approval": self.personal.intent["approval"],
-            "checkpoint": state["local_head"], "generation": state["state"]["generation"],
+            "development_protocol": row["schema_version"] if row else 2,
+            "checkpoint": state["checkpoint"], "generation": state["state"]["generation"],
             "journal": digest(row), "worker_inventory": digest(self.workers.records()),
             "workspace": str(self.personal.feature), "revision": self.revision(),
             "maximum_tasks": 1, "maximum_rounds": 1, "maximum_parallel": 1,
@@ -675,17 +1258,18 @@ class PersonalCoordinator:
             "expires_at": self.personal.plan["window"]["expires_at"]}
         return view, "personal-run:" + digest(view)
 
-    def run(self, *, reviewed, authorized, operation="run"):
+    @historical_operation
+    def run(self, *, reviewed, authorized, operation="run", _lease=None):
         require(authorized, "Separately approve the exact finite personal invocation")
         _, initial_token = self.invocation(operation)
         require(reviewed == initial_token, "Personal invocation changed; review it again without renewing the enrollment")
-        with invocation_lock(self.memory.control):
+        with invocation_lock(self.memory.control, lease=_lease, memory=self.memory):
             _, token = self.invocation(operation)
             require(reviewed == token, "Personal invocation changed; review it again without renewing the enrollment")
             try:
                 if operation == "handoff":
                     self.workers.fence()
-                    execution = self.memory.inspect()["state"]["execution"]
+                    execution = self.memory.observation()["state"]["execution"]
                     external = [a for a in execution["actions"].values() if a["task_key"] == key(self.task_id)]
                     require(all(a["status"] == "OBSERVED" for a in external)
                             and not list(self.memory.control.glob("network-stop-*.json")),
@@ -705,7 +1289,7 @@ class PersonalCoordinator:
                             and (self.record() is None or self.record()["coordination"] is None)
                             and (self.record() is None or all(a["status"] == "OBSERVED"
                                 and ("worktree" not in a or a["worktree"]["status"] == "OBSERVED") for a in self.record()["actions"].values()))
-                            and all(item["active"] is None for item in self.memory.inspect()["state"]["progress_guard"]["requirements"].values()),
+                            and all(item["active"] is None for item in self.memory.observation()["state"]["progress_guard"]["requirements"].values()),
                             "Reconcile worker/operation intents before handoff")
                     self.memory.handoff()
                     return {"status": "HANDED_OFF", "execution": "STOPPED", "authority": "REVOKED"}
@@ -715,7 +1299,7 @@ class PersonalCoordinator:
 
     def stop_workers(self):
         # A foreground exit must not leave an invented background job.
-        for row in self.workers.records():
+        for row in self.workers.records(_observation_only=True):
             if row["phase"] == "SUBMITTED":
                 observation = self.runtime.observe(row["request"]["id"])
                 if observation.status == RuntimeStatus.RUNNING:
@@ -723,34 +1307,61 @@ class PersonalCoordinator:
                 if observation.stopped is not True:
                     raise PersonalBlocked("WORKER_STOP_UNCONFIRMED", "Retain the original runtime evidence and reconcile its stop before any later work.")
 
+    @historical_operation
     def status(self):
+        from .personal_storage import guard_observation
         observed = self.memory.inspect()
+        if observed["health"] != "SYNCED":
+            return {"mode": "PERSONAL", "status": "OBSERVATION_UNAVAILABLE", "memory_health": observed["health"],
+                "foreground": "UNKNOWN", "status_authority": "NO_REPLACEMENT_OR_CANCELLATION_FROM_STATUS"}
         row = self.record()
         require(row is None or row["generation"] == observed["state"]["generation"], "Retained generation differs; preserve historical receipts")
         phase = row["phase"] if row else "ENROLLED"
         decisions = []
+        guards = []
         task = observed["tasks"].get(key(self.task_id))
         if task is not None:
             decisions = [self.guard._decision(identifier, observed["state"], task, item).kind
                 for identifier, item in observed["state"]["progress_guard"]["requirements"].items() if key(self.task_id) in item["tasks"]]
+            guards = [{"requirement": identifier, **guard_observation(item, self.clock())}
+                for identifier, item in observed["state"]["progress_guard"]["requirements"].items() if key(self.task_id) in item["tasks"]]
+        dispositions = {g["disposition"] for g in guards}
         status = ("OWNER_NOT_ACTIVE" if not observed["local_owner"] else "BLOCKED_PROGRESS_GUARD"
                   if any(d != DecisionKind.ALLOW for d in decisions) else phase)
+        if observed["local_owner"] and dispositions and dispositions <= {"ACTIVE_RESERVATION", "NO_ACTIVE_RESERVATION"}:
+            status = "ACTIVE_RESERVATION" if "ACTIVE_RESERVATION" in dispositions else status
+        if self.clock() >= self.personal.plan["window"]["expires_at"] and status not in ("OWNER_NOT_ACTIVE", "BLOCKED_PROGRESS_GUARD"):
+            status = "WINDOW_EXPIRED"
         code_review = "NOT_RECORDED"
         if phase == "LOCAL_DRAFT_CODE_REVIEWED":
             try:
-                self.verify_local_review()
+                PersonalCoordinator.verify_local_review(self, _observation_only=True)
                 code_review = "CURRENT_LOCAL_SOURCE"
             except (ADPError, OSError, ValueError, TypeError, KeyError):
                 code_review = "UNVERIFIED_OR_HISTORICAL"
                 if status == phase:
                     status = "BLOCKED_CODE_REVIEW"
-        return {"mode": "PERSONAL", "status": status, "phase": phase, "progress_guard": decisions,
+        workers = []
+        for r in self.workers.records():
+            actual = self.runtime.observe(r["request"]["id"])
+            bound = actual.request_id == r["request"]["id"] and actual.request_digest == digest(r["request"]) and actual.host == r["host"] == self.runtime.host
+            assignment = task["assignments"].get(r["assignment"]["assignment_id"]) if task else None
+            running = (bound and actual.status == RuntimeStatus.RUNNING and actual.stopped is False and assignment is not None
+                and assignment["status"] == "pending" and assignment["generation"] == observed["state"]["generation"]
+                and assignment["worker"] == "worker:" + r["request"]["id"]
+                and r["request"]["generation"] == assignment["generation"]
+                and task["source_revision"] == assignment["source_revision"] == r["request"]["revision"])
+            workers.append({"role": r["purpose"], "phase": r["phase"], "request_id": r["request"]["id"],
+                "runtime_status": str(actual.status) if bound else "UNKNOWN", "stopped": actual.stopped if bound else None})
+            if running and status == "ACTIVE_RESERVATION":status = "RUNNING"
+        self.memory._view_boundary(observed)  # Closing canonical subject; no mixed writer prefix.
+        return {"mode": "PERSONAL", "status": status, "phase": phase, "progress_guard": decisions, "guard_observations": guards,
             "code_review": code_review, "remote_scope": "NOT_REOBSERVED_BY_STATUS",
             "repository_id": self.personal.repository_id, "issue": self.personal.plan["issue"],
             "local_owner": observed["local_owner"], "generation": observed["state"]["generation"],
             "memory_health": observed["health"], "revision": self.revision(),
-            "workers": [{"role": r["purpose"], "phase": r["phase"], "request_id": r["request"]["id"],
-                "stopped": self.runtime.observe(r["request"]["id"]).stopped} for r in self.workers.records()],
+            "memory_checkpoint": observed["checkpoint"], "observation_scope": "COHERENT_COMMITTED_M1_NOT_REMOTE_READINESS",
+            "workers": workers, "status_authority": "OBSERVATION_ONLY_NO_REPLACEMENT_OR_CANCELLATION",
             "check_results": row["gates"] if row else [], "product_acceptance": "NOT_ACCEPTED",
             "external_operations": "NOT_DELEGATED", "merge": "MANUAL",
             "expires_at": self.personal.plan["window"]["expires_at"], "runtime_qualification": "NOTRUN"}

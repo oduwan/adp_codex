@@ -502,7 +502,7 @@ class GitHubProductFlow:
                 require(gate is None or gate.qualified, "Product checks are not qualified for a report")
         result = c._action(admission, job, request, generation, payload_extra={"revision": task["revision"]},
             qualifications=lambda p, current: self.qualifications(admission, p, current))
-        publication = digest({"repository": c.memory.config.identity, "task": admission.task_id, "iteration": task["product_iteration"]})
+        publication = digest({"repository": c.memory.repository_id, "task": admission.task_id, "iteration": task["product_iteration"]})
         action_id = next(k for k, a in c.journal.inspect()["state"]["execution"]["actions"].items()
             if a["operation"] == Operation.REPORT and a["task_key"] == key(admission.task_id))
         c.journal.change(lambda execution, state, tasks: execution["publications"].update({publication:
@@ -516,6 +516,8 @@ class GitHubProductFlow:
         assignment, job = c._job(admission, Role.COORDINATION, generation)
         task = c._task(admission)
         flow = c.journal.inspect()["state"]["execution"]["product_flows"].get(key(admission.task_id))
+        opened = False
+        prior_pull = (flow or {}).get("pull")
         if flow is not None and flow["acceptance"] is not None:
             self.qualify_review(admission, job, generation)
             return "VALIDATED"
@@ -536,12 +538,16 @@ class GitHubProductFlow:
                 phase = "COMPLETE"
         else:
             pull = self.draft(admission, job, generation)
+            opened = prior_pull is None and pull is not None
             phase = self._flow(admission)["phase"]
             if pull is not None:
                 gate = self.checks(admission, job, generation, Phase.AFTER_PR)
                 if gate is None or gate.qualified:
                     if c._task(admission)["review"] is None:
                         if self.qualify_review(admission, job, generation):
+                            if opened:
+                                from .backup import milestone
+                                milestone(c, admission.identity, "PR_OPEN")
                             return "VALIDATED"  # This reservation was consumed by acceptance.
                         phase = self._flow(admission)["phase"]
                     else:
@@ -563,4 +569,10 @@ class GitHubProductFlow:
             elif phase == "REQUIRES_CORRECTION":
                 current.update(stage="DEVELOP", review=None)
         c.journal.change(finish)
+        if opened:
+            from .backup import milestone
+            milestone(c, admission.identity, "PR_OPEN")
+        if phase == "COMPLETE" and getattr(c, "track", None) is None:
+            from .backup import milestone
+            milestone(c, admission.identity, "TICKET_COMPLETE")
         return phase
