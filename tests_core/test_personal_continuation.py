@@ -190,6 +190,99 @@ class GrantTests(PersonalFixture):
 
 
 class RetainedPilotTests(AdvanceFixture):
+    def test_actual_cli_post_pr_reconnect_doctor_and_preview_preserve_continuation(self):
+        from adp.cli import parser
+        from adp.discovery_github import Response
+        from adp.personal_cli import run
+        import json
+
+        selected = self.start()
+        self.http.conclusion = 'stale'
+        stopped = self.advance(replace(selected, stop_after='CI'))
+        self.assertEqual(stopped['status'], 'UNKNOWN', stopped)
+        workers = deepcopy(self.c.workers.records())
+        self.assertEqual(len(workers), 4)
+        self.assertTrue(all(w['phase'] == 'ACCOUNTED' and w['observation']['stopped'] for w in workers))
+        original = deepcopy(self.personal.intent)
+        gate = deepcopy(self.c.product.record()['gates'][-1])
+        self.assertFalse(gate['qualified'])
+        # A real native cross-reference appears only after our actual PR exists.
+        pull = self.all_pulls[0]
+        self.transport.api.responses[self.prefix + '/issues/1/timeline?per_page=100&page=1'] = Response(200, [
+            {'event': 'cross-referenced', 'source': {'issue': {
+                'id': pull['id'], 'node_id': pull['node_id'], 'number': pull['number'],
+                'url': pull['url'], 'pull_request': {}}}}])
+        selectors = ['--repo', str(self.a), '--remote', 'forge', '--directory', str(self.personal.directory)]
+        def command(verb, extra=(), *, family='codex'):
+            prefix = [family, verb] + (['--personal'] if family == 'codex' else [])
+            args = parser().parse_args([*prefix, *selectors, *extra])
+            return run(args, transport=self.transport, ci_transport=NativePersonalReads(self),
+                runtime=self.runtime, clock=lambda: self.now, publication_transport=self.http)
+
+        before_grant = self.c.memory.inspect()
+        self.now = self.personal.plan['window']['expires_at'] + 1
+        proposed, code = command('status', ['--for-operation', 'resume', '--seconds', '3600', '--no-github-ci'])
+        self.assertEqual((code, proposed['status']), (0, 'CONTINUATION_PROPOSED'))
+        applied, code = command('resume', ['--seconds', '3600', '--no-github-ci',
+            '--reviewed', proposed['approval'], '--authorize-execution'])
+        self.assertEqual((code, applied['status']), (0, 'CONTINUATION_AUTHORIZED'))
+        self.personal = load_state(self.personal.directory)
+        self.assertEqual(self.personal.intent, original)
+        self.assertEqual(self.personal.plan['check_requirements'], 'NOT_REQUIRED')
+        self.assertEqual(self.c.memory.inspect()['state']['progress_guard'], before_grant['state']['progress_guard'])
+        self.assertEqual(self.c.memory.inspect()['tasks'], before_grant['tasks'])
+
+        before = self.c.memory.inspect()
+        effects, requests = deepcopy(self.http.effects), len(self.requests)
+        retained = {path: path.read_bytes() for path in (
+            self.personal.directory / 'personal.json', self.c.path, self.c.product.path,
+            *(self.personal.state / 'workers').glob('*.json'), *(self.personal.state / 'runtime').glob('*.json'))}
+        def unchanged():
+            self.assertEqual(self.c.memory.inspect(), before)
+            self.assertEqual(self.c.workers.records(), workers)
+            self.assertEqual(len(self.requests), requests)
+            self.assertEqual(self.http.effects, effects)
+            for path, body in retained.items():
+                self.assertEqual(path.read_bytes(), body)
+
+        with patch('adp.personal_product.native_inventory', side_effect=AssertionError('No CI reobservation')):
+            for verb, family, status in (('reconnect', 'codex', 'RECONNECTED'), ('doctor', 'personal', 'ENROLLED')):
+                result, code = command(verb, family=family)
+                self.assertEqual((code, result['status']), (0, status), result)
+                self.assertEqual(result['result']['memory_checkpoint'], before['checkpoint'])
+                self.assertEqual(result['result']['revision'], self.c.revision())
+                unchanged()
+            extra = ['--allow-operation', 'REVIEW', '--stop-after', 'REVIEW']
+            result, code = command('advance-preview', extra)
+            self.assertEqual((code, result['status']), (0, 'ADVANCE_PROPOSED'), result)
+            self.assertEqual(result['result']['selection']['operations'], ['REVIEW'])
+            unchanged()
+            issue = self.transport.api.responses[self.prefix + '/issues/1'].body
+            for subject, field, changed in ((issue, 'body', 'Unapproved unrelated requirement'),
+                    (pull, 'node_id', 'PR_UNVERIFIED_OTHER_IDENTITY')):
+                old = subject[field]
+                subject[field] = changed
+                try:
+                    for verb in ('reconnect', 'doctor'):
+                        refused, code = command(verb)
+                        self.assertEqual((code, refused['status']), (4, 'BLOCKED'), refused)
+                        self.assertEqual(refused['blockers'][0]['code'], 'ORIGINAL_ISSUE_UNVERIFIED')
+                        self.assertIsNone(refused.get('approval'))
+                        unchanged()
+                    refused, code = command('advance-preview', extra)
+                    self.assertEqual((code, refused['status']), (4, 'BLOCKED'), refused)
+                    self.assertIsNone(refused.get('approval'))
+                    unchanged()
+                finally:
+                    subject[field] = old
+        self.assertEqual(self.c.product.record()['gates'], [gate])
+        self.assertEqual(self.c.record()['observations'], 2)
+        print('ACTUAL_CLI_CONTINUATION', json.dumps({'workers': requests, 'old_ci': gate['status'],
+            'ci_policy': self.personal.plan['check_requirements'], 'checkpoint': before['checkpoint'],
+            'grant_expires_at': self.personal.grant['expires_at'], 'effects_replayed': 0,
+            'reconnect': 'RECONNECTED', 'doctor': 'ENROLLED', 'advance_preview': 'ADVANCE_PROPOSED',
+            'negative_scope_and_pr_identity': 'REFUSED', 'accounting_unchanged': True}, sort_keys=True), flush=True)
+
     def test_first_original_reviewer_after_expiry_uses_current_grant_and_original_admission(self):
         self.start();self.assertIsNone(self.c.record())
         self.now=self.personal.plan['window']['expires_at']+1

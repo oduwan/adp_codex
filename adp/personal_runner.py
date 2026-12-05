@@ -414,8 +414,15 @@ class PersonalCoordinator:
         observation, owner = selection(Path(plan["checkout"]["path"]), plan["checkout"]["remote"], self.personal.repository_id, self.transport)
         self._check_checkout(observation.checkout)
         original = [i for i in observation.snapshot.issues if i.identity.issue_id == plan["issue_id"]]
-        require(owner == plan["owner"] and len(original) == 1 and self.original_matches(original[0]),
+        require(owner == plan["owner"] and len(original) == 1,
                 "The original issue, native prerequisites or ownership changed")
+        try:
+            require(self.original_matches(original[0]), "The original issue, native prerequisites or ownership changed")
+        except ADPError as error:
+            if type(error) is not ADPError or getattr(error, "reason", None) is not None:
+                raise  # Keep actual budget, transport and attributed refusals.
+            raise PersonalBlocked("ORIGINAL_ISSUE_UNVERIFIED",
+                "Authenticate the unchanged original Issue and its exact observed own PR. Unrelated Issue changes or an unverified PR cannot authorize continuation; preserve the original admission and receipts.") from error
         if self.track is not None:
             self.track.prerequisites(observation)
             if self.record() is None or self.record()["phase"] in ("SCOPE", "FEATURE", "FEATURE_TRANSITION"):

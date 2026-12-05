@@ -478,7 +478,14 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                             "feature_preparation": "DEFERRED_UNTIL_SEPARATE_RUN_AND_INDEPENDENT_POLICY_REVIEW", "execution": "NOT_STARTED"})
         else:
             personal = retained(args)
-            c = PersonalCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock)
+            if (action in ("reconnect", "doctor") and personal.intent["kind"] == "PERSONAL"
+                    and (personal.state / "product.json").exists()):
+                from .personal_product_review import ProductCoordinator
+                from .personal_product import PersonalProduct
+                c = ProductCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock)
+                PersonalProduct(c, transport=publication_transport)
+            else:
+                c = PersonalCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock)
             if action in ("run", "resume", "handoff"):
                 if action == "resume" and (args.reviewed or "").startswith("pc1."):
                     from .personal_continuation import apply
