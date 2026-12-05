@@ -95,7 +95,7 @@ relation-only difference, with unchanged canonical checkpoint and tracked files.
 No additional live retries followed that confirmation.
 
 Net product change against `001092c`: **two existing paths, +16/-2 lines, net +14**.
-There are no new product functions/classes, predicates, stores or recovery layers.
+There are no new product functions/classes, authority/safety predicates, stores or recovery layers.
 The new bounded public diagnostic code is the only reporting-contract extension;
 canonical schemas and all runtime/resource limits are unchanged.
 
