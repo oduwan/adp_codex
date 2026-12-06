@@ -353,7 +353,8 @@ class PersonalTrack:
                     and coordination["label"] == "personal-report:" + intent["action"]
                     and coordination["permit"] == intent["reservation"]
                     and coordination["requirement"] == intent["requirement"]
-                    and report._submitted_authorized(_observed=now) is True, "Unqualified REPORT reservation overlay")
+                    and (report._preparing_authorized(_observed=now) if not episode and intent["action"] not in now["state"]["execution"]["actions"]
+                         else report._submitted_authorized(_observed=now)) is True, "Unqualified REPORT reservation overlay")
             own_report = (intent["requirement"], typed(Permit, intent["reservation"]).token)
             run = {**run, "coordination": None}
         if not settled_guards(personal, now["state"], _active=own_report):

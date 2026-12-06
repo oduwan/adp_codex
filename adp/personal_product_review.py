@@ -853,6 +853,18 @@ class ProductAuthority(PersonalAuthority):
                 require(purpose == "policy/review" and value.reviewer in reviewers and value.approved is True
                         and value.revision == self.c.revision() and value.observed_at <= self.c.clock() < value.expires_at
                         and body["principal"] == value.reviewer and subject == PolicyProvider(None).review_subject(plan, value), "Independent exact-SHA review differs")
+        elif kind == "report-review":
+            plan, value = typed(Plan, p["plan"]), typed(Review, p["value"])
+            require(plan.request.operation == Operation.REPORT and flow.active["view"]["operation"] == "REPORT"
+                    and callable(getattr(flow, "accepted_review", None)), "Accepted REPORT-specific review required")
+            accepted, worker = flow.accepted_review()
+            require(p["completion"] == flow.active["view"]["completion"] == digest(accepted)
+                    and p["worker"] == worker["request"]["id"]
+                    and value.reviewer == body["principal"] == "worker:" + worker["request"]["id"]
+                    and value.revision == accepted["source"] == self.c.revision() and value.approved is True
+                    and value.observed_at <= self.c.clock() < value.expires_at <= flow.active["view"]["expires_at"]
+                    and purpose == "policy/review" and subject == PolicyProvider(None).review_subject(plan, value),
+                    "Accepted REPORT review/receipt/source/window differs")
         elif kind == "report-delegation":
             value, plan = typed(DelegationProfile, p["profile"]), typed(Plan, p["plan"])
             v = flow.live(_observed=observed, _history_capture=_history_capture)
@@ -875,5 +887,5 @@ class ProductAuthority(PersonalAuthority):
                     and value.methods == (v["method"],) and value.merge_envelope == v["merge_envelope"], "Explicit current merge delegation missing")
         else:
             raise ValueError("Unsupported personal product proof")
-        if kind != "review":
+        if kind not in ("review", "report-review"):
             require(body["principal"] == ("personal:native-github" if kind == "native" else "personal:operator"), "Unqualified product principal")

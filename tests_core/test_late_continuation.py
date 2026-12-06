@@ -15,6 +15,7 @@ from adp.errors import ADPError
 from adp.personal_continuation import preview, apply
 from adp.personal_product import PersonalProduct
 from adp.personal_product_review import ProductCoordinator
+from adp.personal_report import PersonalReport
 from adp.personal_storage import load_state
 from personal_fixtures import NativePersonalReads
 from personal_ci_diagnostic import stage1_operations
@@ -141,7 +142,22 @@ class LateContinuationTests(AdvanceFixture):
             self.assertEqual(self.usage(), usage)
             self.assertEqual(self.track.accepted(identity, transport=self.http, runtime=self.runtime), receipt)
             report = replace(choices, operations=('REPORT',), stop_after='REPORT')
-            result = self.advance(report)
+            qualify = PersonalReport.qualifications
+            def qualified_report(flow, provider, plan):
+                if required:
+                    with self.assertRaisesRegex(ADPError, 'explicit REPORT check constraint'):
+                        qualify(flow, provider, replace(plan, required_checks=('explicit-report-check',)))
+                value = qualify(flow, provider, plan)
+                if required:
+                    self.assertEqual(value.checks, ())
+                    self.assertEqual(len(value.reviews), 1)
+                    self.assertEqual(value.reviews[0].revision, receipt['source'])
+                    print('ACTUAL_ACCEPTED_REPORT_QUALIFICATION', json.dumps({'required_current_checks': list(plan.required_checks),
+                        'historical_ci': receipt['ci']['status'], 'review_principal': value.reviews[0].reviewer,
+                        'current_report_view': flow.active['view']['completion'], 'explicit_constraint_refused': True}), flush=True)
+                return value
+            with patch.object(PersonalReport, 'qualifications', qualified_report):
+                result = self.advance(report)
             self.assertEqual(result['status'], 'REPORTED')
             count = len(self.all_comments)
             self.assertEqual(self.advance(report)['status'], 'REPORTED')

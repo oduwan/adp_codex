@@ -17,6 +17,7 @@ from .execution_types import ExternalObservation
 from .guard_types import DecisionKind, Permit, data
 from .personal_github import owned_repository
 from .personal_product import PersonalProduct, ASSENT, ENVELOPE, TOKEN
+from .personal_ci import github_ci_required
 from .github_product import DelegationProfile, delegation_subject
 from .personal_product_http import PersonalProductTransport
 from .personal_product_policy import product_text
@@ -25,7 +26,7 @@ from .personal_report_child import validate_report
 from .personal_storage import LIMIT, read_private
 from .personal_track import immutable
 from .network_git import GitHubTarget
-from .policy_types import Effect, Operation, Request
+from .policy_types import Effect, Operation, Request, Qualifications, Review
 from .schema import encode, fields, key, require
 from .storage import atomic
 from .runtime_limits import BudgetRefusal, bind_consent, network_operation, reached
@@ -61,6 +62,62 @@ def own_report_delta(before, after, comment, raw):
 
 
 class PersonalReport(PersonalProduct):
+    def rules(self):
+        value = super().rules()
+        if self.c.episode or not github_ci_required(self.personal.plan):
+            return value
+        # These names are the Product/branch CI selection, not a requirement
+        # to re-run completed code checks before commenting on an accepted Issue.
+        # Current governance/source/operation consent and M3 review still bind.
+        return replace(value, checks=())
+
+    def _preparing_authorized(self, *, _observed):
+        """Only this original live REPORT may overlay its pre-dispatch reserve."""
+        require(not self.c.episode, "Episode REPORT retains submitted qualification")
+        view = self.live(_observed=_observed)
+        row = self.report_record(_observed=_observed)
+        state = _observed["state"]; task = _observed["tasks"][key(self.c.task_id)]
+        require(row == self.active and view["operation"] == "REPORT"
+                and row["action"] not in state["execution"]["actions"], "Only the original pre-dispatch REPORT can prepare")
+        coordination = self.c.record()["coordination"]
+        permit = typed(Permit, row["reservation"])
+        item = self.guard._get(state, task, row["requirement"])
+        active = self.guard._active(state, task, item, permit.token)
+        require(coordination is not None and coordination["label"] == "personal-report:" + row["action"]
+                and coordination["permit"] == row["reservation"] and coordination["requirement"] == row["requirement"]
+                and coordination["action"] == active["action"] and coordination["context"] == active["context"]
+                and active["action"]["actor"] == "personal:coordinator" and active["action"]["kind"] == "CHECK"
+                and active["action"]["hypothesis"] == "personal:personal-report:" + row["action"]
+                and item["mode"] in ("normal", "running") and item["sequence"] == permit.decision.baseline.sequence
+                and active["started"] <= self.clock() < active["deadline"], "Original preparing REPORT reservation differs")
+        return True
+
+    def accepted_review(self):
+        view = self.live()
+        require(not self.c.episode and view["operation"] == "REPORT", "Ordinary accepted REPORT proof required")
+        accepted = self.c.track.accepted(typed(Identity, self.c.track.link["identity"]),
+            transport=self.transport, runtime=self.c.runtime)
+        require(accepted is not None and digest(accepted) == view["completion"], "REPORT accepted completion changed")
+        worker = self.c.worker(self.record()["review"])
+        require(worker["purpose"] == "product" and worker["phase"] == "ACCOUNTED"
+                and accepted["source"] == worker["request"]["revision"] == view["revision"]
+                and accepted["workers"].get(worker["request"]["id"]) == digest(worker), "Accepted independent Product Worker differs")
+        self.c.workers.actual(worker, approval=True)
+        return accepted, worker
+
+    def qualifications(self, provider, plan):
+        if self.c.episode or not github_ci_required(self.personal.plan):
+            return super().qualifications(provider, plan)
+        require(plan.request.operation == Operation.REPORT and not plan.required_checks,
+                "A current explicit REPORT check constraint cannot be waived")
+        accepted, worker = self.accepted_review()
+        now = self.clock(); principal = "worker:" + worker["request"]["id"]
+        value = Review(principal, accepted["source"], True, now,
+            min(now + 300, self.active["view"]["expires_at"], self.personal.plan["window"]["expires_at"]))
+        proof = self.proof("policy/review", provider.review_subject(plan, value), "report-review",
+            {"plan": data(plan), "value": data(value), "completion": digest(accepted), "worker": worker["request"]["id"]}, principal=principal)
+        return Qualifications(reviews=(replace(value, evidence=proof),))
+
     def __init__(self, coordinator, *, transport=None):
         p = coordinator.personal.plan
         target = GitHubTarget(coordinator.personal.repository_id, p["repository"]["node_id"],
@@ -128,7 +185,7 @@ class PersonalReport(PersonalProduct):
                 _observation.append(next(i for i in original_capture["issues"] if i.identity == identity))
             body = ("Implemented original Issue " + str(self.personal.plan["issue"]) + ": " + self.personal.intent["original"]["title"]
                 + "\n\nReviewed source: `" + accepted["source"] + "`. " + accepted["pull"]["url"]
-                + "\nProject checks at acceptance: " + accepted["ci"]["status"]
+                + "\nRetained project checks: " + accepted["ci"]["status"]
                 + ". Independent review approved that exact source."
                 + "\nMerged as `" + accepted["merge"] + "` by github-user:" + str(accepted["actor"]) + "."
                 + "\nAny next original requires fresh eligibility and separate scope/window approval.")
@@ -282,14 +339,25 @@ class PersonalReport(PersonalProduct):
                     dispatch = self.forge.prepare_dispatch(row["action"], action)
                     self.journal.change(lambda e, s, t: e["actions"][row["action"]].update(status="SUBMITTED"))
                     reached("effect.submitted")
-                    current = provider.plan(task, plan.request)
-                    require(replace(current, safety=plan.safety) == plan, "Report plan changed after checkpoint")
-                    plan = current
-                    authorization = self.authorize(provider, plan, q)
-                    require(plan.policy_effect == Effect.ALLOW, "Fresh checkpoint-bound M3 refused report")
-                    effect = self.proof("execution/effect", digest({"id": row["action"], "plan": digest(plan), "payload": payload}),
-                        "effect", {"id": row["action"], "plan": digest(plan), "payload": payload})
-                    self._policy_final = lambda: provider.decide(plan, authorization).effect == Effect.ALLOW
+                    # The exact submitted handoff also qualifies read-only
+                    # completion verification during checkpoint-bound M3 proof
+                    # validation. Transport writes still need their own live
+                    # request marker and the resulting effect authorization.
+                    accepted_stage = not self.c.episode and github_ci_required(self.personal.plan)
+                    if accepted_stage:
+                        self._writing = (row["action"], {**action, "status": "SUBMITTED"}, self.c.memory.observation())
+                    try:
+                        current = provider.plan(task, plan.request)
+                        require(replace(current, safety=plan.safety) == plan, "Report plan changed after checkpoint")
+                        plan = current
+                        authorization = self.authorize(provider, plan, q)
+                        require(plan.policy_effect == Effect.ALLOW, "Fresh checkpoint-bound M3 refused report")
+                        effect = self.proof("execution/effect", digest({"id": row["action"], "plan": digest(plan), "payload": payload}),
+                            "effect", {"id": row["action"], "plan": digest(plan), "payload": payload})
+                        self._policy_final = lambda: provider.decide(plan, authorization).effect == Effect.ALLOW
+                    finally:
+                        if accepted_stage:
+                            self._writing = None
                 from .personal_read_frame import current_source
                 current_source(self, row, product=True)  # One immutable handoff.
                 self._writing = (row["action"], {**action, "status": "SUBMITTED"}, self.c.memory.observation())
