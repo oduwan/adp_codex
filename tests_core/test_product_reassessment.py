@@ -162,6 +162,7 @@ class ReassessmentTests(AdvanceFixture):
         self.assertEqual(flow.record()['gates'],old_ci);self.assertEqual(self.c.record()['observations'],check_charges)
         self.assertEqual(flow.execute('REVIEW',reviewed=approved,authorized=True,reassess_review=old_id)['execution'],'NOT_REPEATED')
         self.assertEqual(self.advance(review)['status'],'PRODUCT_REVIEWED')
+        flow=self.c.product  # Use the actual flow selected by advance, as the CLI does.
         canonical=self.c.memory.inspect()
         repeated=flow.execution_preview('REVIEW')
         self.assertEqual(flow.execute('REVIEW',reviewed=repeated['approval'],authorized=True)['status'],'PRODUCT_REVIEWED')
