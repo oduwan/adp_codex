@@ -1221,7 +1221,16 @@ class PersonalProduct:
         """Authenticate the stopped predecessor; this supplies no new approval."""
         require(not self.c.episode, "Accounting episodes cannot authorize a fresh reassessment")
         worker = self.c.worker(request_id)
-        observed = self.c.workers.actual(worker, accounted=True)
+        observed = self.c.workers.actual(worker)
+        current = self.c.memory.observation()
+        task = current["tasks"][key(self.c.task_id)]
+        assignment = task["assignments"].get(worker["assignment"]["assignment_id"])
+        # This is the old accepted fact, not an old ALLOW. The new review may
+        # legitimately own the shared Guard reservation while reading it.
+        require(current["health"] == "SYNCED" and current["local_owner"] and worker["phase"] == "ACCOUNTED"
+                and task["source_revision"] == worker["request"]["revision"]
+                and assignment is not None and assignment["status"] == "accepted"
+                and assignment["result"] == self.c.workers.result(worker), "Original Product delivery is not accepted")
         require(worker["purpose"] == "product" and worker["request"]["revision"] == self.c.revision()
                 and not observed.result.approved and observed.result.outcome in (Outcome.FAIL, Outcome.UNKNOWN),
                 "Only an actual unsuccessful stopped same-SHA Product Review can be reassessed")

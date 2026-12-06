@@ -72,6 +72,14 @@ class PromptTests(unittest.TestCase):
 
 
 class ReassessmentTests(AdvanceFixture):
+    def tearDown(self):
+        # Preserve causal state before the existing disposable fixture cleanup.
+        if getattr(self,'c',None) is not None and self.c.record() is not None:
+            flow=getattr(self.c,'product',None)
+            print('REASSESSMENT_CLOSING_STATE',json.dumps({'canonical':self.c.memory.inspect(),
+                'workers':self.c.workers.records(),'product':flow.record() if flow else None},sort_keys=True),flush=True)
+        super().tearDown()
+
     def dispatch(self, request):
         observed=super().dispatch(request)
         if json.loads(request.prompt.split('\n',1)[1])['purpose']=='product' and not getattr(self,'approve_reassessment',False):
@@ -120,16 +128,25 @@ class ReassessmentTests(AdvanceFixture):
             with self.assertRaises(ADPError):flow.execute('REVIEW',reviewed=token,authorized=authorized,reassess_review=operand)
         self.assertEqual(self.c.memory.inspect(),before);self.assertEqual(len(self.requests),5)
         self.approve_reassessment=True
-        # Interrupt after the actual new stopped/accounted result and pointer, before COMPLETE.
+        reassess=replace(review,reassess_review=old_id)
+        # First interrupt after a real stopped response, while its original
+        # reservation is active. Recover that request, never dispatch another.
+        with patch.object(self.c.workers,'finish',side_effect=OSError('Synthetic stopped-before-accounting interruption')):
+            with self.assertRaisesRegex(OSError,'stopped-before-accounting'):
+                self.advance(reassess)
+        flow=self.c.product; approved=flow.record()['execution'][-1]['approval']
+        stopped=[w for w in self.c.workers.records() if w['purpose']=='product' and w['phase']=='STOPPED']
+        self.assertEqual(len(stopped),1);self.assertEqual(len(self.requests),6)
+        self.assertIsNotNone(self.c.memory.inspect()['state']['progress_guard']['requirements'][old['requirement']]['active'])
+        # Then interrupt after actual accounting and pointer, before COMPLETE.
         save=PersonalProduct.save;interrupted=[]
         def stop_after_pointer(obj,row):
             save(obj,row)
             if row['review'] not in (None,old_id) and row['execution'][-1]['phase']=='PREPARED' and not interrupted:
                 interrupted.append(row['review']);raise RuntimeError('Synthetic post-accounting interruption')
-        reassess=replace(review,reassess_review=old_id)
         with patch.object(PersonalProduct,'save',stop_after_pointer):
             with self.assertRaisesRegex(RuntimeError,'post-accounting interruption'):
-                self.advance(reassess)
+                flow.execute('REVIEW',reviewed=approved,authorized=True,reassess_review=old_id)
         self.assertEqual(len(self.requests),6);self.assertEqual(len(interrupted),1)
         flow=self.c.product; approved=flow.record()['execution'][-1]['approval']
         result=flow.execute('REVIEW',reviewed=approved,authorized=True,reassess_review=old_id)
