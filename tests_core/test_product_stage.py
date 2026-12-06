@@ -89,7 +89,8 @@ class CurrentStageTests(AdvanceFixture):
         visible = json.loads(worker['request']['prompt'].split('\n', 1)[1])
         self.assertEqual(visible, model_context('product', worker['context']))
         self.assertEqual(visible['acceptance_policy']['github_ci'], 'NOT_REQUIRED')
-        self.assertEqual(visible['historical_project_gates'], old_ci)
+        for gate in [*self.c.record()['gates'], *old_ci]:
+            self.assertIn(gate, visible['historical_project_gates'])
         self.assertEqual(flow.record()['gates'], old_ci)
         self.assertIn('earlier REQUIRED-CI UNKNOWN', visible['evidence_limit'])
         self.assertEqual(worker['context']['acceptance_policy']['native_policy'],
@@ -98,6 +99,11 @@ class CurrentStageTests(AdvanceFixture):
         with patch.object(flow, 'facts', side_effect=AssertionError('Renderer must not scan policy')):
             self.assertEqual(flow.review_context(_worker=worker), worker['context'])
             flow.verify_review()
+            # Later same-source observation history must not be copied into an
+            # earlier judgment. This renderer control grants no CI authority.
+            row = deepcopy(flow.record()); row['gates'].append({**old_ci[-1], 'controlled_later_observation': True})
+            with patch.object(flow, 'record', return_value=row):
+                self.assertEqual(flow.review_context(_worker=worker), worker['context'])
         for field in ('base_sha', 'policy'):
             changed = deepcopy(flow.record()['execution'][-1]['view']['facts'])
             if field == 'base_sha': changed[field] = 'f' * 40

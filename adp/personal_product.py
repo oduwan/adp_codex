@@ -1480,6 +1480,15 @@ class PersonalProduct:
             if version == PRODUCT_PROMPT_VERSION:
                 facts = self.review_stage_facts(latest, _worker) if _worker is not None or _facts is None else _facts
                 require(_facts is None or facts == _facts, "Original Product stage facts changed")
+                history = list(context["project_gates"])
+                for gate in self.record()["gates"]:
+                    if gate not in history:
+                        history.append(gate)
+                if _worker is not None:
+                    retained = _worker["context"]["project_gates"]
+                    require(history[:len(retained)] == retained, "Original Product gate history changed")
+                    history = retained  # Later same-source CI reobservations did not inform this judgment.
+                result["project_gates"] = history
                 result["evidence_limit"] = (
                     "Assess complete original requirements at pre-merge Product REVIEW using mandatory stage evidence. "
                     "Explicit original/governance prerequisites before Product approval and actual local failures remain binding. "
