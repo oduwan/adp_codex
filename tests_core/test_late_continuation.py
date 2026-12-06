@@ -53,8 +53,56 @@ class LateContinuationTests(AdvanceFixture):
         self.assertEqual(self.c.memory.inspect()['checkpoint'], checkpoint)
         return proposal
 
+    def closed_stage_refusals(self, required):
+        flow = self.product
+        before = self.c.memory.inspect(); effects = deepcopy(self.http.effects); requests = len(self.requests)
+        intent, at = flow.settled_merge()
+        action = before['state']['execution']['actions'][intent['action']]
+        response = flow.journal._response_path(intent['action'])
+        claim = flow.effect_binding(intent, action)[1]
+        # Restore only deliberately injected fixture corruption, never repair
+        # an unknown live effect or reset canonical accounting.
+        for path in (response, claim):
+            raw = path.read_bytes(); held = path.with_name(path.name + '.controlled-held')
+            path.rename(held)
+            try:
+                with self.assertRaises((ADPError, OSError)): flow.settled_merge()
+            finally: held.rename(path)
+            wrong = json.loads(raw)
+            if path == response:
+                wrong['guard']['token'] = 'wrong-original-permit'
+            else: wrong['generation'] += 1
+            path.write_text(json.dumps(wrong))
+            try:
+                with self.assertRaises(ADPError): flow.settled_merge()
+            finally: path.write_bytes(raw)
+        raw = response.read_bytes(); wrong = json.loads(raw)
+        wrong['stop'].update(confirmed=False, request_timely=False, operation_timely=False)
+        response.write_text(json.dumps(wrong))
+        try:
+            with self.assertRaisesRegex(ADPError, 'response/stop/window'): flow.settled_merge()
+        finally: response.write_bytes(raw)
+        changed = deepcopy(before)
+        changed['state']['execution']['actions'][intent['action']]['status'] = 'SUBMITTED'
+        with self.assertRaisesRegex(ADPError, 'presence/source/review'): flow.settled_merge(_observed=changed)
+        changed = deepcopy(before)
+        changed['state']['progress_guard']['requirements'][intent['requirement']]['last']['observation']['outcome'] = 'UNKNOWN'
+        with self.assertRaisesRegex(ADPError, 'accounting is unsettled'): flow.settled_merge(_observed=changed)
+        wrong = deepcopy(intent); wrong['view']['validation'] = 'f' * 64
+        with self.assertRaisesRegex(ADPError, 'CI selection/provenance'): flow.merge_ci(wrong, at)
+        if required:
+            wrong = deepcopy(flow.record()); wrong['gates'][-1].update(status='UNKNOWN', qualified=False)
+            with patch.object(flow, 'record', return_value=wrong):
+                with self.assertRaisesRegex(ADPError, 'not qualified'): flow.merge_ci(intent, at)
+        self.assertEqual(self.c.memory.inspect(), before)
+        self.assertEqual((len(self.requests), self.http.effects), (requests, effects))
+        print('ACTUAL_CLOSED_STAGE_REFUSALS', json.dumps({'ci': required, 'source': self.c.revision(),
+            'response_claim_missing_or_changed': True, 'unconfirmed_stop': True, 'unaccounted_or_unknown_merge': True,
+            'changed_validation': True, 'unknown_required_ci': required, 'canonical_effects_requests_unchanged': True}), flush=True)
+
     def late_positions(self, required):
         self.choices = replace(self.choices, github_ci=required)
+        if required: self.capture_ci()
         choices = self.start()
         if not required: choices = replace(choices, operations=tuple(x for x in choices.operations if x != 'CI'))
         self.assertEqual(self.advance(choices)['status'], 'PRODUCT_REVIEWED')
@@ -62,6 +110,7 @@ class LateContinuationTests(AdvanceFixture):
         merged = self.advance(replace(choices, operations=('MERGE',), stop_after='MERGE', delegate_merge=True, accept_envelope=True))
         self.assertEqual(merged['status'], 'MERGED_DELEGATED_VERIFIED')
         self.product = self.c.product
+        self.closed_stage_refusals(required)
         identity = typed(Issue, self.personal.intent['original']).identity
         workers = {p.name: p.read_bytes() for p in self.c.workers.directory.glob('*.json')}
         usage = self.usage(); gates = deepcopy(self.product.record()['gates']); effects = deepcopy(self.http.effects)
