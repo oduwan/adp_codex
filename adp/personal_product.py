@@ -975,8 +975,12 @@ class PersonalProduct:
                             self.local()  # Restart needs its own cold qualification.
                             self.original()
                         context = self.review_context(reassess_review=(entry["view"].get("reassessment") or {}).get("request_id"))
-                        require(context.get("reassessment") == entry["view"].get("reassessment"),
-                                "Original reassessment evidence changed")
+                        if context.get("reassessment") != entry["view"].get("reassessment"):
+                            retained = self.c.worker(self.record()["review"])
+                            require(entry["view"].get("reassessment") is None and retained["phase"] == "ACCOUNTED"
+                                    and retained["context"] == context, "Original reassessment evidence changed")
+                            # Default REVIEW may retain this exact prior request;
+                            # it cannot authorize a fresh reassessment dispatch.
                         worker = self.c.workers.execute("product", context, self.personal.feature)
                     self.local(genuine=False)  # Fresh canonical approval after accounting.
                     observed = self.c.workers.actual(worker, accounted=True)

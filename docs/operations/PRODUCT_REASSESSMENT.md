@@ -106,3 +106,13 @@ unchanged product and limits. Do not retry blindly or implement a speculative fi
 No pilot access, Worker, grant, installation or live effect was performed during
 this implementation. All original outcomes remain source-attributed; a successful
 prefix or retained old v5 whole-method result is not fresh v6 qualification.
+
+Final ce547bb source review additionally found an untested default-manual REVIEW
+regression after reassessment: its view has no new predecessor operand while the
+retained Worker context still records its actual predecessor. The source now
+permits only exact reuse of the current ACCOUNTED context in that case, through
+the existing workers.execute seal/authentication path. It grants no fresh dispatch.
+The composite adds post-reassessment ordinary manual REVIEW, unchanged canonical
+state/request count and COMPLETE-history assertions. The results above remain
+attributed to f9da44e; this R2 correction requires its own focused execution and
+review before any claim of source approval. The required-CI HOLD is unchanged.
