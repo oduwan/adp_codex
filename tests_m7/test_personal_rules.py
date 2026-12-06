@@ -23,6 +23,7 @@ from adp.personal_product import PersonalProduct
 from adp.personal_product_policy import observe_policy
 from personal_fixtures import PersonalFixture
 from adp.runtime_limits import DEFAULTS
+from adp.memory import Memory
 
 HEAD = "a" * 40
 BASE = "b" * 40
@@ -271,7 +272,10 @@ class PersonalRulesTests(unittest.TestCase):
         pub.proposed = lambda _, **kw: ({"plan_disabled_rules_assent": PLAN_ASSENT}, "exact", "binding")
         pub.save = Mock()
         with TemporaryDirectory() as directory:
-            pub.c = SimpleNamespace(memory=SimpleNamespace(control=Path(directory)))
+            memory = Memory(Path(directory) / 'namespace', 'fixture:assent', ref='refs/heads/adp/current',
+                author=('Fixture', 'fixture@example.org'))
+            memory.initialize(authorized=True); memory.claim('explicit-fixture-owner')
+            pub.c = SimpleNamespace(episode=False, memory=memory)
             pub.service = Native().service
             with self.assertRaisesRegex(ADPError, "PLAN_UNAVAILABLE"):
                 pub.publish(reviewed="exact", authorized=True, assume_quiescence=True, confirm_project_rules=True)
@@ -279,7 +283,11 @@ class PersonalRulesTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             for operation in ("PR", "MERGE"):
                 f = PersonalProduct.__new__(PersonalProduct)
-                f.c = SimpleNamespace(episode=False, memory=SimpleNamespace(control=Path(directory)))
+                memory = Memory(Path(directory) / operation, 'fixture:assent', ref='refs/heads/adp/current',
+                    author=('Fixture', 'fixture@example.org'))
+                memory.initialize(authorized=True); memory.claim('explicit-fixture-owner')
+                f.c = SimpleNamespace(episode=False, memory=memory)
+                f.predecessors = Mock()  # This control isolates the separate operation assent boundary.
                 f.service = Native().service
                 f.record = lambda: None
                 f.proposed = lambda *a, **kw: {"approval": "exact", "result": {"plan_disabled_rules_assent": PLAN_ASSENT}}
