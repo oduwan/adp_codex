@@ -47,6 +47,21 @@ cannot bind or finalize another entry. Current blockers use the existing Guard
 disposition: an active/expired reservation is distinct from terminal forensic
 mode even where the broad decision kind is FORENSIC_REQUIRED.
 
+The legacy compound reassessment control completed on Python3.11 at `b3dcc86`.
+Its Python3.12 invocation errored before Product REVIEW during PR proposal:
+request4 exhausted its ten-second deadline before transport; the operation still
+had about133 seconds remaining and stop was confirmed. The underlying local
+preparation delay is unknown. That ERROR and unreached Product suffix remain;
+no request/operation/count bound or assertion is relaxed.
+
+A separately named minimal current CI-off control covers the #90 reassessment
+suffix using supported preparation and an actual fixture PR with real M1/M2.
+It does not seed acceptance or replay the unresolved compound prefix. It retains
+the exact predecessor, active permit, old COMPLETE read, interrupted atomic save,
+cold original-token restart, nonduplication and later historical-read assertions.
+The earlier REQUIRED→NOT_REQUIRED/history-specific obligation belongs to #91/#87;
+this equivalent is never described as a PASS of the failed compound method.
+
 Focused current-format tests use real disposable Git/M1/M2 and controlled stopped
 Worker/native HTTP responses. They do not prove genuine model judgment, live
 GitHub behavior or pilot acceptance. Historical verdicts, limits and counters are

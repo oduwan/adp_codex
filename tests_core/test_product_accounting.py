@@ -188,6 +188,108 @@ class ProductAccountingTests(ProductFixture):
         self.assertEqual(self.product.execute('REVIEW', reviewed=proposal['approval'], authorized=True)['execution'], 'NOT_REPEATED')
         self.assertEqual(self.c.memory.inspect(), current)
 
+    def test_current_reassessment_active_projection_restart_and_historical_retention(self):
+        # Minimal supported CI-off preparation, not a reconstruction of the
+        # legacy compound REQUIRED-CI/history prefix. No acceptance is seeded.
+        self.ready_product()
+        old_proposal, result = self.review()
+        old = self.c.worker(self.product.record()['review'])
+        old_path = self.c.workers.directory / (old['request']['id'] + '.json')
+        old_bytes = old_path.read_bytes()
+        old_source = self.c.revision()
+        self.assertEqual((result['verdict']['outcome'], old['phase']), ('UNKNOWN', 'ACCOUNTED'))
+        self.assertEqual(self.product.record()['execution'][-1]['phase'], 'COMPLETE')
+        self.assertEqual(result['receipt'], old['observation']['receipt'])
+        accepted = self.c.memory.inspect()['tasks'][old['assignment']['task_key']]['assignments'][old['assignment']['assignment_id']]
+        self.assertEqual((accepted['status'], accepted['result']), ('accepted', self.c.workers.result(old)))
+        self.assertIsNone(self.product.correction_feedback())
+        self.product_outcome = Outcome.PASS
+        selected = self.product.execution_preview('REVIEW', reassess_review=old['request']['id'])
+        options = dict(reviewed=selected['approval'], authorized=True, reassess_review=old['request']['id'])
+        with patch.object(self.c.workers, 'finish', side_effect=OSError('Controlled original stopped-before-accounting')):
+            with self.assertRaisesRegex(OSError, 'stopped-before-accounting'):
+                self.product.execute('REVIEW', **options)
+        entry = self.product.record()['execution'][-1]
+        new = self.c.worker(entry['reservation']['request_id'])
+        self.assertEqual(new['phase'], 'STOPPED')
+        self.assertEqual(new['request']['revision'], old_source)
+        self.assertEqual(new['context']['reassessment']['request_id'], old['request']['id'])
+        self.assertEqual(new['context']['reassessment']['receipt'], old['observation']['receipt'])
+        self.assertNotEqual(new['observation']['context_id'], old['observation']['context_id'])
+        before = self.c.memory.inspect(); requests = len(self.requests); effects = deepcopy(self.http.effects)
+        pending = before['tasks'][new['assignment']['task_key']]['assignments'][new['assignment']['assignment_id']]
+        item = self.c.guard._snapshot(self.c.task_id, new['requirement'])[2]
+        self.assertEqual(pending['status'], 'pending')
+        self.assertEqual(item['active']['id'], new['permit']['token'])
+        self.assertEqual(item['active']['context'], new['guard_context'])
+        retained = self.product.execute('REVIEW', reviewed=old_proposal['approval'], authorized=True)
+        self.assertEqual(retained['execution'], 'NOT_REPEATED')
+        self.assertEqual((retained['observation']['verdict']['outcome'], retained['observation']['accounting'],
+            retained['observation']['execution_completion']), ('UNKNOWN', 'ACCOUNTED', 'COMPLETE'))
+        self.assertEqual(retained['observation']['progress_guard'], 'FORENSIC_REQUIRED')
+        self.assertEqual(retained['observation']['blockers'][0]['subreason'], 'ACTIVE_RESERVATION')
+        self.assertEqual((self.c.memory.inspect(), len(self.requests), self.http.effects), (before, requests, effects))
+        save = PersonalProduct.save
+        def interrupt(flow, row):
+            candidate = row['execution'][-1]
+            if candidate['approval'] == selected['approval'] and candidate['phase'] == 'COMPLETE':
+                raise OSError('Controlled after-accounting before atomic projection')
+            return save(flow, row)
+        with patch.object(PersonalProduct, 'save', interrupt), self.assertRaisesRegex(OSError, 'atomic projection'):
+            self.product.execute('REVIEW', **options)
+        new = self.c.worker(new['request']['id'])
+        entry = self.product.record()['execution'][-1]
+        self.assertEqual((new['phase'], entry['phase'], entry['result']), ('ACCOUNTED', 'PREPARED', None))
+        self.assertEqual(self.product.record()['review'], old['request']['id'])
+        item = self.c.guard._snapshot(self.c.task_id, new['requirement'])[2]
+        self.assertIsNone(item['active'])
+        self.assertEqual(item['last']['observation']['evidence'], [new['observation']['receipt']])
+        self.assertEqual(item['last']['context'], new['guard_context'])
+        before = self.c.memory.inspect(); private = self.product.path.read_bytes()
+        status = self.c.status()['product_review']
+        self.assertEqual((status['projection'], status['verdict']['outcome']), ('INCOMPLETE', 'PASS'))
+        self.assertEqual((self.c.memory.inspect(), self.product.path.read_bytes()), (before, private))
+        self.c = ProductCoordinator(self.personal, self.transport, None, runtime=self.runtime, clock=lambda: self.now)
+        self.product = self.reconnect_product()
+        result = self.product.execute('REVIEW', **options)  # Actual cold original-operation restart.
+        entry = self.product.record()['execution'][-1]
+        self.assertEqual((result['status'], entry['phase'], self.product.record()['review']),
+            ('PRODUCT_REVIEWED', 'COMPLETE', new['request']['id']))
+        self.assertEqual((result['verdict'], result['receipt']), (new['observation']['result'], new['observation']['receipt']))
+        self.assertEqual(entry['reservation'], self.product.review_binding(new))
+        self.assertEqual(entry['view']['reassessment']['request_id'], old['request']['id'])
+        self.assertEqual((self.c.memory.inspect(), len(self.requests), self.http.effects), (before, requests, effects))
+        self.assertEqual(old_path.read_bytes(), old_bytes)
+        self.assertEqual(self.product.verify_review()['request']['id'], new['request']['id'])
+        repeated = self.product.execute('REVIEW', **options)
+        self.assertEqual(repeated['execution'], 'NOT_REPEATED')
+        self.assertEqual(repeated['observation']['verdict'], new['observation']['result'])
+        default = self.product.execution_preview('REVIEW')
+        self.assertEqual(self.product.execute('REVIEW', reviewed=default['approval'], authorized=True)['status'], 'PRODUCT_REVIEWED')
+        self.assertEqual((self.c.memory.inspect(), len(self.requests), self.http.effects), (before, requests, effects))
+        self.assertEqual(self.product.record()['execution'][-1]['reservation'], self.product.review_binding(new))
+        self.assertEqual(old_path.read_bytes(), old_bytes)
+        run(self.personal.feature, 'commit', '--allow-empty', '-m', 'Controlled later source')
+        later = run(self.personal.feature, 'rev-parse', 'HEAD')
+        self.c.memory.set_revision(self.c.task_id, later)
+        row = self.c.record(); row['revision'] = later; self.c.save(row)
+        row = self.product.record(); row['review'] = None; self.product.save(row)
+        before = self.c.memory.inspect(); private = self.product.path.read_bytes()
+        historical = self.product.execute('REVIEW', reviewed=default['approval'], authorized=True)
+        self.assertEqual(historical['execution'], 'NOT_REPEATED')
+        self.assertEqual(historical['observation']['verdict'], new['observation']['result'])
+        self.assertIn({'code': 'SOURCE_CHANGED'}, historical['observation']['blockers'])
+        self.assertEqual(historical['observation']['permission_to_continue'], 'NOT_GRANTED_BY_RESULT')
+        status = self.product.review_status()
+        self.assertEqual((status['source_relation'], status['projection']), ('HISTORICAL', 'HISTORICAL'))
+        with self.assertRaises(ADPError): self.product.verify_review()
+        self.assertEqual((self.c.memory.inspect(), self.product.path.read_bytes(), len(self.requests), self.http.effects),
+            (before, private, requests, effects))
+        self.assertEqual(old_path.read_bytes(), old_bytes)
+        print('ACTUAL_CURRENT_REASSESSMENT', json.dumps({'old': old['request']['id'], 'new': new['request']['id'],
+            'source': old_source, 'historical_source': later, 'requests': requests, 'old_verdict': old['observation']['result'],
+            'new_verdict': new['observation']['result'], 'retained': historical}, sort_keys=True), flush=True)
+
     def test_expired_unaccounted_stopped_work_is_not_completed_by_observation(self):
         self.ready_product()
         proposal = self.product.execution_preview('REVIEW')
