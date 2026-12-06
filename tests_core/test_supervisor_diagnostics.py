@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from adp import execution_supervisor as supervisor
@@ -117,20 +118,39 @@ class SupervisorDiagnosticsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='adp-early-timeout-') as root:
             base = Path(root); workspace = base / 'product'; workspace.mkdir()
             cli = base / 'synthetic-cli'
-            cli.write_text('#!' + sys.executable + '\nimport sys,time\n'
+            cli.write_text('#!' + sys.executable + '\nimport sys,time,os\nfrom pathlib import Path\n'
                 'if "--version" in sys.argv: print("synthetic-cli");sys.exit(0)\n'
                 'if "--help" in sys.argv: print("--json --output-schema --ephemeral --ignore-user-config --sandbox");sys.exit(0)\n'
-                'time.sleep(60)\n')  # No context/output before the actual deadline.
+                'root=sys.argv[sys.argv.index("-C")+1]\n'
+                'Path(root,"started.pid").write_text(str(os.getpid()))\n'
+                'time.sleep(60)\n')  # No context/output before the parent deadline.
             cli.chmod(0o700)
-            runtime = CodexExecRuntime(base / 'runtime', executable=str(cli))
+            # Advance only the parent's injected clock after actual CLI start;
+            # the native supervisor's real five-second timer is still live.
+            # This does not change the original one-second regression or defaults.
+            parent_clock = [0]
+            runtime = CodexExecRuntime(base / 'runtime', executable=str(cli), clock=lambda: parent_clock[0])
             request = WorkerRequest('b' * 64, 'timeout-fixture', 1, Role.DEVELOPER,
-                'a' * 40, str(workspace), 'no-context-timeout', 1)
+                'a' * 40, str(workspace), 'no-context-timeout', 5)
             self.assertEqual(runtime.dispatch(request).status, RuntimeStatus.RUNNING)
-            result = runtime.wait(request.id)
+            try:
+                end = time.monotonic() + 3
+                marker = workspace / 'started.pid'
+                while not marker.exists() and time.monotonic() < end:
+                    time.sleep(0.01)
+                self.assertTrue(marker.exists(), 'Synthetic CLI startup prerequisite unavailable')
+                child = int(marker.read_text())
+                parent_clock[0] = 6
+                result = runtime.wait(request.id)
+            finally:
+                if request.id in runtime._live:
+                    runtime.cancel(request.id)
             record = runtime._read(request.id)
             stop = runtime._stop_receipt(request.id, record)
             print('ACTUAL_EARLY_TIMEOUT', json.dumps({'runtime': record, 'stop': stop}, sort_keys=True), flush=True)
             self.assertTrue(stop['stopped'])
+            self.assertEqual(stop['status'], 'CANCELLED')
+            self.assertFalse(Path('/proc', str(child)).exists())
             self.assertIsNone(record['context'])
             self.assertEqual(result.status, RuntimeStatus.TIMEOUT)
 

@@ -53,3 +53,19 @@ stat, then reads each process stat only inside the existing OSError handler.
 Disappearing process entries are tolerated; a failed top-level `/proc` enumeration
 still reaches the primary diagnostic/UNKNOWN path. ECHILD plus an empty observed
 forest, deadlines, descendant ceiling and terminate/reap obligations remain.
+
+That correction's initial 46-control Python3.11 run completed 45 PASS/1 FAIL:
+the existing one-second runtime timeout control returned UNSUPPORTED_RUNTIME.
+Its temporary inner receipts were not retained, so its deeper cause stays
+unclassified; Python3.12 was not launched. A separate bounded silent-CLI control
+at `3b01350` retained a demonstrated consumer defect: the parent timed out,
+the native supervisor confirmed CANCELLED/stopped, and the adapter overwrote
+TIMEOUT with UNSUPPORTED merely because no thread context had yet arrived.
+This separate reproduction does not recover the earlier control's missing cause.
+
+The runtime fallback now preserves a confirmed parent TIMEOUT. Explicit native
+UNSUPPORTED_RUNTIME retains priority, and ordinary child exit/error classification
+is unchanged. The deterministic control observes actual silent CLI start, then
+advances the existing injected parent clock past its selected five-second limit
+while the native timer is still live; it verifies CANCELLED/stop/reap and public
+TIMEOUT. The original one-second control and all product defaults remain intact.

@@ -338,7 +338,7 @@ class CodexExecRuntime:
             status = RuntimeStatus.TIMEOUT
         elif stopped and stop["status"] == "UNSUPPORTED_RUNTIME":
             status = RuntimeStatus.UNSUPPORTED_RUNTIME
-        elif stopped and (runtime_error and not complete or process.returncode != 0 and record["context"] is None):
+        elif stopped and not timed_out and (runtime_error and not complete or process.returncode != 0 and record["context"] is None):
             status = RuntimeStatus.UNSUPPORTED_RUNTIME
         record.update(status=status, result=data(result) if result else None,
                       elapsed=min(301, int(self.clock() - started)), samples=output.count(b"\n"), payload_bytes=len(output), stopped=stopped)
