@@ -71,14 +71,14 @@ class CurrentStageTests(AdvanceFixture):
         self.personal = load_state(self.personal.directory)
         self.c = ProductCoordinator(self.personal, self.transport, NativePersonalReads(self), runtime=self.runtime, clock=lambda: self.now)
         self.track = self.c.track
+        flow = PersonalProduct(self.c, transport=self.http)
         # A generic denial cannot become plan-disabled policy or admit a Reviewer.
         self.http.denial = lambda method, path: '/rules/branches/trunk?' in path
         before = self.c.memory.inspect(); effects = deepcopy(self.http.effects)
-        with self.assertRaises(ADPError): self.c.product.execution_preview('REVIEW')
+        with self.assertRaises(ADPError): flow.execution_preview('REVIEW')
         self.assertEqual(self.c.memory.inspect(), before)
         self.assertEqual((len(self.requests), self.http.effects), (4, effects))
         self.http.denial = None
-        flow = self.c.product
         proposal = flow.execution_preview('REVIEW')
         result = flow.execute('REVIEW', reviewed=proposal['approval'], authorized=True)
         self.assertEqual((result['status'], result['verdict']['outcome'], result['accounting']),
