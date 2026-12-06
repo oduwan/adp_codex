@@ -21,6 +21,7 @@ from adp.personal_workers import model_context, prompt
 from personal_fixtures import NativePersonalReads
 from test_personal_advance import AdvanceFixture
 from test_worker_context import context
+from test_config import run
 
 
 class PromptTests(unittest.TestCase):
@@ -106,18 +107,19 @@ class ReassessmentTests(AdvanceFixture):
             value=actual_context(flow,**kw);value['prompt_version']=5;value.pop('acceptance_policy',None)
             return value  # Explicitly reconstruct the historical template; authority/accounting remain real.
         with patch.object(PersonalProduct,'review_context',historical):
-            self.assertEqual(self.advance(review)['status'],'REQUIRES_CORRECTION')
+            self.assertEqual(self.advance(review)['status'],'UNKNOWN')
         flow=self.c.product; old=self.c.worker(flow.record()['review']);old_id=old['request']['id']
         self.assertEqual(len(self.requests),5);self.assertEqual(old['phase'],'ACCOUNTED')
         self.assertEqual(old['context']['prompt_version'],5)
         retained={p.name:p.read_bytes() for p in self.c.workers.directory.glob('*.json')}
         before=self.c.memory.inspect();effects=deepcopy(self.http.effects);source=self.c.revision()
         counters=deepcopy(before['state']['progress_guard'])
-        self.assertEqual(self.advance(review)['status'],'REQUIRES_CORRECTION')
+        self.assertEqual(self.advance(review)['status'],'UNKNOWN')
         self.assertEqual(self.c.memory.inspect(),before);self.assertEqual(len(self.requests),5)
         # A template release alone also cannot create another request through manual REVIEW.
         proposal=flow.execution_preview('REVIEW')
-        self.assertEqual(flow.execute('REVIEW',reviewed=proposal['approval'],authorized=True)['status'],'REQUIRES_CORRECTION')
+        self.assertEqual(flow.execute('REVIEW',reviewed=proposal['approval'],authorized=True)['status'],'UNKNOWN')
+        old_retained=proposal['approval']
         self.assertEqual(len(self.requests),5);self.assertEqual(self.c.memory.inspect(),before)
         for wrong in ('f'*64,self.c.record()['code_review']):
             with self.assertRaises(ADPError):flow.execution_preview('REVIEW',reassess_review=wrong)
@@ -138,13 +140,22 @@ class ReassessmentTests(AdvanceFixture):
         stopped=[w for w in self.c.workers.records() if w['purpose']=='product' and w['phase']=='STOPPED']
         self.assertEqual(len(stopped),1);self.assertEqual(len(self.requests),6)
         self.assertIsNotNone(self.c.memory.inspect()['state']['progress_guard']['requirements'][old['requirement']]['active'])
-        # Then interrupt after actual accounting and pointer, before COMPLETE.
+        # Read an older COMPLETE fact while this stopped request still owns
+        # an active permit. Broad FORENSIC_REQUIRED is not terminal exhaustion.
+        before_read=self.c.memory.inspect()
+        original_read=flow.execute('REVIEW',reviewed=old_retained,authorized=True)
+        self.assertEqual(original_read['execution'],'NOT_REPEATED')
+        self.assertEqual(original_read['observation']['verdict']['outcome'],'UNKNOWN')
+        self.assertEqual(original_read['observation']['progress_guard'],'FORENSIC_REQUIRED')
+        self.assertEqual(original_read['observation']['blockers'][0]['subreason'],'ACTIVE_RESERVATION')
+        self.assertEqual(self.c.memory.inspect(),before_read);self.assertEqual(len(self.requests),6)
+        # Then interrupt after actual accounting, before the atomic pointer/COMPLETE save.
         save=PersonalProduct.save;interrupted=[]
-        def stop_after_pointer(obj,row):
-            save(obj,row)
-            if row['review'] not in (None,old_id) and row['execution'][-1]['phase']=='PREPARED' and not interrupted:
+        def stop_before_projection(obj,row):
+            if row['review'] not in (None,old_id) and row['execution'][-1]['phase']=='COMPLETE' and not interrupted:
                 interrupted.append(row['review']);raise RuntimeError('Synthetic post-accounting interruption')
-        with patch.object(PersonalProduct,'save',stop_after_pointer):
+            return save(obj,row)
+        with patch.object(PersonalProduct,'save',stop_before_projection):
             with self.assertRaisesRegex(RuntimeError,'post-accounting interruption'):
                 flow.execute('REVIEW',reviewed=approved,authorized=True,reassess_review=old_id)
         self.assertEqual(len(self.requests),6);self.assertEqual(len(interrupted),1)
@@ -173,6 +184,23 @@ class ReassessmentTests(AdvanceFixture):
         with self.assertRaises(ADPError):flow.execution_preview('REVIEW',reassess_review=old_id)
         with self.assertRaises(ADPError):flow.execution_preview('REVIEW',reassess_review=current['request']['id'])
         self.assertEqual(len(self.requests),6)
+        # A completed default-retain selection has no new reassessment operand.
+        # Its exact original token remains historical after a later source/pointer
+        # transition, without dispatch, new accounting or approval of that source.
+        run(self.personal.feature,'commit','--allow-empty','-m','Controlled later source')
+        later=run(self.personal.feature,'rev-parse','HEAD')
+        self.c.memory.set_revision(self.c.task_id,later)
+        runrow=self.c.record();runrow['revision']=later;self.c.save(runrow)
+        productrow=flow.record();productrow['review']=None;flow.save(productrow)
+        historical_state=self.c.memory.inspect()
+        historical=flow.execute('REVIEW',reviewed=repeated['approval'],authorized=True)
+        self.assertEqual(historical['execution'],'NOT_REPEATED')
+        self.assertEqual(historical['observation']['verdict']['outcome'],'PASS')
+        self.assertIn({'code':'SOURCE_CHANGED'},historical['observation']['blockers'])
+        self.assertEqual(flow.review_status()['source_relation'],'HISTORICAL')
+        with self.assertRaises(ADPError):flow.verify_review()
+        self.assertEqual(self.c.memory.inspect(),historical_state)
+        self.assertEqual(len(self.requests),6);self.assertEqual(self.http.effects,effects)
         print('ACTUAL_REASSESSMENT',json.dumps({'old':old_id,'new':current['request']['id'],'sha':source,
             'old_outcome':old['observation']['result']['outcome'],'new_outcome':current['observation']['result']['outcome'],
             'workers':len(self.requests),'shared_reviewers':sum(w['purpose'] in ('code','product') for w in self.c.workers.records()),

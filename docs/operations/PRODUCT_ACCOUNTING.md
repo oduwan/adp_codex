@@ -41,6 +41,12 @@ that new source. Worker NOTRUN remains NOTRUN in M2 and the public verdict, whil
 the existing smaller M1 vocabulary records UNKNOWN. Existing historical episode
 execution/rendering is unchanged and is outside this new ordinary-path evidence.
 
+A completed default-retain selection stays readable after a later pointer/source
+transition through its exact stored request/context binding. That historical read
+cannot bind or finalize another entry. Current blockers use the existing Guard
+disposition: an active/expired reservation is distinct from terminal forensic
+mode even where the broad decision kind is FORENSIC_REQUIRED.
+
 Focused current-format tests use real disposable Git/M1/M2 and controlled stopped
 Worker/native HTTP responses. They do not prove genuine model judgment, live
 GitHub behavior or pilot acceptance. Historical verdicts, limits and counters are

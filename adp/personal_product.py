@@ -29,7 +29,7 @@ from .personal_product_http import PersonalProductTransport, PersonalProjectRead
 from .personal_product_policy import closing_directive, observe_policy, product_text
 from .github_rules import PLAN_ASSENT
 from .personal_publication import PersonalPublication, WARRANT
-from .personal_storage import LIMIT, PersonalBlocked, create_private, read_private
+from .personal_storage import LIMIT, PersonalBlocked, create_private, read_private, guard_observation
 from .policy import PolicyProvider
 from .policy_schema import sha, fingerprint
 from .policy_types import (Authorization, Effect, Operation, Permission, ProjectCheck, ProjectQualifications,
@@ -177,7 +177,8 @@ class PersonalProduct:
                 and (not original_last or view["revision"] == task["source_revision"] == self.c.revision())
                 and view["validation"] == worker["context"]["validation_binding"]
                 and view["pull"] == worker["context"]["pull"]
-                and self.review_selection(view, worker)
+                and (self.review_selection(view, worker) or (not original_last and entry["phase"] == "COMPLETE"
+                    and view.get("reassessment") is None))
                 and current["health"] == "SYNCED" and current["local_owner"]
                 and assignment is not None and assignment["status"] == "accepted"
                 and assignment["result"] == self.c.workers.result(worker),
@@ -193,7 +194,7 @@ class PersonalProduct:
                     and last["observation"]["outcome"] == (Outcome.FAIL if observed.result.outcome == Outcome.PASS and not (observed.result.approved
                             and observed.result.criteria == ("product",)) else observed.result.outcome),
                     "Original Product Guard accounting differs")
-        return observed, self.guard._decision(worker["requirement"], state, task, item)
+        return observed, self.guard._decision(worker["requirement"], state, task, item), guard_observation(item, self.clock())["disposition"]
 
     def finalize_review(self, worker):
         """Existing accounting hook: one save for pointer and exact completion."""
@@ -207,7 +208,7 @@ class PersonalProduct:
             return False  # Old/unbound records are readable, never migrated here.
         require(len(matches) == 1 and matches[0] is row["execution"][-1], "Unrelated or newer Product execution exists")
         entry = matches[0]
-        observed, _ = self.accounted_review(worker, entry, original_last=True)
+        observed, _, _ = self.accounted_review(worker, entry, original_last=True)
         predecessor = (entry["view"].get("reassessment") or {}).get("request_id")
         require(digest({**row, "execution": row["execution"][:-1]}) == entry["view"]["journal"],
                 "Approved original Product journal changed; a newer result cannot be rewound")
@@ -222,12 +223,12 @@ class PersonalProduct:
 
     def review_response(self, entry):
         worker = self.c.worker(entry["reservation"]["request_id"])
-        _, decision = self.accounted_review(worker, entry, original_last=False)
+        _, decision, disposition = self.accounted_review(worker, entry, original_last=False)
         require(entry["phase"] == "COMPLETE" and entry["result"] == self.review_result(worker), "Retained Product result differs")
         blockers = []
         if decision.kind != DecisionKind.ALLOW:
             blockers.append({"code": "PERSONAL_FORENSIC_RECOVERY_UNSUPPORTED" if decision.kind == DecisionKind.FORENSIC_REQUIRED
-                else "PROGRESS_GUARD_STOPPED", "subreason": decision.kind.value})
+                else "PROGRESS_GUARD_STOPPED", "subreason": disposition})
         if self.clock() >= self.personal.plan["window"]["expires_at"]:
             blockers.append({"code": "WINDOW_EXPIRED"})
         if worker["request"]["revision"] != self.c.revision():
@@ -257,7 +258,7 @@ class PersonalProduct:
         worker = self.c.worker(entry["reservation"]["request_id"])
         if worker["phase"] != "ACCOUNTED":
             return {"status": "UNACCOUNTED", "phase": entry["phase"], "request_id": worker["request"]["id"]}
-        observed, decision = self.accounted_review(worker, entry, original_last=entry["phase"] != "COMPLETE")
+        observed, decision, _ = self.accounted_review(worker, entry, original_last=entry["phase"] != "COMPLETE")
         require(entry["phase"] != "COMPLETE" or entry["result"] == self.review_result(worker), "Retained Product result differs")
         return {"status": "RETAINED_OBSERVATION", "verdict": data(observed.result), "receipt": observed.receipt,
             "request_id": worker["request"]["id"], "revision": worker["request"]["revision"], "stopped": observed.stopped,
