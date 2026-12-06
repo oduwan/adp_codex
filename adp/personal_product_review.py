@@ -40,6 +40,17 @@ def original_with_own_relation(original, observed, identity, repository):
 
 
 class ProductCoordinator(PersonalCoordinator):
+    def worker_accounted(self, worker):
+        if worker["purpose"] == "product" and getattr(self, "product", None) is not None:
+            return self.product.finalize_review(worker)
+        return super().worker_accounted(worker)
+
+    def status(self):
+        result = super().status()
+        if getattr(self, "product", None) is not None and result.get("memory_health") == "SYNCED":
+            result["product_review"] = self.product.review_status()
+        return result
+
     def _advance_proposal(self, choices, transport):
         from .personal_runner import AdvanceSelection
         from .network_git import GitHubCAS, GitHubTarget
@@ -412,6 +423,8 @@ class ProductCoordinator(PersonalCoordinator):
                     revision = result["revision"]
                     self.verify_local_review()
                     continue
+                if f.record()["review"] is not None and not self.worker(f.record()["review"])["observation"]["result"]["approved"]:
+                    return stop("UNKNOWN", f.review_status())
                 f.verify_review()
                 if through == 4:
                     return stop("PRODUCT_REVIEWED")
@@ -595,7 +608,7 @@ class ProductCoordinator(PersonalCoordinator):
         self.reserved_code_review(permit, recovering=True)
         # Existing execute reconciles the same immutable request and M1/M2
         # delivery; a SUBMITTED request may never be dispatched again.
-        return self.workers.execute("product", context, self.personal.feature)
+        return self.workers.execute("product", context, self.personal.feature, execution=entry["approval"])
 
     def authorize_worker(self, row):
         if row["purpose"] == "product":

@@ -120,6 +120,144 @@ class PersonalProduct:
         create_private(self.personal.state)
         atomic(self.path, encode(row, LIMIT))
 
+    @staticmethod
+    def review_binding(worker):
+        return {"request_id": worker["request"]["id"], "request_digest": digest(worker["request"]),
+            "context_digest": digest(worker["context"])}
+
+    def review_selection(self, view, worker):
+        return (view.get("reassessment") == worker["context"].get("reassessment")
+            or (view.get("reassessment") is None and worker["phase"] == "ACCOUNTED"
+                and self.record()["review"] == worker["request"]["id"]))
+
+    @staticmethod
+    def review_result(worker):
+        observed = worker["observation"]
+        result = observed["result"]
+        approved = result["approved"] and result["outcome"] == Outcome.PASS and result["criteria"] == ["product"]
+        return {"status": "PRODUCT_REVIEWED" if approved else "REQUIRES_CORRECTION" if result["outcome"] == Outcome.FAIL else "UNKNOWN",
+            "revision": worker["request"]["revision"], "request_id": worker["request"]["id"],
+            "receipt": observed["receipt"], "verdict": result, "stopped": observed["stopped"],
+            "accounting": "ACCOUNTED", "execution_completion": "COMPLETE"}
+
+    def bind_review_execution(self, approval, worker):
+        """Bind the selected original operation before dispatch/accounting."""
+        row = self.record()
+        entries = [e for e in row["execution"] if e["approval"] == approval]
+        require(len(entries) == 1, "Original Product execution is missing or ambiguous")
+        entry = entries[0]
+        view = entry["view"]
+        require(worker["purpose"] == "product" and view["operation"] == "REVIEW"
+                and entry["phase"] != "COMPLETE" and entry["result"] is None
+                and view["revision"] == worker["request"]["revision"] == worker["context"]["revision"]
+                and view["generation"] == worker["request"]["generation"]
+                and view["validation"] == worker["context"]["validation_binding"]
+                and view["pull"] == worker["context"]["pull"]
+                and self.review_selection(view, worker),
+                "Selected original Product execution/context differs")
+        binding = self.review_binding(worker)
+        require(entry["reservation"] in (None, binding), "Original Product request binding changed")
+        if entry["reservation"] is None:
+            entry["reservation"] = binding
+            self.save(row)
+
+    def accounted_review(self, worker, entry, *, original_last):
+        """Authenticate a completed fact without asking for future Guard ALLOW."""
+        observed = self.c.workers.actual(worker)
+        current = self.c.memory.observation()
+        state, task = current["state"], current["tasks"][key(self.c.task_id)]
+        assignment = task["assignments"].get(worker["assignment"]["assignment_id"])
+        view = entry["view"]
+        require(worker["purpose"] == "product" and worker["phase"] == "ACCOUNTED"
+                and entry["reservation"] == self.review_binding(worker)
+                and view["operation"] == "REVIEW" and entry["approval"] == self.token(view, entry["binding"])
+                and view["setup"] == self.personal.intent["approval"]
+                and view["generation"] == worker["request"]["generation"] == state["generation"]
+                and view["revision"] == worker["request"]["revision"] == task["source_revision"] == self.c.revision()
+                and view["validation"] == worker["context"]["validation_binding"]
+                and view["pull"] == worker["context"]["pull"]
+                and self.review_selection(view, worker)
+                and current["health"] == "SYNCED" and current["local_owner"]
+                and assignment is not None and assignment["status"] == "accepted"
+                and assignment["result"] == self.c.workers.result(worker),
+                "Exact accepted Product execution/result binding differs")
+        item = self.guard._get(state, task, worker["requirement"])
+        if original_last:
+            last = item["last"]
+            require(item["active"] is None and last is not None
+                    and last["context"] == worker["guard_context"]
+                    and last["action"]["hypothesis"] == "worker:" + worker["request"]["id"]
+                    and last["action"]["kind"] == ActionKind.REVIEW
+                    and last["observation"]["evidence"] == [observed.receipt]
+                    and last["observation"]["outcome"] == (Outcome.UNKNOWN if observed.result.outcome == Outcome.NOTRUN
+                        else Outcome.FAIL if observed.result.outcome == Outcome.PASS and not (observed.result.approved
+                            and observed.result.criteria == ("product",)) else observed.result.outcome),
+                    "Original Product Guard accounting differs")
+        return observed, self.guard._decision(worker["requirement"], state, task, item)
+
+    def finalize_review(self, worker):
+        """Existing accounting hook: one save for pointer and exact completion."""
+        row = self.record()
+        if row is None:
+            return False
+        binding = self.review_binding(worker)
+        matches = [e for e in row["execution"] if e["view"]["operation"] == "REVIEW"
+            and e["reservation"] == binding and e["phase"] != "COMPLETE"]
+        if not matches:
+            return False  # Old/unbound records are readable, never migrated here.
+        require(len(matches) == 1 and matches[0] is row["execution"][-1], "Unrelated or newer Product execution exists")
+        entry = matches[0]
+        observed, _ = self.accounted_review(worker, entry, original_last=True)
+        predecessor = (entry["view"].get("reassessment") or {}).get("request_id")
+        require(digest({**row, "execution": row["execution"][:-1]}) == entry["view"]["journal"],
+                "Approved original Product journal changed; a newer result cannot be rewound")
+        if predecessor is not None:
+            require(self.reassessment(predecessor) == entry["view"]["reassessment"], "Original reassessment predecessor differs")
+        require(entry["result"] is None, "Incomplete Product projection has a conflicting result")
+        result = self.review_result(worker)
+        row["review"] = worker["request"]["id"]
+        entry.update(phase="COMPLETE", result=result)
+        self.save(row)
+        return True
+
+    def review_response(self, entry):
+        worker = self.c.worker(entry["reservation"]["request_id"])
+        _, decision = self.accounted_review(worker, entry, original_last=False)
+        require(entry["phase"] == "COMPLETE" and entry["result"] == self.review_result(worker), "Retained Product result differs")
+        blockers = []
+        if decision.kind != DecisionKind.ALLOW:
+            blockers.append({"code": "PERSONAL_FORENSIC_RECOVERY_UNSUPPORTED" if decision.kind == DecisionKind.FORENSIC_REQUIRED
+                else "PROGRESS_GUARD_STOPPED", "subreason": decision.kind.value})
+        if self.clock() >= self.personal.plan["window"]["expires_at"]:
+            blockers.append({"code": "WINDOW_EXPIRED"})
+        result = {**entry["result"], "progress_guard": decision.kind, "blockers": blockers,
+            "permission_to_continue": "NOT_GRANTED_BY_RESULT"}
+        if blockers:
+            result["status"] = blockers[0]["code"]
+        return result
+
+    def review_status(self):
+        """Read-only retained result and local projection, including after expiry."""
+        row = self.record()
+        entries = [e for e in row["execution"] if e["view"]["operation"] == "REVIEW"] if row else []
+        if not entries:
+            return {"status": "NOT_RECORDED"}
+        entry = entries[-1]
+        if entry["reservation"] is None:
+            return {"status": "HISTORICAL_UNBOUND_EXECUTION", "phase": entry["phase"], "review_pointer": row["review"],
+                "permission_to_continue": "NOT_GRANTED_BY_RESULT"}
+        worker = self.c.worker(entry["reservation"]["request_id"])
+        if worker["phase"] != "ACCOUNTED":
+            return {"status": "UNACCOUNTED", "phase": entry["phase"], "request_id": worker["request"]["id"]}
+        observed, decision = self.accounted_review(worker, entry, original_last=entry["phase"] != "COMPLETE")
+        require(entry["phase"] != "COMPLETE" or entry["result"] == self.review_result(worker), "Retained Product result differs")
+        return {"status": "RETAINED_OBSERVATION", "verdict": data(observed.result), "receipt": observed.receipt,
+            "request_id": worker["request"]["id"], "revision": worker["request"]["revision"], "stopped": observed.stopped,
+            "accounting": "ACCOUNTED", "execution_completion": entry["phase"], "review_pointer": row["review"],
+            "projection": "COMPLETE" if entry["phase"] == "COMPLETE" and row["review"] == worker["request"]["id"] else "INCOMPLETE",
+            "progress_guard": decision.kind, "window": "EXPIRED" if self.clock() >= self.personal.plan["window"]["expires_at"] else "ACTIVE",
+            "permission_to_continue": "NOT_GRANTED_BY_RESULT"}
+
     def initialize(self):
         row = self.record()
         if row is None:
@@ -945,9 +1083,16 @@ class PersonalProduct:
             require((entry["view"].get("reassessment") or {}).get("request_id") == reassess_review,
                     "Original reassessment selection changed")
             if entry["phase"] == "COMPLETE":
-                return {"status": "RETAINED_OBSERVATION", "observation": entry["result"],
+                observation = self.review_response(entry) if operation == "REVIEW" and entry["reservation"] is not None else entry["result"]
+                return {"status": "RETAINED_OBSERVATION", "observation": observation,
                     "freshness": "NOT_REOBSERVED", "observed_revision": entry["view"]["revision"],
                     "execution": "NOT_REPEATED"}
+            if operation == "REVIEW" and entry["reservation"] is not None:
+                worker = self.c.worker(entry["reservation"]["request_id"])
+                if worker["phase"] == "ACCOUNTED":
+                    self.finalize_review(worker)
+                    entry = next(e for e in self.record()["execution"] if e["approval"] == reviewed)
+                    return self.review_response(entry)
             self.predecessors()
             self.history_binding(view=entry["view"])
             require(entry["view"]["issued_at"] <= self.clock() < entry["view"]["expires_at"], "Original execution consent expired")
@@ -981,12 +1126,11 @@ class PersonalProduct:
                                     and retained["context"] == context, "Original reassessment evidence changed")
                             # Default REVIEW may retain this exact prior request;
                             # it cannot authorize a fresh reassessment dispatch.
-                        worker = self.c.workers.execute("product", context, self.personal.feature)
-                    self.local(genuine=False)  # Fresh canonical approval after accounting.
-                    observed = self.c.workers.actual(worker, accounted=True)
-                    row = self.record()
-                    row["review"] = worker["request"]["id"]; self.save(row)
-                    result = {"status": "PRODUCT_REVIEWED" if observed.result.approved else "REQUIRES_CORRECTION", "revision": self.c.revision()}
+                        worker = self.c.workers.execute("product", context, self.personal.feature, execution=reviewed)
+                    retained = next(e for e in self.record()["execution"] if e["approval"] == reviewed)
+                    require(retained["phase"] == "COMPLETE" and retained["reservation"] == self.review_binding(worker),
+                            "Original Product result projection is incomplete")
+                    return self.review_response(retained)
                 else:
                     if self.record()["correction"] is None and not _admitted:
                         self.local()
@@ -1387,7 +1531,7 @@ class PersonalProduct:
             return row["gates"][-1]
         if row["review"] is not None:
             worker = self.c.worker(row["review"])
-            if worker["observation"]["result"]["approved"] is False:
+            if worker["observation"]["result"]["approved"] is False and worker["observation"]["result"]["outcome"] == Outcome.FAIL:
                 return worker["observation"]["result"]
         return None
 

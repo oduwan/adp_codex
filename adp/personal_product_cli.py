@@ -65,6 +65,7 @@ def dispatch(args, personal, *, runtime=None, clock=None, transport=None):
         return {"status": result["status"], "result": result}
     if action == "product-status":
         result = f.status(manual_method=args.merge_method)
+        result["product_review"] = f.review_status()
         return {"status": result["status"], "result": result}
     operation = "CI" if action in ("ci-preview", "check-ci") else args.for_operation.upper()
     options = {"accept_native": getattr(args, "accept_native_job_records", False),

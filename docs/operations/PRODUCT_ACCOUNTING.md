@@ -1,0 +1,39 @@
+# Product result completion and continuation — #90
+
+New REVIEW operations bind their original selected execution to the exact Worker
+request and complete context digest in that execution's existing reservation.
+This link is written before dispatch. It does not grant another reservation or
+replace original operation consent, runtime, assignment or M2 authentication.
+
+The existing Worker-accounted hook projects only the matching accepted Product
+result after canonical M1/M2 accounting. It authenticates the stopped runtime,
+request/digest, owner/generation/source, assignment/result, original Guard
+context/action/receipt/outcome, selected execution and reassessment predecessor.
+The approved original Product journal must still match. One existing atomic
+Product save updates the review pointer and that execution's COMPLETE/result.
+A legitimately newer pointer or unrelated entry cannot be rewound.
+
+Product completion returns the actual structured verdict, request/revision,
+receipt, stopped/accounted state and execution completion together with the
+current Guard and expiry blockers. ACCOUNTED/COMPLETE describe completed work;
+they do not imply approved/PASS or permission to continue. UNKNOWN alone supplies
+no source-defect evidence for another Developer. Existing substantive FAIL
+feedback still supports an independently reviewed, separately allowed correction.
+Subsequent REVIEW/MERGE/acceptance actions keep their own live authority checks.
+
+After interruption between Worker ACCOUNTED and Product save, repeating the
+original `product-resume` REVIEW token completes only its exact retained local
+projection. It does not dispatch, deliver, observe, reserve, charge another stall
+or contact GitHub. Previously completed responses remain retained observations
+and disclose the current Guard/expiry separately. An expired window permits
+neither new dispatch nor acceptance of unaccounted work.
+
+Local `status` and `product-status` expose `product_review`, including the retained
+verdict and any INCOMPLETE projection. Status does not finalize it. Older unbound
+execution records are disclosed as historical; no migration or archival write
+capability is supplied. Repairing old Pilot A is not a prerequisite.
+
+Focused current-format tests use real disposable Git/M1/M2 and controlled stopped
+Worker/native HTTP responses. They do not prove genuine model judgment, live
+GitHub behavior or pilot acceptance. Historical verdicts, limits and counters are
+preserved. #91 owns the prospective stage-specific Product prompt.

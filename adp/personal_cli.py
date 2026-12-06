@@ -479,7 +479,7 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                             "feature_preparation": "DEFERRED_UNTIL_SEPARATE_RUN_AND_INDEPENDENT_POLICY_REVIEW", "execution": "NOT_STARTED"})
         else:
             personal = retained(args)
-            if (action in ("reconnect", "doctor") and personal.intent["kind"] == "PERSONAL"
+            if (action in ("status", "reconnect", "doctor") and personal.intent["kind"] == "PERSONAL"
                     and (personal.state / "product.json").exists()):
                 from .personal_product_review import ProductCoordinator
                 from .personal_product import PersonalProduct

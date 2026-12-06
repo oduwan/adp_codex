@@ -475,8 +475,12 @@ class PersonalWorkers:
             row["phase"] = "ACCOUNTED"
             self.save(row)
             accounted = getattr(self.c, "worker_accounted", None)
-            if callable(accounted):
-                accounted(row)
+            if callable(accounted) and accounted(row) is True:
+                # Product has atomically projected this exact accepted result.
+                # Its response reports the live Guard separately; this return
+                # grants no approval or authority for a subsequent operation.
+                require(row["purpose"] == "product", "Only Product separates completion from continuation")
+                return row
             self.c.allowed(row["requirement"])
             return row
         except BaseException:
@@ -512,7 +516,7 @@ class PersonalWorkers:
                 Observation(Outcome.UNKNOWN, (observed.receipt,), tuple(item["unresolved"]), risk=risk,
                     elapsed_seconds=observed.elapsed_seconds, samples=observed.samples, payload_bytes=observed.payload_bytes))
 
-    def execute(self, purpose, context, workspace, *, deadline=None):
+    def execute(self, purpose, context, workspace, *, deadline=None, execution=None):
         try:
             self.c.live()
             require(purpose in ROLES and type(self.c.runtime) is CodexExecRuntime, "Unsupported personal worker/runtime")
@@ -522,13 +526,16 @@ class PersonalWorkers:
             require(len(matches) <= 1, "Ambiguous personal request")
             if matches:
                 row = matches[0]
+                if execution is not None:
+                    self.c.product.bind_review_execution(execution, row)
                 if row["phase"] in ("ACCOUNTED", "STOPPED"):
                     require(value(workspace, "rev-parse", "HEAD") == row["request"]["revision"]
                             and source_seal(workspace) == row["result_source"] and admin_seal(workspace) == row["result_admin"],
                             "Retained worker source changed without an authorized effect")
                 if row["phase"] == "ACCOUNTED":
                     self.actual(row)
-                    self.c.worker_accounted(row)
+                    if self.c.worker_accounted(row) is True:
+                        return row
                     self.actual(row, accounted=True)
                     return row
                 if row["phase"] == "STOPPED":
@@ -563,6 +570,8 @@ class PersonalWorkers:
                 if not self.c.episode and self.c.personal.grant is not None:
                     row["grant_checkpoint"] = self.c.memory.observation()["checkpoint"]
                 self.save(row)  # Count the request before M1/M2 allocation or launch.
+                if execution is not None:
+                    self.c.product.bind_review_execution(execution, row)
             request = typed(WorkerRequest, row["request"])
             require(request.workspace == str(workspace) and request.generation == self.c.memory.observation()["state"]["generation"],
                     "Worker workspace/generation changed")
