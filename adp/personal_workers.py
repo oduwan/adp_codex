@@ -55,6 +55,7 @@ ROLES = {"original": (Role.REVIEWER, "scope_reviewers"), "candidate": (Role.REVI
          "product": (Role.REVIEWER, "code_reviewers")}
 
 PROMPT_VERSION = 5
+PRODUCT_PROMPT_VERSION = 6
 
 
 def model_context(purpose, context):
@@ -65,7 +66,8 @@ def model_context(purpose, context):
     """
     require(purpose in ROLES and context.get("purpose") == purpose
             and type(context.get("prompt_version")) is int
-            and context["prompt_version"] == PROMPT_VERSION, "Unsupported personal Worker prompt version")
+            and context["prompt_version"] in ((PROMPT_VERSION, PRODUCT_PROMPT_VERSION) if purpose == "product" else (PROMPT_VERSION,)),
+            "Unsupported personal Worker prompt version")
     visible = {name: context[name] for name in (
         "prompt_version", "development_protocol", "purpose", "repository_id", "original", "governance",
         "paths", "feature_branch", "revision", "prescribed_checks", "check_knowledge", "branch_rules",
@@ -99,6 +101,13 @@ def model_context(purpose, context):
         if purpose == "product":
             visible.update({name: context[name] for name in ("source_base", "prior_code_review", "criterion", "pull", "validation_binding",
                 "actual_post_pr_evidence", "original_relation_delta")})
+            if context["prompt_version"] == PRODUCT_PROMPT_VERSION:
+                visible["acceptance_policy"] = context["acceptance_policy"]
+                # Preserve the literal historical observations, including adverse
+                # results. Their missing evidence does not select today's policy.
+                visible["historical_project_gates"] = visible.pop("project_gates")
+                if "reassessment" in context:
+                    visible["reassessment"] = context["reassessment"]
     if "accounting_episode" in context:
         visible["accounting_episode"] = context["accounting_episode"]
     return visible
@@ -113,6 +122,14 @@ def prompt(purpose, context):
         "code": "Independently review the exact committed source SHA and complete original ticket. Inspect the actual diff. Do not edit files or execute checks. Distinguish code correctness from project-check qualification. Approve code only after actual independent inspection; never claim unknown checks passed.",
         "product": "Independently judge complete original product acceptance using the prior exact-SHA Code Reviewer result and current PR, CI and provenance. Prior code PASS or CI PASS alone is not product acceptance. Do not routinely repeat the complete Code Review. Inspect relevant actual source using source_base and revision in the read-only checkout whenever evidence is insufficient or governance requires it. Evaluate all original requirements, governance, prerequisites, findings and correction history. Reject missing, inconsistent, failed or unknown required evidence. Never transfer review across a changed SHA or waive project requirements. Do not edit or execute checks.",
     }[purpose] if purpose != "develop" else ""
+    if purpose == "product" and context["prompt_version"] == PRODUCT_PROMPT_VERSION:
+        instruction += (" Apply acceptance_policy to the current judgment. Historical project gates and prior review statements "
+            "are retained observations, not current CI requirements. With GitHub CI NOT_REQUIRED, missing, pending or unknown "
+            "CI under an earlier operator policy cannot independently block acceptance and must never be called PASS. "
+            "A workflow job's existence alone does not make it an acceptance requirement. Preserve and assess actual adverse "
+            "findings, mandatory local validation and explicit binding project requirements. Native merge restrictions remain "
+            "binding; unavailable policy is not verified absence. A reassessment is a new independent judgment, not an instruction "
+            "to reverse or copy the previous verdict.")
     if purpose == "develop":
         instruction = (
             "Implement only the original ticket in admitted source/test paths. You must execute newly added or changed tests "

@@ -99,6 +99,9 @@ class ProductCoordinator(PersonalCoordinator):
         require(self.memory.observation()["checkpoint"] == invocation["checkpoint"], "Advance canonical subject changed")
         retained = {name: digest(read_private(self.personal.state / name, optional=True))
             for name in ("product.json", "publication.json", "report.json", "track-link.json", "next-intent.json")}
+        if choices.reassess_review is not None:
+            require(getattr(self, "product", None) is not None, "Current Product Review required")
+            self.product.reassessment(choices.reassess_review, proposing=True)
         view = {"invocation": invocation, "selection": selected, "external": external, "retained": retained,
             "original": self.personal.intent["original"], "governance": self.personal.intent["governance"],
             "paths": p["paths"], "window": p["window"], "backup_repository": p["backup_repository"],
@@ -380,12 +383,13 @@ class ProductCoordinator(PersonalCoordinator):
                 review = f.record()["review"]
                 changed_review = (review is not None and self.personal.grant is not None
                     and self.worker(review)["context"]["validation_binding"] != f.validation_binding())
-                if not failed and (review is None or changed_review):
+                if not failed and (review is None or changed_review or choices.reassess_review is not None):
                     if not permitted("REVIEW"):
                         return stop("NOT_DELEGATED", "REVIEW")
-                    proposal = f.execution_preview("REVIEW")
+                    proposal = f.execution_preview("REVIEW", reassess_review=choices.reassess_review)
                     self._advance_stage(proposal["result"], choices, view["external"], binding, f.transport, revision, old)
-                    result = f.execute("REVIEW", reviewed=proposal["approval"], authorized="REVIEW" in choices.operations, _lease=lease)
+                    result = f.execute("REVIEW", reviewed=proposal["approval"], authorized="REVIEW" in choices.operations,
+                        reassess_review=choices.reassess_review, _lease=lease)
                     reached_stage("REVIEW", result)
                     failed = result["status"] == "REQUIRES_CORRECTION"
                     if not failed and result["status"] != "PRODUCT_REVIEWED":
@@ -563,10 +567,14 @@ class ProductCoordinator(PersonalCoordinator):
                 and view["source_tree"] == self.product.port._value("rev-parse", "HEAD^{tree}")
                 and digest(governance(self.personal.feature)) == self.personal.plan["governance_digest"],
                 "Only this original incomplete exact-source review can recover")
-        context = self.product.review_context()
-        matches = [r for r in self.workers.records() if r["purpose"] == "product" and r["context"] == context]
+        matches = [r for r in self.workers.records() if r["purpose"] == "product"
+            and r["phase"] in ("SUBMITTED", "STOPPED") and r["requirement"] == requirement
+            and r["permit"]["token"] == item["active"]["id"]]
         require(len(matches) == 1, "Original product review request/context missing or ambiguous")
         worker = matches[0]
+        context = self.product.review_context(_worker=worker)
+        require(worker["context"] == context and context.get("reassessment") == entry["view"].get("reassessment"),
+                "Original product review context/selection changed")
         require(worker["phase"] in ("SUBMITTED", "STOPPED") and worker["requirement"] == requirement
                 and worker["request"]["revision"] == view["revision"]
                 and worker["request"]["generation"] == state["generation"]
@@ -591,7 +599,14 @@ class ProductCoordinator(PersonalCoordinator):
 
     def authorize_worker(self, row):
         if row["purpose"] == "product":
-            require(row["context"] == self.product.review_context(), "Product review context/CI changed before dispatch")
+            require(row["context"] == self.product.review_context(_worker=row), "Product review context/CI changed before dispatch")
+            if "reassessment" in row["context"]:
+                require(any(e["phase"] != "COMPLETE" and e["view"]["operation"] == "REVIEW"
+                    and e["view"].get("reassessment") == row["context"]["reassessment"]
+                    and e["view"]["revision"] == row["request"]["revision"]
+                    and e["view"]["validation"] == row["context"]["validation_binding"]
+                    and e["view"]["issued_at"] <= self.clock() < e["view"]["expires_at"]
+                    for e in self.product.record()["execution"]), "Original explicit reassessment consent missing")
         super().authorize_worker(row)
 
     def check_stage(self):
@@ -687,7 +702,7 @@ class ProductAuthority(PersonalAuthority):
             if _observed is None:
                 self.c.live()
             self.c.workers.actual(row, approval=True)
-            require(row["context"] == self.c.product.review_context(), "Product acceptance review/CI is stale")
+            require(row["context"] == self.c.product.review_context(_worker=row), "Product acceptance review/CI is stale")
             measured = typed(Observation, body["payload"]["observation"])
             state, task, item = self.c.guard._snapshot(self.c.task_id, row["requirement"])
             require(body["approval"] == self.c.personal.intent["approval"] and body["generation"] == state["generation"]

@@ -140,6 +140,7 @@ def advance_commands(stages, *, codex=False):
             p.add_argument("--" + flag, action="store_true")
         p.add_argument("--merge-method", choices=("merge", "squash"), default="merge")
         p.add_argument("--completion-reviewed", help="Existing actual observed completion proposal; never future acceptance")
+        p.add_argument("--reassess-review", help="Separately authorize an independent reassessment of this unsuccessful Product request")
         p.add_argument("--next-issue", type=int)
         p.add_argument("--path", action="append", default=[])
         p.add_argument("--feature-branch")
@@ -173,7 +174,7 @@ def advance_dispatch(args, personal, *, transport, ci_transport, runtime, clock,
         accept_native=args.accept_native_job_records, confirm_no_checks=args.confirm_no_required_checks,
         delegate_merge=args.delegate_merge, merge_method=args.merge_method, accept_envelope=args.accept_head_atomic_base_observed,
         completion_reviewed=args.completion_reviewed, confirm_acceptance=args.confirm_project_acceptance,
-        next_choices=successor, next_reviewed=args.next_reviewed, setup_approved=args.setup_approved)
+        next_choices=successor, next_reviewed=args.next_reviewed, setup_approved=args.setup_approved, reassess_review=args.reassess_review)
     if args.enroll_command == "advance-preview":
         return c.advance_preview(selected, transport=publication_transport)
     return c.advance(selected, reviewed=args.reviewed, authorized=args.authorize_execution, transport=publication_transport)

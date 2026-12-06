@@ -31,6 +31,7 @@ def commands(stages, *, codex=False):
             p.add_argument("--confirm-no-required-checks", action="store_true", help="Explicit current governance interpretation; never waives a requirement")
         if action in ("product-preview", "product-resume"):
             p.add_argument("--for-operation", choices=("review", "correct"), required=True)
+            p.add_argument("--reassess-review", help="Exact unsuccessful Product request; new independent same-SHA REVIEW only")
         if action in ("check-ci", "product-resume"):
             p.add_argument("--authorize-execution", action="store_true")
         if action in ("merge-preview", "merge", "product-status"):
@@ -68,6 +69,8 @@ def dispatch(args, personal, *, runtime=None, clock=None, transport=None):
     operation = "CI" if action in ("ci-preview", "check-ci") else args.for_operation.upper()
     options = {"accept_native": getattr(args, "accept_native_job_records", False),
                "confirm_no_checks": getattr(args, "confirm_no_required_checks", False)}
+    if getattr(args, "reassess_review", None) is not None:
+        options["reassess_review"] = args.reassess_review
     if action in ("ci-preview", "product-preview"):
         proposed = f.execution_preview(operation, **options)
         proposed.pop("binding", None)

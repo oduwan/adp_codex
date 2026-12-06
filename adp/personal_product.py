@@ -873,8 +873,9 @@ class PersonalProduct:
 
     @network_operation("product.execution_preview")
     @historical_operation
-    def execution_preview(self, operation, *, approved=None, accept_native=False, confirm_no_checks=False):
+    def execution_preview(self, operation, *, approved=None, accept_native=False, confirm_no_checks=False, reassess_review=None):
         require(operation in ("CI", "REVIEW", "CORRECT"), "Unsupported one-issue execution")
+        require(reassess_review is None or operation == "REVIEW", "Reassessment requires explicit REVIEW")
         self.predecessors()
         now = self.clock()
         if approved:
@@ -896,6 +897,8 @@ class PersonalProduct:
                 latest = self.qualified()
                 if not github_ci_required(self.personal.plan):
                     require(latest["native_policy"] == facts["policy"]["digest"], "Native policy changed; reassess approved review scope")
+                if reassess_review is not None:
+                    reassessment = self.reassessment(reassess_review, proposing=True)
             if operation == "CORRECT":
                 require(self.correction_feedback() is not None, "Only actual in-scope failure/rejection permits correction")
             observed = self.c.memory.observation()
@@ -910,6 +913,8 @@ class PersonalProduct:
                 "validation": self.validation_binding() if operation == "REVIEW" else None,
                 "original_relation_delta": getattr(self.c, "original_relation_delta", []),
                 "issued_at": issued, "expires_at": expires, "nonce": nonce}
+            if reassess_review is not None:
+                view["reassessment"] = reassessment
             if capture is not None:
                 from .personal_episode import same_observation
                 same_observation(capture["subject"], observed)
@@ -919,7 +924,7 @@ class PersonalProduct:
 
     @network_operation("product.execute_ci", enabled=lambda self, operation, **k: operation == "CI")
     @historical_operation
-    def execute(self, operation, *, reviewed, authorized, accept_native=False, confirm_no_checks=False, _lease=None):
+    def execute(self, operation, *, reviewed, authorized, accept_native=False, confirm_no_checks=False, reassess_review=None, _lease=None):
         require(authorized is True, "Separately authorize this finite personal execution")
         with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory):
             row = self.record()
@@ -928,7 +933,8 @@ class PersonalProduct:
             admitted = entry is None
             if entry is None:
                 require(not self.c.episode or row["schema_version"] == 2, "Legacy execution is observation-only")
-                proposal = self.execution_preview(operation, approved=reviewed, accept_native=accept_native, confirm_no_checks=confirm_no_checks)
+                proposal = self.execution_preview(operation, approved=reviewed, accept_native=accept_native,
+                    confirm_no_checks=confirm_no_checks, reassess_review=reassess_review)
                 require(proposal["approval"] == reviewed, "Execution proposal changed")
                 require(all(e["phase"] == "COMPLETE" for e in row["execution"]), "Reconcile the original local execution first")
                 require(len(row["execution"]) < 8, "Finite execution history exhausted")
@@ -936,6 +942,8 @@ class PersonalProduct:
                     "phase": "PREPARED", "checks": [], "result": None, "reservation": None}
                 row["execution"].append(entry); self.save(row)
             require(entry["view"]["operation"] == operation and entry["approval"] == self.token(entry["view"], entry["binding"]), "Execution identity changed")
+            require((entry["view"].get("reassessment") or {}).get("request_id") == reassess_review,
+                    "Original reassessment selection changed")
             if entry["phase"] == "COMPLETE":
                 return {"status": "RETAINED_OBSERVATION", "observation": entry["result"],
                     "freshness": "NOT_REOBSERVED", "observed_revision": entry["view"]["revision"],
@@ -966,7 +974,9 @@ class PersonalProduct:
                         if not _admitted:
                             self.local()  # Restart needs its own cold qualification.
                             self.original()
-                        context = self.review_context()
+                        context = self.review_context(reassess_review=(entry["view"].get("reassessment") or {}).get("request_id"))
+                        require(context.get("reassessment") == entry["view"].get("reassessment"),
+                                "Original reassessment evidence changed")
                         worker = self.c.workers.execute("product", context, self.personal.feature)
                     self.local(genuine=False)  # Fresh canonical approval after accounting.
                     observed = self.c.workers.actual(worker, accounted=True)
@@ -1207,16 +1217,42 @@ class PersonalProduct:
         return digest({"policy": latest["policy"], "revision": gate.request.revision, "pull": data(gate.request.pull),
             "results": [data(result) for result in gate.results], "checks": [data(c) for c in self.checks()]})
 
-    def review_context(self, *, _latest=None):
+    def reassessment(self, request_id, *, proposing=False):
+        """Authenticate the stopped predecessor; this supplies no new approval."""
+        require(not self.c.episode, "Accounting episodes cannot authorize a fresh reassessment")
+        worker = self.c.worker(request_id)
+        observed = self.c.workers.actual(worker, accounted=True)
+        require(worker["purpose"] == "product" and worker["request"]["revision"] == self.c.revision()
+                and not observed.result.approved and observed.result.outcome in (Outcome.FAIL, Outcome.UNKNOWN),
+                "Only an actual unsuccessful stopped same-SHA Product Review can be reassessed")
+        if proposing:
+            row = self.record()
+            require(row["review"] == request_id, "Select the current unsuccessful Product Review")
+            require(all(e["phase"] == "COMPLETE" for e in row["execution"]), "Reconcile the original local execution first")
+            require(len(row["execution"]) < 8 and sum(w["purpose"] in ("code", "product") for w in self.c.workers.records())
+                    < self.personal.plan["window"]["code_reviewers"], "Original review capacity exhausted")
+            self.c.allowed(worker["requirement"])
+        return {"request_id": request_id, "revision": worker["request"]["revision"], "result": worker["observation"]["result"],
+            "receipt": worker["observation"]["receipt"],
+            "binding": digest({"request": worker["request"], "observation": worker["observation"]})}
+
+    def review_context(self, *, _latest=None, _worker=None, reassess_review=None):
         context = self.c.context("code")
         code = self.c.worker(self.c.record()["code_review"])
         latest = self.qualified() if _latest is None else _latest
+        if _worker is None and reassess_review is None and self.record()["review"] is not None:
+            selected = self.c.worker(self.record()["review"])
+            if (selected["request"]["revision"] == self.c.revision()
+                    and selected["context"]["validation_binding"] == self.validation_binding(_latest=latest)):
+                # A template release is never a new attempt. Ordinary repeated
+                # REVIEW retains the existing exact context/request.
+                _worker = selected
         if not self.c.episode and self.personal.grant is not None and not github_ci_required(self.personal.plan):
             # Waiving a CI gate does not hide actual retained failed-check facts
             # from the independent product judgment.
             context["feedback"] = [*context["feedback"], *(gate for gate in self.record()["gates"]
                 if gate["status"] in ("FAIL", "ERROR", "TIMEOUT", "CANCELLED") and gate not in context["feedback"])]
-        return {**context, "purpose": "product", "criterion": self.personal.plan["criterion"],
+        result = {**context, "purpose": "product", "criterion": self.personal.plan["criterion"],
             "source_base": self.personal.plan["checkout"]["head"],
             "prior_code_review": {"request_id": code["request"]["id"], "revision": code["request"]["revision"],
                 "purpose": code["purpose"], "result": code["observation"]["result"],
@@ -1225,12 +1261,28 @@ class PersonalProduct:
             "pull": self.record()["pull"], "validation_binding": self.validation_binding(_latest=latest),
             "actual_post_pr_evidence": latest,
             "original_relation_delta": getattr(self.c, "original_relation_delta", [])}
+        from .personal_workers import PRODUCT_PROMPT_VERSION
+        version = _worker["context"]["prompt_version"] if _worker is not None else (5 if self.c.episode else PRODUCT_PROMPT_VERSION)
+        result["prompt_version"] = version
+        if version == PRODUCT_PROMPT_VERSION:
+            result["acceptance_policy"] = {"github_ci": "REQUIRED" if github_ci_required(self.personal.plan) else "NOT_REQUIRED",
+                "prescribed_checks": context["prescribed_checks"],
+                "historical_project_gates": "Retained historical observations; missing CI under superseded operator policy is not a current requirement or PASS.",
+                "local_validation": "Mandatory; assess actual failures and original acceptance requirements.",
+                "native_restrictions": "Binding; PLAN_UNAVAILABLE is not verified absence."}
+            if _worker is not None:
+                reassess_review = (_worker["context"].get("reassessment") or {}).get("request_id")
+            if reassess_review is not None:
+                result["reassessment"] = self.reassessment(reassess_review)
+        else:
+            require(version == 5 and reassess_review is None, "Unsupported historical Product prompt")
+        return result
 
     def verify_review(self, *, _latest=None):
         row = self.record()
         require(row is not None and row["review"] is not None, "Independent current product review missing")
         worker = self.c.worker(row["review"])
-        current = self.review_context(_latest=_latest)
+        current = self.review_context(_latest=_latest, _worker=worker)
         # A reobservation may have a new query nonce but must prove identical
         # native result identities/provenance/outcomes and current policy.
         require(worker["purpose"] == "product" and worker["request"]["revision"] == self.c.revision()

@@ -1,0 +1,155 @@
+"""Prospective policy clarity and explicit REVIEW reuse; external results synthetic."""
+from copy import deepcopy
+from dataclasses import replace
+import hashlib
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.extend((str(ROOT/'tests'), str(ROOT/'tests_m7')))
+from adp.cli import parser
+from adp.errors import ADPError
+from adp.guard_types import Outcome
+from adp.personal_continuation import preview, apply
+from adp.personal_product import PersonalProduct
+from adp.personal_product_review import ProductCoordinator
+from adp.personal_storage import load_state
+from adp.personal_workers import model_context, prompt
+from personal_fixtures import NativePersonalReads
+from test_personal_advance import AdvanceFixture
+from test_worker_context import context
+
+
+class PromptTests(unittest.TestCase):
+    def test_all_five_v5_renderers_preserve_exact_baseline_bytes(self):
+        expected = {
+            'candidate':'00f078d29f5ba386af6fb20ca0744a0e3dee871cf21cc7c0bc2897f13880c5fd',
+            'code':'ee949f490bea880719142c9ad59be1788d59df3263cf68bd5fe261b049ba353c',
+            'develop':'78cd198ca6dfa3001516b5f586beac51d158e892a4b60035d6f58b78b534450c',
+            'original':'528e423812f0cf22b4ef13711f275934f3aa5690167a93fd4db5ddf8583660e3',
+            'product':'c3635af0e9e32aa518f7579a37732554bfc8ccf123d4861b668b83284e0501d5'}
+        for role, value in expected.items():
+            self.assertEqual(hashlib.sha256(prompt(role, context(role)).encode()).hexdigest(), value)
+
+    def test_current_policy_history_adverse_requirements_and_prompt_bound_remain_distinct(self):
+        for required in (False, True):
+            full = context('product')
+            full.update(prompt_version=6, check_knowledge='PRESENT' if required else 'NOT_REQUIRED',
+                prescribed_checks=['tests'] if required else [],
+                acceptance_policy={'github_ci':'REQUIRED' if required else 'NOT_REQUIRED',
+                    'native_restrictions':'PLAN_UNAVAILABLE is not absence'},
+                project_gates=[{'status':'UNKNOWN','phase':'BEFORE_PR','missing':['tests']},
+                    {'status':'FAIL','finding':'Actual failing local test'}],
+                feedback=[{'outcome':'FAIL','summary':'Actual adverse finding'}])
+            full['governance'][0]['content'] = 'All original local tests must pass. Explicit project CI requirements remain binding.'
+            before=deepcopy(full); visible=model_context('product',full); message=prompt('product',full)
+            self.assertEqual(full,before)
+            self.assertEqual(visible['historical_project_gates'],full['project_gates'])
+            for name in ('feedback','governance','original','developer_local_result','prior_code_review','actual_post_pr_evidence'):
+                self.assertEqual(visible[name],full[name])
+            self.assertEqual(visible['acceptance_policy']['github_ci'],'REQUIRED' if required else 'NOT_REQUIRED')
+            self.assertIn('under an earlier operator policy cannot independently block acceptance',message)
+            self.assertIn('explicit binding project requirements',message)
+            self.assertIn('unavailable policy is not verified absence',message)
+            full['original']['body']='Complete mandatory requirement é '*2000
+            self.assertGreater(len(prompt('product',full).encode()),32768)
+            self.assertEqual(model_context('product',full)['original']['body'],full['original']['body'])
+
+    def test_reassessment_is_an_explicit_existing_review_operand(self):
+        from adp.personal_runner import AdvanceSelection
+        for command in ('product-preview','product-resume','advance-preview','advance'):
+            args=['personal',command,'--repo','/tmp/source','--remote','origin','--directory','/tmp/state',
+                '--reassess-review','a'*64]
+            if command.startswith('product-'):args += ['--for-operation','review']
+            if command in ('advance','product-resume'):args += ['--reviewed','exact-token']
+            self.assertEqual(parser().parse_args(args).reassess_review,'a'*64)
+        with self.assertRaises(ADPError):AdvanceSelection(reassess_review='a'*64).values()
+        selected=AdvanceSelection(('REVIEW',),reassess_review='a'*64)
+        self.assertEqual(selected.values()['reassess_review'],'a'*64)
+
+
+class ReassessmentTests(AdvanceFixture):
+    def dispatch(self, request):
+        observed=super().dispatch(request)
+        if json.loads(request.prompt.split('\n',1)[1])['purpose']=='product' and not getattr(self,'approve_reassessment',False):
+            observed=replace(observed,result=replace(observed.result,outcome=Outcome.UNKNOWN,approved=False,criteria=(),
+                summary='Synthetic historical policy interpretation error: missing tests CI; source otherwise satisfactory'))
+            self.observed[request.id]=observed
+        return observed
+
+    def test_actual_historical_unknown_explicit_same_sha_reassessment_and_recovery(self):
+        selected=self.start();self.http.conclusion='stale'
+        result=self.advance(replace(selected,operations=('RUN','PUSH','PR','CI'),stop_after='CI'))
+        self.assertEqual(result['status'],'UNKNOWN');self.assertEqual(len(self.requests),4)
+        old_ci=deepcopy(self.c.product.record()['gates'])
+        check_charges=self.c.record()['observations']
+        self.now=self.personal.plan['window']['expires_at']+1
+        grant=preview(self.c,seconds=3600,github_ci=False)
+        apply(self.c,reviewed=grant['approval'],authorized=True,seconds=3600,github_ci=False)
+        self.personal=load_state(self.personal.directory)
+        self.c=ProductCoordinator(self.personal,self.transport,NativePersonalReads(self),runtime=self.runtime,clock=lambda:self.now)
+        self.track=self.c.track
+        review=replace(selected,operations=('REVIEW',),stop_after='REVIEW')
+        actual_context=PersonalProduct.review_context
+        def historical(flow,**kw):
+            value=actual_context(flow,**kw);value['prompt_version']=5;value.pop('acceptance_policy',None)
+            return value  # Explicitly reconstruct the historical template; authority/accounting remain real.
+        with patch.object(PersonalProduct,'review_context',historical):
+            self.assertEqual(self.advance(review)['status'],'REQUIRES_CORRECTION')
+        flow=self.c.product; old=self.c.worker(flow.record()['review']);old_id=old['request']['id']
+        self.assertEqual(len(self.requests),5);self.assertEqual(old['phase'],'ACCOUNTED')
+        self.assertEqual(old['context']['prompt_version'],5)
+        retained={p.name:p.read_bytes() for p in self.c.workers.directory.glob('*.json')}
+        before=self.c.memory.inspect();effects=deepcopy(self.http.effects);source=self.c.revision()
+        counters=deepcopy(before['state']['progress_guard'])
+        self.assertEqual(self.advance(review)['status'],'REQUIRES_CORRECTION')
+        self.assertEqual(self.c.memory.inspect(),before);self.assertEqual(len(self.requests),5)
+        # A template release alone also cannot create another request through manual REVIEW.
+        proposal=flow.execution_preview('REVIEW')
+        self.assertEqual(flow.execute('REVIEW',reviewed=proposal['approval'],authorized=True)['status'],'REQUIRES_CORRECTION')
+        self.assertEqual(len(self.requests),5);self.assertEqual(self.c.memory.inspect(),before)
+        for wrong in ('f'*64,self.c.record()['code_review']):
+            with self.assertRaises(ADPError):flow.execution_preview('REVIEW',reassess_review=wrong)
+        with self.assertRaises(ADPError):flow.execution_preview('CORRECT',reassess_review=old_id)
+        proposal=flow.execution_preview('REVIEW',reassess_review=old_id)
+        for token,authorized,operand in ((proposal['approval'],False,old_id),(proposal['approval']+'x',True,old_id),
+                                        (proposal['approval'],True,None)):
+            with self.assertRaises(ADPError):flow.execute('REVIEW',reviewed=token,authorized=authorized,reassess_review=operand)
+        self.assertEqual(self.c.memory.inspect(),before);self.assertEqual(len(self.requests),5)
+        self.approve_reassessment=True
+        # Interrupt after the actual new stopped/accounted result and pointer, before COMPLETE.
+        save=PersonalProduct.save;interrupted=[]
+        def stop_after_pointer(obj,row):
+            save(obj,row)
+            if row['review'] not in (None,old_id) and row['execution'][-1]['phase']=='PREPARED' and not interrupted:
+                interrupted.append(row['review']);raise RuntimeError('Synthetic post-accounting interruption')
+        reassess=replace(review,reassess_review=old_id)
+        with patch.object(PersonalProduct,'save',stop_after_pointer):
+            with self.assertRaisesRegex(RuntimeError,'post-accounting interruption'):
+                self.advance(reassess)
+        self.assertEqual(len(self.requests),6);self.assertEqual(len(interrupted),1)
+        flow=self.c.product; approved=flow.record()['execution'][-1]['approval']
+        result=flow.execute('REVIEW',reviewed=approved,authorized=True,reassess_review=old_id)
+        self.assertEqual(result['status'],'PRODUCT_REVIEWED');self.assertEqual(len(self.requests),6)
+        current=flow.verify_review();self.assertEqual(current['request']['id'],interrupted[0])
+        self.assertEqual(current['request']['revision'],source);self.assertEqual(current['context']['prompt_version'],6)
+        self.assertEqual(current['context']['reassessment']['request_id'],old_id)
+        self.assertEqual(current['context']['reassessment']['result']['outcome'],'UNKNOWN')
+        self.assertEqual(current['context']['validation_binding'],old['context']['validation_binding'])
+        self.assertNotEqual(current['observation']['context_id'],old['observation']['context_id'])
+        for name,value in retained.items():self.assertEqual((self.c.workers.directory/name).read_bytes(),value)
+        self.assertEqual(self.http.effects,effects);self.assertEqual(self.c.revision(),source)
+        self.assertEqual(flow.record()['gates'],old_ci);self.assertEqual(self.c.record()['observations'],check_charges)
+        self.assertEqual(flow.execute('REVIEW',reviewed=approved,authorized=True,reassess_review=old_id)['execution'],'NOT_REPEATED')
+        self.assertEqual(self.advance(review)['status'],'PRODUCT_REVIEWED')
+        with self.assertRaises(ADPError):flow.execution_preview('REVIEW',reassess_review=old_id)
+        with self.assertRaises(ADPError):flow.execution_preview('REVIEW',reassess_review=current['request']['id'])
+        self.assertEqual(len(self.requests),6)
+        print('ACTUAL_REASSESSMENT',json.dumps({'old':old_id,'new':current['request']['id'],'sha':source,
+            'old_outcome':old['observation']['result']['outcome'],'new_outcome':current['observation']['result']['outcome'],
+            'workers':len(self.requests),'shared_reviewers':sum(w['purpose'] in ('code','product') for w in self.c.workers.records()),
+            'guard_before':counters,'guard_after':self.c.memory.inspect()['state']['progress_guard'],
+            'new_dispatches':1,'replayed_effects':0,'old_ci':old_ci},sort_keys=True),flush=True)

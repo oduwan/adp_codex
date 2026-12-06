@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import hashlib
+import re
 from pathlib import Path
 import time
 
@@ -97,6 +98,7 @@ class AdvanceSelection:
     next_choices: PersonalChoices | None = None
     next_reviewed: str | None = None
     setup_approved: str | None = None
+    reassess_review: str | None = None
 
     def values(self):
         require(type(self.operations) is tuple and all(type(op) is str for op in self.operations)
@@ -111,6 +113,9 @@ class AdvanceSelection:
                 "Actual observed completion approval is required; future acceptance cannot be delegated")
         require((self.next_reviewed is None) == (self.setup_approved is None)
                 and (self.next_reviewed is None or self.next_choices is not None), "Separate exact successor scope/setup approvals required")
+        require(self.reassess_review is None or (type(self.reassess_review) is str
+                and re.fullmatch(r"[0-9a-f]{64}", self.reassess_review) and "REVIEW" in self.operations),
+                "Select the exact unsuccessful Product request and explicitly delegate REVIEW")
         choices = self.next_choices
         require(choices is None or type(choices) is PersonalChoices, "Use exact typed successor choices")
         plain = data(replace(self, next_choices=None))

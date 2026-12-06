@@ -228,6 +228,13 @@ the original window, scope, role and M2 budgets. A corrected SHA requires a new
 publication approval, fresh CI when required and independent review of that SHA. Observe the
 same PR; never create a replacement or replenish contexts.
 
+For an explicitly requested independent reassessment of an inconclusive or erroneous
+Product verdict at the unchanged SHA, use the existing REVIEW proposal with
+`--reassess-review` selecting the actual stopped/accounted predecessor request.
+Obtain its exact approval; never retry automatically or require a source edit just
+to obtain another judgment. Keep the prior verdict and cumulative budgets. See the
+[reassessment contract](../../docs/operations/PRODUCT_REASSESSMENT.md).
+
 Preview merge separately. Default to human approval. A Draft needs an external,
 separately authorized readiness action; merge approval does not authorize it.
 Only current verified project policy and an explicit exact merge delegation
