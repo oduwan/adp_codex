@@ -16,6 +16,7 @@ from adp.personal_product_review import ProductCoordinator
 from adp.schema import encode
 from personal_product_fixtures import ProductFixture
 from test_config import run
+from personal_ci_diagnostic import stage1_operations
 
 
 class ProductAccountingTests(ProductFixture):
@@ -188,6 +189,7 @@ class ProductAccountingTests(ProductFixture):
         self.assertEqual(self.product.execute('REVIEW', reviewed=proposal['approval'], authorized=True)['execution'], 'NOT_REPEATED')
         self.assertEqual(self.c.memory.inspect(), current)
 
+    @stage1_operations
     def test_current_reassessment_active_projection_restart_and_historical_retention(self):
         # Minimal supported CI-off preparation, not a reconstruction of the
         # legacy compound REQUIRED-CI/history prefix. No acceptance is seeded.
