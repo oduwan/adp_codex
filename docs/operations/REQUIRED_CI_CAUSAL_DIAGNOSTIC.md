@@ -52,16 +52,16 @@ accounting operation. It does not add GitHub observations or alter the result.
 
 The complete captured result is PASS/qualified=true. Its gate is complete,
 reason PROJECT_CHECKS_QUALIFIED, missing=[]; the current result is unit,
-github-check/github-app:9, native record72, completed:success. These are synthetic
+github-check/github-app:9, native record 72, completed:success. These are synthetic
 fixture identities, not observations of the live pilot or GitHub CI.
 
 - Source: `349df90510d41f8fb0804a3fb976fd6ba703cb7e`;
-  ref `refs/heads/work/issue-1`; repository17; PR10/node PR-native-10.
-- Generation1, task epoch3, iteration2; observed_at1000, reported_at995.
+  ref `refs/heads/work/issue-1`; repository 17; PR 10/node PR-native-10.
+- Generation 1, task epoch 3, iteration 2; observed_at1000, reported_at995.
 - Request digest: `7167444e395d874ca58bd86b54682f6d5a9b8238fd9bb40259ddd95697f02804`.
 - Observation digest: `47c4b24e6afa8718109d00aab493df4498ee683c6a390e501ec3cc06731f13e6`.
-- Actual #21 receipt matches request/digest, inflight=false, observations1/4.
-- The original CI reservation settles active→null, sequence1→2, with failure,
+- Actual #21 receipt matches request/digest, inflight=false, observations 1/4.
+- The original CI reservation settles active→null, sequence 1→2, with failure,
   stall, correction, exploration and review counters all remaining zero.
 
 | Measured boundary | Actual time / margin |
@@ -73,12 +73,13 @@ fixture identities, not observations of the live pilot or GitHub CI.
 | CI execution operation | 21.330578 s; 150 s allowance |
 | CI proposal operation | 4.659370 s; separate root |
 
+These are inclusive boundary timings, not independent elapsed-time sums.
 The captured return from observe_ci has 128.908324 seconds of outer operation
-allowance left. Execution used46 request attempts/46 transports, with82 of128
-requests remaining. Its bounded summary retains the last16 request records and
-reports30 dropped records; aggregate counters remain complete. The separate
-proposal used16/16, with112 remaining. These are not whole-method HTTP totals.
-Tracing retained92 events, zero dropped events/capture errors/exceptions. No CI
+allowance left. Execution used 46 request attempts/46 transports, with 82 of 128
+requests remaining. Its bounded summary retains the last 16 request records and
+reports 30 dropped records; aggregate counters remain complete. The separate
+proposal used 16/16, with 112 remaining. These are not whole-method HTTP totals.
+Tracing retained 92 events, zero dropped events/capture errors/exceptions. No CI
 failure predicate was observed in this invocation, and 5000 ms was not exceeded.
 
 ## Whole-method outcome and containment
@@ -89,7 +90,7 @@ Subsequent Product dispatch/recovery/merge/acceptance assertions are not evidenc
 There is no suite.json or final unittest summary, so no whole-method PASS or FAIL
 is manufactured from the prefix.
 
-The native supervisor returned125 after172.185822 seconds with the authentic
+The native supervisor returned 125 after 172.185822 seconds with the authentic
 receipt `status=UNKNOWN, stopped=true, cli_exit=null`. Under its unchanged ordinary
 control flow, this matches its caught OSError path after child creation. Deadline
 or descendant exhaustion would record TIMEOUT/124; cancellation would record
@@ -113,11 +114,11 @@ supervised attempt, and no retry or state repair was performed.
 | Original qualification CI UNKNOWNs | Unresolved; their original causes were not retained |
 | Current selected method | UNKNOWN/incomplete due to the separately observed supervision boundary |
 
-Candidate allowance is1/1 used. Baseline is NOTRUN0/1: initial CI passed, and a
+Candidate allowance is 1/1 used. Baseline is NOTRUN 0/1: initial CI passed, and a
 baseline control would not recover the prior missing causes or isolate the new
 unrecorded supervisor exception. The original two qualification FAILs and all
 F1/F2 evidence remain unchanged and source-attributed. This result does not close
-whole-method or Python3.12 qualification.
+whole-method or Python 3.12 qualification.
 
 No product correction is justified by the available evidence. The smallest next
 diagnostic proposal is to capture the existing supervisor's caught OSError with
