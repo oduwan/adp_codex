@@ -87,7 +87,7 @@ def stage1_operations(method):
 
 
 @contextmanager
-def initial_ci_diagnostic(accounting):
+def initial_ci_diagnostic(accounting, *, authority_errors=False):
     """No new reads/effects in authority: only trace selected frames and locals.
 
     All source-file reads occur here before CI. Line/opcode tracing is disabled;
@@ -100,6 +100,14 @@ def initial_ci_diagnostic(accounting):
         GitHubEvidenceSource._observe, ProjectValidation._observe_request, ProjectValidation._evaluate,
         ProjectValidation._unknown, ProjectValidation.request, ProjectValidation._verify]
     codes = {function.__code__: function.__qualname__ for function in functions}
+    exception_only = set()
+    if authority_errors:
+        from adp.personal_authority import PersonalAuthority
+        from adp.personal_product_review import ProductAuthority
+        for function in (PersonalAuthority._proof, PersonalAuthority.verify, PersonalAuthority._verify,
+                         PersonalAuthority._validate, ProductAuthority._validate):
+            codes[function.__code__] = function.__qualname__
+            exception_only.add(function.__code__)
     unknown_code = ProjectValidation._unknown.__code__
     # The actual attestation callback is created by validation_context().
     for constant in PersonalProduct.validation_context.__code__.co_consts:
@@ -225,7 +233,8 @@ def initial_ci_diagnostic(accounting):
             start = time.monotonic()
             try:
                 if event == 'call': starts[id(frame)] = start
-                if event in ('call', 'exception', 'return'): record(frame, event, result)
+                if event == 'exception' or frame.f_code not in exception_only and event in ('call', 'return'):
+                    record(frame, event, result)
             except Exception as error:
                 # Observational capture must not replace the real result/cause.
                 if len(captured['capture_errors']) < 8: captured['capture_errors'].append(type(error).__name__)

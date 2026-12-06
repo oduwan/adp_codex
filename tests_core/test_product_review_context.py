@@ -19,6 +19,7 @@ from personal_track_fixtures import TrackFixture
 from personal_product_fixtures import ProductFixture
 from test_worker_context import context
 from test_config import run
+from personal_ci_diagnostic import stage1_operations
 
 
 class ProductProjectionTests(unittest.TestCase):
@@ -48,7 +49,15 @@ class ProductProjectionTests(unittest.TestCase):
 class ProductContextEntryTests(TrackFixture):
     def ready_for_review(self):
         self.enroll_track();self.local_and_publish();self.create_pr()
-        self.assertEqual(self.execute_product('CI',accept_native=True)['status'],'PASS')
+        if self._testMethodName == 'test_actual_prior_selection_recovery_current_boundaries_and_accepted_completion':
+            from personal_ci_diagnostic import initial_ci_diagnostic
+            from test_personal_advance import AdvanceFixture
+            accounting = AdvanceFixture.capture_ci(self)
+            with initial_ci_diagnostic(accounting, authority_errors=True):
+                result = self.execute_product('CI',accept_native=True)
+        else:
+            result = self.execute_product('CI',accept_native=True)
+        self.assertEqual(result['status'],'PASS')
         return self.c.worker(self.c.record()['code_review'])
 
     def no_progress(self, label, action):
@@ -65,6 +74,7 @@ class ProductContextEntryTests(TrackFixture):
         print('ACTUAL_REFUSAL',json.dumps({'control':label,'predicate':str(caught.exception)}),flush=True)
         return str(caught.exception)
 
+    @stage1_operations
     def test_actual_prior_selection_recovery_current_boundaries_and_accepted_completion(self):
         code=self.ready_for_review();original=deepcopy(code)
         full=self.product.review_context();visible=model_context('product',full)
