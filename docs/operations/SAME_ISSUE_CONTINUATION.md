@@ -52,9 +52,24 @@ only: role consumption, check observations, M2 thresholds and historical failure
 are cumulative. Actual pilot state and PR4 are never used as test fixtures.
 
 The [focused review and evidence ledger](SAME_ISSUE_CONTINUATION_REVIEW.md) records
-the exact execution sources and independent applicability review. Qualified
-renewal positions include before Product Review and before MERGE. Renewal after
-MERGE/pre-acceptance or after acceptance/pre-REPORT remains NOTRUN: existing
-mandatory-CI freshness and open-PR observation restrictions can still stop those
-positions. A time grant does not waive them. No installation or live grant
-application is authorized by this source change.
+the exact execution sources and independent applicability review. Its historical
+handback qualified before Product Review and before MERGE and left after-MERGE
+and after-acceptance positions NOTRUN. Those original outcomes remain unchanged.
+
+The #92 repair uses the existing confirmed native MERGE, original dispatch claim,
+clock-bound response/stop, M2 accounting and exact Product/CI binding to qualify
+ordinary completed delegated MERGE. CI must have been qualified at that original
+completed effect; it is not refreshed merely because acceptance happens later.
+Only the separate current completion token accepts actual product completion.
+Accepted-completion reads use their authenticated original M1 checkpoint, even
+after another time-only window, REPORT or release for NEXT. The next finite
+selection may publish the one remaining REPORT without repeating acceptance,
+Worker, CI, publication, PR or MERGE. Quotas/counters and CI selection remain
+cumulative. Generic unknown/unsettled effects and stops still block renewal.
+
+No new state store, receipt schema, clock authority or historical migration is
+introduced. External/manual merge and accounting-episode completion retain their
+existing qualification. A policy change after MERGE is outside this time-only
+qualification; no historical approval waives an applicable new-operation rule.
+NEXT retains its native-base/scope/setup gates and starts no child Worker. No
+installation or live grant application is authorized by this source change.

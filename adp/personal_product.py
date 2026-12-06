@@ -1364,8 +1364,9 @@ class PersonalProduct:
         self.qualified_ci_receipt(latest, observed)
         return latest
 
-    def qualified_ci_receipt(self, latest, observed):
+    def qualified_ci_receipt(self, latest, observed, *, _at=None):
         """Authenticate retained positive #21 evidence, without CI ALLOW recursion."""
+        at = self.clock() if _at is None else _at
         require(latest["status"] == "PASS" and latest.get("qualified") is True, "Current exact PR CI is not qualified")
         gate = typed(EvidenceGate, latest["gate"])
         require(gate.qualified and gate.request.revision == self.c.revision() and gate.request.pull == self.ci_identity(_observed=observed)
@@ -1376,10 +1377,87 @@ class PersonalProduct:
                 and state["request"] == digest(gate.request) and state["original_request"] == data(gate.request), "Actual #21 evidence receipt differs")
         require(1 <= state["observations"] <= state["maximum_observations"]
                 == self.personal.plan["window"]["maximum_check_observations"]
-                and 0 <= self.clock() - state["last_observed"] <= 300
-                and state["last_observed"] <= latest["observed_at"] <= self.clock(),
+                and 0 <= at - state["last_observed"] <= 300
+                and state["last_observed"] <= latest["observed_at"] <= at,
                 "Actual #21 observation is unfinished or stale")
         return gate
+
+    def settled_merge(self, *, _observed=None):
+        """Authenticate one completed ordinary MERGE, without reviving its permit.
+
+        The accepted-completion reader may supply its already authenticated M1
+        checkpoint. This is a bounded receipt read, not historical execution.
+        Current authority and fresh native presence remain the caller's gates.
+        """
+        require(not self.c.episode, "Accounting episodes retain current completion qualification")
+        observed = self.journal.inspect() if _observed is None else _observed
+        row = self.record(_observed=observed)
+        intents = [i for i in row["intents"] if i["view"]["operation"] == "MERGE"]
+        require(len(intents) == 1, "Exact original settled MERGE required")
+        intent = intents[0]; view = intent["view"]
+        action = observed["state"]["execution"]["actions"].get(intent["action"])
+        require(action is not None and action["status"] == "OBSERVED"
+                and type(intent["observation"]) is dict
+                and action["observation"] == intent["observation"] and intent["observation"]["status"] == "PRESENT"
+                and view["revision"] == action["revision"] == self.c.revision()
+                and view["product_review"] == row["review"], "Original merge presence/source/review is unqualified")
+        permit = typed(Permit, intent["reservation"])
+        baseline = permit.decision.baseline
+        task = observed["tasks"][baseline.task_key]
+        item = self.guard._get(observed["state"], task, baseline.requirement_id)
+        last = item["last"]
+        require(last is not None and last["action"]["actor"] == "personal:coordinator"
+                and last["action"]["kind"] == "CHECK"
+                and last["action"]["hypothesis"] == "personal:personal-merge:" + intent["action"],
+                "Original MERGE accounting action differs")
+        accounting, decision = self.journal.effect_accounting(intent["action"], self.guard, permit,
+            "personal:merge:" + intent["observation"]["revision"], observed=observed, expected_action=last["action"])
+        require(accounting == "RECORDED" and decision == DecisionKind.ALLOW, "Original MERGE accounting is unsettled")
+        binding = self.effect_binding(intent, action)
+        self.journal._claim(intent["action"], action, binding)
+        receipt = read_private(self.journal._response_path(intent["action"]))
+        self.journal._validate_response(receipt)
+        from .codex_runtime import _host_identity
+        stop = receipt["stop"]
+        require(receipt["action"] == intent["action"] and receipt["subject"] == self.journal.effect_subject(action)
+                and receipt["repository"] == self.personal.repository_id
+                and receipt["owner"] == digest(observed["state"]["owner"])
+                and receipt["context"] == self.guard._context(observed["state"], task)
+                and receipt["claim"] == digest(binding[2])
+                and receipt["guard"] is not None and receipt["guard"]["token"] == permit.token
+                and receipt["guard"]["requirement"] == baseline.requirement_id
+                and receipt["guard"]["sequence"] == baseline.sequence
+                and receipt["guard"]["started"] <= stop["observed_at"] <= receipt["guard"]["deadline"]
+                and stop["domain"] == digest(_host_identity()) and stop["confirmed"]
+                and stop["request_timely"] and stop["operation_timely"]
+                and view["issued_at"] <= stop["observed_at"] <= view["expires_at"],
+                "Original MERGE response/stop/window differs")
+        return intent, stop["observed_at"]
+
+    def merge_ci(self, intent, at, *, _observed=None):
+        """Retained CI at the authenticated completed merge, never fresh ALLOW."""
+        observed = self.journal.inspect() if _observed is None else _observed
+        row = self.record(_observed=observed)
+        latest = row["gates"][-1] if github_ci_required(self.personal.plan) else self.qualified()
+        if github_ci_required(self.personal.plan):
+            require(0 <= at - latest.get("observed_at", -1000) <= 300, "CI was stale at the original MERGE")
+            if latest["status"] == "NOT_REQUIRED":
+                require(latest["verified_absence"] is True and latest["revision"] == self.c.revision(), "Original no-check policy unverified")
+            else:
+                self.qualified_ci_receipt(latest, observed, _at=at)
+        require(self.validation_binding(_latest=latest) == intent["view"]["validation"],
+                "Original MERGE CI selection/provenance changed")
+        return latest
+
+    def completion_ci(self):
+        row = self.record()
+        if not self.c.episode and any(i["view"]["operation"] == "MERGE" for i in row["intents"]):
+            intent, at = self.settled_merge()
+            latest = self.merge_ci(intent, at)
+        else:
+            latest = self.qualified()  # Existing external/manual and episode contract.
+        self.verify_review(_latest=latest)
+        return latest
 
     def validation_binding(self, *, _latest=None):
         latest = self.qualified() if _latest is None else _latest

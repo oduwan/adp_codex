@@ -124,6 +124,17 @@ only; it does not dispatch. Reconnect, then continue through the existing finite
 advance preview/approval and the originally authorized conditional operations.
 No separate manual product execution or shell lifecycle loop is involved.
 
+For a confirmed, accounted delegated MERGE awaiting actual acceptance, continue
+to the observed completion proposal; the settled merge's original qualified CI
+is historical evidence, not a request to repeat CI or reopen the PR. Actual
+acceptance still needs its separate observed completion token. For accepted
+completion awaiting REPORT, retain that receipt and select only the remaining
+REPORT under the new finite window. Do not repeat upstream work for a timestamp.
+These are time-only continuations; changed material policy needs its own
+disposition. External/manual merge and accounting episodes retain their existing
+qualification requirements. NEXT still needs current native base and separate
+scope/setup authority; continuation never fetches or starts a successor Worker.
+
 A continuation supersedes current execution authority but retains original
 admission, historical windows, Workers, reviews, commits and PRs. It grants time,
 not replacement role allowances, fresh counters or PASS. Preserve old CI UNKNOWN;

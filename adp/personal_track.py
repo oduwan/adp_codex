@@ -406,9 +406,8 @@ class PersonalTrack:
                 and packet.allowed_paths == tuple(personal.plan["paths"])
                 and packet.checks == tuple(personal.admission_plan["required_check_names"] if not episode else personal.plan["required_check_names"]), "Accepted immutable packet differs")
         gate = receipt["ci"]
-        require((not github_ci_required(personal.plan) and gate == ci)
-                or (gate["status"] in ("PASS", "NOT_REQUIRED") and 0 <= receipt["accepted_at"] - gate["observed_at"] <= 300),
-                "Actual project evidence was missing/stale at acceptance")
+        fresh_at_acceptance = ((not github_ci_required(personal.plan) and gate == ci)
+            or (gate["status"] in ("PASS", "NOT_REQUIRED") and 0 <= receipt["accepted_at"] - gate["observed_at"] <= 300))
         if gate["status"] == "PASS":
             require(gate["qualified"] is True and gate["gate"]["request"]["revision"] == receipt["source"]
                     and gate["gate"]["request"]["repository_id"] == personal.repository_id,
@@ -424,6 +423,15 @@ class PersonalTrack:
                     and receipt["origin"] == coordinator.source_origin(historical=True) and not contexts & old_contexts,
                     "Qualified terminal lineage, retained source or independent successor evidence differs")
         product = PersonalProduct(coordinator, transport=transport)
+        if not fresh_at_acceptance:
+            require(not episode, "Actual project evidence was missing/stale at acceptance")
+            # The checkpoint was already authenticated as the exact accepted
+            # ancestor above. Its completed MERGE is evidence, not current time
+            # authority, including after REPORT or owner release for NEXT.
+            historical = {"health": "SYNCED", "state": state, "tasks": tasks}
+            intent, at = product.settled_merge(_observed=historical)
+            require(product.merge_ci(intent, at, _observed=historical) == gate,
+                    "Actual CI at the completed MERGE differs")
         require(product.port._value("rev-parse", "HEAD") == receipt["source"]
                 and product.port._value("rev-parse", "HEAD^{tree}") == receipt["tree"]
                 and not product.port._value("status", "--porcelain", "--untracked-files=all"),
@@ -518,13 +526,12 @@ class PersonalTrack:
         product.publication.checkout()
         product.local(_history_capture=capture)
         product.original()
-        latest = product.qualified()
-        product.verify_review(_latest=latest)
         require(read_private(self.personal.state / "prepared-track.json", optional=True) is not None,
                 "Accepted TicketPreparer packet is required")
         result = product.status()
         require(result["status"] in ("MERGED_DELEGATED_VERIFIED", "MERGED_EXTERNALLY_VERIFIED"),
                 "Waiting/manual/unqualified merge cannot complete a dependency")
+        latest = product.completion_ci()
         current = c.memory.observation()
         require(c.record()["coordination"] is None and all(w["phase"] == "ACCOUNTED" for w in c.workers.records())
                 and all(a["status"] == "OBSERVED" for a in current["state"]["execution"]["actions"].values())
@@ -596,7 +603,7 @@ class PersonalTrack:
                 "original": data(self.originals[identity]), "packet": read_private(self.personal.state / "prepared-track.json")["packet"],
                 "source": view["source"], "tree": view["tree"], "merge": view["merge"], "actor": view["actor"], "pull": row["pull"],
                 "merge_payload": payload, "workers": {w["request"]["id"]: digest(w) for w in self.c.workers.records()},
-                "run": digest(self.c.record()), "product": digest(row), "ci": product.qualified(),
+                "run": digest(self.c.record()), "product": digest(row), "ci": product.completion_ci(),
                 "files": files, "acceptance": "OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE"}
             if self.c.episode:
                 from .accounting_policy import entry
