@@ -1129,7 +1129,8 @@ class PersonalProduct:
                         if not _admitted:
                             self.local()  # Restart needs its own cold qualification.
                             self.original()
-                        context = self.review_context(reassess_review=(entry["view"].get("reassessment") or {}).get("request_id"))
+                        context = self.review_context(_facts=entry["view"]["facts"],
+                            reassess_review=(entry["view"].get("reassessment") or {}).get("request_id"))
                         if context.get("reassessment") != entry["view"].get("reassessment"):
                             retained = self.c.worker(self.record()["review"])
                             require(entry["view"].get("reassessment") is None and retained["phase"] == "ACCOUNTED"
@@ -1416,7 +1417,28 @@ class PersonalProduct:
             "receipt": worker["observation"]["receipt"],
             "binding": digest({"request": worker["request"], "observation": worker["observation"]})}
 
-    def review_context(self, *, _latest=None, _worker=None, reassess_review=None):
+    def review_stage_facts(self, latest, worker=None):
+        """Reuse admitted facts, never rescan GitHub or create policy authority.
+
+        Dispatch supplies its exact admitted view. Reconstruction of v7 must
+        authenticate the same immutable request/context reservation. A standalone
+        prospective projection can use retained facts but grants no dispatch.
+        """
+        row = self.record()
+        if worker is not None:
+            binding = self.review_binding(worker)
+            candidates = [e["view"]["facts"] for e in row["execution"]
+                if e["view"]["operation"] == "REVIEW" and e.get("reservation") == binding]
+            require(candidates and all(f == candidates[0] for f in candidates),
+                    "Original Product stage facts missing or ambiguous")
+            return candidates[0]
+        policy = latest.get("native_policy", latest.get("policy"))
+        candidates = [e["view"]["facts"] for e in [*row["intents"], *row["execution"]]
+            if e["view"]["revision"] == self.c.revision() and e["view"]["facts"]["policy"]["digest"] == policy]
+        require(candidates, "Admitted Product stage facts missing")
+        return candidates[-1]
+
+    def review_context(self, *, _latest=None, _worker=None, _facts=None, reassess_review=None):
         context = self.c.context("code")
         code = self.c.worker(self.c.record()["code_review"])
         latest = self.qualified() if _latest is None else _latest
@@ -1444,12 +1466,29 @@ class PersonalProduct:
         from .personal_workers import PRODUCT_PROMPT_VERSION
         version = _worker["context"]["prompt_version"] if _worker is not None else (5 if self.c.episode else PRODUCT_PROMPT_VERSION)
         result["prompt_version"] = version
-        if version == PRODUCT_PROMPT_VERSION:
+        if version in (6, PRODUCT_PROMPT_VERSION):
             result["acceptance_policy"] = {"github_ci": "REQUIRED" if github_ci_required(self.personal.plan) else "NOT_REQUIRED",
                 "prescribed_checks": context["prescribed_checks"],
                 "historical_project_gates": "Retained historical observations; missing CI under superseded operator policy is not a current requirement or PASS.",
                 "local_validation": "Mandatory; assess actual failures and original acceptance requirements.",
                 "native_restrictions": "Binding; PLAN_UNAVAILABLE is not verified absence."}
+            if version == PRODUCT_PROMPT_VERSION:
+                facts = self.review_stage_facts(latest, _worker) if _worker is not None or _facts is None else _facts
+                result["evidence_limit"] = (
+                    "Assess complete original requirements at pre-merge Product REVIEW using mandatory stage evidence. "
+                    "Explicit original/governance prerequisites before Product approval and actual local failures remain binding. "
+                    "Current CI REQUIRED needs qualified evidence; NOT_REQUIRED is neither PASS nor absence, including after an earlier "
+                    "REQUIRED-CI UNKNOWN. Retain historical/adverse observations. Qualified personal plan-disabled policy permits "
+                    "independent product judgment with its observation limitation; it proves no native absence. Generic unavailable "
+                    "policy has no fallback. Known merge-only checks, approvals, Draft readiness, mergeability, method and exact-operation "
+                    "assent remain requirements of MERGE; Product PASS supplies none of them or actual post-merge acceptance.")
+                result["acceptance_policy"].update(
+                    stage="EXACT_SHA_PRE_MERGE_PRODUCT_REVIEW",
+                    native_policy=facts["policy"], base={"ref": facts["base_ref"], "sha": facts["base_sha"]},
+                    native_profile="SUPPORTED_PERSONAL_PLAN_DISABLED" if "availability" in facts["policy"] else "OBSERVED_NATIVE_POLICY",
+                    product_prerequisites="All explicit original/governance requirements before Product approval and mandatory local validation remain binding.",
+                    native_restrictions="Retain observed requirements and observation limitations. Known merge-only requirements bind MERGE; Product PASS grants no operation assent or native absence.",
+                    post_merge_acceptance="Separate actual completion qualification required.")
             if _worker is not None:
                 reassess_review = (_worker["context"].get("reassessment") or {}).get("request_id")
             if reassess_review is not None:

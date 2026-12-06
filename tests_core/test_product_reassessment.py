@@ -163,7 +163,7 @@ class ReassessmentTests(AdvanceFixture):
         result=flow.execute('REVIEW',reviewed=approved,authorized=True,reassess_review=old_id)
         self.assertEqual(result['status'],'PRODUCT_REVIEWED');self.assertEqual(len(self.requests),6)
         current=flow.verify_review();self.assertEqual(current['request']['id'],interrupted[0])
-        self.assertEqual(current['request']['revision'],source);self.assertEqual(current['context']['prompt_version'],6)
+        self.assertEqual(current['request']['revision'],source);self.assertEqual(current['context']['prompt_version'],7)
         self.assertEqual(current['context']['reassessment']['request_id'],old_id)
         self.assertEqual(current['context']['reassessment']['result']['outcome'],'UNKNOWN')
         self.assertEqual(current['context']['validation_binding'],old['context']['validation_binding'])
