@@ -152,9 +152,13 @@ class CodexExecRuntime:
         protected = protected_runtime(self.directory)
         if not path.exists():
             return None
-        observed = load_json(path, 2048, protected=protected)
+        observed = load_json(path, 8192, protected=protected)
         from .schema import fields
-        fields(observed, "request_digest pid status stopped cli_exit")
+        fields(observed, "request_digest pid status stopped cli_exit" + (" diagnostics" if "diagnostics" in observed else ""))
+        if "diagnostics" in observed:
+            require(observed["status"] in ("UNKNOWN", "UNSUPPORTED_RUNTIME")
+                    and type(observed["diagnostics"]) is list and 1 <= len(observed["diagnostics"]) <= 2
+                    and all(type(row) is dict for row in observed["diagnostics"]), "Invalid supervisor diagnostics")
         require(observed["request_digest"] == record["request_digest"] and observed["pid"] == record["pid"]
                 and type(observed["stopped"]) is bool, "Invalid supervisor stop binding")
         return observed

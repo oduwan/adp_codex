@@ -34,7 +34,6 @@ if mode == 'cleanup':
     s.terminate_and_reap = reap
 if mode == 'sink':
     def write(*a):
-        s.os.write = original_write
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
     s.os.write = write
 if mode == 'receipt':
@@ -74,6 +73,7 @@ class SupervisorDiagnosticsTests(unittest.TestCase):
         self.assertEqual((code, receipt['status'], receipt['stopped'], receipt['cli_exit']),
             (125, 'UNKNOWN', True, None))
         cause, = diagnostics
+        self.assertEqual(receipt['diagnostics'], diagnostics)
         self.assertEqual((cause['errno'], cause['message'], cause['filename']),
             (errno.EIO, os.strerror(errno.EIO), '/proc/123/stat'))
         self.assertTrue(cause['child_started'])
@@ -108,11 +108,55 @@ class SupervisorDiagnosticsTests(unittest.TestCase):
         self.assertEqual([row['operation'] for row in diagnostics],
             ['descendant_observation', 'terminate_and_reap'])
 
-    def test_failed_diagnostic_sink_does_not_skip_reap_or_replace_primary(self):
+    def test_failed_diagnostic_sink_does_not_skip_reap_or_lose_primary_receipt(self):
         code, receipt, diagnostics = self.invoke('sink')
         self.assertEqual((code, receipt['status'], receipt['stopped']), (125, 'UNKNOWN', True))
-        self.assertEqual(diagnostics[0]['errno'], errno.EIO)
-        self.assertTrue(diagnostics[0]['diagnostic_write_failed'])
+        self.assertEqual(receipt['diagnostics'][0]['errno'], errno.EIO)
+        self.assertEqual(diagnostics, [])
+
+    def test_saturated_stderr_cannot_delay_containment_or_receipt(self):
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, read_fd)
+        self.addCleanup(os.close, write_fd)
+        os.set_blocking(write_fd, False)
+        try:
+            while True:
+                os.write(write_fd, b'x' * 4096)
+        except BlockingIOError:
+            pass
+        os.set_blocking(write_fd, True)
+        with tempfile.TemporaryDirectory(prefix='adp-supervisor-full-sink-') as root:
+            path = Path(root) / 'stop.json'
+            result = subprocess.run([sys.executable, '-c', WRAPPER, 'after', '--receipt', str(path),
+                '--request-digest', 'a' * 64, '--seconds', '1', '--', sys.executable,
+                '-c', 'import time; time.sleep(60)'], stdout=subprocess.PIPE, stderr=write_fd,
+                timeout=10, check=False)
+            retained = json.loads(path.read_text())
+            self.assertEqual((result.returncode, retained['status'], retained['stopped']), (125, 'UNKNOWN', True))
+            self.assertEqual(retained['diagnostics'][0]['errno'], errno.EIO)
+            for child in result.stdout.splitlines():
+                self.assertFalse(Path('/proc', child.decode()).exists())
+
+    def test_existing_runtime_reader_and_validation_directory_retain_failed_cause(self):
+        from adp.codex_runtime import CodexExecRuntime
+        from adp.execution_ports import supervised_validation, validation_stopped
+        _, observed, _ = self.invoke('after')
+        with tempfile.TemporaryDirectory(prefix='adp-supervisor-reader-') as root:
+            runtime = CodexExecRuntime(Path(root))
+            request = 'a' * 64
+            path = Path(root) / (request + '.stop.json')
+            path.write_text(json.dumps(observed)); path.chmod(0o600)
+            actual = runtime._stop_receipt(request, {'request_digest': request, 'pid': observed['pid']})
+            self.assertEqual(actual, observed)
+        with supervised_validation((sys.executable, '-c', 'pass'), 1) as (_, path, subject):
+            retained = {**observed, 'request_digest': subject}
+            path.write_text(json.dumps(retained))
+            self.assertEqual(validation_stopped(path, subject, observed['pid']), retained)
+        try:
+            self.assertTrue(path.exists())
+            self.assertEqual(json.loads(path.read_text())['diagnostics'], observed['diagnostics'])
+        finally:
+            path.unlink(); path.parent.rmdir()  # Dispose this known test's private artifact only.
 
     def test_failed_receipt_write_is_not_a_normal_success(self):
         code, receipt, diagnostics = self.invoke('receipt', code=0)

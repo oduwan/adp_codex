@@ -56,8 +56,11 @@ def diagnostic(error, operation, process):
 
 
 def emit(payload):
-    """A broken diagnostic sink must not mask the original failure/stop duty."""
+    """Best-effort fallback after containment, including a saturated pipe."""
+    blocking = None
     try:
+        blocking = os.get_blocking(2)
+        os.set_blocking(2, False)
         raw = (json.dumps(payload, sort_keys=True, ensure_ascii=True) + '\n').encode()
         while raw:
             written = os.write(2, raw)
@@ -67,6 +70,12 @@ def emit(payload):
         return True
     except OSError:
         return False
+    finally:
+        if blocking is not None:
+            try:
+                os.set_blocking(2, blocking)
+            except OSError:
+                pass
 
 
 def enable_subreaper():
@@ -157,7 +166,7 @@ def main():
     if args.deadline is not None:
         end = min(end, time.monotonic() + args.deadline - time.time())
     process, code, status = None, None, 'UNSUPPORTED_RUNTIME'
-    primary, diagnostic_failed, receipt_failed, operation = None, False, False, 'child_start'
+    diagnostics, receipt_failed, operation = [], False, 'child_start'
     try:
         if supported:
             if end <= time.monotonic():
@@ -182,8 +191,7 @@ def main():
                     operation = 'monitor_wait'
                     time.sleep(0.02)
     except OSError as error:
-        primary = diagnostic(error, operation, process)
-        diagnostic_failed = not emit(primary)  # Capture before cleanup can fail.
+        diagnostics.append(diagnostic(error, operation, process))  # Before cleanup.
         status = 'UNSUPPORTED_RUNTIME' if process is None else 'UNKNOWN'
     finally:
         stopped = False
@@ -191,19 +199,22 @@ def main():
             stopped = terminate_and_reap()
         except OSError as error:
             status = 'UNKNOWN'
-            diagnostic_failed |= not emit(diagnostic(error, 'terminate_and_reap', process))
+            diagnostics.append(diagnostic(error, 'terminate_and_reap', process))
         if stopped and process is not None and process.returncode is None:
             # waitpid in terminate_and_reap already consumed its status.
             process.returncode = -signal.SIGKILL
-        if diagnostic_failed and primary is not None:
-            emit({**primary, 'diagnostic_write_failed': True})
         try:
-            receipt(args.receipt, {'request_digest':args.request_digest, 'pid':os.getpid(),
-                'status':status if stopped else 'UNKNOWN', 'stopped':stopped, 'cli_exit':code})
+            payload = {'request_digest':args.request_digest, 'pid':os.getpid(),
+                'status':status if stopped else 'UNKNOWN', 'stopped':stopped, 'cli_exit':code}
+            if diagnostics:
+                payload['diagnostics'] = diagnostics
+            receipt(args.receipt, payload)
         except OSError as error:
-            emit(diagnostic(error, 'receipt_write', process))
+            diagnostics.append(diagnostic(error, 'receipt_write', process))
             receipt_failed = True
-    if not stopped or diagnostic_failed or receipt_failed:
+        for cause in diagnostics:
+            emit(cause)  # No logging sink can delay the stop/reap duty.
+    if not stopped or receipt_failed:
         return 125
     return (code if status == 'EXITED' and code is not None else 124 if status == 'TIMEOUT' else 78 if status == 'UNSUPPORTED_RUNTIME' else 125)
 

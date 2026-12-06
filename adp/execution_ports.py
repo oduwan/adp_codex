@@ -46,12 +46,23 @@ def supervised_validation(argv, seconds):
         raise
     finally:
         if temporary._finalizer.alive:
-            temporary.cleanup()
+            # Keep actual failed-supervisor cause evidence in its existing
+            # private directory even when the caller discards stderr. This
+            # diagnostic retention confers no stop or retry authority.
+            try:
+                observed = load_json(path, 8192) if path.exists() else {}
+                retain = type(observed) is dict and bool(observed.get("diagnostics"))
+            except (ADPError, OSError):
+                retain = True  # Do not destroy an unreadable original receipt.
+            if retain:
+                temporary._finalizer.detach()
+            else:
+                temporary.cleanup()
 
 
 def validation_stopped(path, subject, pid):
     try:
-        observed = load_json(path, 2048) if path.exists() else {}
+        observed = load_json(path, 8192) if path.exists() else {}
     except (ADPError, OSError):
         observed = {}
     if not (type(observed) is dict and observed.get("stopped") is True

@@ -1,9 +1,12 @@
 # Supervisor cause retention — #88
 
-The existing Linux subreaper emits bounded JSON `supervisor_diagnostic` lines
-to its existing private stderr capture before cleanup. The qualifier retains
-stderr in its original log. A consumer which discards stderr has no retained
-cause evidence; the stop receipt alone still does not establish a cause.
+The existing Linux subreaper captures the primary OSError before cleanup and
+retains bounded `supervisor_diagnostic` objects in its existing stop receipt.
+Failed-supervisor receipts have an optional `diagnostics` list (primary, then
+cleanup failure if any). Existing runtime readers accept at most two objects
+only for UNKNOWN/UNSUPPORTED_RUNTIME and retain the original binding checks.
+The private receipt read bound is 8192 bytes; operation/resource bounds do not
+change. Successful receipts preserve their original five fields and bytes.
 Diagnostics are observations, never Worker output or execution authority.
 
 Fields retain the actual exception type, bounded strerror, errno, separately
@@ -15,13 +18,17 @@ This is defense in depth on private evidence, not a universal secret classifier.
 No syscall is inferred: `syscall=null` unless future actual evidence supplies it.
 
 Primary OSError capture precedes terminate/reap. Cleanup and receipt-write errors
-emit separate diagnostics and cannot replace that primary cause. A temporarily
-failed diagnostic sink gets one bounded post-cleanup emission of the retained
-primary with `diagnostic_write_failed=true`; permanently unavailable sinks cannot
-retain text. Stop/reap still runs and a normal successful exit is not claimed.
+remain separate and cannot replace that primary cause. After containment, the
+same objects are emitted as bounded JSON stderr lines with nonblocking writes.
+A saturated/broken log sink cannot delay cleanup or erase a durable receipt.
+If the receipt write fails, stderr is a best-effort fallback; simultaneous failure
+of both evidence sinks cannot retain text and never establishes normal success.
+The existing validation temporary directory is preserved for a diagnostic
+receipt, including HTTP callers that discard stderr. Codex runtime retains its
+original stop file; qualifiers retain their original receipt and captured log.
 
-The five-field stop receipt schema and its original subject/PID bindings are
-unchanged. Confirmed normal EXITED includes the actual child exit (even 125);
+The original stop receipt subject/PID bindings remain. Confirmed normal EXITED
+includes the actual child exit (even 125);
 TIMEOUT maps to 124, CANCELLED to 125, and pre-start unsupported execution to 78.
 A post-start OSError remains UNKNOWN/125, separately from confirmed child stop.
 Failed/unconfirmed cleanup or receipt writing returns 125. An unconfirmed cleanup
