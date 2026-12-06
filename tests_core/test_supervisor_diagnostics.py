@@ -47,6 +47,17 @@ if mode == 'cancel':
         s.time.sleep = original_sleep
         original_sleep(seconds)
     s.time.sleep = sleep
+if mode == 'proc_race':
+    original_stat, original_read = s.Path.stat, s.Path.read_text
+    def stat(path, *a, **k):
+        if path.name == 'stat' and path.parent.parent == s.Path('/proc'):
+            raise ProcessLookupError(errno.ESRCH, os.strerror(errno.ESRCH), str(path))
+        return original_stat(path, *a, **k)
+    def read(path, *a, **k):
+        if path == s.Path('/proc') / str(os.getpid()) / 'stat':
+            raise ProcessLookupError(errno.ESRCH, os.strerror(errno.ESRCH), str(path))
+        return original_read(path, *a, **k)
+    s.Path.stat, s.Path.read_text = stat, read
 raise SystemExit(s.main())
 '''
 
@@ -90,6 +101,15 @@ class SupervisorDiagnosticsTests(unittest.TestCase):
         self.assertEqual(diagnostics[0]['errno'], errno.ENOENT)
         self.assertFalse(diagnostics[0]['child_started'])
         self.assertEqual(diagnostics[0]['operation'], 'child_start')
+
+    def test_transient_proc_esrch_cannot_escape_before_per_entry_handler(self):
+        # Reproduce the actual glob-exists-stat ESRCH and a vanished process
+        # read, with real child exit/reap. Root enumeration failures still use
+        # the existing post-start OSError/UNKNOWN control above.
+        code, receipt, diagnostics = self.invoke('proc_race', code=0)
+        self.assertEqual((code, receipt['status'], receipt['stopped'], receipt['cli_exit']),
+            (0, 'EXITED', True, 0))
+        self.assertEqual(diagnostics, [])
 
     def test_normal_exit_including_125_timeout_and_cancel_keep_their_meaning(self):
         for mode, child_code, expected_code, status in (

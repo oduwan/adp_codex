@@ -88,7 +88,13 @@ def enable_subreaper():
 
 def descendants():
     parents = {}
-    for path in Path('/proc').glob('[0-9]*/stat'):
+    # glob's terminal existence check can itself raise ESRCH for a process
+    # exiting during enumeration, before the per-entry handler is entered.
+    # Enumerate names only; every process-file observation belongs in the try.
+    for directory in Path('/proc').iterdir():
+        if not directory.name.isascii() or not directory.name.isdecimal():
+            continue
+        path = directory / 'stat'
         try:
             parts = path.read_text().rsplit(')', 1)[1].split()
             parents[int(path.parent.name)] = int(parts[1])

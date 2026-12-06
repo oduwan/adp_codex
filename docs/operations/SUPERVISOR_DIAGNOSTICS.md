@@ -40,3 +40,16 @@ diagnostic/containment mechanics, not model behavior, GitHub effects or complete
 required-CI integration. The historical 172.185822-second UNKNOWN remains UNKNOWN;
 its missing errno/syscall/source are not reconstructed. #87 owns current complete
 required-CI qualification. Default resource and stop/reap limits are unchanged.
+
+During the affected #90 reassessment control at `d0220f3`, the new diagnostics
+retained a current failure: UNKNOWN/125, stopped=true, cli_exit=null at 78.955s;
+ProcessLookupError/errno3 on `/proc/<pid>/stat`, with frames through
+`pathlib.glob` → `exists` → `stat` before the old per-entry handler. The method
+did not complete and its Python3.12 lane was not launched. This is separate from
+the historical 172.185822s UNKNOWN, whose cause remains unrecovered.
+
+The causal correction enumerates numeric `/proc` names without glob's preliminary
+stat, then reads each process stat only inside the existing OSError handler.
+Disappearing process entries are tolerated; a failed top-level `/proc` enumeration
+still reaches the primary diagnostic/UNKNOWN path. ECHILD plus an empty observed
+forest, deadlines, descendant ceiling and terminate/reap obligations remain.
