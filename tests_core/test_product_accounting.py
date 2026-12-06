@@ -15,6 +15,7 @@ from adp.personal_product import PersonalProduct
 from adp.personal_product_review import ProductCoordinator
 from adp.schema import encode
 from personal_product_fixtures import ProductFixture
+from test_config import run
 
 
 class ProductAccountingTests(ProductFixture):
@@ -145,6 +146,47 @@ class ProductAccountingTests(ProductFixture):
         self.assertEqual(repeated['observation']['verdict']['outcome'], 'PASS')
         self.assertIn({'code': 'WINDOW_EXPIRED'}, repeated['observation']['blockers'])
         self.assertEqual(self.c.memory.inspect(), before)
+        self.now = 1000
+        # A canonical writer after the base status closed cannot produce a
+        # mixed-checkpoint Product append. No extra lifecycle is reconstructed.
+        actual_status = self.product.review_status
+        def concurrent_writer():
+            result = actual_status()
+            self.c.memory.add_task('status-probe', self.c.revision())
+            return result
+        with patch.object(self.product, 'review_status', concurrent_writer):
+            self.assertEqual(self.c.status()['status'], 'OBSERVATION_UNAVAILABLE')
+        # Read retained evidence after an actual source transition; this models
+        # only historical readability, not an authorized correction or approval.
+        run(self.personal.feature, 'commit', '--allow-empty', '-m', 'Controlled later source')
+        later = run(self.personal.feature, 'rev-parse', 'HEAD')
+        self.c.memory.set_revision(self.c.task_id, later)
+        row = self.c.record(); row['revision'] = later; self.c.save(row)
+        row = self.product.record(); row['review'] = None; self.product.save(row)
+        historical = self.c.status()['product_review']
+        self.assertEqual((historical['verdict']['outcome'], historical['source_relation'], historical['projection']),
+            ('PASS', 'HISTORICAL', 'HISTORICAL'))
+        self.c.memory.handoff()
+        released = self.c.status()
+        self.assertEqual(released['status'], 'OWNER_NOT_ACTIVE')
+        self.assertEqual(released['product_review']['reason'], 'OWNER_NOT_ACTIVE')
+
+    def test_notrun_retains_worker_verdict_m1_unknown_and_actual_m2_notrun(self):
+        self.product_outcome = Outcome.NOTRUN
+        self.ready_product()
+        proposal, result = self.review()
+        worker = self.c.worker(self.product.record()['review'])
+        current = self.c.memory.inspect()
+        task = current['tasks'][worker['assignment']['task_key']]
+        assignment = task['assignments'][worker['assignment']['assignment_id']]
+        guard = self.c.guard._snapshot(self.c.task_id, worker['requirement'])[2]
+        self.assertEqual((result['status'], result['verdict']['outcome'], result['accounting']), ('UNKNOWN', 'NOTRUN', 'ACCOUNTED'))
+        self.assertEqual(assignment['result']['outcome'], 'UNKNOWN')
+        self.assertEqual(guard['last']['observation']['outcome'], 'NOTRUN')
+        self.assertEqual(self.product.record()['execution'][-1]['phase'], 'COMPLETE')
+        self.assertIsNone(self.product.correction_feedback())
+        self.assertEqual(self.product.execute('REVIEW', reviewed=proposal['approval'], authorized=True)['execution'], 'NOT_REPEATED')
+        self.assertEqual(self.c.memory.inspect(), current)
 
     def test_expired_unaccounted_stopped_work_is_not_completed_by_observation(self):
         self.ready_product()

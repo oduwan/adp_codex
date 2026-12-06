@@ -1,6 +1,6 @@
 # Product result completion and continuation — #90
 
-New REVIEW operations bind their original selected execution to the exact Worker
+New ordinary REVIEW operations bind their original selected execution to the exact Worker
 request and complete context digest in that execution's existing reservation.
 This link is written before dispatch. It does not grant another reservation or
 replace original operation consent, runtime, assignment or M2 authentication.
@@ -32,6 +32,14 @@ Local `status` and `product-status` expose `product_review`, including the retai
 verdict and any INCOMPLETE projection. Status does not finalize it. Older unbound
 execution records are disclosed as historical; no migration or archival write
 capability is supplied. Repairing old Pilot A is not a prerequisite.
+
+Status closes the same canonical checkpoint before returning combined data; a
+concurrent writer makes observation unavailable. Owner loss preserves the base
+owner status and marks Product evidence unavailable. A completed result stays
+historical after a source transition; it cannot finalize new work or approve
+that new source. Worker NOTRUN remains NOTRUN in M2 and the public verdict, while
+the existing smaller M1 vocabulary records UNKNOWN. Existing historical episode
+execution/rendering is unchanged and is outside this new ordinary-path evidence.
 
 Focused current-format tests use real disposable Git/M1/M2 and controlled stopped
 Worker/native HTTP responses. They do not prove genuine model judgment, live

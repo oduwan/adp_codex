@@ -5,6 +5,7 @@ from dataclasses import replace
 from copy import deepcopy
 
 from .discovery_schema import digest, typed
+from .errors import ADPError
 from .discovery_types import Issue
 from .github_product import DelegationProfile, delegation_subject
 from .guard_types import ActionKind, Observation, Outcome, Permit, ProgressKind, DecisionKind, data
@@ -41,14 +42,28 @@ def original_with_own_relation(original, observed, identity, repository):
 
 class ProductCoordinator(PersonalCoordinator):
     def worker_accounted(self, worker):
-        if worker["purpose"] == "product" and getattr(self, "product", None) is not None:
+        if not self.episode and worker["purpose"] == "product" and getattr(self, "product", None) is not None:
             return self.product.finalize_review(worker)
         return super().worker_accounted(worker)
 
     def status(self):
         result = super().status()
         if getattr(self, "product", None) is not None and result.get("memory_health") == "SYNCED":
-            result["product_review"] = self.product.review_status()
+            observed = self.memory.inspect()
+            unavailable = {"status": "OBSERVATION_UNAVAILABLE", "permission_to_continue": "NOT_GRANTED_BY_RESULT"}
+            if observed.get("checkpoint") != result["memory_checkpoint"] or observed["health"] != "SYNCED":
+                return {"mode": "PERSONAL", "status": "OBSERVATION_UNAVAILABLE", "foreground": "UNKNOWN"}
+            if not observed["local_owner"]:
+                result["product_review"] = {**unavailable, "reason": "OWNER_NOT_ACTIVE"}
+            else:
+                try:
+                    result["product_review"] = self.product.review_status()
+                except (ADPError, OSError, KeyError, TypeError, ValueError):
+                    result["product_review"] = {**unavailable, "reason": "RETAINED_EVIDENCE_UNVERIFIED"}
+            try:
+                self.memory._view_boundary(observed)  # No mixed canonical status prefix.
+            except ADPError:
+                return {"mode": "PERSONAL", "status": "OBSERVATION_UNAVAILABLE", "foreground": "UNKNOWN"}
         return result
 
     def _advance_proposal(self, choices, transport):
@@ -608,7 +623,8 @@ class ProductCoordinator(PersonalCoordinator):
         self.reserved_code_review(permit, recovering=True)
         # Existing execute reconciles the same immutable request and M1/M2
         # delivery; a SUBMITTED request may never be dispatched again.
-        return self.workers.execute("product", context, self.personal.feature, execution=entry["approval"])
+        return self.workers.execute("product", context, self.personal.feature,
+            **({"execution": entry["approval"]} if not self.episode else {}))
 
     def authorize_worker(self, row):
         if row["purpose"] == "product":

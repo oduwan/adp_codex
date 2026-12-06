@@ -173,7 +173,8 @@ class PersonalProduct:
                 and view["operation"] == "REVIEW" and entry["approval"] == self.token(view, entry["binding"])
                 and view["setup"] == self.personal.intent["approval"]
                 and view["generation"] == worker["request"]["generation"] == state["generation"]
-                and view["revision"] == worker["request"]["revision"] == task["source_revision"] == self.c.revision()
+                and view["revision"] == worker["request"]["revision"]
+                and (not original_last or view["revision"] == task["source_revision"] == self.c.revision())
                 and view["validation"] == worker["context"]["validation_binding"]
                 and view["pull"] == worker["context"]["pull"]
                 and self.review_selection(view, worker)
@@ -189,8 +190,7 @@ class PersonalProduct:
                     and last["action"]["hypothesis"] == "worker:" + worker["request"]["id"]
                     and last["action"]["kind"] == ActionKind.REVIEW
                     and last["observation"]["evidence"] == [observed.receipt]
-                    and last["observation"]["outcome"] == (Outcome.UNKNOWN if observed.result.outcome == Outcome.NOTRUN
-                        else Outcome.FAIL if observed.result.outcome == Outcome.PASS and not (observed.result.approved
+                    and last["observation"]["outcome"] == (Outcome.FAIL if observed.result.outcome == Outcome.PASS and not (observed.result.approved
                             and observed.result.criteria == ("product",)) else observed.result.outcome),
                     "Original Product Guard accounting differs")
         return observed, self.guard._decision(worker["requirement"], state, task, item)
@@ -230,6 +230,8 @@ class PersonalProduct:
                 else "PROGRESS_GUARD_STOPPED", "subreason": decision.kind.value})
         if self.clock() >= self.personal.plan["window"]["expires_at"]:
             blockers.append({"code": "WINDOW_EXPIRED"})
+        if worker["request"]["revision"] != self.c.revision():
+            blockers.append({"code": "SOURCE_CHANGED"})
         result = {**entry["result"], "progress_guard": decision.kind, "blockers": blockers,
             "permission_to_continue": "NOT_GRANTED_BY_RESULT"}
         if blockers:
@@ -238,7 +240,13 @@ class PersonalProduct:
 
     def review_status(self):
         """Read-only retained result and local projection, including after expiry."""
-        row = self.record()
+        observed = self.c.memory.observation()
+        result = self._review_status(observed)
+        self.c.memory._view_boundary(observed)
+        return result
+
+    def _review_status(self, observed):
+        row = self.record(_observed=observed)
         entries = [e for e in row["execution"] if e["view"]["operation"] == "REVIEW"] if row else []
         if not entries:
             return {"status": "NOT_RECORDED"}
@@ -254,7 +262,8 @@ class PersonalProduct:
         return {"status": "RETAINED_OBSERVATION", "verdict": data(observed.result), "receipt": observed.receipt,
             "request_id": worker["request"]["id"], "revision": worker["request"]["revision"], "stopped": observed.stopped,
             "accounting": "ACCOUNTED", "execution_completion": entry["phase"], "review_pointer": row["review"],
-            "projection": "COMPLETE" if entry["phase"] == "COMPLETE" and row["review"] == worker["request"]["id"] else "INCOMPLETE",
+            "projection": ("COMPLETE" if row["review"] == worker["request"]["id"] else "HISTORICAL") if entry["phase"] == "COMPLETE" else "INCOMPLETE",
+            "source_relation": "CURRENT" if worker["request"]["revision"] == self.c.revision() else "HISTORICAL",
             "progress_guard": decision.kind, "window": "EXPIRED" if self.clock() >= self.personal.plan["window"]["expires_at"] else "ACTIVE",
             "permission_to_continue": "NOT_GRANTED_BY_RESULT"}
 
@@ -1126,11 +1135,21 @@ class PersonalProduct:
                                     and retained["context"] == context, "Original reassessment evidence changed")
                             # Default REVIEW may retain this exact prior request;
                             # it cannot authorize a fresh reassessment dispatch.
-                        worker = self.c.workers.execute("product", context, self.personal.feature, execution=reviewed)
-                    retained = next(e for e in self.record()["execution"] if e["approval"] == reviewed)
-                    require(retained["phase"] == "COMPLETE" and retained["reservation"] == self.review_binding(worker),
-                            "Original Product result projection is incomplete")
-                    return self.review_response(retained)
+                        worker = self.c.workers.execute("product", context, self.personal.feature,
+                            **({"execution": reviewed} if not self.c.episode else {}))
+                    if self.c.episode:
+                        # Preserve the existing historical episode execution
+                        # contract; this repair qualifies ordinary current work.
+                        self.local(genuine=False)
+                        observed = self.c.workers.actual(worker, accounted=True)
+                        row = self.record()
+                        row["review"] = worker["request"]["id"]; self.save(row)
+                        result = {"status": "PRODUCT_REVIEWED" if observed.result.approved else "REQUIRES_CORRECTION", "revision": self.c.revision()}
+                    else:
+                        retained = next(e for e in self.record()["execution"] if e["approval"] == reviewed)
+                        require(retained["phase"] == "COMPLETE" and retained["reservation"] == self.review_binding(worker),
+                                "Original Product result projection is incomplete")
+                        return self.review_response(retained)
                 else:
                     if self.record()["correction"] is None and not _admitted:
                         self.local()
@@ -1531,7 +1550,7 @@ class PersonalProduct:
             return row["gates"][-1]
         if row["review"] is not None:
             worker = self.c.worker(row["review"])
-            if worker["observation"]["result"]["approved"] is False and worker["observation"]["result"]["outcome"] == Outcome.FAIL:
+            if worker["observation"]["result"]["approved"] is False and (self.c.episode or worker["observation"]["result"]["outcome"] == Outcome.FAIL):
                 return worker["observation"]["result"]
         return None
 
