@@ -122,7 +122,10 @@ class CurrentStageTests(AdvanceFixture):
         self.assertEqual(repeated['execution'], 'NOT_REPEATED')
         self.assertEqual((len(self.requests), self.c.memory.inspect()), (count, before))
         self.assertTrue(self.http.pulls[0]['draft'])
-        with self.assertRaises(ADPError): flow.proposed('MERGE', method='merge', delegate=True)
+        waiting = flow.proposed('MERGE', method='merge', delegate=True)
+        self.assertEqual(waiting['status'], 'WAITING_HUMAN_APPROVAL')
+        self.assertIsNone(waiting['approval'])
+        self.assertEqual(self.c.memory.inspect(), before)
         self.assertEqual((len(self.requests), self.http.effects), (count, effects))
         print('EXACT_MODEL_VISIBLE_PRODUCT_V7', json.dumps({'request': worker['request'],
             'context': worker['context'], 'actual': result}, sort_keys=True), flush=True)
