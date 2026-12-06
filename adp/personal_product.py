@@ -156,6 +156,11 @@ class PersonalProduct:
                 and self.review_selection(view, worker),
                 "Selected original Product execution/context differs")
         binding = self.review_binding(worker)
+        if worker["context"]["prompt_version"] == 7:
+            policy = worker["context"]["acceptance_policy"]
+            require(policy["native_policy"] == view["facts"]["policy"]
+                    and policy["base"] == {"ref": view["facts"]["base_ref"], "sha": view["facts"]["base_sha"]},
+                    "Original Product stage policy/base changed")
         require(entry["reservation"] in (None, binding), "Original Product request binding changed")
         if entry["reservation"] is None:
             entry["reservation"] = binding
@@ -1474,6 +1479,7 @@ class PersonalProduct:
                 "native_restrictions": "Binding; PLAN_UNAVAILABLE is not verified absence."}
             if version == PRODUCT_PROMPT_VERSION:
                 facts = self.review_stage_facts(latest, _worker) if _worker is not None or _facts is None else _facts
+                require(_facts is None or facts == _facts, "Original Product stage facts changed")
                 result["evidence_limit"] = (
                     "Assess complete original requirements at pre-merge Product REVIEW using mandatory stage evidence. "
                     "Explicit original/governance prerequisites before Product approval and actual local failures remain binding. "

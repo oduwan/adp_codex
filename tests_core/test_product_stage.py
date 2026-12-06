@@ -98,6 +98,19 @@ class CurrentStageTests(AdvanceFixture):
         with patch.object(flow, 'facts', side_effect=AssertionError('Renderer must not scan policy')):
             self.assertEqual(flow.review_context(_worker=worker), worker['context'])
             flow.verify_review()
+        for field in ('base_sha', 'policy'):
+            changed = deepcopy(flow.record()['execution'][-1]['view']['facts'])
+            if field == 'base_sha': changed[field] = 'f' * 40
+            else: changed[field]['digest'] = 'f' * 64
+            with self.subTest(drift=field), self.assertRaisesRegex(ADPError, 'stage facts changed'):
+                flow.review_context(_worker=worker, _facts=changed)
+            row = deepcopy(flow.record()); entry = deepcopy(row['execution'][-1])
+            entry.update(phase='PREPARED', approval='controlled-unadmitted-drift', result=None, reservation=None)
+            entry['view']['facts'] = changed; row['execution'].append(entry)
+            with patch.object(flow, 'record', return_value=row), patch.object(flow, 'save') as saved:
+                with self.assertRaisesRegex(ADPError, 'stage policy/base changed'):
+                    flow.bind_review_execution(entry['approval'], worker)
+                saved.assert_not_called()
         before = self.c.memory.inspect(); count = len(self.requests)
         repeated = flow.execute('REVIEW', reviewed=proposal['approval'], authorized=True)
         self.assertEqual(repeated['execution'], 'NOT_REPEATED')
