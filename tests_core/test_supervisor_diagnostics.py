@@ -111,6 +111,29 @@ class SupervisorDiagnosticsTests(unittest.TestCase):
             (0, 'EXITED', True, 0))
         self.assertEqual(diagnostics, [])
 
+    def test_confirmed_parent_timeout_before_first_context_is_not_unsupported(self):
+        from adp.codex_runtime import CodexExecRuntime
+        from adp.execution_types import Role, RuntimeStatus, WorkerRequest
+        with tempfile.TemporaryDirectory(prefix='adp-early-timeout-') as root:
+            base = Path(root); workspace = base / 'product'; workspace.mkdir()
+            cli = base / 'synthetic-cli'
+            cli.write_text('#!' + sys.executable + '\nimport sys,time\n'
+                'if "--version" in sys.argv: print("synthetic-cli");sys.exit(0)\n'
+                'if "--help" in sys.argv: print("--json --output-schema --ephemeral --ignore-user-config --sandbox");sys.exit(0)\n'
+                'time.sleep(60)\n')  # No context/output before the actual deadline.
+            cli.chmod(0o700)
+            runtime = CodexExecRuntime(base / 'runtime', executable=str(cli))
+            request = WorkerRequest('b' * 64, 'timeout-fixture', 1, Role.DEVELOPER,
+                'a' * 40, str(workspace), 'no-context-timeout', 1)
+            self.assertEqual(runtime.dispatch(request).status, RuntimeStatus.RUNNING)
+            result = runtime.wait(request.id)
+            record = runtime._read(request.id)
+            stop = runtime._stop_receipt(request.id, record)
+            print('ACTUAL_EARLY_TIMEOUT', json.dumps({'runtime': record, 'stop': stop}, sort_keys=True), flush=True)
+            self.assertTrue(stop['stopped'])
+            self.assertIsNone(record['context'])
+            self.assertEqual(result.status, RuntimeStatus.TIMEOUT)
+
     def test_normal_exit_including_125_timeout_and_cancel_keep_their_meaning(self):
         for mode, child_code, expected_code, status in (
                 ('exit', 0, 0, 'EXITED'), ('exit', 125, 125, 'EXITED'),
