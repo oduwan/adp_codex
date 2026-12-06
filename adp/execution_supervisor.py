@@ -7,6 +7,7 @@ children adopted by PR_SET_CHILD_SUBREAPER. Missing stop receipt proves nothing.
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import ctypes
 import errno
 import json
@@ -14,8 +15,58 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import tempfile
 import time
+
+# This file also runs directly, outside package mode.
+if __package__ in (None, ''):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from adp.execution_privacy import credential_shaped
+
+
+def diagnostic(error, operation, process):
+    """Bounded private stderr evidence; never a Worker event or stop authority.
+
+    Do not format a traceback's source/locals, argv, environment or exception
+    chain. In particular Popen's full exception can embed the entire command.
+    An OSError filename is retained separately from its strerror.
+    """
+    def text(value, maximum=256):
+        if value is None:
+            return None
+        value = str(value)
+        if credential_shaped(value):
+            return '[credential-shaped text withheld]'
+        return ''.join(c if 32 <= ord(c) < 127 else '?' for c in value)[:maximum]
+    frames, count, frame = deque(maxlen=6), 0, error.__traceback__
+    while frame is not None:
+        count += 1
+        code = frame.tb_frame.f_code
+        frames.append({'file': text(code.co_filename, 192),
+            'function': text(code.co_name, 64), 'line': frame.tb_lineno})
+        frame = frame.tb_next
+    return {'type': 'supervisor_diagnostic', 'operation': operation,
+        'child_started': process is not None, 'child_pid': process.pid if process is not None else None,
+        'exception_type': text(type(error).__name__, 64),
+        'message': text(error.strerror if error.strerror is not None else str(error)),
+        'errno': error.errno if type(error.errno) is int else None,
+        'filename': text(error.filename), 'filename2': text(error.filename2),
+        'syscall': None, 'frames': list(frames), 'frames_dropped': max(0, count - 6)}
+
+
+def emit(payload):
+    """A broken diagnostic sink must not mask the original failure/stop duty."""
+    try:
+        raw = (json.dumps(payload, sort_keys=True, ensure_ascii=True) + '\n').encode()
+        while raw:
+            written = os.write(2, raw)
+            if written <= 0:
+                return False
+            raw = raw[written:]
+        return True
+    except OSError:
+        return False
 
 
 def enable_subreaper():
@@ -106,6 +157,7 @@ def main():
     if args.deadline is not None:
         end = min(end, time.monotonic() + args.deadline - time.time())
     process, code, status = None, None, 'UNSUPPORTED_RUNTIME'
+    primary, diagnostic_failed, receipt_failed, operation = None, False, False, 'child_start'
     try:
         if supported:
             if end <= time.monotonic():
@@ -115,6 +167,7 @@ def main():
                 process = subprocess.Popen(command)  # Inherit bounded regular stdin and CLI stdout.
                 status = 'UNKNOWN'
                 while True:
+                    operation = 'child_poll'
                     code = process.poll()
                     if code is not None:
                         status = 'EXITED'
@@ -122,19 +175,36 @@ def main():
                     if stopping:
                         status = 'CANCELLED'
                         break
+                    operation = 'descendant_observation'
                     if time.monotonic() >= end or len(descendants()) > 128:
                         status = 'TIMEOUT'
                         break
+                    operation = 'monitor_wait'
                     time.sleep(0.02)
-    except OSError:
+    except OSError as error:
+        primary = diagnostic(error, operation, process)
+        diagnostic_failed = not emit(primary)  # Capture before cleanup can fail.
         status = 'UNSUPPORTED_RUNTIME' if process is None else 'UNKNOWN'
     finally:
-        stopped = terminate_and_reap()
-        if process is not None and process.returncode is None:
+        stopped = False
+        try:
+            stopped = terminate_and_reap()
+        except OSError as error:
+            status = 'UNKNOWN'
+            diagnostic_failed |= not emit(diagnostic(error, 'terminate_and_reap', process))
+        if stopped and process is not None and process.returncode is None:
             # waitpid in terminate_and_reap already consumed its status.
             process.returncode = -signal.SIGKILL
-        receipt(args.receipt, {'request_digest':args.request_digest, 'pid':os.getpid(),
-            'status':status if stopped else 'UNKNOWN', 'stopped':stopped, 'cli_exit':code})
+        if diagnostic_failed and primary is not None:
+            emit({**primary, 'diagnostic_write_failed': True})
+        try:
+            receipt(args.receipt, {'request_digest':args.request_digest, 'pid':os.getpid(),
+                'status':status if stopped else 'UNKNOWN', 'stopped':stopped, 'cli_exit':code})
+        except OSError as error:
+            emit(diagnostic(error, 'receipt_write', process))
+            receipt_failed = True
+    if not stopped or diagnostic_failed or receipt_failed:
+        return 125
     return (code if status == 'EXITED' and code is not None else 124 if status == 'TIMEOUT' else 78 if status == 'UNSUPPORTED_RUNTIME' else 125)
 
 

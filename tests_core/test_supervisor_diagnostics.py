@@ -1,0 +1,136 @@
+"""Real isolated subreaper/children; controlled faults, no model or network."""
+import errno
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from adp import execution_supervisor as supervisor
+
+
+WRAPPER = '''
+import errno, os, signal, sys
+from adp import execution_supervisor as s
+mode = sys.argv.pop(1)
+original_popen, original_reap, original_write = s.subprocess.Popen, s.terminate_and_reap, s.os.write
+def popen(*a, **k):
+    process = original_popen(*a, **k)
+    print(process.pid, flush=True)
+    return process
+s.subprocess.Popen = popen
+if mode in ('after', 'cleanup', 'sink'):
+    original_descendants = s.descendants
+    def fail():
+        s.descendants = original_descendants
+        raise OSError(errno.EIO, os.strerror(errno.EIO), '/proc/123/stat')
+    s.descendants = fail
+if mode == 'cleanup':
+    def reap():
+        original_reap()
+        raise OSError(errno.EPERM, os.strerror(errno.EPERM), '/proc/456/stat')
+    s.terminate_and_reap = reap
+if mode == 'sink':
+    def write(*a):
+        s.os.write = original_write
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+    s.os.write = write
+if mode == 'receipt':
+    def receipt(*a):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+    s.receipt = receipt
+if mode == 'cancel':
+    original_sleep = s.time.sleep
+    def sleep(seconds):
+        os.kill(os.getpid(), signal.SIGTERM)
+        s.time.sleep = original_sleep
+        original_sleep(seconds)
+    s.time.sleep = sleep
+raise SystemExit(s.main())
+'''
+
+
+class SupervisorDiagnosticsTests(unittest.TestCase):
+    def invoke(self, mode, *, code=None):
+        with tempfile.TemporaryDirectory(prefix='adp-supervisor-diagnostic-') as root:
+            path = Path(root) / 'stop.json'
+            command = ['/definitely-absent-adp-executable'] if mode == 'before' else [
+                sys.executable, '-c', 'import time; time.sleep(60)' if code is None else f'raise SystemExit({code})']
+            completed = subprocess.run([sys.executable, '-c', WRAPPER, mode, '--receipt', str(path),
+                '--request-digest', 'a' * 64, '--seconds', '1' if mode == 'timeout' else '5', '--', *command],
+                capture_output=True, timeout=15, check=False)
+            receipt = json.loads(path.read_text()) if path.exists() else None
+            diagnostics = [json.loads(line) for line in completed.stderr.splitlines()]
+            children = [int(line) for line in completed.stdout.splitlines()]
+            for child in children:
+                self.assertFalse(Path('/proc', str(child)).exists(), 'actual child not reaped')
+            self.assertLess(len(completed.stderr), 8192)
+            return completed.returncode, receipt, diagnostics
+
+    def test_post_start_oserror_retains_actual_cause_and_real_stop(self):
+        code, receipt, diagnostics = self.invoke('after')
+        self.assertEqual((code, receipt['status'], receipt['stopped'], receipt['cli_exit']),
+            (125, 'UNKNOWN', True, None))
+        cause, = diagnostics
+        self.assertEqual((cause['errno'], cause['message'], cause['filename']),
+            (errno.EIO, os.strerror(errno.EIO), '/proc/123/stat'))
+        self.assertTrue(cause['child_started'])
+        self.assertEqual(cause['operation'], 'descendant_observation')
+        self.assertEqual(cause['frames'][0]['function'], 'main')
+        self.assertEqual(cause['frames'][-1]['function'], 'fail')
+        self.assertTrue(all(frame['line'] > 0 for frame in cause['frames']))
+        self.assertIsNone(cause['syscall'])  # Python operation is known; syscall is not.
+
+    def test_pre_start_error_is_distinct_and_has_no_child_exit(self):
+        code, receipt, diagnostics = self.invoke('before')
+        self.assertEqual((code, receipt['status'], receipt['stopped'], receipt['cli_exit']),
+            (78, 'UNSUPPORTED_RUNTIME', True, None))
+        self.assertEqual(diagnostics[0]['errno'], errno.ENOENT)
+        self.assertFalse(diagnostics[0]['child_started'])
+        self.assertEqual(diagnostics[0]['operation'], 'child_start')
+
+    def test_normal_exit_including_125_timeout_and_cancel_keep_their_meaning(self):
+        for mode, child_code, expected_code, status in (
+                ('exit', 0, 0, 'EXITED'), ('exit', 125, 125, 'EXITED'),
+                ('timeout', None, 124, 'TIMEOUT'), ('cancel', None, 125, 'CANCELLED')):
+            with self.subTest(mode=mode, child_code=child_code):
+                code, receipt, diagnostics = self.invoke(mode, code=child_code)
+                self.assertEqual((code, receipt['status'], receipt['stopped']), (expected_code, status, True))
+                self.assertEqual(receipt['cli_exit'], child_code)
+                self.assertEqual(diagnostics, [])
+
+    def test_cleanup_error_preserves_primary_and_reports_stop_unconfirmed(self):
+        code, receipt, diagnostics = self.invoke('cleanup')
+        self.assertEqual((code, receipt['status'], receipt['stopped']), (125, 'UNKNOWN', False))
+        self.assertEqual([row['errno'] for row in diagnostics], [errno.EIO, errno.EPERM])
+        self.assertEqual([row['operation'] for row in diagnostics],
+            ['descendant_observation', 'terminate_and_reap'])
+
+    def test_failed_diagnostic_sink_does_not_skip_reap_or_replace_primary(self):
+        code, receipt, diagnostics = self.invoke('sink')
+        self.assertEqual((code, receipt['status'], receipt['stopped']), (125, 'UNKNOWN', True))
+        self.assertEqual(diagnostics[0]['errno'], errno.EIO)
+        self.assertTrue(diagnostics[0]['diagnostic_write_failed'])
+
+    def test_failed_receipt_write_is_not_a_normal_success(self):
+        code, receipt, diagnostics = self.invoke('receipt', code=0)
+        self.assertEqual((code, receipt), (125, None))
+        self.assertEqual((diagnostics[0]['operation'], diagnostics[0]['errno']), ('receipt_write', errno.ENOSPC))
+
+    def test_diagnostics_bound_and_filter_messages_paths_frames_without_argv_or_locals(self):
+        secret = 'github_pat_' + 's' * 50
+        try:
+            raise OSError(errno.EIO, 'token=' + secret, '/private/' + secret)
+        except OSError as error:
+            captured = supervisor.diagnostic(error, 'child_start', None)
+        raw = json.dumps(captured)
+        self.assertNotIn(secret, raw)
+        self.assertNotIn('locals', captured['frames'][0])
+        self.assertLess(len(raw), 4096)
+        self.assertIsNone(captured['child_pid'])
+
+
+if __name__ == '__main__':
+    unittest.main()
