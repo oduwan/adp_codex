@@ -1230,6 +1230,9 @@ class PersonalProduct:
         require(current["health"] == "SYNCED" and current["local_owner"] and worker["phase"] == "ACCOUNTED"
                 and task["source_revision"] == worker["request"]["revision"]
                 and assignment is not None and assignment["status"] == "accepted"
+                and assignment["worker"] == "worker:" + request_id
+                and assignment["generation"] == worker["request"]["generation"] == current["state"]["generation"]
+                and assignment["source_revision"] == worker["request"]["revision"]
                 and assignment["result"] == self.c.workers.result(worker), "Original Product delivery is not accepted")
         require(worker["purpose"] == "product" and worker["request"]["revision"] == self.c.revision()
                 and not observed.result.approved and observed.result.outcome in (Outcome.FAIL, Outcome.UNKNOWN),
