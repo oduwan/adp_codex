@@ -213,11 +213,16 @@ class CurrentRegistrationTests(TrackFixture):
         self.transport.api.responses[route] = Response(403, None)
         view, current = PersonalTrack.registration(self.c, self.numbers)
         self.assertEqual(current, token)
-        self.assertTrue(any(c['name'].endswith(':blocked_by') and c['status'] != 'COMPLETE'
-            for c in view['snapshot']['coverage']))
+        from adp.discovery_schema import digest, key
+        from adp.discovery_types import Identity
+        future = Identity(self.rid, self.transport.api.responses[self.prefix + '/issues/2'].body['node_id'])
+        coverage = 'issue:' + key(future) + ':context'
+        self.assertTrue(any(c['name'] == coverage and c['status'] == 'UNKNOWN' for c in view['snapshot']['coverage']))
+        self.assertNotIn(route, self.transport.calls)  # Its graph was not required/read.
         track = PersonalTrack.register(self.c, self.numbers, reviewed=token, authorized=True)
         retained = read_private(track.root / 'registration.json')['view']
-        self.assertEqual(retained['snapshot'], view['snapshot'])
+        self.assertTrue(any(c['name'] == coverage and c['status'] == 'UNKNOWN' for c in retained['snapshot']['coverage']))
+        self.assertEqual(track.link['snapshot'], digest(retained['snapshot']))
         self.assertEqual(self.c.memory.inspect(), canonical)
         self.assertEqual(self.requests, [])
 
