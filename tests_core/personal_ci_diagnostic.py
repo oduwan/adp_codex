@@ -71,7 +71,10 @@ def stage1_operations(method):
             finally:
                 try:
                     error = sys.exception()
-                    _required_product_closure(args[0])
+                    try:
+                        _required_product_closure(args[0])
+                    except Exception as unavailable:
+                        _emit('DIAGNOSTIC_REQUIRED_PRODUCT_CLOSURE', {'unavailable': type(unavailable).__name__})
                     if error is not None:
                         from adp.personal_storage import read_private
                         from adp.schema import KEY
