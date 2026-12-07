@@ -375,14 +375,14 @@ class DependencyPlanner:
                 status, why = Status.NEEDS_SPEC, ["Independent current scope/acceptance assessment is missing or unverified", *issue.notices]
             elif review.conflicts or review.specification != "KNOWN" or not review.scope.strip() or not review.acceptance or tentative[identity]:
                 status, why = Status.NEEDS_SPEC, list(review.conflicts) + tentative[identity] + ["Scope/acceptance or inferred relationships require clarification"]
+            elif review.policy != "KNOWN" or not review.policy_references:
+                status, why = Status.BLOCKED_OPERATOR, ["Required external policy knowledge/decision missing; Git permissions remain UNKNOWN"]
             elif review.completed:
                 status, why = Status.DONE, ["Independently verified current product disposition; forge closure alone was insufficient"]
             elif not review.executable:
                 status, why = Status.CONTEXT, ["Independently assessed contextual scope; no implementation dispatch"]
             elif review.duplicate_of is not None:
                 status, why = Status.BLOCKED_DEPENDENCY, ["Confirmed duplicate/superseded task; canonical work is retained separately"]
-            elif review.policy != "KNOWN" or not review.policy_references:
-                status, why = Status.BLOCKED_OPERATOR, ["Required external policy knowledge/decision missing; Git permissions remain UNKNOWN"]
             elif issue.state == "closed":
                 status, why = Status.UNKNOWN, ["Closed issue has no verified accepted disposition"]
             elif review.active_prs:

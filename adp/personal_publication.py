@@ -48,7 +48,7 @@ def read_originals(read, repository_id, name, bases, *, clock, request_limit, _i
     observer._halt, observer._requests, observer._coverage_items, observer._now = False, 0, [], clock()
     from .discovery_types import Repository
     repo = Repository(repository_id, observer.name, "https://github.com/" + observer.name, None, None, None)
-    contracts = {}
+    contracts, primary_prefix = {}, None
     for index, base in enumerate(bases):
         try:
             row = observer._one(base, "original-before:" + str(index))
@@ -59,13 +59,16 @@ def read_originals(read, repository_id, name, bases, *, clock, request_limit, _i
             raise PersonalBlocked("REQUIRED_ISSUE_OBSERVATION_UNVERIFIED",
                 "Required Issue/native-context read is unavailable or inconsistent at " + base + ". Resolve this observation before dispatch.") from error
         require(issue.number == int(base.rsplit("/", 1)[1]), "Original Issue identity differs from its route")
+        if index == 0:
+            from .discovery_schema import key as issue_key
+            primary_prefix = "issue:" + issue_key(issue.identity) + ":"
         if _issues is not None:
             _issues.append(issue)
         from .discovery_schema import contract_digest
         contracts[issue.url] = {"identity": data(issue.identity), "contract": contract_digest(issue, **(contract_policy or {})), "state": issue.state}
-    required_metadata = set(required_fields) | ({"labels"} if (contract_policy or {}).get("governing_labels") else set()) | ({"assignees"} if (contract_policy or {}).get("governing_assignees") else set())
+    required_metadata = ({"labels"} if (contract_policy or {}).get("governing_labels") else set()) | ({"assignees"} if (contract_policy or {}).get("governing_assignees") else set())
     incomplete = next((item for item in observer._coverage_items if item.status != "COMPLETE"
-        and (":metadata:" not in item.name or item.name.rsplit(":", 1)[1] in required_metadata)), None)
+        and (":metadata:" not in item.name or item.name.rsplit(":", 1)[1] in required_metadata or item.name.startswith(primary_prefix) and item.name.rsplit(":", 1)[1] in required_fields)), None)
     if incomplete is not None:
         raise PersonalBlocked("REQUIRED_ISSUE_OBSERVATION_INCOMPLETE", "Required native observation " + incomplete.name +
             " is " + incomplete.status + "; resolve pagination, access or relevant drift before dispatch.")
@@ -167,7 +170,7 @@ class PersonalPublication:
         self.c.live(_history_capture=_history_capture) if _history_capture is not None else self.c.live()
         return observations, review_binding
 
-    def original(self, *, _capture=None, _qualified=None):
+    def original(self, *, _capture=None, _qualified=None, _dispatch=False):
         """Selected original plus its actual admitted native closure only."""
         p, issues = self.personal.plan, []
         subjects = {}
@@ -179,7 +182,7 @@ class PersonalPublication:
                         "Accepted prerequisite qualification missing")
         else:
             prerequisites = self.c.track.publication_prerequisites(_capture=subjects) if self.c.track is not None else ()
-        observations = self.current_original(_issues=issues, _prerequisites=prerequisites)
+        observations = self.current_original(_issues=issues, _prerequisites=prerequisites, _dispatch=_dispatch)
         if _qualified is not None:
             require(observations == _qualified["observations"], "Original-ticket scope or native evidence changed")
         else:
@@ -251,14 +254,14 @@ class PersonalPublication:
             if number != self.personal.plan["issue"]))
 
     @measured("publication.current_original")
-    def current_original(self, *, _issues=None, _prerequisites=None):
+    def current_original(self, *, _issues=None, _prerequisites=None, _dispatch=False):
         bases = self.original_bases() if _prerequisites is None else self.original_bases(prerequisites=_prerequisites)
         issues = [] if _issues is None else _issues
         result = read_originals(self.read, self.personal.repository_id, self.personal.plan["repository"]["name"], bases,
             clock=self.clock, request_limit=self.service.limits.request_limit, _issues=issues,
             contract_policy=self.personal.plan.get("contract_policy"),
-            required_fields=(("milestone",) if self.c.track and self.c.track.selection.milestone is not None else ()) +
-                (("labels",) if self.c.track and self.c.track.selection.labels else ()))
+            required_fields=(("milestone",) if _dispatch and self.c.track and self.c.track.selection.milestone is not None else ()) +
+                (("labels",) if _dispatch and self.c.track and self.c.track.selection.labels else ()))
         self.last_original_issues = tuple(issues)
         return result
 
@@ -450,7 +453,7 @@ class PersonalPublication:
             current_source(self, row)  # One immutable source handoff.
         expected_original = row["view"]["original_observation"]
         current = {}
-        require(self.original(_qualified=_entry[6], _capture=current) == expected_original, "Original-ticket scope or native evidence changed")
+        require(self.original(_qualified=_entry[6], _capture=current, _dispatch=True) == expected_original, "Original-ticket scope or native evidence changed")
         self.require_current_dispatch()
         old = self.remote(_identity=current["identity"])
         require(old == row["view"]["expected_old"], "Remote authority or exact ref changed before CAS")

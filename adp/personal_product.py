@@ -477,8 +477,8 @@ class PersonalProduct:
         return digest({"reviews": reviews, "source": task["source_revision"], "generation": state["state"]["generation"],
             "epoch": state["state"]["progress_guard"]["task_epochs"][key(self.c.task_id)]})
 
-    def original(self, *, _capture=None, _qualified=None):
-        return self.publication.original(_capture=_capture, _qualified=_qualified)
+    def original(self, *, _capture=None, _qualified=None, _dispatch=False):
+        return self.publication.original(_capture=_capture, _qualified=_qualified, _dispatch=_dispatch)
 
     @measured("product.facts")
     def facts(self, *, merge=False):
@@ -741,7 +741,7 @@ class PersonalProduct:
     def final_boundary(self, *, _original=None):
         self.predecessors(current=(self.active["action"], typed(Permit, self.active["reservation"])))
         v = self.live()
-        require(self.original(_qualified=_original) == v["original_observation"]
+        require(self.original(_qualified=_original, _dispatch=True) == v["original_observation"]
                 and self.facts(merge=v["operation"] == "MERGE") == v["facts"], "Current original ticket/project policy/head/base changed")
         self.publication.require_current_dispatch()
         if v["operation"] == "MERGE":

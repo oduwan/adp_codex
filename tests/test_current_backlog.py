@@ -140,6 +140,13 @@ class CurrentBacklogTests(unittest.TestCase):
         track = self.planner.plan((snapshot,), selection=self.selection(snapshot))
         self.assertFalse(track.selection_complete)
 
+    def test_completed_claim_does_not_override_current_denied_policy(self):
+        snapshot = self.observe()
+        reviews = list(assessed(snapshot, self.authority))
+        reviews[1] = self.authority.sign((snapshot,), replace(reviews[1], evidence=None, completed=True, policy="DENIED"))
+        track = self.planner.plan((snapshot,), reviews=tuple(reviews))
+        self.assertEqual(track.candidates[1].status, Status.BLOCKED_OPERATOR)
+
 
 if __name__ == "__main__":
     unittest.main()

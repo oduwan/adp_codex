@@ -18,6 +18,9 @@ from adp.personal_enrollment import PersonalChoices
 from adp.personal_product import PersonalProduct
 from adp.personal_storage import PersonalBlocked
 from adp.guard_types import data
+from adp.errors import ADPError
+from adp.discovery_types import ReadinessReview
+from adp.discovery_schema import typed
 
 
 class CurrentTrackTests(TrackFixture):
@@ -64,11 +67,11 @@ class CurrentTrackTests(TrackFixture):
         future['updated_at'] = '2026-12-07T01:02:03Z'
         self.assertEqual(self.track.next_preview(product, choices, approved=proposal['setup_approval'])['approval'], proposal['approval'])
         future['body'] += ' New required acceptance.'
-        with self.assertRaisesRegex(Exception, 'Personal plan changed'):
+        with self.assertRaisesRegex(ADPError, 'Personal plan changed'):
             self.track.next_preview(product, choices, approved=proposal['setup_approval'])
         newer = self.track.next_preview(product, choices)
         self.assertNotEqual(newer['approval'], proposal['approval'])
-        with self.assertRaises(Exception):
+        with self.assertRaises(ADPError):
             self.track.next(product, choices, reviewed=proposal['approval'], setup_approval=proposal['setup_approval'], authorized=True)
         self.assertTrue(self.c.memory.observation()['local_owner'])
         self.assertEqual(len(self.requests), 0)
@@ -114,9 +117,34 @@ class CurrentTrackTests(TrackFixture):
         worker = self.c.worker(self.c.record()['original_review'])
         self.assertTrue(worker['context']['track_preparation']['readiness_reviews'][0]['completed'])
         self.assertEqual(len(self.requests), 1)
+        # A current authenticated adverse assessment must override the current
+        # prepared positive without removing the retained Scope result.
+        def adverse(snapshots):
+            snapshot = snapshots[0]
+            return tuple(authority.sign(snapshots, replace(r, evidence=None,
+                executable=r.identity.issue_id != self.personal.plan['issue_id'],
+                completed=r.identity.issue_id == external['node_id'], observed_at=snapshot.observed_at, expires_at=self.now + 300))
+                for r in assessed(snapshot, authority))
+        self.c.readiness = SimpleNamespace(reviews=adverse)
+        status = self.track.status()[0]
+        self.assertEqual(next(r for r in status['issues'] if r['issue'] == 1)['m4_status'], 'CONTEXT')
+        with self.assertRaises(PersonalBlocked) as rejected:
+            self.c.fresh()
+        self.assertEqual(rejected.exception.reason, 'CURRENT_READINESS_REASSESSMENT_REQUIRED')
+        self.c.readiness = SimpleNamespace(reviews=reviews)
+        capture = {}
+        dependencies = self.track.publication_prerequisites(_capture=capture)
+        self.assertEqual(capture[dependencies[0]]['kind'], 'EXTERNAL_READINESS')
+        self.assertTrue(self.track.qualify_external(dependencies[0], capture[dependencies[0]]))
+        # Selector-only metadata on a prerequisite is not a task dispatch input.
+        external.pop('milestone')
+        from adp.personal_publication import read_originals
+        observed = []
+        read_originals(self.transport, self.rid, self.name, (self.prefix + '/issues/1', self.prefix + '/issues/4'),
+            clock=lambda: self.now, request_limit=128, _issues=observed, required_fields=('milestone',))
+        self.assertFalse(observed[1].milestone_observed)
         external['body'] += ' Changed product acceptance.'
-        self.c.readiness = SimpleNamespace(reviews=lambda snapshots: tuple(__import__('adp.discovery_schema', fromlist=['typed']).typed(
-            __import__('adp.discovery_types', fromlist=['ReadinessReview']).ReadinessReview, r) for r in worker['context']['track_preparation']['readiness_reviews']))
+        self.c.readiness = SimpleNamespace(reviews=lambda snapshots: tuple(typed(ReadinessReview, r) for r in worker['context']['track_preparation']['readiness_reviews']))
         with self.assertRaises(PersonalBlocked) as stale:
             self.c.fresh()
         self.assertEqual(stale.exception.reason, 'EXTERNAL_PREREQUISITE_ASSESSMENT_REQUIRED')
