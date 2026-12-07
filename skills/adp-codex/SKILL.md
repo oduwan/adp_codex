@@ -151,6 +151,13 @@ For an explicitly requested personal lifecycle, require `advance-preview` and
 fall back to PATH. Select only the existing enrollment and frozen original track.
 Setup and track registration remain separate; this command does not enroll tasks.
 
+Recognize “yes-to-all”, “do not ask at every technical step”, and equivalent
+requests as a request for one displayed bounded conditional plan. Use the existing
+finite lifecycle below; obtain approval for its concrete selection once. Follow
+the [normal-language example](../../docs/operations/FINITE_ADVANCE_OPERATOR_EXAMPLE.md)
+when explaining its scope and remaining decisions. Those phrases do not add an
+operation, renew a window, increase a limit or authorize an unknown effect retry.
+
 Use `advance-preview` with an explicit `--allow-operation` for every delegated
 operation and `--stop-after` milestone. Present the complete conditional selection:
 original requirements/paths/governance, actual repository/owner/base/feature,
@@ -159,6 +166,9 @@ selected GitHub CI policy (and native-record assent only when required), origina
 optional delegated merge method/envelope, reporting target/template, and original
 backup choice. Missing permission stays NOT_DELEGATED. Future source is limited
 to the actual independently reviewed RUN/CORRECT result; never an arbitrary SHA.
+That anticipated source change alone needs no further approval inside the
+approved selection. Unexpected original scope, source, base, policy or authority
+changes still stop for a concrete new decision.
 The preview is not authority. After explicit approval of that exact selection,
 call `advance` once with the same choices, its `--reviewed` token and
 `--authorize-execution`. The existing executor relays actual stage tokens; do not
