@@ -93,3 +93,40 @@ class CurrentRoleContextTests(unittest.TestCase):
         # Mere closure or an unverified claim supplies no acceptance assertion.
         track.current_external_reviews = tuple(replace(r,evidence=None) for r in reviews)
         self.assertFalse(track.role_prerequisites(snapshot)['readiness_reviews'])
+
+    def test_receipt_context_is_projected_by_each_successful_prerequisite_qualification(self):
+        # A controlled accepted() precondition tests the projection owner only;
+        # real receipt qualification retains its existing M1/M2/native coverage.
+        from pathlib import Path
+        from adp.discovery_github import Response
+        rows = [issue(1),issue(2,state='closed')]
+        snapshot, _ = discover(rows, changed={'/repos/alpha/product/issues/1/dependencies/blocked_by?per_page=100&page=1':Response(200,[rows[1]])})
+        selected, dependency = snapshot.issues
+        policy = {'governing_labels':[], 'governing_assignees':False}
+        coordinator = SimpleNamespace(contract_issue=lambda:selected, readiness=None, readiness_authority=None,
+            personal=SimpleNamespace(plan={'contract_policy':policy,'issue_id':selected.identity.issue_id,
+                'window':{'expires_at':200}}, intent={'original':data(selected)}), clock=lambda:100)
+        track = PersonalTrack.__new__(PersonalTrack)
+        track.c, track.personal, track.root = coordinator, coordinator.personal, Path('/tmp/context-projection-only')
+        track.link, track.originals = {'identity':data(selected.identity)}, {dependency.identity:SimpleNamespace(issue=dependency)}
+        track.contract_policy = lambda identity:policy
+        track.original_issue = lambda *a,**k:True
+        receipt = {'source':'a'*40, 'tree':'b'*40, 'merge':'c'*40}
+        track.accepted = lambda *a,**k:receipt
+        coordinator.track, coordinator.transport = track, None
+        def observe(native):
+            result = SimpleNamespace(snapshot=native, repository={'name':native.repository.name})
+            coordinator.current_observation = result
+            track.prerequisites(result)
+            return result
+        observe(snapshot)
+        first = track.role_prerequisites(snapshot)
+        self.assertEqual(len(first['accepted_observations']),1)
+        later = replace(snapshot,observed_at=101)
+        self.assertFalse(track.role_prerequisites(later)['accepted_observations'])
+        observe(later)  # Product.original and fresh use this same existing owner.
+        self.assertEqual(track.role_prerequisites(later),first)
+        coordinator.fresh = lambda:observe(later)
+        with patch('adp.runtime_limits.operation_scope'),patch('adp.runtime_limits.settings_for',return_value=None):
+            PersonalCoordinator.observe_work_contract(coordinator,{'request':{'deadline':200},
+                'context':{'original':data(selected),'prerequisites':first}})
