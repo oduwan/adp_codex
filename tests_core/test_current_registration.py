@@ -208,6 +208,7 @@ class CurrentRegistrationTests(TrackFixture):
     def test_unrelated_future_graph_unknown_is_retained_without_current_veto(self):
         _, token = self.start_registration()
         canonical = self.c.memory.inspect()
+        calls = len(self.transport.calls)
         from adp.discovery_github import Response
         route = self.prefix + '/issues/2/dependencies/blocked_by?per_page=100&page=1'
         self.transport.api.responses[route] = Response(403, None)
@@ -218,7 +219,7 @@ class CurrentRegistrationTests(TrackFixture):
         future = Identity(self.rid, self.transport.api.responses[self.prefix + '/issues/2'].body['node_id'])
         coverage = 'issue:' + key(future) + ':context'
         self.assertTrue(any(c['name'] == coverage and c['status'] == 'UNKNOWN' for c in view['snapshot']['coverage']))
-        self.assertNotIn(route, self.transport.calls)  # Its graph was not required/read.
+        self.assertNotIn(route, self.transport.calls[calls:])  # Initial setup reads are historical.
         track = PersonalTrack.register(self.c, self.numbers, reviewed=token, authorized=True)
         retained = read_private(track.root / 'registration.json')['view']
         self.assertTrue(any(c['name'] == coverage and c['status'] == 'UNKNOWN' for c in retained['snapshot']['coverage']))
