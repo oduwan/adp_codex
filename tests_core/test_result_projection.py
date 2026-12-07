@@ -159,12 +159,26 @@ class ResultProjectionTests(PersonalFixture):
             with self.subTest(field=field), self.assertRaises(ADPError):
                 self.c.worker_accounted(wrong)
             self.assertEqual(self.c.record(), row)
+        cold = PersonalCoordinator(self.personal, self.transport, None, runtime=self.runtime, clock=lambda: self.now)
+        with patch.object(self.runtime, 'observe', return_value=replace(self.observed[worker['request']['id']], stopped=False)), self.assertRaises(ADPError):
+            cold.worker_accounted(worker)
+        self.assertEqual(self.c.record(), row)
         product = self.personal.feature / 'product'
-        product.write_text(product.read_text() + ' wrong source')
+        content = product.read_text()
+        product.write_text(content + ' wrong source')
         with self.assertRaises(ADPError):
             self.c.worker_accounted(worker)
         self.assertEqual(self.c.record(), row)
         self.assertEqual(self.c.memory.inspect(), state)
+        product.write_text(content)
+        self.c.memory.handoff()
+        self.c.memory.claim('controlled-new-generation')
+        next_owner = self.c.memory.inspect()
+        self.assertGreater(next_owner['state']['generation'], worker['request']['generation'])
+        with self.assertRaises(ADPError):
+            self.c.worker_accounted(worker)
+        self.assertEqual(self.c.record(), row)
+        self.assertEqual(self.c.memory.inspect(), next_owner)
 
     def test_exact_code_purpose_is_required_on_actual_accounted_result(self):
         self.foreign_code = True
