@@ -226,42 +226,44 @@ class ProductCoordinator(PersonalCoordinator):
                         "Advance merge method changed")
 
     def advance(self, choices, *, reviewed, authorized, transport=None):
-        from .execution_memory import invocation_lock
-        require(authorized is True, "Separately approve the exact conditional foreground invocation")
-        if (choices.operations == ("NEXT",) and choices.stop_after == "NEXT" and self.track is not None
-                and self.track.next_record() is not None):
-            # Read-only original handoff/reconnect, no released-owner lease.
-            return self.advance_preview(choices, transport=transport)
-        with invocation_lock(self.memory.control, memory=self.memory) as lease:
-            try:
-                view, token, binding = self._advance_proposal(choices, transport)
-                if token is None:
-                    return view
-                require(token == reviewed, "Advance changed under the original invocation lease")
-                result = self._advance_selected(choices, view, binding, lease, transport)
-            except (ADPError, OSError, ValueError, TypeError, KeyError) as error:
+        try:
+            from .execution_memory import invocation_lock
+            require(authorized is True, "Separately approve the exact conditional foreground invocation")
+            if (choices.operations == ("NEXT",) and choices.stop_after == "NEXT" and self.track is not None
+                    and self.track.next_record() is not None):
+                # Read-only original handoff/reconnect, no released-owner lease.
+                return self.advance_preview(choices, transport=transport)
+            with invocation_lock(self.memory.control, memory=self.memory) as lease:
                 try:
-                    error.known_result = self.status()
-                except (ADPError, OSError, ValueError, TypeError, KeyError):
-                    pass
-                raise
-            finally:
-                self.stop_workers()
-        # NEXT owns its existing separate track/old-owner/child namespace path.
-        # Never pass the old owning lease/view through that transition.
-        if result["status"] == "NEXT_PROPOSED" and choices.next_reviewed is not None:
-            from .personal_product import PersonalProduct
-            require("NEXT" in choices.operations and choices.authorize_memory,
-                    "Separate successor admission is not delegated")
-            require(result["result"]["approval"] == choices.next_reviewed
-                    and result["result"]["setup_approval"] == choices.setup_approved, "Exact successor approvals changed")
-            product = PersonalProduct(self, transport=transport)
-            if view.get("subject") == "NEXT":
-                self.live()
-                require(product.transport.credential_binding == binding, "NEXT credential changed before handoff")
-            return self.track.next(product, choices.next_choices,
-                reviewed=choices.next_reviewed, setup_approval=choices.setup_approved, authorized=choices.authorize_memory)
-        return result
+                    view, token, binding = self._advance_proposal(choices, transport)
+                    if token is None:
+                        return view
+                    require(token == reviewed, "Advance changed under the original invocation lease")
+                    result = self._advance_selected(choices, view, binding, lease, transport)
+                finally:
+                    self.stop_workers()
+            # NEXT owns its existing separate track/old-owner/child namespace path.
+            # Never pass the old owning lease/view through that transition.
+            if result["status"] == "NEXT_PROPOSED" and choices.next_reviewed is not None:
+                from .personal_product import PersonalProduct
+                require("NEXT" in choices.operations and choices.authorize_memory,
+                        "Separate successor admission is not delegated")
+                require(result["result"]["approval"] == choices.next_reviewed
+                        and result["result"]["setup_approval"] == choices.setup_approved, "Exact successor approvals changed")
+                product = PersonalProduct(self, transport=transport)
+                if view.get("subject") == "NEXT":
+                    self.live()
+                    require(product.transport.credential_binding == binding, "NEXT credential changed before handoff")
+                return self.track.next(product, choices.next_choices,
+                    reviewed=choices.next_reviewed, setup_approval=choices.setup_approved, authorized=choices.authorize_memory)
+            return result
+
+        except (ADPError, OSError, ValueError, TypeError, KeyError) as error:
+            try:
+                error.known_result = self.status()
+            except (ADPError, OSError, ValueError, TypeError, KeyError):
+                pass
+            raise
 
     def _advance_selected(self, choices, view, binding, lease, transport):
         from .personal_product import PersonalProduct

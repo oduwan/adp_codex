@@ -156,7 +156,7 @@ class WorkerContextEntryTests(PersonalFixture):
         full['original']['body']='REQUIRED é ACCEPTANCE\n'*2000
         self.assertGreater(len(prompt('original',full).encode()),32768)
         before=snapshot(self.base);state=self.c.memory.inspect()
-        with self.assertRaisesRegex(ADPError,'Narrow the task'):
+        with self.assertRaisesRegex(ADPError,'Narrow the actual task'):
             self.c.workers.execute('original',full,self.a)
         self.assertEqual(self.requests,[]);self.assertEqual(self.c.memory.inspect(),state)
         self.assertEqual(snapshot(self.base),before)

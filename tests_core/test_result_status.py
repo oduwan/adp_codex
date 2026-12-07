@@ -32,6 +32,14 @@ class ResultStatusTests(PersonalFixture):
                 self.assertEqual(actual['permission_to_continue'], 'NOT_GRANTED_BY_RESULT')
         self.assertEqual(snapshot(self.base), before)
         self.c.worker_accounted(worker)
+        _, token = self.c.invocation()
+        stop_error = PersonalBlocked('WORKER_STOP_UNCONFIRMED', 'Controlled original stop observation failure')
+        with patch.object(self.c, '_run', return_value={'status':'STOPPED'}), patch.object(self.c, 'stop_workers', side_effect=stop_error):
+            with self.assertRaises(PersonalBlocked) as refused:
+                self.c.run(reviewed=token, authorized=True)
+        self.assertIs(refused.exception, stop_error)
+        retained = next(w for w in refused.exception.known_result['workers'] if w['request_id'] == identifier)
+        self.assertEqual((retained['verdict']['outcome'], retained['accounting']), ('PASS', 'ACCOUNTED'))
         self.transport.api.responses[self.prefix + '/issues/1'].body['body'] += ' Changed acceptance at the same SHA.'
         with self.assertRaises(PersonalBlocked): self.c.fresh(_reconcile=True)
         self.now = self.personal.plan['window']['expires_at'] + 1
@@ -48,6 +56,7 @@ class ResultStatusTests(PersonalFixture):
         self.assertEqual((self.c.memory.inspect(), len(self.requests)), (canonical, requests))
 
     def test_retained_v6_role_context_reconstructs_after_template_change(self):
+        self.purpose, self.outcome = 'develop', Outcome.PASS
         self.enroll()
         build = self.c.context
         def legacy(purpose, **kwargs):

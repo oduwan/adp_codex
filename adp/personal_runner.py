@@ -1416,67 +1416,69 @@ class PersonalCoordinator:
 
     @historical_operation
     def run(self, *, reviewed, authorized, operation="run", _lease=None):
-        require(authorized, "Separately approve the exact finite personal invocation")
-        _, initial_token = self.invocation(operation)
-        require(reviewed == initial_token, "Personal invocation changed; review it again without renewing the enrollment")
-        with invocation_lock(self.memory.control, lease=_lease, memory=self.memory):
-            _, token = self.invocation(operation)
-            require(reviewed == token, "Personal invocation changed; review it again without renewing the enrollment")
-            try:
-                if operation in ("cancel", "supersede"):
-                    self.live()
-                    self.workers.fence()
-                    state = self.memory.observation()["state"]
-                    from .personal_episode import settled_guards
-                    require(settled_guards(self.personal, state)
-                        and all(w["phase"] == "ACCOUNTED" for w in self.workers.records())
-                        and all(a["status"] == "OBSERVED" for a in state["execution"]["actions"].values())
-                        and not list(self.memory.control.glob("network-stop-*.json")),
-                        "Settle original Workers, effects and Guard before explicit cancellation")
-                    row = self.initialize_run()
-                    require(row["coordination"] is None and all(a["status"] == "OBSERVED"
-                        and ("worktree" not in a or a["worktree"]["status"] == "OBSERVED") for a in row["actions"].values()),
-                        "Original local transitions remain unsettled")
-                    if "disposition" not in row:
-                        row["disposition"] = {"kind": "CANCELLED" if operation == "cancel" else "SUPERSEDED",
-                            "approval": reviewed, "contract": digest(self.contract_issue()), "checkpoint": self.memory.observation()["checkpoint"]}
-                        self.save(row)
-                    return {"status": row["disposition"]["kind"], "completion": "NOT_ACCEPTED", "execution": "STOPPED"}
-                if operation == "handoff":
-                    self.workers.fence()
-                    execution = self.memory.observation()["state"]["execution"]
-                    external = [a for a in execution["actions"].values() if a["task_key"] == key(self.task_id)]
-                    require(all(a["status"] == "OBSERVED" for a in external)
-                            and not list(self.memory.control.glob("network-stop-*.json")),
-                            "Reconcile canonical external effects and confirmed transport stops before handoff")
-                    if (self.personal.state / "product.json").exists():
-                        from .personal_product import PersonalProduct
-                        product = getattr(self, "product", None) or PersonalProduct(self)
-                        current = product.status()
-                        require(current["status"] in ("PR_DRAFT", "WAITING_HUMAN_APPROVAL", "MERGED_DELEGATED_VERIFIED", "MERGED_EXTERNALLY_VERIFIED")
-                                and not product.service.unconfirmed_contexts(), "Reobserve exact product effects before ownership release")
-                    elif (self.personal.state / "publication.json").exists() or external:
-                        from .personal_publication import PersonalPublication
-                        current = PersonalPublication(self).status()
-                        require(current["status"] in ("PUBLICATION_PRESENT", "PUBLICATION_PRESENT_GUARD_STOPPED") and current["canonical_status"] == "OBSERVED"
-                                and not current["unconfirmed_transport"], "Reobserve exact publication before ownership release")
-                    require(all(r["phase"] == "ACCOUNTED" for r in self.workers.records())
-                            and (self.record() is None or self.record()["coordination"] is None)
-                            and (self.record() is None or all(a["status"] == "OBSERVED"
-                                and ("worktree" not in a or a["worktree"]["status"] == "OBSERVED") for a in self.record()["actions"].values()))
-                            and all(item["active"] is None for item in self.memory.observation()["state"]["progress_guard"]["requirements"].values()),
-                            "Reconcile worker/operation intents before handoff")
-                    self.memory.handoff()
-                    return {"status": "HANDED_OFF", "execution": "STOPPED", "authority": "REVOKED"}
-                return self._run()
-            except (ADPError, OSError, ValueError, TypeError, KeyError) as error:
+        try:
+            require(authorized, "Separately approve the exact finite personal invocation")
+            _, initial_token = self.invocation(operation)
+            require(reviewed == initial_token, "Personal invocation changed; review it again without renewing the enrollment")
+            with invocation_lock(self.memory.control, lease=_lease, memory=self.memory):
+                _, token = self.invocation(operation)
+                require(reviewed == token, "Personal invocation changed; review it again without renewing the enrollment")
                 try:
-                    error.known_result = PersonalCoordinator.status(self)
-                except (ADPError, OSError, ValueError, TypeError, KeyError):
-                    pass  # An unavailable observation must never become COMPLETE.
-                raise
-            finally:
-                self.stop_workers()
+                    if operation in ("cancel", "supersede"):
+                        self.live()
+                        self.workers.fence()
+                        state = self.memory.observation()["state"]
+                        from .personal_episode import settled_guards
+                        require(settled_guards(self.personal, state)
+                            and all(w["phase"] == "ACCOUNTED" for w in self.workers.records())
+                            and all(a["status"] == "OBSERVED" for a in state["execution"]["actions"].values())
+                            and not list(self.memory.control.glob("network-stop-*.json")),
+                            "Settle original Workers, effects and Guard before explicit cancellation")
+                        row = self.initialize_run()
+                        require(row["coordination"] is None and all(a["status"] == "OBSERVED"
+                            and ("worktree" not in a or a["worktree"]["status"] == "OBSERVED") for a in row["actions"].values()),
+                            "Original local transitions remain unsettled")
+                        if "disposition" not in row:
+                            row["disposition"] = {"kind": "CANCELLED" if operation == "cancel" else "SUPERSEDED",
+                                "approval": reviewed, "contract": digest(self.contract_issue()), "checkpoint": self.memory.observation()["checkpoint"]}
+                            self.save(row)
+                        return {"status": row["disposition"]["kind"], "completion": "NOT_ACCEPTED", "execution": "STOPPED"}
+                    if operation == "handoff":
+                        self.workers.fence()
+                        execution = self.memory.observation()["state"]["execution"]
+                        external = [a for a in execution["actions"].values() if a["task_key"] == key(self.task_id)]
+                        require(all(a["status"] == "OBSERVED" for a in external)
+                                and not list(self.memory.control.glob("network-stop-*.json")),
+                                "Reconcile canonical external effects and confirmed transport stops before handoff")
+                        if (self.personal.state / "product.json").exists():
+                            from .personal_product import PersonalProduct
+                            product = getattr(self, "product", None) or PersonalProduct(self)
+                            current = product.status()
+                            require(current["status"] in ("PR_DRAFT", "WAITING_HUMAN_APPROVAL", "MERGED_DELEGATED_VERIFIED", "MERGED_EXTERNALLY_VERIFIED")
+                                    and not product.service.unconfirmed_contexts(), "Reobserve exact product effects before ownership release")
+                        elif (self.personal.state / "publication.json").exists() or external:
+                            from .personal_publication import PersonalPublication
+                            current = PersonalPublication(self).status()
+                            require(current["status"] in ("PUBLICATION_PRESENT", "PUBLICATION_PRESENT_GUARD_STOPPED") and current["canonical_status"] == "OBSERVED"
+                                    and not current["unconfirmed_transport"], "Reobserve exact publication before ownership release")
+                        require(all(r["phase"] == "ACCOUNTED" for r in self.workers.records())
+                                and (self.record() is None or self.record()["coordination"] is None)
+                                and (self.record() is None or all(a["status"] == "OBSERVED"
+                                    and ("worktree" not in a or a["worktree"]["status"] == "OBSERVED") for a in self.record()["actions"].values()))
+                                and all(item["active"] is None for item in self.memory.observation()["state"]["progress_guard"]["requirements"].values()),
+                                "Reconcile worker/operation intents before handoff")
+                        self.memory.handoff()
+                        return {"status": "HANDED_OFF", "execution": "STOPPED", "authority": "REVOKED"}
+                    return self._run()
+                finally:
+                    self.stop_workers()
+
+        except (ADPError, OSError, ValueError, TypeError, KeyError) as error:
+            try:
+                error.known_result = PersonalCoordinator.status(self)
+            except (ADPError, OSError, ValueError, TypeError, KeyError):
+                pass  # Unknown evidence cannot become COMPLETE.
+            raise
 
     def stop_workers(self):
         # A foreground exit must not leave an invented background job.
