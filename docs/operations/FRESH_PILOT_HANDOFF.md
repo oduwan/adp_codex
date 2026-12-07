@@ -94,9 +94,9 @@ policy responses and observed installed provenance are privately retained.
 | historical-before.json / historical-after.json | 031242d15e6a4e657d0ebe2508adb2b0c1cc4eb26a7eb620f48d52c661687bea |
 | remote-source.bundle | 8519d4c2405be02c3771b9e004627c2fff4c02a92e9370e78debfd09171959b2 |
 | REMOTE_EVIDENCE_MANIFEST.json | bca377ee8e80bb1c2a36952e0942e5e63cc7eee5a024adcd974b70029c60675e |
-| ACTION_MANIFEST.json | 162053b109672d22aaf81e79fe905d8e3ec46d1a1ae667eb2a00b18a1ef060d0 |
+| ACTION_MANIFEST.json | 5f0da8fa132a4c6ae1ac64aff6b598699df78b7fe2fe28d87fafd7fd670fad01 |
 | Existing installation verify log | 521acfb5499091cb3359530e37d2462ebec5b15dddc2aa66b7aea2cb703281d4 |
-| Supplier-stage receipt | 19287bbb2bc43c6ba1170431b69cf5bf0d85cf3190e210e88b6205f7772415b9 |
+| Supplier-stage receipt | 6ee30dc638dbd2430276c32ea027229ffb960a85bd4da382849a3ae8078b90dc |
 
 Only safe disposition and hashes are public. Raw state, owner/approval/permit
 material and runtime records remain private. All historical outcomes remain.
@@ -221,7 +221,7 @@ bash /home/adp-m8/adp-fresh-preparation-2ea6aad-20261207/launch-fresh.bash
 ```
 
 Paste the [self-contained pilot request](FRESH_PILOT_REQUEST.md), also staged
-verbatim as PILOT_REQUEST.txt (SHA25627566dc2c8922ad0d547294a41b6c1c9a5a9a8ea654b40289bab62dafce3409f).
+verbatim as PILOT_REQUEST.txt (SHA2569fbf175696ed66248cbd5966d00644d7e8906f4f2afd4fb5da333d21287ce08c).
 The launch script SHA256 is e3dd9ea3c6c48f5487a488d3d21bd513948c38bcf19b8362fe1ac9c42b4a28f2.
 The request includes every original body, not just the task table. The engine
 must reauthenticate source, native readiness, complete contracts and current
@@ -236,7 +236,9 @@ paths per Issue are admitted; prior accepted source remains outside the next
 Issue's edit scope unless specifically justified and authorized.
 
 The first finite plan permits RUN/CORRECT/PUSH/PR/REVIEW through REVIEW, with
-no CI operation selected for NOT_REQUIRED. Expected independently reviewed
+no CI operation selected for NOT_REQUIRED. PR text uses Refs #N, without closing
+directives or automatic Issue closure. NEXT uses authenticated accepted-completion
+evidence for the native dependencies. Expected independently reviewed
 RUN/CORRECT source changes stay within that exact plan. Native readiness and
 manual-or-specific-delegated MERGE remain actual gates. Actual post-merge
 completion requires its observed exact acceptance token; future acceptance is
