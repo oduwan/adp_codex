@@ -1,3 +1,172 @@
+# GitHub-driven engineering corrections — #107
+
+GitHub defines current desired work; ADP retains execution history and reconciles
+relevant changes through its existing Conductor. Architecture #100 remains the
+decision. Correction #107 supersedes the earlier #105 candidate-readiness claim.
+All five correction children were completed and independently reviewed on Draft
+PR #62. Product use remains #18, final product/integration disposition remains
+#70, and full #58 stays deferred.
+
+## Corrected source and distribution identity
+
+The correction source checkpoint is
+`ecbd13f2479f253e0836f76f37c8519c8afa82fb`, root tree
+`e5fdc1534f90fd28d2ceca4c8ea059b74201232d`, product tree
+`30e280d1aa57370a2aa23693c95579fdf6eaf013`. It descends from the inspected
+PR #62 HEAD `11c3d65d8ed90c780c69e3f4050eccf5a4e8aca6`; no reset was used.
+
+Skill SHA256:
+`709a99497bd7725c93d09e61e82fc65bd298e2bd38f0928b79a63bc5b8c89361`.
+Installer SHA256:
+`7393e6ed5cc9f55aaa3ebddd65628eaf7f5192fbbd9d07b3558838f59a9a7567`.
+Their bytes remain unchanged; the engine changes are in the new archive.
+
+The final archive includes this report in a documentation/packaging descendant
+of that source checkpoint. Its exact full commit, root tree, archive SHA256 and
+engine/plugin file maps are bound by `SOURCE_MANIFEST.json` and the final
+[#107 handback](https://github.com/oduwan/adp_codex/issues/107). That final archive
+is built from its own clean Git HEAD and authenticated by the existing
+installer's `Source.read` on Python 3.11/3.12; it never reuses or relabels the
+old `11c3d65` archive. The final independent handback records the exact packaging
+revision and engineering disposition. A documentation descendant does not turn
+an earlier test execution into a final-HEAD execution.
+
+## Failure-to-fix and independently reviewed evidence
+
+| Child / defect | Actual correction boundary | Reviewed source and handback |
+| --- | --- | --- |
+| #108 / F1 | Ordinary NEXT CLI builds bounded native/CI readers; cancelled predecessor needs no Product record; exact setup/source/owner transfer and zero successor Workers. | `5cb46d07c94cf017786ae3536db5bd1816d28dd7` — [C1](https://github.com/oduwan/adp_codex/issues/108#issuecomment-7490992092) |
+| #109 / F3,F4 | Required governing Issue and linked-PR purpose/stability coverage remains required, including explicit foreign snapshot ownership; late drift cannot produce stale READY/admission. | `202900a9753f9b7b8063b03a6d1dc829a62629ce` — [C2](https://github.com/oduwan/adp_codex/issues/109#issuecomment-7492037542) |
+| #110 / F2 | Original PREPARED request with genuine managed-runtime NOT_STARTED settles its exact M1 assignment and M2 abandonment in one canonical checkpoint, without a Worker result, fake stop or Scope refill. | `acb026f1b67968745168b35feafe39d2775553da` — [C3](https://github.com/oduwan/adp_codex/issues/110#issuecomment-7492795971) |
+| #111 / F5 | Registration shares NEXT's selector/current-work projection; interrupted attachment retains original raw provenance; exact replay uses original registration numbers/selector/token. | `09fbae33ab5cf86b175ea0eefc773be5a5c0d1ba` — [C4](https://github.com/oduwan/adp_codex/issues/111#issuecomment-7493432145) |
+| #112 / F6 | Complete unrelated cycles do not veto independent NEXT; unresolved earlier competitors retain their required graph/current-proof gate under existing ordering; later unrelated uncertainty does not veto it. | `ecbd13f2479f253e0836f76f37c8519c8afa82fb` — [C5](https://github.com/oduwan/adp_codex/issues/112#issuecomment-7493882846) |
+
+Qualification is recorded per boundary/source, without a summed current campaign:
+
+- C1: six focused methods per interpreter. Python 3.11 loaded `95e2f588` with
+  identical production code to the reviewed documentation descendant; Python
+  3.12 loaded exact `5cb46d0`. Original ordinary-CLI `None.get` errors retained.
+- C2: 54 focused methods PASS per interpreter at exact `202900a`.
+  Required-source RUN refusal occurs before any assignment/dispatch. Original
+  late-drift failures and both review-discovered snapshot-owner failures remain.
+- C3: 17 methods PASS per interpreter at exact `acb026f`, plus eight additional
+  unchanged consumer controls applicable from `3369df2`. Overlapping 21-method
+  earlier logs are not added as a new campaign. Restart before/after settlement,
+  native receipt-directory provenance, status, cancellation, terminal/expiry,
+  source/permit/owner/CAS, uncertain/SUBMITTED execution and consumed Scope are
+  covered. The original stranded-request failure and developmental fixture
+  ERROR remain unchanged.
+- C4: 17 distinct applicable methods per interpreter: 15 PASS from `d9bb733`
+  on identical production bytes and unchanged method ASTs, plus two final changed
+  controls PASS at exact `09fbae3`. This is not a final 17-method execution.
+  Original timestamp-only failure, required-context metadata failure and the
+  obsolete raw/future-graph and fixture assertions retain their FAIL outcomes.
+  Current #1 graph is required; unrequested future #2 context stays UNKNOWN.
+- C5: three final focused methods PASS per interpreter at exact `ecbd13f`.
+  Eleven unchanged planner/selector controls remain applicable from C2, with
+  matching Git blobs; they were not rerun or relabelled. The original cycle
+  failure, insufficient gate-only fix and developmental authentication-stop
+  fixture ERROR remain preserved. A scoped HTTP502 read failure is distinguished
+  from the existing global HTTP403 authentication stop.
+
+The private `private-issue107/c1-evidence.json` through `c5-evidence.json` retain
+exact source/log/manifest attribution, reused-method applicability and artifact
+hashes. Independent reviewers checked the actual source and results for each
+child; the combined preflight at `ecbd13f` verified all 55 referenced hashes and
+found no new integration blocker. Final source/archive/action handoff review is
+recorded separately in #107. Scaffold checks passed on both interpreters and
+reviewed worktrees/diffs were clean.
+
+## Representative combined operator route
+
+One disposable native/Git/M1 fixture uses real ordinary CLI registration,
+incidental future refresh under the same consent, actual settled cancellation
+without false acceptance, cycle #2↔#3 and independent #4. Narrow variants retain
+all native edges/history and check dependencies, resolution/recreation, missing
+required graph, earlier versus later uncertainty and current priority order.
+The same fixture supplies explicit governing-source and historical-PR drift;
+the actual CLI discovery snapshots contain CHANGED required coverage and
+incomplete selected inputs before old exact NEXT consent refuses. Restoring
+only injected inconsistent fixture responses permits the original exact
+proposal's real owner transfer/enrollment, with NEEDS_SPEC and no successor
+Worker. Required-CI and CI-off paths are covered without calling CI-off PASS.
+
+The final-admission race uses its own small real M1/M2 fixture: allocation →
+current-contract refusal → authenticated nonexecution settlement. A retained
+original request still occupies the single Scope allowance. The subsequent
+concrete outcome is CONTRACT_JUDGMENT_BUDGET_EXHAUSTED, with explicit cancellation
+available only under its existing live authority/Guard/effect conditions.
+
+Earlier #101–106 and applicable #75–94 result/accounting/projection, independent
+roles, effect uncertainty/no-repeat, finite advance and session ownership
+controls remain historical qualification with explicit source applicability.
+No unchanged lifecycle campaign or full #58 was repeated to inflate counts.
+Disposable fixtures used host tmpfs while retaining real fsync calls; this adds
+no power-loss durability or genuine runtime-performance claim. No real Worker,
+GitHub target write, installation or live product acceptance occurred here.
+
+## Capability and authority boundaries
+
+| Surface | Established behavior / retained limit |
+| --- | --- |
+| Ordinary personal CLI | Bounded current registration, selector/priority labels, NEXT preview/exact enrollment, current contract/effect fences and truthful status. NEXT grants no successor execution. |
+| External/manual prerequisite acceptance | Existing authenticated Python `readiness` / `readiness_authority` integration only. Ordinary CLI returns EXTERNAL_PREREQUISITE_ASSESSMENT_REQUIRED; no provider loader/UI was added. |
+| Governing labels/assignees | Existing typed Python configuration only; distinct from supported CLI selector/priority flags. |
+| Relevant changed work | Conservative title/body contract change, with reassessment only inside remaining authority/role allowances. No semantic-equivalence LLM on every refresh. Consumed single Scope requires concrete amendment; no automatic amendment, refill or general in-flight retasking. |
+| RETIRED original request | Native managed-runtime NOT_STARTED, unchanged request/assignment/context, incomplete M1/result=None and accounted UNKNOWN abandonment. No Worker verdict, stop receipt, acceptance or result projection; no later redispatch. SUBMITTED/uncertain/foreign evidence retains its original fence. |
+| Distribution/session | Exact archive/content/Skill/generation and enabled-discovery handoff have their defined lifetime; runtime capability is a separate current observation. No default repeated nested discovery at every stage. Actual candidate installation/runtime/product use remains NOTRUN. |
+| Finite/resource limits | Existing roles and Guard remain; defaults 10s/request, 150s/operation, 128 requests/operation. No new store, scheduler, daemon, runtime or legacy migration path. |
+
+## Subtraction and residual evidence limits
+
+The corrections remove Product construction as an accidental NEXT reader owner,
+raw registration equality, dropped required coverage and a global cycle veto.
+They reuse the existing Worker journal, M1/M2 transaction, discovery and planner.
+C2's five matched changed-path fixtures retain 11→11 GETs each with corrected
+completeness outcomes; that is read-count reuse, not a measured live speedup.
+
+The correction delta `11c3d65..ecbd13f` adds 366 / removes 44 lines across ten
+`adp/` files (net +322). The complete architecture/correction delta from
+`fa9ab9a` adds 2,135 / removes 612 across nineteen `adp/` files (net +1,523).
+These are local path simplifications plus required behavior; global code-size
+reduction, lower live token use and live runtime speedup are not established.
+The old genuine pilot admission refusal and nested discovery timeout remain
+cause-UNKNOWN. Controlled failures/fixes do not diagnose those retained runs.
+
+## Fresh operator handoff
+
+The new source/action/setup/request/launch/native-evidence/checksum bundle is a
+reviewable proposal tied to the exact final archive in #107. It preserves all
+old pilot roots, counters, receipts, refs, PRs and failed outcomes. Fresh formats
+are plan/run 3, track index 2, registration view 3 and runtime-directory-bound
+new Worker records with optional retirement intent. Historical readers retain
+old evidence; no live state was migrated, continued or reset.
+
+Read-only native preparation re-observes the actual three pilot Issues, dependency
+chain, repository/default source, refs, historical unmerged PR and labels.
+Unavailable policy connector reads establish no absence or runtime permission.
+The fresh root/supplier/state/workspace proposal must be checked against actual
+host state by the later operator. Engineering does not create that host root.
+The single non-governing discussion comment is proposed on future Issue 2
+between track-preview and track-enroll, exercising unchanged semantic consent;
+the bounded post-REVIEW observations and pre-unused-Scope A→B clarification remain.
+No extra live Issue/umbrella or forced Scope-admission race is required.
+
+Actual installation/activation, genuine product use, exact setup/finite actions,
+readiness, merge, acceptance, REPORT and NEXT retain their separate real
+operator/policy boundaries. #18 owns later genuine current-product use and #70
+one final product/integration disposition. PR #62 stays Draft/unmerged; full #58
+is deferred. The final #107 handback records ENGINEERING_REASSESSMENT_READY only
+after the concrete exact archive/proposals and combined independent review pass.
+
+---
+
+# Historical #100 / #105 handback — retained evidence
+
+The record below is preserved as the earlier architecture round. Its `11c3d65`
+candidate/readiness claim is insufficient for current #107 handoff and does not
+assert that the six follow-up defects were already fixed.
+
 # GitHub-driven engineering qualification — #100 / #105
 
 Current GitHub work is the planning source. Existing M1/M2 records retain
