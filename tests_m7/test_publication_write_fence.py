@@ -19,7 +19,7 @@ from adp.network_git import GitHubCAS, GitHubTarget
 from adp.network_http import UPDATE_REFS_MUTATION
 from adp.network_objects import ObjectPayload, object_oid
 from adp.personal_network import PersonalGitHubTransport
-from adp.personal_publication import OriginalRead, PersonalPublication
+from adp.personal_publication import read_originals, PersonalPublication
 from adp.policy_types import Operation, Ref
 from adp.runtime_limits import RuntimeSettings
 from adp.schema import encode, key, require
@@ -200,17 +200,18 @@ class NegativeReadEnvelopeTests(unittest.TestCase):
             with patch("adp.codex_runtime.os.readlink", return_value="pid:[synthetic-other]"):
                 self.assertNotEqual(_host_identity(), runtime.host)
 
-    def test_original_expected_paths_refuse_before_fetch_and_bind_actual_body(self):
-        root = "/repos/owned/disposable/issues/1"
-        transport = SimpleNamespace(get=Mock(return_value=Response(200, {"original": True})))
-        expected = {root: digest({"body": {"original": True}, "pagination": []})}
-        reader = OriginalRead(transport, root)
-        self.assertEqual(reader.get(root).status, 200)
-        before = transport.get.call_count
-        self.assertEqual(reader.get(root + "/comments?per_page=100&page=2").status, 200)
-        self.assertEqual(transport.get.call_count, before + 1)
-        transport.get.return_value = Response(200, {"original": "changed"})
-        with self.assertRaises(ADPError):reader.get(root)
+    def test_required_native_reader_never_returns_a_stale_subject_on_missing_context(self):
+        from adp.discovery_github import FixtureTransport
+        from discovery_fixtures import responses, issue
+        name = "owned/disposable"
+        base = "/repos/" + name + "/issues/1"
+        entries = responses([issue(name=name)], name=name, rid="opaque")
+        transport = FixtureTransport(entries)
+        current = read_originals(transport, "opaque", name, (base,), clock=lambda: 100, request_limit=128)
+        self.assertIn("https://github.com/" + name + "/issues/1", current)
+        entries[base + "/comments?per_page=100&page=1"] = Response(403, None)
+        with self.assertRaises(ADPError):
+            read_originals(transport, "opaque", name, (base,), clock=lambda: 100, request_limit=128)
 
     def service(self, pages):
         target = GitHubTarget("opaque", "R_disposable", 17, "owned", "disposable", "work/original")

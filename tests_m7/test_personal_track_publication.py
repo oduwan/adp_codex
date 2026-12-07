@@ -5,7 +5,7 @@ from adp.discovery import complete_snapshot
 from adp.discovery_github import Response
 from adp.errors import ADPError
 from adp.personal_enrollment import selection
-from adp.personal_publication import OriginalRead, PersonalPublication
+from adp.personal_publication import read_originals, PersonalPublication
 from personal_fixtures import PersonalFixture
 from test_config import snapshot
 
@@ -21,10 +21,9 @@ class PersonalPublicationProjectionTests(PersonalFixture):
         publication.service = SimpleNamespace(limits=SimpleNamespace(request_limit=128))
         publication.read, publication.clock = self.transport, lambda: self.now
         bases = publication.original_bases()
-        capture = OriginalRead(self.transport, bases[0], additional=bases[1:])
-        actual, _ = selection(self.a, "forge", self.rid, capture)
+        actual, _ = selection(self.a, "forge", self.rid, self.transport)
         self.assertTrue(complete_snapshot(actual.snapshot))
-        return publication, capture.observed, actual.snapshot
+        return publication, publication.current_original(), actual.snapshot
 
     def test_complete_preflight_and_targeted_reads_bind_all_originals_and_native_edges(self):
         before = snapshot(self.base)
@@ -34,9 +33,10 @@ class PersonalPublicationProjectionTests(PersonalFixture):
         self.assertEqual(len(self.transport.calls) - calls, 18)
         for number in (1, 2, 3):
             base = self.prefix + "/issues/" + str(number)
-            self.assertIn(base, approved)
-            for suffix in OriginalRead.SUFFIXES:
-                self.assertIn(base + "/" + suffix + "?per_page=100&page=1", approved)
+            url = "https://github.com/" + self.name + "/issues/" + str(number)
+            observed = next(i for i in actual.issues if i.number == number)
+            self.assertEqual(approved[url]["identity"]["issue_id"], observed.identity.issue_id)
+            self.assertEqual(approved[url]["contract"], observed.revision)
         for number in (2, 3):
             issue = next(i for i in actual.issues if i.number == number)
             self.assertEqual([(r.target.number, r.confidence) for r in issue.relations if r.kind == "BLOCKED_BY"],
