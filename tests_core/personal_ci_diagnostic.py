@@ -26,6 +26,41 @@ def _emit(label, payload):
     return None
 
 
+def _required_product_closure(fixture):
+    """Current disposable evidence only; never qualify or execute a record."""
+    if getattr(fixture, '_testMethodName', None) != 'test_actual_prior_selection_recovery_current_boundaries_and_accepted_completion':
+        return
+    result = {'provenance': 'CONTROLLED_RUNTIME_NATIVE_HTTP; REAL_LOCAL_GIT_M1_M2',
+        'errors': [], 'worker_files_dropped': 0, 'product_records_dropped': 0,
+        'acceptance_files_dropped': 0, 'product_workers': [], 'acceptance': []}
+    if current_budget() is not None or not hasattr(fixture, 'personal') or not hasattr(fixture, 'c'):
+        result['unavailable'] = 'TIMED_SCOPE_ACTIVE_OR_NO_FIXTURE'
+    else:
+        from adp.personal_storage import read_private
+        def raw(path):
+            try: return read_private(path, optional=True)
+            except Exception as error:
+                result['errors'].append({'file': path.name, 'type': type(error).__name__})
+                return None
+        result['product'] = raw(fixture.personal.state / 'product.json')
+        files = sorted((fixture.personal.state / 'workers').glob('*.json'))
+        result['worker_files_dropped'] = max(0, len(files) - 16)
+        products = []
+        for path in files[:16]:
+            value = raw(path)
+            if type(value) is dict and value.get('purpose') == 'product': products.append(value)
+        result['product_workers'] = products[:8]
+        result['product_records_dropped'] = max(0, len(products) - 8)
+        try: result['canonical'] = fixture.c.memory.inspect()
+        except Exception as error: result['errors'].append({'file': 'canonical', 'type': type(error).__name__})
+        track = getattr(fixture.c, 'track', None)
+        if track is not None:
+            files = sorted((track.root / 'accepted').glob('*.json'))
+            result['acceptance_files_dropped'] = max(0, len(files) - 4)
+            result['acceptance'] = [{'file': path.name, 'record': raw(path)} for path in files[:4]]
+    _emit('DIAGNOSTIC_REQUIRED_PRODUCT_CLOSURE', result)
+
+
 def stage1_operations(method):
     """Existing root summaries for this selected method, including later F3."""
     @wraps(method)
@@ -36,6 +71,7 @@ def stage1_operations(method):
             finally:
                 try:
                     error = sys.exception()
+                    _required_product_closure(args[0])
                     if error is not None:
                         from adp.personal_storage import read_private
                         from adp.schema import KEY

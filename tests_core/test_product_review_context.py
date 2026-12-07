@@ -155,6 +155,16 @@ class ProductContextEntryTests(TrackFixture):
         self.assertEqual(stopped['context']['prior_code_review'],visible['prior_code_review'])
         self.assertEqual(self.product.execute('REVIEW',reviewed=proposal['approval'],authorized=True)['status'],'PRODUCT_REVIEWED')
         self.assertEqual(len(self.requests),count)
+        before_repeat=self.c.memory.inspect();effects=deepcopy(self.http.effects)
+        repeated=self.product.execute('REVIEW',reviewed=proposal['approval'],authorized=True)
+        self.assertEqual((repeated['status'],repeated['execution']),('RETAINED_OBSERVATION','NOT_REPEATED'))
+        retained=repeated['observation']
+        self.assertEqual((retained['request_id'],retained['receipt']),(stopped['request']['id'],stopped['observation']['receipt']))
+        self.assertEqual((retained['verdict']['outcome'],retained['accounting'],retained['execution_completion']),('PASS','ACCOUNTED','COMPLETE'))
+        self.assertEqual(retained['permission_to_continue'],'NOT_GRANTED_BY_RESULT')
+        self.assertEqual(self.c.memory.inspect(),before_repeat);self.assertEqual(len(self.requests),count)
+        self.assertEqual(self.http.effects,effects)
+        print('ACTUAL_REQUIRED_PRODUCT_REPEAT',json.dumps(repeated,sort_keys=True),flush=True)
         self.assertEqual(self.product.verify_review()['request']['id'],stopped['request']['id'])
         self.assertEqual(self.c.worker(self.c.record()['code_review']),original)
         self.assertEqual([json.loads(r.prompt.split('\n',1)[1])['purpose'] for r in self.requests],['original','develop','candidate','code','product'])
@@ -172,7 +182,9 @@ class ProductContextEntryTests(TrackFixture):
         current=self.product.record();currentbytes=self.product.path.read_bytes()
         current['gates'][-1]['gate']['results'][0]['origin']='github-app:999'
         self.product.path.write_bytes(encode(current,131072))
-        self.assertIn('invalidate independent review',self.no_progress('changed current CI provenance binding',self.product.verify_review))
+        # V7 authenticates the frozen review-time history before generic context
+        # equality. This exact mutation must hit that stricter binding refusal.
+        self.assertIn('Original Product gate history changed',self.no_progress('changed current CI provenance binding',self.product.verify_review))
         self.product.path.write_bytes(currentbytes)
         # Distinct project approval remains required even after a valid Product result.
         with self.assertRaisesRegex(ADPError,'approvals missing'):
