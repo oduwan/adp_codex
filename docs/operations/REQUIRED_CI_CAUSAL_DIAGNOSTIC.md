@@ -1,5 +1,10 @@
 # Required-CI causal diagnostic — Issue #18
 
+> Historical one-shot record. The original outcomes and unknown causes below
+> remain unchanged. Current release is governed by #89; the new complete
+> controlled #87 qualification is recorded in
+> [Required-CI Product qualification](REQUIRED_CI_PRODUCT_QUALIFICATION.md).
+
 Disposition: **HOLD / cause unresolved**. One authorized Python 3.11 candidate
 invocation was used. The initial CI failure was not reproduced: CI qualified PASS,
 but the whole method did not complete because its supervisor returned UNKNOWN.
