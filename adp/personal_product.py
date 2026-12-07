@@ -743,6 +743,7 @@ class PersonalProduct:
         v = self.live()
         require(self.original(_qualified=_original) == v["original_observation"]
                 and self.facts(merge=v["operation"] == "MERGE") == v["facts"], "Current original ticket/project policy/head/base changed")
+        self.publication.require_current_dispatch()
         if v["operation"] == "MERGE":
             item = self.pull(expected_base=v["facts"]["base_sha"])
             require(self.merge_ready(item, v["facts"]), "PR readiness changed")

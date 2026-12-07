@@ -27,7 +27,12 @@ def commands(stages, *, codex=False):
         if codex:
             p.add_argument("--personal", action="store_true", required=True)
         if action in ("track-preview", "track-enroll"):
-            p.add_argument("--track-issue", type=int, action="append", required=True)
+            p.add_argument("--track-issue", type=int, action="append", required=True, help="Initial witnessed Issues; future membership comes from the selector")
+            p.add_argument("--milestone", type=int)
+            p.add_argument("--label", action="append", default=[])
+            p.add_argument("--priority-label", action="append", default=[])
+            p.add_argument("--context-id", action="append", default=[], help="Stable native Issue node ID retained as context")
+            p.add_argument("--maximum-tasks", type=int, default=8)
         if action in WRITES:
             p.add_argument("--reviewed", required=True)
             p.add_argument("--authorize-memory-write", action="store_true")
@@ -58,13 +63,19 @@ def dispatch(args, personal, *, transport=None, ci_transport=None, publication_t
     action = args.enroll_command
     if action in ("track-preview", "track-enroll", "track-status"):
         c = PersonalCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock)
+        selector = None
+        if action in ("track-preview", "track-enroll"):
+            from .discovery_types import Selection
+            selector = Selection(personal.repository_id, milestone=args.milestone, labels=tuple(sorted(args.label)),
+                order="PRIORITY_LABELS" if args.priority_label else "NUMBER", priority_labels=tuple(args.priority_label),
+                context=tuple(Identity(personal.repository_id, i) for i in args.context_id), maximum_tasks=args.maximum_tasks)
         if action == "track-preview":
-            view, approval = PersonalTrack.registration(c, tuple(args.track_issue))
+            view, approval = PersonalTrack.registration(c, tuple(args.track_issue), selector=selector)
             return {"status": "TRACK_PROPOSED", "approval": approval, "result": {"repository": view["repository"],
                 "numbers": view["numbers"], "native_snapshot": digest(view["snapshot"]),
                 "effects": "Freeze unchanged originals only; no worker, new window or GitHub mutation."}}
         if action == "track-enroll":
-            track = PersonalTrack.register(c, tuple(args.track_issue), reviewed=args.reviewed, authorized=args.authorize_memory_write)
+            track = PersonalTrack.register(c, tuple(args.track_issue), reviewed=args.reviewed, authorized=args.authorize_memory_write, selector=selector)
             return {"status": "TRACK_ENROLLED", "result": {"original_issues": sorted(o.issue.number for o in track.originals.values()),
                 "execution": "NOT_STARTED", "next_admission": "NOT_AUTHORIZED"}}
         require(c.track is not None, "Select the immutable original track first")
@@ -72,7 +83,7 @@ def dispatch(args, personal, *, transport=None, ci_transport=None, publication_t
         return {"status": result["status"], "result": result}
     c = ProductCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock)
     require(c.track is not None, "Select the immutable original track first")
-    f = PersonalReport(c, transport=publication_transport) if action.startswith("report") else PersonalProduct(c, transport=publication_transport)
+    f = None if action in ("next-preview", "next") else (PersonalReport(c, transport=publication_transport) if action.startswith("report") else PersonalProduct(c, transport=publication_transport))
     if action == "completion-preview":
         return c.track.completion_preview(f)
     if action == "complete":
@@ -90,7 +101,7 @@ def dispatch(args, personal, *, transport=None, ci_transport=None, publication_t
         return f.report_status()
     require(action in ("next-preview", "next"), "Unsupported track command")
     choices = next_choices(args, personal, c.track, seconds=args.seconds)
-    c.ci_transport = ci_transport or f.read
+    c.ci_transport = ci_transport or (f.read if f is not None else c.transport)
     if action == "next-preview":
         proposed = c.track.next_preview(f, choices)
         view = proposed["result"]
@@ -107,8 +118,8 @@ def dispatch(args, personal, *, transport=None, ci_transport=None, publication_t
 
 
 def next_choices(args, personal, track, *, seconds):
-    selected = [i for i, o in track.originals.items() if o.issue.number == args.next_issue]
-    require(len(selected) == 1, "Next Issue must be in the frozen original inventory")
+    selected = [i.identity for i in track.current().snapshot.issues if i.number == args.next_issue]
+    require(len(selected) == 1, "Next stable Issue identity must be currently observed")
     directory = track.root / "windows" / digest(selected[0])
     return PersonalChoices(args.next_issue, directory, tuple(args.path), branch=args.feature_branch,
         workspace=args.feature_workspace, commit_message=args.commit_message, commit_body=args.commit_body,

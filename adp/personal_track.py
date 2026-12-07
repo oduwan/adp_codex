@@ -12,7 +12,7 @@ from urllib.parse import quote
 from .personal_read_frame import qualified as historical_operation
 from .discovery import complete_snapshot
 from .discovery_schema import digest, typed
-from .discovery_types import Issue, Snapshot
+from .discovery_types import Issue, Snapshot, Selection, Identity, Status, ReadinessReview
 from .execution_memory import invocation_lock
 from .execution_types import RuntimeObservation, RuntimeStatus, WorkerRequest
 from .git import git, value
@@ -64,8 +64,9 @@ class PersonalTrack:
                 and self.link["identity"] == self.personal.intent["original"]["identity"], "Track link identity differs")
         self.root = Path(self.link["root"])
         self.index = read_private(self.root / "index.json")
-        fields(self.index, "schema_version repository first originals")
-        require(self.index["schema_version"] == 1 and type(self.index["schema_version"]) is int
+        fields(self.index, "schema_version repository first originals" + (" selection" if self.index["schema_version"] == 2 else ""))
+        self.selection = typed(Selection, self.index["selection"]) if self.index["schema_version"] == 2 else None
+        require(self.index["schema_version"] in (1, 2) and type(self.index["schema_version"]) is int
                 and digest(self.index) == self.link["index"]
                 and self.index["repository"] == self.personal.plan["repository"]
                 and type(self.index["originals"]) is list and 1 <= len(self.index["originals"]) <= 8,
@@ -79,20 +80,38 @@ class PersonalTrack:
         originals = [self.archive.original(r) for r in self.index["originals"]]
         require(len({o.issue.identity for o in originals}) == len(originals)
                 and all(o.repository.id == self.personal.repository_id for o in originals)
-                and any(data(o.issue.identity) == self.link["identity"] for o in originals), "Ambiguous track originals")
+, "Ambiguous track originals")
         self.originals = {o.issue.identity: o for o in originals}
         registration = read_private(self.root / "registration.json")
         fields(registration, "view approval")
         view = registration["view"]
-        fields(view, "schema_version repository setup numbers snapshot checkpoint")
+        fields(view, "schema_version repository setup numbers snapshot checkpoint" + (" selection" if view["schema_version"] == 2 else ""))
         binding = {**view, "snapshot": data(replace(typed(Snapshot, view["snapshot"]), observed_at=0))}
-        require(type(view["schema_version"]) is int and view["schema_version"] == 1
+        require(type(view["schema_version"]) is int and view["schema_version"] in (1, 2)
                 and registration["approval"] == "personal-track:" + digest(binding)
                 and view["repository"] == self.index["repository"]
                 and view["setup"] == first.intent["approval"]
                 and sorted(view["numbers"]) == sorted(o.issue.number for o in originals)
                 and read_private(first.state / LINK)["snapshot"] == digest(view["snapshot"]),
                 "Retain the exact original track selection/approval evidence")
+        # Additional admitted identities are authenticated by the existing
+        # setup links and archive, never by current membership or a new ledger.
+        pointers = [(path, read_private(path)) for path in sorted((self.root / "links").glob("*.json"))]
+        if not any(pointer["identity"] == self.link["identity"] for _, pointer in pointers):
+            pointers.append((self.root / "links" / (digest(self.link["identity"]) + ".json"), self.link))
+        for path, pointer in pointers:
+            personal = load_state(Path(pointer["directory"]))
+            identity = typed(Identity, pointer["identity"])
+            require(pointer["index"] == self.link["index"] and pointer["setup"] == personal.intent["approval"]
+                    and pointer["identity"] == personal.intent["original"]["identity"] and path.stem == digest(identity),
+                    "Admitted setup link differs")
+            if identity not in self.originals:
+                reference = self.archive.frozen_reference(identity)
+                require(reference is not None, "Retain the actual admitted original witness")
+                original = self.archive.original(reference)
+                require(data(original.issue) == personal.intent["original"], "Setup witness differs from admitted original")
+                self.originals[identity] = original
+        require(any(data(i) == self.link["identity"] for i in self.originals), "Missing owning admitted identity")
         # The registration index remains the first identity witness. A later
         # admitted version is already named by the existing prepared packet.
         # Bind that pointer to its original independent Worker material; owning
@@ -130,10 +149,14 @@ class PersonalTrack:
             self.originals[identity] = witness
 
     @staticmethod
-    @read_operation("track.registration", transport=lambda c, numbers: c.transport)
-    def registration(c, numbers):
+    @read_operation("track.registration", transport=lambda c, numbers, **k: c.transport)
+    def registration(c, numbers, *, selector=None):
         require(type(numbers) is tuple and 1 <= len(numbers) <= 8 and len(set(numbers)) == len(numbers)
                 and all(type(n) is int and n > 0 for n in numbers), "Select a finite original Issue inventory")
+        selector = selector or Selection(c.personal.repository_id)
+        from .discovery_schema import validate_selection
+        validate_selection(selector)
+        require(selector.repository_id == c.personal.repository_id, "Wrong backlog repository identity")
         c.live()
         require(c.record() is None, "Select the track before the first scope context; never adopt/reset executed work")
         require(c.personal.plan["checkout"]["ref"] == "refs/heads/" + c.personal.plan["repository"]["default_branch"]
@@ -141,17 +164,19 @@ class PersonalTrack:
         observation = c.fresh()
         PersonalTrack.native_base(c)
         snapshot = observation.snapshot
-        require(complete_snapshot(snapshot), "Complete native discovery required")
+        from .discovery import selection_complete, selected_member
+        require(selection_complete(selector, (snapshot,)), "Required selector membership/order observations are incomplete")
         originals = [i for i in snapshot.issues if i.number in numbers]
         require(len(originals) == len(numbers) and c.personal.plan["issue"] in numbers
-                and all(i.state == "open" for i in originals), "Observed open original Issues required")
-        view = {"schema_version": 1, "repository": c.personal.plan["repository"], "setup": c.personal.intent["approval"],
+                and all(i.state == "open" for i in originals)
+                and all(selected_member(selector, i) is True and i.identity not in selector.context for i in originals if i.number == c.personal.plan["issue"]), "Observed open original Issues required")
+        view = {"schema_version": 2, "selection": data(selector), "repository": c.personal.plan["repository"], "setup": c.personal.intent["approval"],
             "numbers": sorted(numbers), "snapshot": data(snapshot), "checkpoint": c.memory.observation()["checkpoint"]}
         binding = {**view, "snapshot": data(replace(snapshot, observed_at=0))}
         return view, "personal-track:" + digest(binding)
 
     @staticmethod
-    def native_base(c):
+    def native_base(c, *, current=False):
         """Observe the actual default ref before a new original admission."""
         from .discovery_github import GitHubDiscoveryAdapter
         from .policy_schema import sha
@@ -164,12 +189,12 @@ class PersonalTrack:
                 and row.get("name") == p["repository"]["default_branch"] and type(row.get("commit")) is dict,
                 "UNKNOWN: native default source identity unavailable")
         sha(row["commit"].get("sha"))
-        require(row["commit"]["sha"] == p["checkout"]["head"], "Current native base differs from original admission source")
+        require(current or row["commit"]["sha"] == p["checkout"]["head"], "Current native base differs from original admission source")
         return row["commit"]["sha"]
 
     @classmethod
     @read_operation("track.register", transport=lambda cls, c, numbers, **k: c.transport)
-    def register(cls, c, numbers, *, reviewed, authorized):
+    def register(cls, c, numbers, *, reviewed, authorized, selector=None):
         require(authorized is True, "Separately approve original-track evidence writes")
         with invocation_lock(c.memory.control, memory=c.memory):
             path = c.personal.state / LINK
@@ -178,7 +203,7 @@ class PersonalTrack:
                 require(sorted(o.issue.number for o in track.originals.values()) == sorted(numbers), "Original track cannot be replaced")
                 return track
             require(not c.episode, "Accounting episode must retain its original track attachment")
-            view, token = cls.registration(c, numbers)
+            view, token = cls.registration(c, numbers, selector=selector)
             require(token == reviewed, "Track original observation changed; review again")
             root = c.personal.state / "track"
             create_private(root)
@@ -195,7 +220,7 @@ class PersonalTrack:
             snapshot = typed(Snapshot, view["snapshot"])
             references = [archive.frozen_reference(i.identity) or archive.freeze(snapshot, i.identity)
                 for i in sorted(snapshot.issues, key=lambda i: i.number) if i.number in numbers]
-            index = {"schema_version": 1, "repository": view["repository"], "first": str(c.personal.directory), "originals": references}
+            index = {"schema_version": 2, "selection": view["selection"], "repository": view["repository"], "first": str(c.personal.directory), "originals": references}
             immutable(root / "index.json", index)
             from .personal_track_preparation import unsigned_policy
             _, source, claims = unsigned_policy(c)
@@ -212,7 +237,7 @@ class PersonalTrack:
 
     def links(self):
         paths = sorted((self.root / "links").glob("*.json"))
-        require(1 <= len(paths) <= len(self.originals), "Track links exceed original finite inventory")
+        require(1 <= len(paths) <= (self.selection.maximum_tasks if self.selection else len(self.originals)), "Finite admitted task count exhausted")
         rows = [read_private(p) for p in paths]
         effective_rows = []
         for p, row in zip(paths, rows):
@@ -239,13 +264,22 @@ class PersonalTrack:
 
     def seed(self):
         snapshot = typed(Snapshot, read_private(self.root / "observations" / (self.link["snapshot"] + ".json")))
-        require(digest(snapshot) == self.link["snapshot"] and complete_snapshot(snapshot), "Original admission snapshot unavailable")
+        require(digest(snapshot) == self.link["snapshot"] and complete_snapshot(snapshot, (typed(Identity, self.link["identity"]),)), "Original admission snapshot unavailable")
         return snapshot
+
+    def witnessed_issue(self, identity):
+        if identity in self.originals:
+            return self.originals[identity].issue
+        observation = getattr(self.c, "current_observation", None)
+        require(observation is not None, "Required current dependency witness unavailable")
+        matches = [i for i in observation.snapshot.issues if i.identity == identity]
+        require(len(matches) == 1, "Required current dependency witness unavailable")
+        return matches[0]
 
     def original_issue(self, identity, observed):
         from .discovery_schema import contract_changes
-        require(identity in self.originals and observed.identity == identity, "Wrong witnessed Issue identity")
-        expected = self.c.contract_issue() if data(identity) == self.link["identity"] else self.originals[identity].issue
+        require(observed.identity == identity, "Wrong witnessed Issue identity")
+        expected = self.c.contract_issue() if data(identity) == self.link["identity"] else self.witnessed_issue(identity)
         policy = dict(self.personal.plan["contract_policy"])
         pointer = read_private(self.root / "links" / (digest(identity) + ".json"), optional=True)
         if pointer is not None and pointer["directory"] != str(self.personal.directory):
@@ -269,11 +303,16 @@ class PersonalTrack:
         self.seed()  # Existence alone is not a qualified immutable snapshot.
 
     @with_reads
-    def current(self):
+    def current(self, *, task=None):
         p = self.personal.plan
-        observation, owner = selection(Path(p["checkout"]["path"]), p["checkout"]["remote"], self.personal.repository_id, self.c.transport)
+        observation, owner = selection(Path(p["checkout"]["path"]), p["checkout"]["remote"], self.personal.repository_id, self.c.transport, backlog=self.selection, task=task)
         require(owner == p["owner"] and observation.repository == self.index["repository"]
                 and complete_snapshot(observation.snapshot, ()), "Current repository, ownership or native inventory is unknown")
+        if self.selection is None:
+            raise PersonalBlocked("FRESH_ENROLLMENT_REQUIRED", "The retained frozen track is historical evidence. Use a new isolated enrollment with an explicit current selector.")
+        from .discovery import selection_complete
+        if not selection_complete(self.selection, (observation.snapshot,)):
+            raise PersonalBlocked("SELECTOR_OBSERVATION_INCOMPLETE", "Resolve required native inventory, milestone, label or ordering observations.")
         return observation
 
     @with_reads
@@ -463,13 +502,22 @@ class PersonalTrack:
         return receipt
 
     @with_reads
-    def prerequisites(self, observation, *, transport=None, runtimes=None):
+    def external_reviews(self, snapshot):
+        """Existing independent M4 provider; no receipt or authority cache."""
+        provider, authority = self.c.readiness, self.c.readiness_authority
+        reviews = tuple(provider.reviews((snapshot,))) if provider is not None else ()
+        self.current_external_reviews = reviews  # Invocation-local observation only.
+        return reviews, authority
+
+    def prerequisites(self, observation, *, transport=None, runtimes=None, _capture=None):
         require(complete_snapshot(observation.snapshot, (self.c.contract_issue().identity,)), "Required native task/dependency coverage is unknown")
         issues = {i.identity: i for i in observation.snapshot.issues}
         selected = typed(Issue, self.personal.intent["original"])
         self.original_issue(selected.identity, issues[selected.identity])
         from .discovery import DependencyPlanner
-        planned = DependencyPlanner(clock=self.c.clock).plan((observation.snapshot,))
+        reviews, authority = self.external_reviews(observation.snapshot)
+        planned = DependencyPlanner(clock=self.c.clock, authority=authority).plan((observation.snapshot,), reviews=reviews)
+        assessed = {c.identity for c in planned.candidates if c.status == Status.DONE}
         cyclic = {identity for component in planned.cycles for identity in component}
         native = {candidate.identity: candidate.prerequisites for candidate in planned.candidates}
         pending, done = [selected.identity], set()
@@ -477,10 +525,11 @@ class PersonalTrack:
             identity = pending.pop()
             if identity in done:
                 continue
-            require(identity in self.originals and identity in issues and identity not in cyclic,
+            require(identity in issues and identity not in cyclic,
                     "A native prerequisite is missing or cyclic")
             require(complete_snapshot(observation.snapshot, (identity,)), "Required prerequisite observation is incomplete")
-            self.original_issue(identity, issues[identity])
+            if identity == selected.identity:
+                self.original_issue(identity, issues[identity])
             for edge in issues[identity].relations:
                 if edge.kind != "BLOCKED_BY" or edge.confidence != "NATIVE":
                     continue
@@ -490,11 +539,31 @@ class PersonalTrack:
                 require(len(matches) == 1 and matches[0] != selected.identity and matches[0] in native[identity],
                         "Missing/ambiguous/cyclic native prerequisite")
                 dependency = matches[0]
-                require(self.accepted(dependency, transport=transport,
-                    runtime=(runtimes or {}).get(dependency)) is not None, "Native prerequisite lacks actual accepted completion")
+                accepted = self.accepted(dependency, transport=transport, runtime=(runtimes or {}).get(dependency), _capture=_capture) if dependency in self.originals else None
+                if accepted is not None:
+                    self.original_issue(dependency, issues[dependency])
+                elif dependency in assessed and _capture is not None:
+                    review = next(r for r in reviews if r.identity == dependency)
+                    _capture[dependency] = {"kind": "EXTERNAL_READINESS", "review": data(review)}
+                elif dependency not in assessed:
+                    raise PersonalBlocked("EXTERNAL_PREREQUISITE_ASSESSMENT_REQUIRED",
+                        "Obtain a current independent M4 completed review of native product evidence and project acceptance semantics. Closure alone is insufficient; no prior ADP execution is required.")
                 pending.append(dependency)
             done.add(identity)
         return tuple(sorted(done - {selected.identity}))
+
+    def qualify_external(self, identity, subject):
+        fields(subject, "kind review")
+        require(subject["kind"] == "EXTERNAL_READINESS", "Unknown prerequisite qualification")
+        observation = self.current(task=self.personal.plan["issue"])
+        self.c.current_observation = observation
+        reviews, authority = self.external_reviews(observation.snapshot)
+        from .discovery import DependencyPlanner
+        planned = DependencyPlanner(authority=authority, clock=self.c.clock).plan((observation.snapshot,), reviews=reviews)
+        require(any(c.identity == identity and c.status == Status.DONE for c in planned.candidates)
+            and self.review_claims(tuple(r for r in reviews if r.identity == identity)) == self.review_claims((typed(ReadinessReview, subject["review"]),)),
+            "Current independent external prerequisite acceptance changed")
+        return True
 
     def publication_prerequisites(self, *, _capture=None):
         """Select operands from admitted work; reobserve them before dispatch.
@@ -503,39 +572,9 @@ class PersonalTrack:
         actual version witnesses define the required read set. Independent
         native reads and accepted-receipt checks still reject relevant drift.
         """
-        from .discovery import DependencyPlanner
-        from .discovery_types import Identity
-        snapshot = self.seed()
-        selected = typed(Identity, self.link["identity"])
-        witnesses = {identity: original.issue for identity, original in self.originals.items()}
-        witnesses[selected] = self.c.contract_issue()
-        snapshot = replace(snapshot, issues=tuple(witnesses.get(issue.identity, issue) for issue in snapshot.issues))
-        # Historical graph parsing only: use its actual recorded observation
-        # time. No candidate status/READY is consumed here; raw current native
-        # originals and accepted prerequisite receipts are qualified below.
-        planned = DependencyPlanner(clock=lambda: snapshot.observed_at).plan((snapshot,))
-        native = {candidate.identity: candidate.prerequisites for candidate in planned.candidates}
-        issues = {issue.identity: issue for issue in snapshot.issues}
-        cyclic = {identity for component in planned.cycles for identity in component}
-        pending, done = [selected], set()
-        while pending:
-            identity = pending.pop()
-            if identity in done:
-                continue
-            if identity in cyclic:
-                raise PersonalBlocked("NATIVE_DEPENDENCY_CYCLE", "Resolve the actual prerequisite cycle before dispatch; no edge was dropped.")
-            if identity not in self.originals or identity not in issues or identity not in native:
-                raise PersonalBlocked("REQUIRED_DEPENDENCY_WITNESS_UNAVAILABLE", "Observe and assess the required prerequisite witness before dispatch.")
-            explicit = {(r.target.repository.lower(), r.target.number, r.target.issue_id) for r in issues[identity].relations
-                        if r.kind == "BLOCKED_BY" and r.confidence == "NATIVE"}
-            if len(explicit) != len(native[identity]):
-                raise PersonalBlocked("REQUIRED_DEPENDENCY_WITNESS_UNAVAILABLE", "An actual native prerequisite is missing or identity-conflicting; observe it before dispatch.")
-            if identity != selected:
-                require(self.accepted(identity, **({"_capture": _capture} if _capture is not None else {})) is not None,
-                        "Publication requires actual current accepted prerequisite evidence")
-            pending.extend(native[identity])
-            done.add(identity)
-        return tuple(sorted(done - {selected}))
+        observation = self.current(task=self.personal.plan["issue"])
+        self.c.current_observation = observation
+        return self.prerequisites(observation, _capture=_capture)
 
     @network_operation("track.completion_preview", service=lambda self, product, **k: product.service)
     @historical_operation
@@ -655,7 +694,7 @@ class PersonalTrack:
         observation = self.current()
         snapshot, completed, receipts = observation.snapshot, {}, {}
         current_issues = {i.identity: i for i in snapshot.issues}
-        historical, inapplicable = {}, {}
+        historical, inapplicable, dispositions = {}, {}, {}
         links = self.links()
         active = []
         for link in links:
@@ -693,7 +732,17 @@ class PersonalTrack:
                     else:
                         completed[identity] = accepted
             else:
-                active.append(identity)
+                journal = read_private(personal.state / "run.json", optional=True)
+                disposition = journal.get("disposition") if journal else None
+                if disposition is None:
+                    active.append(identity)
+                else:
+                    dispositions[identity] = disposition["kind"]
+                    fields(disposition, "kind approval contract checkpoint")
+                    require(disposition["kind"] in ("CANCELLED", "SUPERSEDED")
+                        and disposition["contract"] == digest(typed(Issue, journal["contract"]))
+                        and all(read_private(p)["phase"] == "ACCOUNTED" for p in (personal.state / "workers").glob("*.json")),
+                        "Original cancellation is not settled")
         require(len(active) <= 1, "Only one uncompleted original/window may be active")
         reviews = []
         for identity, accepted in sorted(completed.items()):
@@ -718,7 +767,7 @@ class PersonalTrack:
             from .personal_runner import PersonalCoordinator
             current = PersonalCoordinator(personal, self.c.transport, self.c.ci_transport,
                 runtime=(runtimes or {}).get(identity), clock=self.c.clock)
-            if same_observation(current.track.seed(), snapshot):
+            if same_observation(current.track.seed(), snapshot, identity, work_policy=personal.plan["contract_policy"]):
                 worker = current.original_approval()
                 packet = self.archive.packet(prepared["packet"])
                 require(prepared["worker"] == worker["request"]["id"] and packet.identity == identity,
@@ -732,17 +781,24 @@ class PersonalTrack:
                 receipts[subject] = evidence
                 reviews.append(replace(review, evidence=evidence))
 
+        external, external_authority = self.external_reviews(snapshot)
+
         class HistoricalAuthority:
             def verify(self, evidence, *, purpose, subject):
-                return purpose == "discovery/readiness" and receipts.get(subject) == evidence
+                return purpose == "discovery/readiness" and (receipts.get(subject) == evidence or
+                    external_authority is not None and external_authority.verify(evidence, purpose=purpose, subject=subject))
 
-        planned = DependencyPlanner(authority=HistoricalAuthority(), clock=self.c.clock).plan((snapshot,), reviews=tuple(reviews))
+        planned = DependencyPlanner(authority=HistoricalAuthority(), clock=self.c.clock).plan((snapshot,), reviews=tuple({r.identity: r for r in (*external, *reviews)}.values()), selection=self.selection)
         by_identity = {candidate.identity: candidate for candidate in planned.candidates}
+        from .discovery import eligible as current_eligible
+        ordered = current_eligible(planned, scope=True)
         eligible, rows = [], []
-        for identity, original in sorted(self.originals.items(), key=lambda row: row[1].issue.number):
+        display = {i: o.issue for i, o in self.originals.items()}
+        display.update(current_issues)
+        for identity, issue in sorted(display.items(), key=lambda row: row[1].number):
             candidate = by_identity.get(identity)
             if candidate is None:
-                rows.append({"issue": original.issue.number, "identity": data(identity), "status": "UNKNOWN",
+                rows.append({"issue": issue.number, "identity": data(identity), "status": "UNKNOWN",
                     "m4_status": "UNKNOWN", "native_blockers": [], "completion": "HISTORICAL" if identity in historical else "NOT_ACCEPTED",
                     "applicability": "REQUIRED_CURRENT_TASK_OBSERVATION_UNAVAILABLE"})
                 continue
@@ -756,18 +812,31 @@ class PersonalTrack:
                 # semantic readiness. No unreviewed task is called READY.
                 status = "BLOCKED_DEPENDENCY"
             if (not active and not planned.cycles and identity not in completed and identity not in {typed(Identity, r["identity"]) for r in links} and not blockers
-                    and candidate.status == Status.NEEDS_SPEC and candidate.issue.state == "open"):
+                    and candidate in ordered and candidate.issue.state == "open"):
                 eligible.append(identity)
-            rows.append({"issue": original.issue.number, "identity": data(identity), "status": status,
+            rows.append({"issue": issue.number, "identity": data(identity), "status": dispositions.get(identity, status),
                 "m4_status": str(candidate.status), "native_blockers": blockers,
                 "completion": "VERIFIED_HISTORICAL_ACCEPTANCE_CURRENT_MERGE" if identity in historical else "NOT_ACCEPTED",
                 "applicability": inapplicable.get(identity, "CURRENT" if identity in completed else "NOT_ASSESSED")})
-        next_identity = eligible[0] if len(eligible) == 1 else None
-        return {"status": "COMPLETE" if len(completed) == len(self.originals) else "ACTIVE_ORIGINAL" if active
+        eligible.sort(key=lambda i: next(n for n, c in enumerate(ordered) if c.identity == i))
+        next_identity = eligible[0] if eligible else None
+        return {"status": "ACTIVE_ORIGINAL" if active else "COMPLETE" if all(c.status == Status.DONE for c in planned.candidates if c.selected and c.executable) and any(c.selected and c.executable for c in planned.candidates)
                 else "NEXT_SCOPE_REQUIRED" if next_identity else "NEEDS_CONTRACT_REASSESSMENT" if inapplicable else "BLOCKED", "issues": rows,
-            "next_issue": self.originals[next_identity].issue.number if next_identity else None,
+            "next_issue": current_issues[next_identity].number if next_identity else None,
             "next_admission": "NOT_AUTHORIZED", "native_observed_at": snapshot.observed_at,
             "genuine_runtime_qualification": "NOTRUN"}, observation, completed
+
+    @staticmethod
+    def review_claims(reviews):
+        return [{k: v for k, v in data(r).items() if k not in ("evidence", "observed_at", "expires_at")} for r in reviews]
+
+    def next_subject(self, snapshot, issue_number):
+        from .discovery import selected_member, selection_key, relevant_context
+        selected = next(i.identity for i in snapshot.issues if i.number == issue_number)
+        membership = [(data(i.identity), i.state, selection_key(self.selection, i)[:2]) for i in snapshot.issues
+            if selected_member(self.selection, i) is True and i.identity not in self.selection.context]
+        return {"selection": data(self.selection), "membership": sorted(membership, key=str),
+            "work": relevant_context((snapshot,), selected, work_policy=self.personal.plan["contract_policy"])}
 
     def next_binding(self, capture, view=None):
         if not self.c.episode:
@@ -780,19 +849,27 @@ class PersonalTrack:
                     "Legacy or changed NEXT reader; observe only")
         return binding
 
+    def next_consent(self, view):
+        binding = {**view, "snapshot": self.next_subject(typed(Snapshot, view["snapshot"]), view["plan"]["issue"])}
+        from .discovery_schema import contract_digest
+        binding["plan"] = approval(view["plan"])
+        binding["original"] = contract_digest(typed(Issue, view["original"]), **view["plan"]["contract_policy"])
+        binding["readiness_reviews"] = self.review_claims(tuple(typed(ReadinessReview, r) for r in view["readiness_reviews"]))
+        return binding
+
     def next_record(self):
         row = read_private(self.personal.state / "next-intent.json", optional=True)
         if row is not None:
             fields(row, "view approval setup")
             view = row["view"]
-            fields(view, "schema_version index parent parent_checkpoint parent_generation completions plan snapshot original governance" +
+            fields(view, "schema_version index parent parent_checkpoint parent_generation completions plan snapshot original governance" + (" readiness_reviews" if "readiness_reviews" in view else "") +
                    (" historical_basis" if view["schema_version"] == 2 else ""))
             snapshot = typed(Snapshot, view["snapshot"])
-            binding = {**view, "snapshot": data(replace(snapshot, observed_at=0))}
+            binding = self.next_consent(view) if "readiness_reviews" in view else {**view, "snapshot": data(replace(snapshot, observed_at=0))}
             require(type(view["schema_version"]) is int and view["schema_version"] == (2 if self.c.episode else 1)
                     and row["approval"] == ("personal-next2:" if view["schema_version"] == 2 else "personal-next:") + digest(binding) and row["setup"] == approval(view["plan"])
                     and view["index"] == self.link["index"] and view["parent"] == self.link["identity"]
-                    and complete_snapshot(snapshot), "Original next-intent schema/consent/observation changed")
+                    and complete_snapshot(snapshot, (typed(Identity, view["original"]["identity"]),)), "Original next-intent schema/consent/observation changed")
             sha(view["parent_checkpoint"])
         return row
 
@@ -826,7 +903,7 @@ class PersonalTrack:
             return child, True
         return child, False
 
-    @network_operation("track.next_preview", service=lambda self, product, choices, **k: product.service)
+    @read_operation("track.next_preview", transport=lambda self, product, choices, **k: self.c.transport)
     @with_reads
     @historical_operation
     def next_preview(self, product, choices, *, approved=None, _observation=None):
@@ -861,23 +938,25 @@ class PersonalTrack:
             require(not self.c.episode or retained["view"]["schema_version"] == 2, "Legacy NEXT is observation-only")
             require(self.c.clock() < plan["window"]["expires_at"], "The original next window expired; never renew this intent")
             capture = {} if self.c.episode else None
-            _, observation, completed = self.status(transport=product.transport, _history_capture=capture)
+            current_status, observation, completed = self.status(transport=product.transport if product is not None else None, _history_capture=capture)
+            require(current_status["next_issue"] == choices.issue, "Current eligible successor changed; retain the old intent as evidence")
             self.next_binding(capture, retained["view"])
-            require(same_observation(observation.snapshot, typed(Snapshot, retained["view"]["snapshot"]))
+            require(self.review_claims(getattr(self, "current_external_reviews", ())) == self.review_claims(tuple(typed(ReadinessReview, r) for r in retained["view"]["readiness_reviews"])), "Current independently assessed prerequisite claims changed")
+            require(self.next_subject(observation.snapshot, choices.issue) == self.next_subject(typed(Snapshot, retained["view"]["snapshot"]), choices.issue)
                     and {digest(i): digest(r) for i, r in completed.items()} == retained["view"]["completions"],
                     "Retained next intent no longer matches current native/acceptance evidence")
             return {"status": "NEXT_PROPOSED_RETAINED", "result": retained["view"],
                 "approval": retained["approval"], "setup_approval": retained["setup"]}
+        require(self.selection is not None and len(self.links()) < self.selection.maximum_tasks, "Finite admitted task count exhausted; no new successor authority")
         capture = {} if self.c.episode else None
-        state, observation, completed = self.status(transport=product.transport, _history_capture=capture)
+        state, observation, completed = self.status(transport=product.transport if product is not None else None, _history_capture=capture)
         if _observation is not None:
             _observation.append((state, observation, completed, capture))
         require(state["status"] == "NEXT_SCOPE_REQUIRED" and state["next_issue"] == choices.issue,
-                "Exactly one independently eligible original needs a new explicit scope/window")
+                "The current first eligible Issue needs its exact scope/window")
         p = self.personal.plan
-        with product.service.bounded():
-            facts = product.facts()
-        base = facts["base_sha"]
+        base = self.native_base(self.c, current=True)
+        facts = {"base_ref": "refs/heads/" + p["repository"]["default_branch"]}
         root = Path(p["checkout"]["path"])
         try:
             require(SHA.fullmatch(value(root, "rev-parse", "--verify", base + "^{commit}")), "Exact base is not a commit")
@@ -887,25 +966,24 @@ class PersonalTrack:
                 and observation.checkout["ref"] == facts["base_ref"]
                 and not value(root, "status", "--porcelain", "--untracked-files=all"),
                 "Select the clean current native default/base source; tree equivalence is insufficient")
-        expected_directory = self.root / "windows" / digest(next(i for i, o in self.originals.items() if o.issue.number == choices.issue))
+        expected_directory = self.root / "windows" / digest(next(i.identity for i in observation.snapshot.issues if i.number == choices.issue))
         require(choices.directory == expected_directory, "Next window has one immutable deterministic evidence destination")
         plan, original, docs = plan_personal(observation, p["owner"], choices, approved=approved,
             ci_transport=self.c.ci_transport, clock=self.c.clock)
-        require(original == data(next(o.issue for o in self.originals.values() if o.issue.number == choices.issue)),
-                "Next original version/scope changed")
         checkpoint = self.c.memory.observation()
         view = {"schema_version": 2 if self.c.episode else 1, "index": self.link["index"], "parent": self.link["identity"],
             "parent_checkpoint": checkpoint["checkpoint"], "parent_generation": checkpoint["state"]["generation"],
             "completions": {digest(i): digest(r) for i, r in completed.items()}, "plan": plan,
-            "snapshot": data(observation.snapshot), "original": original, "governance": docs}
+            "snapshot": data(observation.snapshot), "original": original, "governance": docs,
+            "readiness_reviews": [data(r) for r in getattr(self, "current_external_reviews", ())]}
         # Actual observation time is retained, but it grants no scope/authority;
         # repeating the same complete GET contents cannot change the consent.
         view.update(self.next_binding(capture))
-        binding = {**view, "snapshot": data(replace(observation.snapshot, observed_at=0))}
+        binding = self.next_consent(view)
         return {"status": "NEXT_PROPOSED", "result": view,
             "approval": ("personal-next2:" if self.c.episode else "personal-next:") + digest(binding), "setup_approval": approval(plan)}
 
-    @network_operation("track.next", service=lambda self, product, choices, **k: product.service)
+    @read_operation("track.next", transport=lambda self, product, choices, **k: self.c.transport)
     @with_reads
     @historical_operation
     def next(self, product, choices, *, reviewed, setup_approval, authorized):
@@ -939,14 +1017,14 @@ class PersonalTrack:
                 current, observation, completed, capture = admitted[0]
             else:
                 capture = {} if self.c.episode else None
-                current, observation, completed = self.status(transport=product.transport, _history_capture=capture)
+                current, observation, completed = self.status(transport=product.transport if product is not None else None, _history_capture=capture)
             self.next_binding(capture, view)
-            require(current["next_issue"] in (None, choices.issue)
+            require(self.review_claims(getattr(self, "current_external_reviews", ())) == self.review_claims(tuple(typed(ReadinessReview, r) for r in view["readiness_reviews"])), "Current independently assessed prerequisite claims changed")
+            require(current["next_issue"] == choices.issue
                     and {digest(i): digest(r) for i, r in completed.items()} == view["completions"]
-                    and same_observation(observation.snapshot, typed(Snapshot, view["snapshot"])),
+                    and self.next_subject(observation.snapshot, choices.issue) == self.next_subject(typed(Snapshot, view["snapshot"]), choices.issue),
                     "Original next-intent observations changed")
-            with product.service.bounded():
-                require(product.facts()["base_sha"] == view["plan"]["checkout"]["head"], "Current native base changed before next admission")
+            require(self.native_base(self.c, current=True) == view["plan"]["checkout"]["head"], "Current native base changed before next admission")
             parent = self.c.memory.observation()
             require(parent["state"]["generation"] == view["parent_generation"], "Previous generation changed")
             if parent["local_owner"]:
@@ -956,14 +1034,15 @@ class PersonalTrack:
             else:
                 require(parent["state"]["owner"] is None, "Previous owner is uncertain")
             plan = view["plan"]
-            with product.service.bounded():
-                require(product.facts()["base_sha"] == plan["checkout"]["head"], "Current native base changed after previous owner release")
+            require(self.native_base(self.c, current=True) == plan["checkout"]["head"], "Current native base changed after previous owner release")
             if self.c.episode:
                 # Handoff is a permitted canonical transition, not permission
                 # to reinterpret the historical reader or next intent.
                 fresh = {}
                 self.personal.active(memory=self.c.memory, _capture=fresh)
                 self.next_binding(fresh, view)
+            require(len(self.links()) < self.selection.maximum_tasks, "Finite admitted task count exhausted")
+            self.archive.freeze(typed(Snapshot, view["snapshot"]), typed(Identity, view["original"]["identity"]))
             snapshot_reference = content(self.root / "observations", view["snapshot"])
             link = {"schema_version": 1, "root": str(self.root), "index": self.link["index"],
                 "identity": view["original"]["identity"], "directory": plan["effects"]["directory"], "setup": setup_approval,

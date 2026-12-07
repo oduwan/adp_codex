@@ -40,7 +40,7 @@ POLICY_ASSENT = "I reviewed the supplied current project governance: this exact 
 TOKEN = re.compile(r"publish[12]\.([0-9]{1,12})\.([0-9]{1,12})\.([0-9a-f]{32})\.([0-9a-f]{64})\Z")
 
 
-def read_originals(read, repository_id, name, bases, *, clock, request_limit, _issues=None, contract_policy=None):
+def read_originals(read, repository_id, name, bases, *, clock, request_limit, _issues=None, contract_policy=None, required_fields=()):
     """Existing stable bounded native original read; never a complete inventory."""
     require(type(bases) is tuple and 1 <= len(bases) <= 8 and len(set(bases)) == len(bases), "Bounded unique task operands required")
     observer = GitHubDiscoveryAdapter(name, read,
@@ -63,7 +63,9 @@ def read_originals(read, repository_id, name, bases, *, clock, request_limit, _i
             _issues.append(issue)
         from .discovery_schema import contract_digest
         contracts[issue.url] = {"identity": data(issue.identity), "contract": contract_digest(issue, **(contract_policy or {})), "state": issue.state}
-    incomplete = next((item for item in observer._coverage_items if item.status != "COMPLETE"), None)
+    required_metadata = set(required_fields) | ({"labels"} if (contract_policy or {}).get("governing_labels") else set()) | ({"assignees"} if (contract_policy or {}).get("governing_assignees") else set())
+    incomplete = next((item for item in observer._coverage_items if item.status != "COMPLETE"
+        and (":metadata:" not in item.name or item.name.rsplit(":", 1)[1] in required_metadata)), None)
     if incomplete is not None:
         raise PersonalBlocked("REQUIRED_ISSUE_OBSERVATION_INCOMPLETE", "Required native observation " + incomplete.name +
             " is " + incomplete.status + "; resolve pagination, access or relevant drift before dispatch.")
@@ -172,7 +174,8 @@ class PersonalPublication:
         if _qualified is not None:
             prerequisites, subjects = _qualified["prerequisites"], _qualified["subjects"]
             for identity in prerequisites:
-                require(identity in subjects and self.c.track.accepted(identity, _qualified=subjects[identity]) is not None,
+                require(identity in subjects and (self.c.track.qualify_external(identity, subjects[identity]) if type(subjects[identity]) is dict
+                    else self.c.track.accepted(identity, _qualified=subjects[identity]) is not None),
                         "Accepted prerequisite qualification missing")
         else:
             prerequisites = self.c.track.publication_prerequisites(_capture=subjects) if self.c.track is not None else ()
@@ -181,7 +184,7 @@ class PersonalPublication:
             require(observations == _qualified["observations"], "Original-ticket scope or native evidence changed")
         else:
             selected = [i for i in issues if i.identity.issue_id == p["issue_id"]]
-            require(len(selected) == 1 and self.c.original_matches(selected[0]), "Original scope or native dependencies changed")
+            require(len(selected) == 1 and self.c.original_matches(selected[0], allow_closed=True), "Original scope or native dependencies changed")
             if self.c.track is None:
                 require(not p["native_prerequisites"], "Native prerequisites need actual accepted completion")
             else:
@@ -244,15 +247,29 @@ class PersonalPublication:
         # existing full-preflight map remains compatible and independently read.
         originals = (self.c.track.originals if prerequisites is None else prerequisites)
         return (primary, *(self.target.api + "/issues/" + str(number)
-            for number in sorted(self.c.track.originals[i].issue.number for i in originals)
+            for number in sorted(self.c.track.witnessed_issue(i).number for i in originals)
             if number != self.personal.plan["issue"]))
 
     @measured("publication.current_original")
     def current_original(self, *, _issues=None, _prerequisites=None):
         bases = self.original_bases() if _prerequisites is None else self.original_bases(prerequisites=_prerequisites)
-        return read_originals(self.read, self.personal.repository_id, self.personal.plan["repository"]["name"], bases,
-            clock=self.clock, request_limit=self.service.limits.request_limit, _issues=_issues,
-            contract_policy=self.personal.plan.get("contract_policy"))
+        issues = [] if _issues is None else _issues
+        result = read_originals(self.read, self.personal.repository_id, self.personal.plan["repository"]["name"], bases,
+            clock=self.clock, request_limit=self.service.limits.request_limit, _issues=issues,
+            contract_policy=self.personal.plan.get("contract_policy"),
+            required_fields=(("milestone",) if self.c.track and self.c.track.selection.milestone is not None else ()) +
+                (("labels",) if self.c.track and self.c.track.selection.labels else ()))
+        self.last_original_issues = tuple(issues)
+        return result
+
+    def require_current_dispatch(self):
+        from .discovery import selected_member
+        chosen = next(i for i in self.last_original_issues if i.number == self.personal.plan["issue"])
+        self.c.original_matches(chosen)
+        if self.c.track is not None and (selected_member(self.c.track.selection, chosen) is not True
+                or chosen.identity in self.c.track.selection.context):
+            raise PersonalBlocked("CURRENT_TASK_REMOVED_FROM_SELECTION", "No new dispatch after membership changes; original settlement remains separate.")
+        require(self.c.record() is None or "disposition" not in self.c.record(), "The owning attempt was explicitly cancelled/superseded")
 
     def remote(self, *, _identity=None):
         p = self.personal.plan
@@ -434,6 +451,7 @@ class PersonalPublication:
         expected_original = row["view"]["original_observation"]
         current = {}
         require(self.original(_qualified=_entry[6], _capture=current) == expected_original, "Original-ticket scope or native evidence changed")
+        self.require_current_dispatch()
         old = self.remote(_identity=current["identity"])
         require(old == row["view"]["expected_old"], "Remote authority or exact ref changed before CAS")
         if capture is not None:

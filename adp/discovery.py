@@ -6,11 +6,12 @@ import time
 from dataclasses import replace
 
 from .guard_types import data
+from .errors import ADPError
 from .schema import bundle, integer, require
 from .discovery_schema import (MAX_ITEMS, digest, json_value, key, validate_identity,
-    validate_progress, validate_review, validate_snapshot, validate_track, work_contract, contract_authors)
+    validate_progress, validate_review, validate_snapshot, validate_track, validate_selection, work_contract, contract_authors)
 from .discovery_types import (Candidate, Identity, MemoryBinding, ProgressRecord,
-    ReadinessAuthority, ReadinessReview, Snapshot, Status, Track)
+    ReadinessAuthority, ReadinessReview, Selection, Snapshot, Status, Track)
 
 
 class MemoryProgressAdapter:
@@ -89,7 +90,7 @@ def relevant_context(snapshots, selected, *, extra=(), work_policy=None):
                     continue  # Historical unmerged work is provenance, not current work.
                 linked.append({"target": data(target), "pull": None if pull is None else
                     {"identity": data(pull.identity), "identity_matches": target.issue_id in (None, pull.identity.issue_id),
-                     **{name: getattr(pull, name) for name in ("state", "head_sha", "head_ref", "head_repository_id", "base_sha", "base_ref", "merged", "draft")}}})
+                     **{name: getattr(pull, name) for name in ("state", "head_sha", "head_ref", "head_repository_id", "base_sha", "base_ref", "merged", "draft", "merge_sha", "merged_at", "merged_by")}}})
         rows.append({"repository": data(snapshot.repository), "contract": work_contract(issue, **(work_policy or {})),
             "state": issue.state, "prerequisites": sorted(native, key=str), "pulls": sorted(linked, key=str),
             "hierarchy": sorted((data(r.target) for r in issue.relations if r.kind == "SUB_ISSUE"), key=str)})
@@ -134,7 +135,7 @@ def _retain(old, current, limit):
     return tuple(records[k] for k in sorted(records))
 
 
-def complete_snapshot(snapshot, identities=None):
+def complete_snapshot(snapshot, identities=None, *, fields=()):
     required = {"repository", "repository-refresh", "issues", "pulls", "issues-refresh", "pulls-refresh",
                 "inventory-stable", "context-stable"}
     selected = None if identities is None else set(identities)
@@ -151,10 +152,90 @@ def complete_snapshot(snapshot, identities=None):
             continue
         prefix = "issue:" + key(issue.identity)
         required.update(prefix + ":" + name for name in ("comments", "timeline", "blocked_by", "sub_issues", "current", "stable"))
+        required.update(prefix + ":metadata:" + name for name in fields)
     prefixes = None if selected is None else tuple("issue:" + key(i) + ":" for i in selected)
-    applicable = [c for c in snapshot.coverage if prefixes is None or c.name in required
-        or c.name.startswith(prefixes)]
+    applicable = [c for c in snapshot.coverage if (":metadata:" not in c.name or c.name.rsplit(":", 1)[1] in fields)
+        and (prefixes is None or c.name in required or c.name.startswith(prefixes))]
     return required <= {c.name for c in applicable} and all(c.status == "COMPLETE" for c in applicable)
+
+
+def selected_member(selection, issue):
+    """None is a missing required field, never an empty/excluded member."""
+    if issue.identity.repository_id != selection.repository_id:
+        return False
+    if selection.milestone is not None:
+        if not issue.milestone_observed:
+            return None
+        if issue.milestone != selection.milestone:
+            return False
+    if selection.labels:
+        if not issue.labels_observed:
+            return None
+        if not set(selection.labels) <= set(issue.labels):
+            return False
+    return True
+
+
+def selection_key(selection, issue):
+    rank = 0
+    if selection.order == "PRIORITY_LABELS":
+        require(issue.labels_observed, "Required priority-label observation is unavailable")
+        rank = min((n for n, label in enumerate(selection.priority_labels) if label in issue.labels), default=len(selection.priority_labels))
+    return rank, issue.number, issue.identity
+
+
+def selection_complete(selection, snapshots):
+    selected = [s for s in snapshots if s.repository.id == selection.repository_id]
+    if len(selected) != 1 or not complete_snapshot(selected[0], ()):
+        return False
+    snapshot = selected[0]
+    coverage = {c.name: c.status for c in snapshot.coverage}
+    if any(c.name.startswith("invalid-issue:") for c in snapshot.coverage):
+        return False  # An omitted inventory node could change membership/order.
+    for issue in snapshot.issues:
+        if issue.identity in selection.context:
+            continue  # Explicit context is never eligible for dispatch.
+        member = selected_member(selection, issue)
+        if member is None:
+            return False
+        fields = ["milestone"] if selection.milestone is not None else []
+        if (selection.labels and (selection.milestone is None or issue.milestone == selection.milestone)
+                or member and selection.order == "PRIORITY_LABELS"):
+            fields.append("labels")
+        for field in fields:
+            if coverage.get("issue:" + key(issue.identity) + ":metadata:" + field) != "COMPLETE":
+                return False
+    return True
+
+
+def eligible(track, *, scope=False):
+    """Current eligible set in declared order; DAG waves do not rank READY."""
+    require(track.selection_complete, "Required current selector membership/order observations are incomplete")
+    statuses = {Status.READY, Status.NEEDS_SPEC} if scope else {Status.READY}
+    candidates = [c for c in track.candidates if c.selected and c.executable and c.observed
+                  and c.issue.state == "open" and c.status in statuses]
+    return tuple(sorted(candidates, key=lambda c: selection_key(track.selection, c.issue)
+        if track.selection is not None else (0, c.issue.number, c.identity)))
+
+
+def classify_pulls(issue, snapshot, *, owned=None):
+    """Native classification; neither a link nor a merge proves acceptance."""
+    result = []
+    for relation in issue.relations:
+        if relation.kind != "PULL_REQUEST":
+            continue
+        target = relation.target
+        matches = [p for p in snapshot.pulls if snapshot.repository.name.lower() == target.repository.lower()
+            and p.number == target.number and target.issue_id in (None, p.identity.issue_id)]
+        if len(matches) != 1:
+            result.append((None, "UNVERIFIED"))
+            continue
+        pull = matches[0]
+        classification = ("HISTORICAL_UNMERGED" if pull.state == "closed" and pull.merged is False else
+            "CURRENT_OWNED" if pull.state == "open" and pull.identity == owned else
+            "ACTIVE_WORK" if pull.state == "open" else "MERGED_CONTEXT" if pull.merged is True else "UNVERIFIED")
+        result.append((pull, classification))
+    return tuple(result)
 
 
 class DependencyPlanner:
@@ -167,15 +248,20 @@ class DependencyPlanner:
         validate_review(review)
         if review.identity != issue.identity or review.evidence is None or self.authority is None:
             return False
-        if review.evidence.reviewer in contract_authors(issue) or not (review.observed_at <= now <= review.expires_at
-                and 0 < review.expires_at - review.observed_at <= 3600):
+        if not (review.observed_at <= now <= review.expires_at and 0 < review.expires_at - review.observed_at <= 3600):
             return False
-        subject = review_subject(snapshots, review)
+        try:
+            if review.evidence.reviewer in contract_authors(issue):
+                return False
+            subject = review_subject(snapshots, review)
+        except ADPError:
+            return False  # Missing governed context is not a current judgment.
         return review.evidence.subject == subject and self.authority.verify(
             review.evidence, purpose="discovery/readiness", subject=subject) is True
 
     def plan(self, snapshots: tuple[Snapshot, ...], *, previous: Track | None = None,
-             reviews: tuple[ReadinessReview, ...] = (), memory: tuple[MemoryProgressAdapter, ...] = ()) -> Track:
+             reviews: tuple[ReadinessReview, ...] = (), memory: tuple[MemoryProgressAdapter, ...] = (),
+             selection: Selection | None = None) -> Track:
         require(type(snapshots) is tuple and 0 < len(snapshots) <= 16, "Select bounded repository snapshots")
         now = self.clock()
         integer(now)
@@ -193,6 +279,12 @@ class DependencyPlanner:
         if previous is not None:
             validate_track(previous)
             old = {c.identity: c for c in previous.candidates}
+            if selection is None:
+                selection = previous.selection
+        if selection is not None:
+            validate_selection(selection)
+            require(any(s.repository.id == selection.repository_id for s in snapshots), "Selected backlog repository identity is unavailable")
+        membership_complete = selection is None or selection_complete(selection, snapshots)
         observations, repositories, numbers, prs, snapshot_map = {}, {}, {}, {}, {}
         for snapshot in snapshots:
             repo = snapshot.repository
@@ -237,7 +329,8 @@ class DependencyPlanner:
                     if pr is None or relation.target.issue_id is not None and pr.identity.issue_id != relation.target.issue_id:
                         missing[identity].append("Linked PR metadata is absent or identity changed")
                     else:
-                        heads[identity].append((key(pr.identity), pr.head_sha))
+                        if pr.state != "closed" or pr.merged is not False:
+                            heads[identity].append((key(pr.identity), pr.head_sha))
                         linked[identity].append(pr)
                     continue
                 if relation.confidence == "NATIVE" and relation.kind == "BLOCKED_BY":
@@ -268,7 +361,9 @@ class DependencyPlanner:
             status = Status.READY
             if snapshot is None:
                 status, why = Status.UNKNOWN, ["Issue absent from refresh; prior observation/evidence retained"]
-            elif not complete_snapshot(snapshot, (identity,)):
+            elif not complete_snapshot(snapshot, (identity,), fields=(
+                    *(("labels",) if review is not None and review.governing_labels else ()),
+                    *(("assignees",) if review is not None and review.governing_assignees else ()))):
                 status, why = Status.UNKNOWN, ["Required selected-Issue or inventory observation is incomplete"]
             elif missing[identity]:
                 status, why = Status.BLOCKED_DEPENDENCY, missing[identity]
@@ -282,6 +377,8 @@ class DependencyPlanner:
                 status, why = Status.NEEDS_SPEC, list(review.conflicts) + tentative[identity] + ["Scope/acceptance or inferred relationships require clarification"]
             elif review.completed:
                 status, why = Status.DONE, ["Independently verified current product disposition; forge closure alone was insufficient"]
+            elif not review.executable:
+                status, why = Status.CONTEXT, ["Independently assessed contextual scope; no implementation dispatch"]
             elif review.duplicate_of is not None:
                 status, why = Status.BLOCKED_DEPENDENCY, ["Confirmed duplicate/superseded task; canonical work is retained separately"]
             elif review.policy != "KNOWN" or not review.policy_references:
@@ -313,23 +410,36 @@ class DependencyPlanner:
                 status, why = Status.UNKNOWN, ["Previously live assignment retained; current M1 observation is required before proposing new work"]
             if status == Status.READY:
                 why = ["Verified bounded scope, known external policies and observed prerequisites; proposal only"]
+            member = True if selection is None else selected_member(selection, issue)
+            context = selection is not None and identity in selection.context or review is not None and not review.executable
+            if member is None and status != Status.IN_PROGRESS:
+                status, why = Status.UNKNOWN, ["Required native selector membership field is unavailable"]
+            elif (member is False or context) and status in (Status.READY, Status.NEEDS_SPEC):
+                status, why = Status.CONTEXT, ["Context outside executable selection; no implementation dispatch"]
             statuses[identity], reasons[identity] = status, why
         # Resolve readiness to a fixed point. DONE is the only accepted
         # prerequisite disposition; no FAIL/SKIP/UNKNOWN or open PR is a PASS.
         for _ in range(len(graph)):
             changed = False
             for identity in sorted(graph):
-                if statuses[identity] in {Status.READY, Status.IN_PROGRESS, Status.DONE} and any(statuses[d] != Status.DONE for d in graph[identity]):
+                if statuses[identity] in {Status.READY, Status.IN_PROGRESS, Status.DONE, Status.NEEDS_SPEC} and any(statuses[d] != Status.DONE for d in graph[identity]):
+                    additional = reasons[identity] if statuses[identity] == Status.NEEDS_SPEC else []
                     statuses[identity] = Status.BLOCKED_DEPENDENCY
-                    reasons[identity] = ["Explicit prerequisite has no verified DONE disposition"]
+                    reasons[identity] = ["Explicit prerequisite has no verified DONE disposition", *additional]
                     changed = True
             if not changed:
                 break
         # Topological order includes only nodes whose internal prerequisites can
         # be ordered. Cycles and their dependants remain explicitly unordered.
         remaining, order = {i: set(d) for i, d in graph.items()}, []
+        def ordering(identity):
+            issue = observations[identity]
+            if selection is not None and selected_member(selection, issue) is True:
+                if selection.order != "PRIORITY_LABELS" or issue.labels_observed:
+                    return selection_key(selection, issue)
+            return (len(selection.priority_labels) + 1 if selection is not None else 0, issue.number, identity)
         while remaining:
-            available = sorted(i for i, deps in remaining.items() if not deps)
+            available = sorted((i for i, deps in remaining.items() if not deps), key=ordering)
             if not available:
                 break
             order.extend(available)
@@ -348,21 +458,30 @@ class DependencyPlanner:
             history = (digest(observations[identity]),)
             require(len(head_history) <= 64, "PR evidence capacity exhausted; explicit disposition required")
             repo = snapshot_map[identity].repository if identity in snapshot_map else prior.repository
+            member = selection is None or selected_member(selection, observations[identity]) is True
+            executable = member and not (selection is not None and identity in selection.context
+                or assessments[identity] is not None and not assessments[identity].executable)
+            if any(r.kind == "SUB_ISSUE" for r in observations[identity].relations):
+                assessment = assessments[identity]
+                executable = executable and assessment is not None and assessment.specification == "KNOWN" and bool(assessment.scope.strip())
             candidates.append(Candidate(identity, observations[identity], repo, statuses[identity], tuple(reasons[identity]),
                 tuple(sorted(graph[identity])), tuple(sorted(set(heads[identity]))), progress, retained_reviews, identity in snapshot_map,
-                head_history, history))
+                head_history, history, member, executable))
         if cycles:
             diagnostics.append("Cycles retained; track is not a complete DAG")
         if remaining:
             diagnostics.append("Cyclic tasks and their dependants are not in the proposed order")
         if any(not complete_snapshot(s) for s in snapshots):
-            diagnostics.append("Selected repository inventory/metadata is incomplete; no readiness is assumed")
+            diagnostics.append("Some context observations are incomplete; individual decisions use their required operands")
+        if not membership_complete:
+            diagnostics.append("Current selector membership/order observation is incomplete; NEXT cannot choose a successor")
         titles = {}
         for identity, issue in observations.items():
             titles.setdefault(issue.title.strip().casefold(), []).append(identity)
         if any(len(ids) > 1 for title, ids in titles.items() if title):
             diagnostics.append("Identical titles observed; independent scope assessments must distinguish duplicates from separate tasks")
         result = Track(tuple(sorted(snapshots, key=lambda s: s.repository.id)), tuple(candidates), tuple(order), cycles,
-                       tuple(diagnostics), digest(previous) if previous else None)
+                       tuple(diagnostics), digest(previous) if previous else None, selection=selection,
+                       selection_complete=membership_complete)
         validate_track(result)
         return result

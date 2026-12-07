@@ -16,6 +16,7 @@ class Status(StrEnum):
     BLOCKED_OPERATOR = "BLOCKED_OPERATOR"
     DONE = "DONE"
     UNKNOWN = "UNKNOWN"
+    CONTEXT = "CONTEXT"
 
 
 @dataclass(frozen=True, order=True)
@@ -76,6 +77,10 @@ class Issue:
     comments: tuple[Text, ...]
     relations: tuple[Relation, ...]
     notices: tuple[str, ...] = ()
+    milestone: int | None = None
+    milestone_observed: bool = False
+    labels_observed: bool = True
+    assignees_observed: bool = True
 
 
 @dataclass(frozen=True)
@@ -93,6 +98,9 @@ class PullRequest:
     base_ref: str | None
     merged: bool | None
     draft: bool | None
+    merge_sha: str | None = None
+    merged_at: str | None = None
+    merged_by: str | None = None
 
 
 @dataclass(frozen=True)
@@ -136,6 +144,7 @@ class ReadinessReview:
     evidence: Attestation | None = None
     governing_labels: tuple[str, ...] = ()
     governing_assignees: bool = False
+    executable: bool = True
 
 
 class ReadinessAuthority(Protocol):
@@ -176,6 +185,20 @@ class Candidate:
     observed: bool = True
     head_history: tuple[tuple[str, str | None], ...] = ()
     observation_history: tuple[str, ...] = ()
+    selected: bool = True
+    executable: bool = True
+
+
+@dataclass(frozen=True)
+class Selection:
+    """Current native membership/order, distinct from admitted identities."""
+    repository_id: str
+    milestone: int | None = None
+    labels: tuple[str, ...] = ()
+    order: str = "NUMBER"
+    priority_labels: tuple[str, ...] = ()
+    context: tuple[Identity, ...] = ()
+    maximum_tasks: int = 8
 
 
 @dataclass(frozen=True)
@@ -190,6 +213,8 @@ class Track:
     kind: str = "TRACK"
     mode: str = "READ_ONLY"
     execution_authority: str = "UNKNOWN"
+    selection: Selection | None = None
+    selection_complete: bool = True
 
 
 class DiscoveryAdapter(Protocol):

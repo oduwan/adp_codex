@@ -126,7 +126,8 @@ class AdvanceSelection:
 
 
 class PersonalCoordinator:
-    def __init__(self, personal, transport, ci_transport, *, runtime=None, clock=None):
+    def __init__(self, personal, transport, ci_transport, *, runtime=None, clock=None, readiness=None, readiness_authority=None):
+        self.readiness, self.readiness_authority = readiness, readiness_authority
         self.personal, self.transport, self.ci_transport = personal, transport, ci_transport
         self.clock = clock or (lambda: int(time.time()))
         self.memory = personal.memory()
@@ -202,7 +203,7 @@ class PersonalCoordinator:
     def record(self):
         row = read_private(self.path, optional=True)
         if row is not None:
-            fields(row, "schema_version approval generation phase revision original_review developer candidate code_review actions coordination gates feedback observations feature_administration" + (" contract contract_at" if row.get("schema_version") == 3 else ""))
+            fields(row, "schema_version approval generation phase revision original_review developer candidate code_review actions coordination gates feedback observations feature_administration" + (" contract contract_at" if row.get("schema_version") == 3 else "") + (" disposition" if "disposition" in row else ""))
             require(row["schema_version"] in (2, 3) and type(row["schema_version"]) is int
                     and row["approval"] == self.personal.intent["approval"]
                     and type(row["generation"]) is int and row["generation"] > 0,
@@ -417,8 +418,10 @@ class PersonalCoordinator:
     def fresh(self, *, _history_capture=None, _reconcile=False):
         """Complete remote admission; routine local transitions use local()."""
         self.live()
+        if self.track is not None and self.track.selection is None:
+            raise PersonalBlocked("FRESH_ENROLLMENT_REQUIRED", "Retain the frozen track as historical evidence; prepare a new isolated current selector enrollment.")
         plan = self.personal.plan
-        observation, owner = selection(Path(plan["checkout"]["path"]), plan["checkout"]["remote"], self.personal.repository_id, self.transport)
+        observation, owner = selection(Path(plan["checkout"]["path"]), plan["checkout"]["remote"], self.personal.repository_id, self.transport, backlog=self.track.selection if self.track else None, task=plan["issue"])
         self._check_checkout(observation.checkout)
         original = [i for i in observation.snapshot.issues if i.identity.issue_id == plan["issue_id"]]
         if owner != plan["owner"]:
@@ -428,8 +431,20 @@ class PersonalCoordinator:
             raise PersonalBlocked("CURRENT_TASK_IDENTITY_CONFLICT" if conflict else "SELECTED_TASK_OBSERVATION_UNAVAILABLE",
                 "The selected stable Issue identity is not completely observed. Resolve its required native Issue/decision observations before dispatch.")
         from .discovery import complete_snapshot
-        if not complete_snapshot(observation.snapshot, (original[0].identity,)):
+        required_fields = set()
+        if plan["contract_policy"]["governing_labels"] or self.track and self.track.selection and self.track.selection.labels:
+            required_fields.add("labels")
+        if plan["contract_policy"]["governing_assignees"]:
+            required_fields.add("assignees")
+        if self.track and self.track.selection and self.track.selection.milestone is not None:
+            required_fields.add("milestone")
+        if not complete_snapshot(observation.snapshot, (original[0].identity,), fields=required_fields):
             raise PersonalBlocked("REQUIRED_TASK_OBSERVATION_INCOMPLETE", "Resolve required selected-Issue identity, dependency, reference or membership observations before dispatch.")
+        if self.track is not None and self.track.selection is not None:
+            from .discovery import selected_member
+            member = selected_member(self.track.selection, original[0])
+            if member is not True or original[0].identity in self.track.selection.context:
+                raise PersonalBlocked("CURRENT_TASK_REMOVED_FROM_SELECTION" if member is False else "SELECTOR_OBSERVATION_INCOMPLETE", "Settle the original attempt before cancellation/handoff; no new dispatch.")
         if original[0].state != "open":
             raise PersonalBlocked("CURRENT_TASK_CLOSED", "Settle the original attempt and explicitly cancel/supersede it, or assess actual completion; closure is not acceptance.")
         if _reconcile:
@@ -448,9 +463,9 @@ class PersonalCoordinator:
         self.live(_history_capture=_history_capture) if _history_capture is not None else self.live()
         return observation
 
-    def original_matches(self, issue):
+    def original_matches(self, issue, *, allow_closed=False):
         from .discovery_schema import contract_changes
-        if issue.state != "open":
+        if issue.state != "open" and not allow_closed:
             raise PersonalBlocked("CURRENT_TASK_CLOSED", "Stop new dispatch and settle/cancel the owning attempt; closure alone is not acceptance.")
         before = self.contract_issue()
         changes = contract_changes(before, issue, **self.personal.plan["contract_policy"])
@@ -824,17 +839,22 @@ class PersonalCoordinator:
         from .discovery_types import Issue
         p, issues = self.personal.plan, []
         prerequisites = self.track.publication_prerequisites() if self.track is not None else ()
-        numbers = (p["issue"], *(self.track.originals[i].issue.number for i in prerequisites))
+        numbers = (p["issue"], *(self.track.witnessed_issue(i).number for i in prerequisites))
         with operation_scope(settings_for(self.transport), name="personal.worker_admission",
                 seconds=min(p["window"]["expires_at"], worker["request"]["deadline"]) - self.clock()) as budget:
             read_originals(self.transport, self.personal.repository_id, p["repository"]["name"],
                 tuple("/repos/" + p["repository"]["name"] + "/issues/" + str(n) for n in numbers),
-                clock=self.clock, request_limit=budget.maximum_calls, _issues=issues)
+                clock=self.clock, request_limit=budget.maximum_calls, _issues=issues, contract_policy=p["contract_policy"],
+                required_fields=(("milestone",) if self.track and self.track.selection.milestone is not None else ()) +
+                    (("labels",) if self.track and self.track.selection.labels else ()))
         selected = [i for i in issues if i.identity.issue_id == p["issue_id"]]
         require(len(selected) == 1, "Selected Worker task observation is unavailable")
         if self.track is not None:
             for issue in issues:
                 self.track.original_issue(issue.identity, issue)
+        if self.track is not None:
+            from .discovery import selected_member
+            require(selected_member(self.track.selection, selected[0]) is True and selected[0].identity not in self.track.selection.context, "Current task left the delegated selector before Worker dispatch")
         self.original_matches(selected[0])
         require(contract_digest(typed(Issue, worker["context"]["original"]), **p["contract_policy"]) == contract_digest(selected[0], **p["contract_policy"]),
                 "Exact Worker contract witness is stale; do not retarget this assignment")
@@ -947,10 +967,12 @@ class PersonalCoordinator:
             require(owner == p["owner"] and canonical(self.transport, p["repository"]["name"], self.personal.repository_id) == p["repository"],
                     "Current validation repository, permissions or default branch changed")
             prerequisites = self.track.publication_prerequisites() if self.track is not None else ()
-            numbers = [p["issue"], *(sorted(self.track.originals[i].issue.number for i in prerequisites) if self.track is not None else ())]
+            numbers = [p["issue"], *(sorted(self.track.witnessed_issue(i).number for i in prerequisites) if self.track is not None else ())]
             issues = []
             read_originals(self.transport, self.personal.repository_id, p["repository"]["name"], tuple("/repos/" + p["repository"]["name"] + "/issues/" + str(n) for n in numbers),
-                clock=self.clock, request_limit=budget.maximum_calls, _issues=issues)
+                clock=self.clock, request_limit=budget.maximum_calls, _issues=issues, contract_policy=p["contract_policy"],
+                required_fields=(("milestone",) if self.track and self.track.selection.milestone is not None else ()) +
+                    (("labels",) if self.track and self.track.selection.labels else ()))
             selected = [i for i in issues if i.identity.issue_id == p["issue_id"]]
             require(len(selected) == 1 and self.original_matches(selected[0]), "Original scope or native dependencies changed")
             if self.track is None:
@@ -1141,6 +1163,7 @@ class PersonalCoordinator:
         self.save(row)
 
     def _run(self):
+        require(self.record() is None or "disposition" not in self.record(), "The owning attempt is explicitly cancelled/superseded; no new dispatch")
         self.fresh(_reconcile=True)
         self.workers.fence()
         caps = self.runtime.capabilities()
@@ -1326,7 +1349,7 @@ class PersonalCoordinator:
 
     @historical_operation
     def invocation(self, operation="run"):
-        require(operation in ("run", "resume", "handoff"), "Unsupported personal invocation")
+        require(operation in ("run", "resume", "handoff", "cancel", "supersede"), "Unsupported personal invocation")
         if operation == "handoff":
             # Expiry revokes execution, not a safe explicit owner release.
             observed = self.memory.observation()
@@ -1357,6 +1380,25 @@ class PersonalCoordinator:
             _, token = self.invocation(operation)
             require(reviewed == token, "Personal invocation changed; review it again without renewing the enrollment")
             try:
+                if operation in ("cancel", "supersede"):
+                    self.live()
+                    self.workers.fence()
+                    state = self.memory.observation()["state"]
+                    from .personal_episode import settled_guards
+                    require(settled_guards(self.personal, state)
+                        and all(w["phase"] == "ACCOUNTED" for w in self.workers.records())
+                        and all(a["status"] == "OBSERVED" for a in state["execution"]["actions"].values())
+                        and not list(self.memory.control.glob("network-stop-*.json")),
+                        "Settle original Workers, effects and Guard before explicit cancellation")
+                    row = self.initialize_run()
+                    require(row["coordination"] is None and all(a["status"] == "OBSERVED"
+                        and ("worktree" not in a or a["worktree"]["status"] == "OBSERVED") for a in row["actions"].values()),
+                        "Original local transitions remain unsettled")
+                    if "disposition" not in row:
+                        row["disposition"] = {"kind": "CANCELLED" if operation == "cancel" else "SUPERSEDED",
+                            "approval": reviewed, "contract": digest(self.contract_issue()), "checkpoint": self.memory.observation()["checkpoint"]}
+                        self.save(row)
+                    return {"status": row["disposition"]["kind"], "completion": "NOT_ACCEPTED", "execution": "STOPPED"}
                 if operation == "handoff":
                     self.workers.fence()
                     execution = self.memory.observation()["state"]["execution"]

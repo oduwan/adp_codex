@@ -13,7 +13,7 @@ def issue(number=1, *, name="alpha/product", iid=None, body="Observable change w
     return {"id": number + 1000, "node_id": iid or "I-opaque-" + str(number), "number": number,
         "url": f"{API}/repos/{name}/issues/{number}", "title": "Task " + str(number), "body": body,
         "state": state, "state_reason": "completed" if state == "closed" else None,
-        "updated_at": "2026-11-09T08:00:00Z", "labels": [], "assignees": [],
+        "updated_at": "2026-11-09T08:00:00Z", "labels": [], "assignees": [], "milestone": None,
         "user": {"id": 71, "node_id": "U-author"}}
 
 

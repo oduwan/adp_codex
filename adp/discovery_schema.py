@@ -14,7 +14,7 @@ from .guard_types import data
 from .schema import JOB, KEY, bundle, encode, integer, require, string
 from .git import SHA
 from .discovery_types import (Candidate, Coverage, Identity, Issue, ProgressRecord,
-    ReadinessReview, Repository, Snapshot, Status, Target, Track)
+    ReadinessReview, Repository, Selection, Snapshot, Status, Target, Track)
 
 MAX_BYTES = 16 * 1024 * 1024
 MAX_ITEMS = 256
@@ -35,6 +35,8 @@ def work_contract(issue: Issue, *, governing_labels=(), governing_assignees=Fals
     fields are supplied explicitly by the caller, not inferred from prose.
     The complete raw Issue remains the immutable assignment/effect witness.
     """
+    require(not governing_labels or issue.labels_observed, "Required governing label observation is unavailable")
+    require(not governing_assignees or issue.assignees_observed, "Required governing assignee observation is unavailable")
     references = sorted(set(re.findall(r'https://github\.com/[\w.-]+/[\w.-]+/issues/[1-9][0-9]*#issuecomment-[0-9]+', issue.body)))
     decisions = []
     for reference in references:
@@ -110,8 +112,17 @@ def typed(cls, value):
         require(type(value) is str and value in set(cls), "Invalid discovery enum")
         return cls(value)
     if is_dataclass(cls):
+        from .discovery_types import PullRequest
+        if cls is PullRequest and type(value) is dict:
+            value = {"merge_sha": None, "merged_at": None, "merged_by": None, **value}
         if cls is ReadinessReview and type(value) is dict:
-            value = {"governing_labels": [], "governing_assignees": False, **value}
+            value = {"governing_labels": [], "governing_assignees": False, "executable": True, **value}
+        if cls is Issue and type(value) is dict:
+            value = {"milestone": None, "milestone_observed": False, "labels_observed": True, "assignees_observed": True, **value}
+        if cls is Candidate and type(value) is dict:
+            value = {"selected": True, "executable": True, **value}
+        if cls is Track and type(value) is dict:
+            value = {"selection": None, "selection_complete": True, **value}
         require(type(value) is dict and set(value) == {f.name for f in dc_fields(cls)}, "Invalid closed discovery fields")
         hints = get_type_hints(cls)
         return cls(**{name: typed(hints[name], v) for name, v in value.items()})
@@ -171,6 +182,8 @@ def validate_issue(issue, repo):
     string(issue.updated_at, 64)
     require(KEY.fullmatch(issue.revision), "Invalid issue revision")
     compact(issue.labels, 64, 128)
+    if issue.milestone is not None:
+        integer(issue.milestone, 1)
     compact(issue.assignees, 32, 128)
     compact(issue.authors, 64, 128)
     compact(issue.notices, 256, 512)
@@ -213,6 +226,7 @@ def validate_snapshot(snapshot):
         require(KEY.fullmatch(pr.revision), "Invalid PR revision")
         exact(pr.head_sha)
         exact(pr.base_sha)
+        exact(pr.merge_sha)
         for field in (pr.head_ref, pr.base_ref, pr.head_repository_id):
             if field is not None:
                 string(field)
@@ -278,6 +292,8 @@ def validate_track(track):
     require(type(track) is Track and track.schema_version == 1 and track.kind == "TRACK"
             and track.mode == "READ_ONLY" and track.execution_authority == "UNKNOWN", "Invalid read-only track")
     typed(Track, data(track))
+    if track.selection is not None:
+        validate_selection(track.selection)
     require(len(track.snapshots) <= 16 and len(track.candidates) <= MAX_ITEMS, "Track exceeds bounds")
     for snapshot in track.snapshots:
         validate_snapshot(snapshot)
@@ -312,6 +328,24 @@ def validate_track(track):
     if track.previous_digest is not None:
         require(KEY.fullmatch(track.previous_digest), "Invalid previous track digest")
     encode(data(track), MAX_BYTES)
+
+
+def validate_selection(selection):
+    require(type(selection) is Selection, "Select a supported native backlog policy")
+    typed(Selection, data(selection))
+    string(selection.repository_id)
+    if selection.milestone is not None:
+        integer(selection.milestone, 1)
+    compact(selection.labels, 64, 128)
+    compact(selection.priority_labels, 64, 128)
+    require(selection.order in ("NUMBER", "PRIORITY_LABELS"), "Unsupported backlog ordering field; supported: NUMBER, PRIORITY_LABELS")
+    require(selection.order != "PRIORITY_LABELS" or selection.priority_labels, "Declare priority-label order explicitly")
+    integer(selection.maximum_tasks, 1)
+    require(selection.maximum_tasks <= 8, "The finite track admits at most eight distinct task identities")
+    require(len(selection.context) <= MAX_ITEMS and len(set(selection.context)) == len(selection.context), "Invalid contextual Issue selection")
+    for identity in selection.context:
+        validate_identity(identity)
+        require(identity.repository_id == selection.repository_id, "Context Issue belongs to another selected repository")
 
 
 def load_snapshot(value) -> Snapshot:

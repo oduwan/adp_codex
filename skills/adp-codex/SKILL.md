@@ -270,19 +270,24 @@ installation follows from code qualification.
 For a finite native dependency track, use the
 [personal track protocol](../../docs/operations/PERSONAL_TRACK.md). Require
 `track-preview`, `track-status`, `report-preview` and `next-preview` in personal
-capabilities. Select existing original Issue numbers before the first scope
-Reviewer, then obtain separate `track-enroll` evidence-write approval. Keep the
+capabilities. Approve current repository/milestone/label selection and explicit number or configured priority-label ordering before the first Scope Reviewer, then use `track-enroll`. Initial Issue witnesses do not freeze future membership; context umbrellas do not duplicate child work. Keep the
 existing per-Issue run/publication/PR/CI/merge gates. Only actual accepted
 completion, confirmed through `completion-preview`/`complete`, may unblock a
 successor. A closed Issue, draft, CI result or review alone cannot do so.
 
 Use read-only `track-status` to show actual M4 readiness, native blockers,
-historical accepted evidence and the unique next original or missing knowledge.
+historical accepted evidence and the first current eligible Issue in declared order or its concrete blocker.
 Unreviewed scope remains NEEDS_SPEC. A next proposal must use the exact current
 native merged base already present in the owned clean default-branch source.
 For `NEXT_BASE_UNAVAILABLE`, explain normal project-owned source synchronization
 and obtain a fresh proposal afterward; ADP does not fetch or substitute an equal
-tree. Do not require JSON, a provider, custom controller or CI infrastructure.
+tree. Ordinary native work needs no handwritten controller or CI infrastructure.
+External/manual prerequisite acceptance uses the existing independently verified
+M4 readiness provider and actual project acceptance semantics; closure alone is
+insufficient and no fabricated ADP receipt is permitted. If it is unavailable,
+show `EXTERNAL_PREREQUISITE_ASSESSMENT_REQUIRED`. Settled explicit cancellation
+may yield unrelated NEXT without satisfying dependency edges. Preserve original
+results/counters and never dispatch a successor from selection alone.
 
 Show `report-preview`'s exact product body and ask separately before `report`
 with its report/memory/rules/quiescence flags. Setup, push and merge consent do

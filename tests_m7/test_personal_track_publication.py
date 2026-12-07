@@ -16,8 +16,9 @@ class PersonalPublicationProjectionTests(PersonalFixture):
         publication = object.__new__(PersonalPublication)
         publication.personal = SimpleNamespace(repository_id=self.rid, plan={"issue": 2, "repository": {"name": self.name}})
         publication.target = SimpleNamespace(api=self.prefix)
-        publication.c = SimpleNamespace(track=SimpleNamespace(originals={
+        publication.c = SimpleNamespace(track=SimpleNamespace(selection=__import__("adp.discovery_types", fromlist=["Selection"]).Selection(self.rid), originals={
             issue.identity: SimpleNamespace(issue=issue) for issue in observed.snapshot.issues}))
+        publication.c.track.witnessed_issue = lambda identity: publication.c.track.originals[identity].issue
         publication.service = SimpleNamespace(limits=SimpleNamespace(request_limit=128))
         publication.read, publication.clock = self.transport, lambda: self.now
         bases = publication.original_bases()

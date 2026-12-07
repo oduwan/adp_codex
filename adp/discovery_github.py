@@ -147,6 +147,27 @@ def _issue_revision(item: dict) -> str:
         "author": _author(item)})
 
 
+def native_field(row, name):
+    """Only supported native selector/governing fields, with known absence."""
+    try:
+        value = row[name]
+        if name == "milestone":
+            if value is None:
+                return True, None
+            require(type(value) is dict and type(value.get("number")) is int and value["number"] > 0, "Unknown milestone")
+            return True, value["number"]
+        require(type(value) is list, "Unknown native list field")
+        if name == "labels":
+            values = tuple(sorted(v["name"] if type(v) is dict else v for v in value))
+            require(all(type(v) is str for v in values), "Unknown native labels")
+        else:
+            require(name == "assignees", "Unsupported native selection field")
+            values = tuple(sorted(_id(v) for v in value))
+        return True, values
+    except (ADPError, KeyError, TypeError, AttributeError):
+        return False, None
+
+
 def _target(item: dict) -> Target:
     require(type(item) is dict, "Malformed linked issue")
     match = re.fullmatch(r"https://api.github.com/repos/([^/]+/[^/]+)/(?:issues|pulls)/([1-9][0-9]*)", item.get("url", ""))
@@ -172,13 +193,14 @@ def inferred(body: str, repository: str, source: str) -> tuple[Relation, ...]:
 
 class GitHubDiscoveryAdapter:
     def __init__(self, repository: str, transport: ReadOnlyTransport, *, expected_id: str | None = None,
-                 config: Config | None = None, clock=None, per_page=100, max_pages=20, max_requests=2048):
+                 config: Config | None = None, clock=None, per_page=100, max_pages=20, max_requests=2048, selection=None, task=None):
         require(type(repository) is str and NAME.fullmatch(repository), "Select an explicit GitHub owner/repository")
         require(type(per_page) is int and 1 <= per_page <= 100 and type(max_pages) is int
                 and 1 <= max_pages <= 20 and type(max_requests) is int and 1 <= max_requests <= 2048, "Invalid discovery budget")
         if expected_id is not None:
             string(expected_id)
         self.name, self.transport, self.expected_id, self.config = repository, transport, expected_id, config
+        self.selection, self.task = selection, task
         self.clock = clock or (lambda: int(time.time()))
         self.per_page, self.max_pages, self.max_requests = per_page, max_pages, max_requests
 
@@ -329,69 +351,96 @@ class GitHubDiscoveryAdapter:
         require(match and match[1].lower() == self.name.lower(), "Selected Git remote does not identify the requested GitHub repository")
         return cfg.identity, value(cfg.root, "symbolic-ref", "--quiet", "HEAD"), value(cfg.root, "rev-parse", "HEAD")
 
-    def _issue(self, row, repo):
+    def _issue(self, row, repo, *, context=True):
         """One native Issue, using the same complete paging and stability checks."""
+        initial = row
         prefix = "/repos/" + self.name
         target = _target(row)
         require(target.repository.lower() == repo.name.lower(), "Foreign issue inventory")
         number, iid = target.number, Identity(repo.id, target.issue_id)
         base = prefix + "/issues/" + str(number)
         label = "issue:" + key(iid)
-        comments_raw = self._pages(base + "/comments", label + ":comments")
-        timeline = self._pages(base + "/timeline", label + ":timeline")
-        dependencies = self._pages(base + "/dependencies/blocked_by", label + ":blocked_by")
-        children = self._pages(base + "/sub_issues", label + ":sub_issues")
-        comments = tuple(sorted((Text(_id(c), c.get("body") or "", _author(c), c["updated_at"],
-            c.get("html_url") or f"{API}{base}/comments#{_id(c)}") for c in comments_raw), key=lambda c: c.id))
-        relations = [Relation("BLOCKED_BY", _target(dep), "NATIVE", API + base + "/dependencies/blocked_by") for dep in dependencies]
-        relations.extend(Relation("SUB_ISSUE", _target(child), "NATIVE", API + base + "/sub_issues") for child in children)
-        notices = []
-        for event_index, event in enumerate(timeline):
-            try:
-                require(type(event) is dict and type(event.get("event")) is str and bool(event["event"]), "Malformed timeline event")
-                if event["event"] in {"marked_as_duplicate", "unmarked_as_duplicate"}:
-                    notices.append("Native duplicate history requires current canonical disposition assessment: " + digest(event))
-                if event["event"] == "cross-referenced":
-                    require(type(event.get("source")) is dict and type(event["source"].get("issue")) is dict, "Malformed native cross-reference")
-                    source = event["source"]["issue"]
-                    target = _target(source)
-                    relations.append(Relation("PULL_REQUEST" if "pull_request" in source else "RELATED", target,
-                        "NATIVE", API + base + "/timeline#" + digest(event)))
-            except (ADPError, KeyError, TypeError, ValueError):
-                self._coverage(label + ":invalid-timeline:" + str(event_index), base + "/timeline", "PARTIAL", None, 0,
-                               "Malformed timeline event/cross-reference; known issue retained")
+        comments, relations, notices = (), [], []
         body = row.get("body") or ""
-        text(body)
-        decisions = sorted(set(re.findall(r'https://github\.com/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)#issuecomment-([0-9]+)', body)))
-        require(len(decisions) <= 16, "Referenced decision inventory exceeds bounds")
-        for name, issue_number, comment_number in decisions:
-            reference = f"https://github.com/{name}/issues/{issue_number}#issuecomment-{comment_number}"
-            if name == repo.name and int(issue_number) == number:
-                continue
-            route = f"/repos/{name}/issues/{issue_number}/comments"
-            native = self._pages(route, label + ":decision:" + comment_number)
-            matches = [c for c in native if type(c) is dict and str(c.get("id")) == comment_number]
-            if len(matches) != 1:
-                self._coverage(label + ":decision-missing:" + comment_number, route, "UNKNOWN", None, 0,
-                    "Required referenced decision is unavailable")
+        if context:
+            comments_raw = self._pages(base + "/comments", label + ":comments")
+            timeline = self._pages(base + "/timeline", label + ":timeline")
+            dependencies = self._pages(base + "/dependencies/blocked_by", label + ":blocked_by")
+            children = self._pages(base + "/sub_issues", label + ":sub_issues")
+            comments = tuple(sorted((Text(_id(c), c.get("body") or "", _author(c), c["updated_at"],
+                c.get("html_url") or f"{API}{base}/comments#{_id(c)}") for c in comments_raw), key=lambda c: c.id))
+            relations = [Relation("BLOCKED_BY", _target(dep), "NATIVE", API + base + "/dependencies/blocked_by") for dep in dependencies]
+            relations.extend(Relation("SUB_ISSUE", _target(child), "NATIVE", API + base + "/sub_issues") for child in children)
+            notices = []
+            for event_index, event in enumerate(timeline):
+                try:
+                    require(type(event) is dict and type(event.get("event")) is str and bool(event["event"]), "Malformed timeline event")
+                    if event["event"] in {"marked_as_duplicate", "unmarked_as_duplicate"}:
+                        notices.append("Native duplicate history requires current canonical disposition assessment: " + digest(event))
+                    if event["event"] == "cross-referenced":
+                        require(type(event.get("source")) is dict and type(event["source"].get("issue")) is dict, "Malformed native cross-reference")
+                        source = event["source"]["issue"]
+                        target = _target(source)
+                        relations.append(Relation("PULL_REQUEST" if "pull_request" in source else "RELATED", target,
+                            "NATIVE", API + base + "/timeline#" + digest(event)))
+                except (ADPError, KeyError, TypeError, ValueError):
+                    self._coverage(label + ":invalid-timeline:" + str(event_index), base + "/timeline", "PARTIAL", None, 0,
+                                   "Malformed timeline event/cross-reference; known issue retained")
+            body = row.get("body") or ""
+            text(body)
+            decisions = sorted(set(re.findall(r'https://github\.com/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)#issuecomment-([0-9]+)', body)))
+            require(len(decisions) <= 16, "Referenced decision inventory exceeds bounds")
+            for name, issue_number, comment_number in decisions:
+                reference = f"https://github.com/{name}/issues/{issue_number}#issuecomment-{comment_number}"
+                if name == repo.name and int(issue_number) == number:
+                    continue
+                route = f"/repos/{name}/issues/{issue_number}/comments"
+                native = self._pages(route, label + ":decision:" + comment_number)
+                matches = [c for c in native if type(c) is dict and str(c.get("id")) == comment_number]
+                if len(matches) != 1:
+                    self._coverage(label + ":decision-missing:" + comment_number, route, "UNKNOWN", None, 0,
+                        "Required referenced decision is unavailable")
+                else:
+                    c = matches[0]
+                    comments += (Text(_id(c), c.get("body") or "", _author(c), c["updated_at"], reference),)
+            relations.extend(inferred(body, repo.name, API + base + ":body"))
+            for comment in comments:
+                if comment.source in {f"https://github.com/{name}/issues/{n}#issuecomment-{cid}" for name, n, cid in decisions}:
+                    relations.extend(inferred(comment.body, repo.name, comment.source))
+            current = self._one(base, label + ":current")
+            if current is None or _issue_revision(current) != _issue_revision(row):
+                self._coverage(label + ":stable", base, "CHANGED", None, 0, "Issue changed or became inaccessible during observation")
             else:
-                c = matches[0]
-                comments += (Text(_id(c), c.get("body") or "", _author(c), c["updated_at"], reference),)
-        relations.extend(inferred(body, repo.name, API + base + ":body"))
-        for comment in comments:
-            relations.extend(inferred(comment.body, repo.name, comment.source))
-        current = self._one(base, label + ":current")
-        if current is None or _issue_revision(current) != _issue_revision(row):
-            self._coverage(label + ":stable", base, "CHANGED", None, 0, "Issue changed or became inaccessible during observation")
+                self._coverage(label + ":stable", base, "COMPLETE", current, 1)
+                row = current  # Latest metadata; governing callers bind their declared fields.
+            for field in ("milestone", "labels", "assignees"):
+                before, after = native_field(initial, field), native_field(row, field)
+                status = "UNKNOWN" if not before[0] or not after[0] else "COMPLETE" if before == after else "CHANGED"
+                self._coverage(label + ":metadata:" + field, base, status, after, 1,
+                    "" if status == "COMPLETE" else "Required native field is unavailable or changed: " + field)
         else:
-            self._coverage(label + ":stable", base, "COMPLETE", current, 1)
-            row = current  # Latest metadata; governing callers bind their declared fields.
+            self._coverage(label + ":context", base, "UNKNOWN", None, 0, "Inventory only; task/dependency context was not requested")
+            for field in ("milestone", "labels", "assignees"):
+                known, observed = native_field(row, field)
+                self._coverage(label + ":metadata:" + field, base, "COMPLETE" if known else "UNKNOWN", observed, 1)
+        raw_labels, raw_assignees = row.get("labels"), row.get("assignees")
+        labels_known = type(raw_labels) is list and all(type(l) is str or type(l) is dict and type(l.get("name")) is str for l in raw_labels)
+        labels = tuple(sorted(l["name"] if type(l) is dict else l for l in raw_labels)) if labels_known else ()
+        try:
+            require(type(raw_assignees) is list, "Unknown assignees")
+            assignees = tuple(sorted(_id(a) for a in raw_assignees))
+            assignees_known = True
+        except (ADPError, TypeError, KeyError, AttributeError):
+            assignees, assignees_known = (), False
+        milestone = row.get("milestone")
+        milestone_known = "milestone" in row and (milestone is None or type(milestone) is dict and type(milestone.get("number")) is int and milestone["number"] > 0)
         issue = Issue(iid, number, f"{repo.url}/issues/{number}", row["title"], body, row["state"],
             row.get("state_reason"), row["updated_at"], _issue_revision(row),
-            tuple(sorted(l["name"] if type(l) is dict else l for l in row.get("labels", []))),
-            tuple(sorted(_id(a) for a in row.get("assignees", []))),
+            labels, assignees,
             (_author(row),), comments,
-            tuple(sorted(set(relations), key=lambda r: (r.kind, r.target.repository, r.target.number, r.source))), tuple(sorted(set(notices))))
+            tuple(sorted(set(relations), key=lambda r: (r.kind, r.target.repository, r.target.number, r.source))), tuple(sorted(set(notices))),
+            milestone["number"] if milestone_known and milestone is not None else None,
+            milestone_known, labels_known, assignees_known)
         from .discovery_schema import validate_issue
         from .discovery_schema import contract_digest
         issue = replace(issue, revision=contract_digest(issue))
@@ -425,15 +474,45 @@ class GitHubDiscoveryAdapter:
                 number = target.number
                 require(number not in attempted_issues, "Duplicate/conflicting issue inventory identity")
                 attempted_issues.add(number)
-                issue = self._issue(row, repo)
+                scoped = self.selection is not None or self.task is not None
+                issue = self._issue(row, repo, context=not scoped)
                 require(number not in issues, "Duplicate/conflicting issue inventory identity")
                 issues[number] = issue
             except (ADPError, KeyError, TypeError, ValueError, AttributeError):
                 self._coverage("invalid-issue:" + str(len(self._coverage_items)), prefix + "/issues", "PARTIAL", None, 0, "Malformed, conflicting or oversized issue observation")
+        if self.selection is not None or self.task is not None:
+            from .discovery import selected_member
+            pending = [n for n, i in issues.items() if (self.task is None and selected_member(self.selection, i) is True
+                and i.identity not in self.selection.context) or n == self.task]
+            hydrated = set()
+            rows = {r["number"]: r for r in issue_rows if type(r) is dict and "pull_request" not in r and type(r.get("number")) is int}
+            while pending:
+                number = pending.pop()
+                if number in hydrated:
+                    continue
+                hydrated.add(number)
+                row = rows.get(number)
+                if row is None:
+                    row = self._one(prefix + "/issues/" + str(number), "required-issue:" + str(number))
+                if row is None:
+                    continue  # The actual unresolved relation remains a blocker.
+                try:
+                    old = issues.get(number)
+                    if old is not None:
+                        self._coverage_items = [c for c in self._coverage_items if not c.name.startswith("issue:" + key(old.identity) + ":")]
+                    issues[number] = self._issue(row, repo)
+                    pending.extend(r.target.number for r in issues[number].relations if r.kind == "BLOCKED_BY"
+                        and r.confidence == "NATIVE" and r.target.repository.lower() == repo.name.lower())
+                except (ADPError, KeyError, TypeError, ValueError, AttributeError):
+                    self._coverage("required-issue-invalid:" + str(number), prefix, "UNKNOWN", None, 0, "Required task context unavailable")
+        linked_pulls = {r.target.number for i in issues.values() for r in i.relations if r.kind == "PULL_REQUEST"
+                        and r.target.repository.lower() == repo.name.lower()}
         for row in pull_rows:
             try:
                 require(type(row) is dict and type(row.get("number")) is int, "Malformed PR inventory")
                 number = row["number"]
+                if (self.selection is not None or self.task is not None) and number not in linked_pulls:
+                    continue
                 integer(number, 1)
                 require(number not in attempted_pulls, "Duplicate/conflicting PR inventory identity")
                 attempted_pulls.add(number)
@@ -450,7 +529,8 @@ class GitHubDiscoveryAdapter:
                 pr = PullRequest(Identity(rid, _id(current)), number, f"{repo.url}/pull/{number}", current["state"],
                     current["updated_at"], self._fingerprint(route, current), head.get("sha"), head.get("ref"),
                     _repo_id(head["repo"]) if head.get("repo") else None, base.get("sha"), base.get("ref"),
-                    current.get("merged"), current.get("draft"))
+                    current.get("merged"), current.get("draft"), current.get("merge_commit_sha"), current.get("merged_at"),
+                    _author({"user": current["merged_by"]}) if type(current.get("merged_by")) is dict else None)
                 if None in (pr.head_sha, pr.head_ref, pr.head_repository_id, pr.base_sha, pr.base_ref, pr.merged, pr.draft):
                     self._coverage("pull-incomplete:" + str(number), route, "UNKNOWN", None, 0, "Incomplete PR refs/disposition")
                 require(number not in pulls, "Duplicate PR inventory")
@@ -461,6 +541,21 @@ class GitHubDiscoveryAdapter:
         # offer a transaction; drift is reported rather than silently mixed.
         refreshed_issues = self._pages(prefix + "/issues", "issues-refresh", "state=all&sort=created&direction=asc")
         refreshed_pulls = self._pages(prefix + "/pulls", "pulls-refresh", "state=all&sort=created&direction=asc")
+        final_rows = {}
+        for row in refreshed_issues:
+            try:
+                if type(row) is dict and "pull_request" not in row:
+                    final_rows[_id(row)] = row
+            except ADPError:
+                continue  # Inventory coverage retains the missing identity.
+        for number, issue in issues.items():
+            final = final_rows.get(issue.identity.issue_id)
+            for field in ("milestone", "labels", "assignees"):
+                coverage_name = "issue:" + key(issue.identity) + ":metadata:" + field
+                latest = native_field(final, field) if final is not None else (False, None)
+                self._coverage_items = [replace(c, status="UNKNOWN" if not latest[0] else "CHANGED",
+                    detail="Native selector/governing field changed after its task observation")
+                    if c.name == coverage_name and (not latest[0] or latest[1] != getattr(issue, field)) else c for c in self._coverage_items]
         for resource, before, after in (("issues", issue_rows, refreshed_issues), ("pulls", pull_rows, refreshed_pulls)):
             membership = (self._membership(before), self._membership(after)) if resource == "issues" else ()
             stable = (membership[0] is not None and membership[0] == membership[1]) if resource == "issues" else (

@@ -45,7 +45,7 @@ class WorkReconciliationTests(TrackFixture):
             "NATIVE", "fixture:required"),))
         with patch.object(self.c, "contract_issue", return_value=missing), self.assertRaises(PersonalBlocked) as absent:
             self.c.track.publication_prerequisites()
-        self.assertEqual(absent.exception.reason, "REQUIRED_DEPENDENCY_WITNESS_UNAVAILABLE")
+        self.assertEqual(absent.exception.reason, "WORK_CONTRACT_CHANGED")
         other = next(i for i, original in self.c.track.originals.items() if original.issue.number == 2)
         changed = replace(self.c.track.originals[other].issue, labels=("scope:restricted",))
         with self.assertRaises(PersonalBlocked) as governing:

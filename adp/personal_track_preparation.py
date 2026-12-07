@@ -74,15 +74,26 @@ def semantic_bundle(track, *, _plan=None):
     snapshot = snapshot.snapshot if snapshot is not None else track.seed()
     originals = dict(track.originals)
     current = c.contract_issue()
-    if current != originals[selected].issue:
-        from .ticket_types import OriginalTicket
-        # Incidental refreshes reuse the admitted witness; a new semantic
-        # version receives its own immutable record before independent review.
-        from .discovery_schema import contract_digest
-        if contract_digest(current, **p["contract_policy"]) != contract_digest(originals[selected].issue, **p["contract_policy"]):
-            snapshot = replace(snapshot, issues=tuple(current if i.identity == selected else i for i in snapshot.issues))
-            reference = track.archive.freeze(snapshot, selected)
-            originals[selected] = track.archive.original(reference)
+    snapshot = replace(snapshot, issues=tuple(current if i.identity == selected else i for i in snapshot.issues))
+    # Freeze only the actual selected/dependency material at judgment admission.
+    from .discovery import relevant_context
+    pending, seen = [selected], set()
+    issues = {i.identity: i for i in snapshot.issues}
+    while pending:
+        identity = pending.pop()
+        if identity in seen:
+            continue
+        seen.add(identity)
+        require(identity in issues, "Required scope witness is unavailable")
+        originals[identity] = track.archive.original(track.archive.freeze(snapshot, identity))
+        for edge in issues[identity].relations:
+            if edge.kind == "BLOCKED_BY" and edge.confidence == "NATIVE":
+                matches = [i.identity for i in snapshot.issues if i.number == edge.target.number
+                    and i.identity.issue_id == edge.target.issue_id and edge.target.repository == snapshot.repository.name]
+                require(len(matches) == 1, "Required scope dependency identity is unavailable")
+                pending.extend(matches)
+    external, _ = track.external_reviews(snapshot)
+    external = tuple(r for r in external if r.identity in seen - {selected} and r.identity not in {typed(Identity, row["identity"]) for row in track.admission()["completions"]})
     scope = scope_for(track, selected, p["paths"], p["required_check_names"], originals=originals)
     # Use the exact witnessed selected Issue in the immutable role context.
     snapshot = replace(snapshot, issues=tuple(originals[selected].issue if i.identity == selected else i for i in snapshot.issues))
@@ -97,7 +108,7 @@ def semantic_bundle(track, *, _plan=None):
         "policy_snapshot": lineage["policy_snapshot"], "policy_sources": lineage["policy_sources"],
         "proposal": {"parts": [data(Part("original", ("objective", "acceptance")))], "changes": [],
             "instructions": [], "exit_conditions": ["Original scope only; missing evidence or authority stops admission."]},
-        "completion_observations": completions,
+        "completion_observations": completions, "readiness_reviews": [data(r) for r in external],
         "judgment": "Independently assess this complete unchanged original, every proposed clause/path/check/policy and actual native prerequisite disposition. An opaque criterion refers to ALL original acceptance, not a reduced replacement. Reject unresolved inferred dependencies, scope additions or unsupported project requirements. This approves preparation only; future Issues need separate operator scope/window and their own original Reviewer."}
 
 
@@ -156,7 +167,7 @@ def review_material(context):
     return deepcopy({"native_prerequisites": native, "scope": scope, "proposal": bundle["proposal"], "contract_policy": bundle.get("contract_policy", {}),
         "policy": {"interpretations": interpretations, "sources": sources,
             "documents": bundle["policy_snapshot"]["documents"], "diagnostics": bundle["policy_snapshot"]["diagnostics"]},
-        "judgment": bundle["judgment"]})
+        **({"readiness_reviews": bundle["readiness_reviews"]} if "readiness_reviews" in bundle else {}), "judgment": bundle["judgment"]})
 
 
 def reviewed_identities(context):
@@ -286,6 +297,12 @@ class ContextAuthority:
             return original_scope_subject(payload)
         if purpose == "discovery/readiness":
             require(type(payload) is ReadinessReview, "Typed readiness body required")
+            external = tuple(typed(ReadinessReview, r) for r in self.bundle.get("readiness_reviews", ()))
+            if payload.identity != typed(Identity, self.bundle["selected"]):
+                for reviewed in external:
+                    reference = replace(reviewed, evidence=None)
+                    if replace(payload, evidence=None) == reference:
+                        return review_subject((snapshot,), payload)
             completed = {typed(Identity, row["identity"]) for row in self.bundle["completion_observations"]}
             require(payload.identity in reviewed_identities(self.worker["context"])
                     and payload.identity in completed | {typed(Identity, self.bundle["selected"])}, "Unreviewed future original")
@@ -427,7 +444,14 @@ def prepare(track):
     scope = typed(OriginalScope, bundle["scope"])
     scope = replace(scope, evidence=authority.evidence("ticket/original-scope", scope))
     completed = {typed(Identity, row["identity"]): row for row in bundle["completion_observations"]}
-    reviews = []
+    external, external_authority = track.external_reviews(snapshot)
+    external = tuple(r for r in external if r.identity in reviewed_identities(worker["context"]) - {typed(Identity, bundle["selected"])} and r.identity not in {typed(Identity, row["identity"]) for row in bundle["completion_observations"]})
+    frozen_external = tuple(typed(ReadinessReview, r) for r in bundle.get("readiness_reviews", ()))
+    require(track.review_claims(external) == track.review_claims(frozen_external), "External readiness claims changed since independent Scope")
+    if external:
+        checked = DependencyPlanner(authority=external_authority, clock=c.clock).plan((snapshot,), reviews=external)
+        require(all(next(c for c in checked.candidates if c.identity == r.identity).status == Status.DONE for r in external if r.completed), "External readiness evidence is no longer applicable")
+    reviews = [replace(r, evidence=authority.evidence("discovery/readiness", replace(r, evidence=None))) for r in frozen_external]
     visible = reviewed_identities(worker["context"])
     for identity in (*sorted(i for i in completed if i in visible), typed(Identity, track.link["identity"])):
         original = originals[identity]
@@ -442,8 +466,11 @@ def prepare(track):
     planner = DependencyPlanner(authority=authority, clock=c.clock)
     track_view = planner.plan((snapshot,), reviews=tuple(reviews))
     candidate = next(item for item in track_view.candidates if item.identity == typed(Identity, track.link["identity"]))
-    require(not any(edge.kind == "PULL_REQUEST" for edge in candidate.issue.relations),
-            "An existing linked PR needs independent reassessment, not a new original admission")
+    from .discovery import classify_pulls
+    dispositions = classify_pulls(candidate.issue, snapshot)
+    if any(kind in ("ACTIVE_WORK", "UNVERIFIED") for _, kind in dispositions):
+        from .personal_storage import PersonalBlocked
+        raise PersonalBlocked("ACTIVE_PR_RECONCILIATION_REQUIRED", "Resolve the actual conflicting/unverified linked PR before creating new work. Historical closed unmerged PRs remain evidence.")
     require(candidate.status == Status.READY, "Original preparation is not READY in the actual native dependency graph")
     proposal = Proposal(scope.original_reference, candidate.issue.revision, inspection.digest,
         (Part("original", ("objective", "acceptance")),), exit_conditions=tuple(bundle["proposal"]["exit_conditions"]))

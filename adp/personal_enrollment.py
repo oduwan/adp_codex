@@ -74,15 +74,15 @@ def governance(root, *, _revision="HEAD", _regular_modes=("100644", "100755")):
     return result
 
 
-def selection(repo, remote, expected_id, transport):
+def selection(repo, remote, expected_id, transport, *, backlog=None, task=None):
     with operation_scope(settings_for(transport), name="enrollment.selection"):
-        return _selection(repo, remote, expected_id, transport)
+        return _selection(repo, remote, expected_id, transport, backlog=backlog, task=task)
 
 
-def _selection(repo, remote, expected_id, transport):
+def _selection(repo, remote, expected_id, transport, *, backlog=None, task=None):
     checkout = local_checkout(repo, remote)
     owner = owned_repository(transport, checkout["repository"], expected_id)
-    observation = inspect_project(checkout, transport, owner["repository_id"], personal_owner=owner)
+    observation = inspect_project(checkout, transport, owner["repository_id"], personal_owner=owner, selection=backlog, task=task)
     return observation, owner
 
 
@@ -265,7 +265,18 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
                 and _track_link["parent"] is not None, "Next setup requires its exact retained track identity")
     checkout = plan["checkout"]
     observation, owner = selection(Path(checkout["path"]), checkout["remote"],
-                                   plan["repository"]["repository_id"], transport)
+                                   plan["repository"]["repository_id"], transport, task=plan["issue"])
+    if _track_link is not None:
+        from .discovery_types import Selection
+        from .discovery import selected_member
+        index = read_private(Path(_track_link["root"]) / "index.json")
+        require(digest(index) == _track_link["index"] and index["schema_version"] == 2, "Current selector index is required")
+        selector = typed(Selection, index["selection"])
+        candidates = [i for i in observation.snapshot.issues if i.identity.issue_id == plan["issue_id"]]
+        required_fields = (("milestone",) if selector.milestone is not None else ()) + (("labels",) if selector.labels else ())
+        require(len(candidates) == 1 and selected_member(selector, candidates[0]) is True
+            and candidates[0].identity not in selector.context and complete_snapshot(observation.snapshot, (candidates[0].identity,), fields=required_fields),
+            "Current successor left the approved selector or its required fields are incomplete")
     retained = Path(plan["effects"]["directory"]) / INTENT
     if retained.exists():
         existing = load_state(retained.parent)

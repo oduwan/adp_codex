@@ -54,7 +54,7 @@ ROLES = {"original": (Role.REVIEWER, "scope_reviewers"), "candidate": (Role.REVI
          "develop": (Role.DEVELOPER, "developers"), "code": (Role.REVIEWER, "code_reviewers"),
          "product": (Role.REVIEWER, "code_reviewers")}
 
-PROMPT_VERSION = 5
+PROMPT_VERSION = 6
 PRODUCT_PROMPT_VERSION = 7
 
 
@@ -66,7 +66,7 @@ def model_context(purpose, context):
     """
     require(purpose in ROLES and context.get("purpose") == purpose
             and type(context.get("prompt_version")) is int
-            and context["prompt_version"] in ((PROMPT_VERSION, 6, PRODUCT_PROMPT_VERSION) if purpose == "product" else (PROMPT_VERSION,)),
+            and context["prompt_version"] in ((5, 6, PRODUCT_PROMPT_VERSION) if purpose == "product" else (5, PROMPT_VERSION)),
             "Unsupported personal Worker prompt version")
     visible = {name: context[name] for name in (
         "prompt_version", "development_protocol", "purpose", "repository_id", "original", "governance",
@@ -130,6 +130,11 @@ def prompt(purpose, context):
             "findings, mandatory local validation and explicit binding project requirements. Native merge restrictions remain "
             "binding; unavailable policy is not verified absence. A reassessment is a new independent judgment, not an instruction "
             "to reverse or copy the previous verdict.")
+    if purpose == "original" and context["prompt_version"] == 6:
+        instruction += (" Explicit readiness reviews are independently authenticated project disposition claims, not ADP execution receipts. "
+            "Inspect the actual supplied native facts and project acceptance semantics; reject bare closure or unsupported completion. "
+            "A parent may implement only its own distinct bounded work. Reject aggregate scope that duplicates its implementation children; "
+            "parent/sub-issue hierarchy alone is not a dependency. Your Scope PASS approves this stated preparation, never product acceptance.")
     if purpose == "product" and context["prompt_version"] == PRODUCT_PROMPT_VERSION:
         instruction = (
             "Independently assess ALL original product requirements at this exact pre-merge SHA using the prior exact-SHA Code Reviewer "

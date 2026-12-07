@@ -152,7 +152,7 @@ class Observation:
         return self.facts["repository"]
 
 
-def inspect_project(checkout: dict, transport: ReadOnlyTransport, expected: str | None, *, personal_owner=None) -> Observation:
+def inspect_project(checkout: dict, transport: ReadOnlyTransport, expected: str | None, *, personal_owner=None, selection=None, task=None) -> Observation:
     repo = canonical(transport, checkout["repository"], expected)
     cfg = Config.discover(Path(checkout["path"]), remote=checkout["remote"], repository_id=repo["repository_id"])
     try:
@@ -160,7 +160,7 @@ def inspect_project(checkout: dict, transport: ReadOnlyTransport, expected: str 
         if personal_owner is not None:
             from .personal_discovery import PersonalGitHubDiscoveryAdapter
             adapter = PersonalGitHubDiscoveryAdapter
-        snapshot = adapter(repo["name"], transport, expected_id=repo["repository_id"], config=cfg).discover()
+        snapshot = adapter(repo["name"], transport, expected_id=repo["repository_id"], config=cfg, selection=selection, task=task).discover()
     except BudgetRefusal:
         raise
     except FAILURES as exc:

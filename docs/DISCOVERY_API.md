@@ -244,3 +244,15 @@ API references: [issue dependencies](https://docs.github.com/en/rest/issues/issu
 [sub-issues](https://docs.github.com/en/rest/issues/sub-issues),
 [timeline events](https://docs.github.com/en/rest/using-the-rest-api/issue-event-types),
 [rate-limit handling](https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api).
+
+
+Current-backlog selection (#106): `DependencyPlanner.plan(..., selection=Selection(...))`
+uses native optional milestone and all membership labels; NUMBER order is default.
+PRIORITY_LABELS requires an explicit ordered mapping, then Issue number/identity.
+`eligible(track, scope=True)` orders the ready set independently of DAG waves;
+context Issues stay visible and hierarchy adds no blocked-by edges. Missing
+required selector fields produce `selection_complete=False`. Personal track
+registration/index 2 persist this policy, while existing links/archive retain
+admitted history. Scoped GitHub discovery `selection=` / `task=` reads inventory
+and hydrates only actual tasks/dependency closure; default read-only full discovery
+remains available. No Projects ordering or arbitrary prose inference is implemented.

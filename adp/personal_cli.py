@@ -26,7 +26,7 @@ from .schema import require
 from .runtime_limits import (BUDGET_REFUSALS, DIAGNOSTIC_REASONS, REQUEST_STAGES, ROUTE_CATEGORIES,
     BudgetRefusal, causal_details, capture_measurements, load_runtime_limits)
 
-ACTIONS = ("inspect", "plan", "apply", "status", "doctor", "preview", "reconnect", "run", "resume", "handoff")
+ACTIONS = ("inspect", "plan", "apply", "status", "doctor", "preview", "reconnect", "run", "resume", "handoff", "cancel", "supersede")
 ADVANCE = ("advance-preview", "advance")
 STATUSES = ("status", "track-status", "publication-status", "product-status", "report-status")
 
@@ -75,7 +75,7 @@ def add_commands(commands):
         parser.add_argument("--authorize-memory-write", action="store_true")
         parser.add_argument("--reviewed")
         parser.add_argument("--authorize-execution", action="store_true")
-        parser.add_argument("--for-operation", choices=("run", "resume", "handoff"))
+        parser.add_argument("--for-operation", choices=("run", "resume", "handoff", "cancel", "supersede"))
         parser.add_argument("--check-runtime", action="store_true")
         choices(parser)
     publication_commands(stages)
@@ -358,7 +358,7 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
     action = args.enroll_command
     operation = action if action in ACTIONS + ADVANCE + PUBLICATION + PRODUCT + TRACK + ARCHIVAL + RECOVERY else "UNKNOWN"
     report = {"schema_version": 1, "backend": "PERSONAL", "command": action,
-        "mode": "MUTATING" if action in ("apply", "run", "resume", "handoff", "publish", "pr-create", "check-ci", "product-resume", "merge", "advance") + WRITES + RECOVERY_WRITES else "READ_ONLY",
+        "mode": "MUTATING" if action in ("apply", "run", "resume", "handoff", "cancel", "supersede", "publish", "pr-create", "check-ci", "product-resume", "merge", "advance") + WRITES + RECOVERY_WRITES else "READ_ONLY",
         "status": "UNKNOWN", "questions": [], "plan": None, "approval": None, "result": None, "blockers": [],
         "runtime_qualification": "NOTRUN"}
     try:
@@ -448,7 +448,7 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
             token = discovery_token(getattr(args, "token_env", "GH_TOKEN"))
             transport, ci_transport = _read_transports(token)
         if action in ("inspect", "plan", "apply"):
-            observation, owner = selection(args.repo, args.remote, args.github_id, transport)
+            observation, owner = selection(args.repo, args.remote, args.github_id, transport, task=args.issue)
             if action == "inspect":
                 report.update(status="OBSERVED", result={"facts": observation.facts, "owner": owner,
                     "execution_authority": "NOT_DELEGATED", "personal_setup": "AVAILABLE_WITH_EXACT_OPERATOR_APPROVAL"})
@@ -487,7 +487,7 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                 PersonalProduct(c, transport=publication_transport)
             else:
                 c = PersonalCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock)
-            if action in ("run", "resume", "handoff"):
+            if action in ("run", "resume", "handoff", "cancel", "supersede"):
                 if action == "resume" and (args.reviewed or "").startswith("pc1."):
                     from .personal_continuation import apply
                     report["result"] = apply(c, reviewed=args.reviewed, authorized=args.authorize_execution,

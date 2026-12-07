@@ -121,14 +121,14 @@ class TrackFixture(ProductFixture):
         self.observed[request.id] = observed
         return observed
 
-    def enroll_track(self, numbers=(1, 2, 3)):
+    def enroll_track(self, numbers=(1, 2, 3), *, selector=None):
         from dataclasses import replace
         self.transport.api.responses[self.prefix].body.update(allow_merge_commit=True, allow_squash_merge=True)
         self.choices = replace(self.choices, checks=("unit",) if self.choices.github_ci else (),
                                accept_native_job_records=self.choices.github_ci is True)
         self.enroll(NativePersonalReads(self))
-        _, token = PersonalTrack.registration(self.c, numbers)
-        self.track = PersonalTrack.register(self.c, numbers, reviewed=token, authorized=True)
+        _, token = PersonalTrack.registration(self.c, numbers, selector=selector)
+        self.track = PersonalTrack.register(self.c, numbers, reviewed=token, authorized=True, selector=selector)
         identity = next(i for i, o in self.track.originals.items() if o.issue.number == 1)
         self.runtime_by_identity[identity] = self.runtime
         patch.object(CodexExecRuntime, "observe", lambda runtime, identity: self.observed.get(identity,
