@@ -60,7 +60,8 @@ class CurrentRoleContextTests(unittest.TestCase):
         track.c, track.personal, track.current_external_reviews = coordinator, coordinator.personal, tuple(reviews)
         coordinator.track = track
         self.assertEqual(track.review_claims((reviews[1],reviews[2])), track.review_claims((reviews[2],reviews[1])))
-        track.contract_policy = lambda identity:{'governing_labels':[], 'governing_assignees':False}
+        track.root = __import__('pathlib').Path('/tmp/context-native-only')
+        coordinator.personal.plan['contract_policy'] = {'governing_labels':[], 'governing_assignees':False}
         track.current_prerequisite_receipts = [{'identity':data(dependency.identity), 'receipt':'controlled-existing-receipt'}]
         track.prerequisite_snapshot = snapshot
         current = track.role_prerequisites(snapshot)
@@ -102,14 +103,13 @@ class CurrentRoleContextTests(unittest.TestCase):
         rows = [issue(1),issue(2,state='closed')]
         snapshot, _ = discover(rows, changed={'/repos/alpha/product/issues/1/dependencies/blocked_by?per_page=100&page=1':Response(200,[rows[1]])})
         selected, dependency = snapshot.issues
-        policy = {'governing_labels':[], 'governing_assignees':False}
+        policy = {'governing_labels':['scope:governed'], 'governing_assignees':False}
         coordinator = SimpleNamespace(contract_issue=lambda:selected, readiness=None, readiness_authority=None,
             personal=SimpleNamespace(plan={'contract_policy':policy,'issue_id':selected.identity.issue_id,
-                'window':{'expires_at':200}}, intent={'original':data(selected)}), clock=lambda:100)
+                'window':{'expires_at':200}}, intent={'original':data(selected)}), clock=lambda:110)
         track = PersonalTrack.__new__(PersonalTrack)
         track.c, track.personal, track.root = coordinator, coordinator.personal, Path('/tmp/context-projection-only')
         track.link, track.originals = {'identity':data(selected.identity)}, {dependency.identity:SimpleNamespace(issue=dependency)}
-        track.contract_policy = lambda identity:policy
         track.original_issue = lambda *a,**k:True
         receipt = {'source':'a'*40, 'tree':'b'*40, 'merge':'c'*40}
         track.accepted = lambda *a,**k:receipt
@@ -130,3 +130,12 @@ class CurrentRoleContextTests(unittest.TestCase):
         with patch('adp.runtime_limits.operation_scope'),patch('adp.runtime_limits.settings_for',return_value=None):
             PersonalCoordinator.observe_work_contract(coordinator,{'request':{'deadline':200},
                 'context':{'original':data(selected),'prerequisites':first}})
+
+        from adp.discovery_schema import key
+        name = 'issue:'+key(dependency.identity)+':metadata:labels'
+        self.assertTrue(any(c.name == name for c in later.coverage))
+        raced = replace(later,coverage=tuple(replace(c,status='CHANGED') if c.name==name else c for c in later.coverage))
+        with patch.object(track,'accepted') as accepted:
+            with self.assertRaisesRegex(ADPError,'prerequisite observation is incomplete'):
+                observe(raced)
+            accepted.assert_not_called()

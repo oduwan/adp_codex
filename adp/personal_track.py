@@ -276,14 +276,16 @@ class PersonalTrack:
         require(len(matches) == 1, "Required current dependency witness unavailable")
         return matches[0]
 
-    def contract_policy(self, identity):
+    def contract_policy(self, identity, reviews=()):
         policy = dict(self.personal.plan["contract_policy"])
         pointer = read_private(self.root / "links" / (digest(identity) + ".json"), optional=True)
         if pointer is not None and pointer["directory"] != str(self.personal.directory):
             prior = load_state(Path(pointer["directory"])).admission_plan.get("contract_policy", {})
             policy = {"governing_labels": sorted(set(policy["governing_labels"]) | set(prior.get("governing_labels", ()))),
                 "governing_assignees": policy["governing_assignees"] or prior.get("governing_assignees", False)}
-        return policy
+        declarations = [r for r in reviews if r.identity == identity]
+        return {"governing_labels": sorted(set(policy["governing_labels"]) | {label for r in declarations for label in r.governing_labels}),
+            "governing_assignees": policy["governing_assignees"] or any(r.governing_assignees for r in declarations)}
 
     def original_issue(self, identity, observed, *, allow_external=False):
         from .discovery_schema import contract_changes
@@ -548,7 +550,9 @@ class PersonalTrack:
                 continue
             require(identity in issues and identity not in cyclic,
                     "A native prerequisite is missing or cyclic")
-            require(complete_snapshot(observation.snapshot, (identity,)), "Required prerequisite observation is incomplete")
+            policy = self.contract_policy(identity, tuple(verified.values()))
+            required_fields = (("labels",) if policy["governing_labels"] else ()) + (("assignees",) if policy["governing_assignees"] else ())
+            require(complete_snapshot(observation.snapshot, (identity,), fields=required_fields), "Required prerequisite observation is incomplete")
             if identity == selected.identity:
                 self.original_issue(identity, issues[identity])
             for edge in issues[identity].relations:
@@ -605,10 +609,7 @@ class PersonalTrack:
             if "contract" not in row:
                 continue
             identity = typed(Identity, row["contract"]["identity"])
-            policy = self.contract_policy(identity)
-            declarations = [r for r in reviews if r.identity == identity]
-            policy = {"governing_labels": sorted(set(policy["governing_labels"]) | {label for r in declarations for label in r.governing_labels}),
-                "governing_assignees": policy["governing_assignees"] or any(r.governing_assignees for r in declarations)}
+            policy = self.contract_policy(identity, reviews)
             row.update(contract=work_contract(issues[identity], **policy), governing_policy=policy)
         accepted = getattr(self, "current_prerequisite_receipts", []) if snapshot is getattr(self, "prerequisite_snapshot", None) else []
         return {"current_native": json_value(encode(rows)), "readiness_reviews": [data(r) for r in reviews],
