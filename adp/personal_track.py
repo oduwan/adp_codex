@@ -541,7 +541,7 @@ class PersonalTrack:
         assessed = {c.identity for c in planned.candidates if c.status == Status.DONE}
         cyclic = {identity for component in planned.cycles for identity in component}
         native = {candidate.identity: candidate.prerequisites for candidate in planned.candidates}
-        pending, done = [selected.identity], set()
+        pending, done, receipt_summaries = [selected.identity], set(), {}
         while pending:
             identity = pending.pop()
             if identity in done:
@@ -578,8 +578,15 @@ class PersonalTrack:
                 elif accepted is None and dependency not in assessed:
                     raise PersonalBlocked("EXTERNAL_PREREQUISITE_ASSESSMENT_REQUIRED",
                         "Obtain a current independent M4 completed review of native product evidence and project acceptance semantics. Closure alone is insufficient; no prior ADP execution is required.")
+                if accepted is not None:
+                    receipt_summaries[dependency] = {"identity": data(dependency), "receipt": digest(accepted),
+                        "source": accepted["source"], "tree": accepted["tree"], "merge": accepted["merge"],
+                        "witness": str(self.completion_path(dependency).relative_to(self.root)),
+                        "applicability": "QUALIFIED_FOR_THIS_NATIVE_OBSERVATION_NOT_PERMISSION"}
                 pending.append(dependency)
             done.add(identity)
+        self.current_prerequisite_receipts = list(receipt_summaries.values())
+        self.prerequisite_snapshot = observation.snapshot
         return tuple(sorted(done - {selected.identity}))
 
     def role_prerequisites(self, snapshot):

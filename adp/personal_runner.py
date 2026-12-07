@@ -470,14 +470,7 @@ class PersonalCoordinator:
             self.original_matches(original[0])
         self.current_observation = observation
         if self.track is not None:
-            qualified = {}
-            self.track.prerequisites(observation, dispatch=True, _capture=qualified)
-            self.track.current_prerequisite_receipts = [{"identity": data(identity), "receipt": digest(entry[3]),
-                "source": entry[3]["source"], "tree": entry[3]["tree"], "merge": entry[3]["merge"],
-                "witness": str(self.track.completion_path(identity).relative_to(self.track.root)),
-                "applicability": "QUALIFIED_FOR_THIS_NATIVE_OBSERVATION_NOT_PERMISSION"}
-                for identity, entry in qualified.items() if type(entry) is tuple]
-            self.track.prerequisite_snapshot = observation.snapshot
+            self.track.prerequisites(observation, dispatch=True)
             if self.record() is None or self.record()["phase"] in ("SCOPE", "FEATURE", "FEATURE_TRANSITION"):
                 self.track.native_base(self)
         else:
