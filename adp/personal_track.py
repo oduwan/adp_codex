@@ -276,7 +276,7 @@ class PersonalTrack:
         require(len(matches) == 1, "Required current dependency witness unavailable")
         return matches[0]
 
-    def original_issue(self, identity, observed):
+    def original_issue(self, identity, observed, *, allow_external=False):
         from .discovery_schema import contract_changes
         require(observed.identity == identity, "Wrong witnessed Issue identity")
         expected = self.c.contract_issue() if data(identity) == self.link["identity"] else self.witnessed_issue(identity)
@@ -287,6 +287,15 @@ class PersonalTrack:
             policy = {"governing_labels": sorted(set(policy["governing_labels"]) | set(prior.get("governing_labels", ()))),
                 "governing_assignees": policy["governing_assignees"] or prior.get("governing_assignees", False)}
         changes = contract_changes(expected, observed, **policy)
+        if changes and allow_external and data(identity) != self.link["identity"]:
+            observation = getattr(self.c, "current_observation", None)
+            if observation is not None:
+                from .discovery import DependencyPlanner
+                reviews, authority = self.external_reviews(observation.snapshot)
+                assessed = DependencyPlanner(authority=authority, clock=self.c.clock).plan((observation.snapshot,), reviews=reviews)
+                candidate = next((c for c in assessed.candidates if c.identity == identity), None)
+                if candidate is not None and candidate.status == Status.DONE and not contract_changes(candidate.issue, observed, **policy):
+                    return True  # Current independent acceptance; old verdict remains inapplicable.
         if changes:
             raise PersonalBlocked("WORK_CONTRACT_CHANGED", "Changed fields: " + ", ".join(changes) + ". Retain historical results; reassess this current task version before dependent work.")
         return True
@@ -509,7 +518,7 @@ class PersonalTrack:
         self.current_external_reviews = reviews  # Invocation-local observation only.
         return reviews, authority
 
-    def prerequisites(self, observation, *, transport=None, runtimes=None, _capture=None):
+    def prerequisites(self, observation, *, transport=None, runtimes=None, _capture=None, dispatch=False):
         require(complete_snapshot(observation.snapshot, (self.c.contract_issue().identity,)), "Required native task/dependency coverage is unknown")
         issues = {i.identity: i for i in observation.snapshot.issues}
         selected = typed(Issue, self.personal.intent["original"])
@@ -521,7 +530,7 @@ class PersonalTrack:
         verified = {r.identity: r for r in reviews if r.identity in issues
             and planner._verified((observation.snapshot,), issues[r.identity], r, self.c.clock())}
         own = verified.get(selected.identity)
-        if own is not None and (own.policy != "KNOWN" or own.specification != "KNOWN" or own.conflicts or not own.executable or own.completed):
+        if dispatch and own is not None and (own.policy != "KNOWN" or own.specification != "KNOWN" or own.conflicts or not own.executable or own.completed):
             raise PersonalBlocked("CURRENT_READINESS_REASSESSMENT_REQUIRED", "The current independent task disposition does not permit new execution; retain historical results.")
         assessed = {c.identity for c in planned.candidates if c.status == Status.DONE}
         cyclic = {identity for component in planned.cycles for identity in component}
@@ -550,11 +559,16 @@ class PersonalTrack:
                 if current_review is not None and dependency not in assessed:
                     raise PersonalBlocked("CURRENT_PREREQUISITE_REASSESSMENT_REQUIRED", "Current independent prerequisite assessment conflicts with completed history; retain the result and reassess acceptance.")
                 if accepted is not None:
-                    self.original_issue(dependency, issues[dependency])
-                elif dependency in assessed and _capture is not None:
+                    from .discovery_schema import contract_changes
+                    if contract_changes(self.originals[dependency].issue, issues[dependency], **self.personal.plan["contract_policy"]):
+                        self.original_issue(dependency, issues[dependency], allow_external=True)
+                        accepted = None
+                    else:
+                        self.original_issue(dependency, issues[dependency])
+                if accepted is None and dependency in assessed and _capture is not None:
                     review = next(r for r in reviews if r.identity == dependency)
                     _capture[dependency] = {"kind": "EXTERNAL_READINESS", "review": data(review)}
-                elif dependency not in assessed:
+                elif accepted is None and dependency not in assessed:
                     raise PersonalBlocked("EXTERNAL_PREREQUISITE_ASSESSMENT_REQUIRED",
                         "Obtain a current independent M4 completed review of native product evidence and project acceptance semantics. Closure alone is insufficient; no prior ADP execution is required.")
                 pending.append(dependency)

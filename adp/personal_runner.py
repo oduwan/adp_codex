@@ -453,7 +453,7 @@ class PersonalCoordinator:
             self.original_matches(original[0])
         self.current_observation = observation
         if self.track is not None:
-            self.track.prerequisites(observation)
+            self.track.prerequisites(observation, dispatch=True)
             if self.record() is None or self.record()["phase"] in ("SCOPE", "FEATURE", "FEATURE_TRANSITION"):
                 self.track.native_base(self)
         else:
@@ -851,7 +851,7 @@ class PersonalCoordinator:
         require(len(selected) == 1, "Selected Worker task observation is unavailable")
         if self.track is not None:
             for issue in issues:
-                self.track.original_issue(issue.identity, issue)
+                self.track.original_issue(issue.identity, issue, allow_external=True)
         if self.track is not None:
             from .discovery import selected_member
             require(selected_member(self.track.selection, selected[0]) is True and selected[0].identity not in self.track.selection.context, "Current task left the delegated selector before Worker dispatch")
@@ -979,7 +979,7 @@ class PersonalCoordinator:
                 require(not p["native_prerequisites"], "Native prerequisites need actual accepted completion")
             else:
                 for issue in issues:
-                    self.track.original_issue(issue.identity, issue)
+                    self.track.original_issue(issue.identity, issue, allow_external=True)
             require([enrollment_rules(self.transport, p["repository"], owner, item["ref"].removeprefix("refs/heads/"))
                 for item in p["branch_rules"]] == p["branch_rules"], "Original branch requirements changed")
         self.live()

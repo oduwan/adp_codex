@@ -192,7 +192,7 @@ class PersonalPublication:
                 require(not p["native_prerequisites"], "Native prerequisites need actual accepted completion")
             else:
                 for issue in issues:
-                    self.c.track.original_issue(issue.identity, issue)
+                    self.c.track.original_issue(issue.identity, issue, allow_external=True)
         identity = None
         if _capture is not None:
             repo = {}
@@ -272,6 +272,17 @@ class PersonalPublication:
         if self.c.track is not None and (selected_member(self.c.track.selection, chosen) is not True
                 or chosen.identity in self.c.track.selection.context):
             raise PersonalBlocked("CURRENT_TASK_REMOVED_FROM_SELECTION", "No new dispatch after membership changes; original settlement remains separate.")
+        if self.c.track is not None:
+            observation = getattr(self.c, "current_observation", None)
+            require(observation is not None, "Current native task context is required")
+            from .discovery import DependencyPlanner
+            reviews, authority = self.c.track.external_reviews(observation.snapshot)
+            planner = DependencyPlanner(authority=authority, clock=self.clock)
+            for review in reviews:
+                if review.identity == chosen.identity and planner._verified((observation.snapshot,), chosen, review, self.clock()):
+                    require(not review.completed and review.executable and review.policy == "KNOWN"
+                        and review.specification == "KNOWN" and not review.conflicts,
+                        "Current independent task disposition does not permit new dispatch")
         require(self.c.record() is None or "disposition" not in self.c.record(), "The owning attempt was explicitly cancelled/superseded")
 
     def remote(self, *, _identity=None):

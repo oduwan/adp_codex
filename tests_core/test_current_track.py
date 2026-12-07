@@ -143,6 +143,16 @@ class CurrentTrackTests(TrackFixture):
         read_originals(self.transport, self.rid, self.name, (self.prefix + '/issues/1', self.prefix + '/issues/4'),
             clock=lambda: self.now, request_limit=128, _issues=observed, required_fields=('milestone',))
         self.assertFalse(observed[1].milestone_observed)
+        before_completion = deepcopy(self.transport.api.responses[self.prefix + '/issues/1'].body)
+        self.transport.api.responses[self.prefix + '/issues/1'].body['state'] = 'closed'
+        self.c.readiness = SimpleNamespace(reviews=lambda snapshots: tuple(authority.sign(snapshots, replace(r,
+            evidence=None, completed=r.identity.issue_id in (external['node_id'], self.personal.plan['issue_id']),
+            observed_at=snapshots[0].observed_at, expires_at=self.now + 300)) for r in assessed(snapshots[0], authority)))
+        self.assertEqual(len(self.track.publication_prerequisites()), 1)
+        with self.assertRaises(PersonalBlocked) as closed:
+            self.c.fresh()
+        self.assertEqual(closed.exception.reason, 'CURRENT_TASK_CLOSED')
+        self.transport.api.responses[self.prefix + '/issues/1'].body.update(before_completion)
         external['body'] += ' Changed product acceptance.'
         self.c.readiness = SimpleNamespace(reviews=lambda snapshots: tuple(typed(ReadinessReview, r) for r in worker['context']['track_preparation']['readiness_reviews']))
         with self.assertRaises(PersonalBlocked) as stale:
