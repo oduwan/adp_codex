@@ -149,6 +149,22 @@ class CurrentBacklogTests(unittest.TestCase):
         track = self.planner.plan((snapshot,), reviews=tuple(reviews))
         self.assertEqual(track.candidates[1].status, Status.BLOCKED_OPERATOR)
 
+    def test_closing_inventory_binds_hydrated_work_but_not_unrelated_body(self):
+        from copy import deepcopy
+        from adp.discovery import complete_snapshot
+        route = "/repos/alpha/product/issues?state=all&sort=created&direction=asc&per_page=100&page=1"
+        selection = Selection("repo-opaque-A", milestone=1)
+        changed = deepcopy(self.rows)
+        changed[1]["body"] += " Changed acceptance at closing inventory."
+        snapshot, _ = discover(self.rows, selection=selection, task=2,
+            changed={route: (Response(200, self.rows), Response(200, changed))})
+        self.assertFalse(complete_snapshot(snapshot, (snapshot.issues[1].identity,)))
+        changed = deepcopy(self.rows)
+        changed[3]["body"] += " Unrelated future context edit."
+        snapshot, _ = discover(self.rows, selection=selection, task=2,
+            changed={route: (Response(200, self.rows), Response(200, changed))})
+        self.assertTrue(complete_snapshot(snapshot, (snapshot.issues[1].identity,)))
+
 
 if __name__ == "__main__":
     unittest.main()

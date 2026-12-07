@@ -142,7 +142,7 @@ def _issue_revision(item: dict) -> str:
     # List/detail representations have different incidental API fields.
     # Bind the semantic issue revision, not those representation differences.
     return digest({"id": _id(item), "url": item.get("url"), "number": item.get("number"),
-        "title": item.get("title"), "body": item.get("body"), "state": item.get("state"),
+        "title": item.get("title"), "body": item.get("body") or "", "state": item.get("state"),
         "state_reason": item.get("state_reason"),
         "author": _author(item)})
 
@@ -552,7 +552,7 @@ class GitHubDiscoveryAdapter:
             final = final_rows.get(issue.identity.issue_id)
             # Required hydrated work must remain stable through the closing
             # inventory. Unhydrated unrelated bodies do not affect a task read.
-            expected = digest({"id": issue.identity.issue_id, "url": API + prefix + "/issues/" + str(number),
+            expected = digest({"id": issue.identity.issue_id, "url": API + "/repos/" + repo.name + "/issues/" + str(number),
                 "number": number, "title": issue.title, "body": issue.body, "state": issue.state,
                 "state_reason": issue.state_reason, "author": issue.authors[0]})
             if final is not None and _issue_revision(final) != expected:
