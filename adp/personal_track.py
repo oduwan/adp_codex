@@ -578,6 +578,19 @@ class PersonalTrack:
             done.add(identity)
         return tuple(sorted(done - {selected.identity}))
 
+    def role_prerequisites(self, snapshot):
+        """Current role input only; actual dispatch still qualifies acceptance."""
+        from .discovery import relevant_context, DependencyPlanner
+        selected = self.c.contract_issue().identity
+        rows = [r for r in relevant_context((snapshot,), selected,
+            work_policy=self.personal.plan["contract_policy"]) if r.get("contract", {}).get("identity") != data(selected)]
+        identities = {typed(Identity, r["contract"]["identity"] if "contract" in r else r["identity"]) for r in rows}
+        issues = {i.identity:i for i in snapshot.issues}
+        planner = DependencyPlanner(authority=self.c.readiness_authority, clock=self.c.clock)
+        reviews = tuple(r for r in getattr(self, "current_external_reviews", ()) if r.identity in identities
+            and r.identity in issues and planner._verified((snapshot,), issues[r.identity], r, self.c.clock()))
+        return {"current_native": rows, "readiness_reviews": [data(r) for r in reviews]}
+
     def qualify_external(self, identity, subject):
         fields(subject, "kind review")
         require(subject["kind"] == "EXTERNAL_READINESS", "Unknown prerequisite qualification")

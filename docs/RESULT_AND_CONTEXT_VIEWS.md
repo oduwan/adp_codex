@@ -45,3 +45,12 @@ and references to exact retained outcomes, rather than transport fields and
 unrelated conversation. Required context exceeding the unchanged 32 KiB request
 bound needs narrower scope/references; ADP does not silently truncate it or
 increase Worker limits. No token usage or performance saving is inferred.
+
+For new later-role inputs, prerequisite material from Scope is an explicitly
+historical witness link. The role also receives the current native prerequisite
+contract closure and currently authenticated independent review claims. Those
+claims are context, never dispatch authority. A fresh actual admission qualifies
+acceptance again and refuses a changed prerequisite subject before launch. The
+selected task's own PR/base has its separate operation bindings; it is excluded
+from this prerequisite comparison. Old role inputs reconstruct their saved
+prerequisite operands literally.

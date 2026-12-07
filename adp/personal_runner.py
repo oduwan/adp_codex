@@ -567,6 +567,18 @@ class PersonalCoordinator:
                     context["prerequisites"] = {k: v for k, v in prerequisites.items() if k != "coverage"}
                     context["prerequisites"]["unavailable_observations"] = [
                         row for row in prerequisites["coverage"] if row["status"] != "COMPLETE"]
+                if version == PROMPT_VERSION:
+                    if _worker is not None:
+                        if "prerequisites" in _worker["context"]:
+                            context["prerequisites"] = deepcopy(_worker["context"]["prerequisites"])
+                        else:
+                            context.pop("prerequisites", None)
+                    elif context.get("prerequisites"):
+                        observation = getattr(self, "current_observation", None) or self.fresh()
+                        context["prerequisites"] = {**self.track.role_prerequisites(observation.snapshot),
+                            "admitted_scope_witness": "workers/" + original["request"]["id"] + ".json:context.track_preparation",
+                            "admitted_scope_applicability": "HISTORICAL_WITNESS_NOT_CURRENT_ACCEPTANCE",
+                            "permission": "NOT_GRANTED_BY_CONTEXT"}
         if purpose == "develop":
             previous = row["developer"]
             finding = row["feedback"][-1] if row["feedback"] else None
@@ -904,6 +916,14 @@ class PersonalCoordinator:
         selected = next(i for i in observation.snapshot.issues if i.identity.issue_id == p["issue_id"])
         require(contract_digest(typed(Issue, worker["context"]["original"]), **p["contract_policy"]) == contract_digest(selected, **p["contract_policy"]),
                 "Exact Worker contract witness is stale; do not retarget this assignment")
+        prerequisites = worker["context"].get("prerequisites", {})
+        if "current_native" in prerequisites:
+            current = self.track.role_prerequisites(observation.snapshot)
+            from .discovery_types import ReadinessReview
+            require(prerequisites["current_native"] == current["current_native"]
+                and self.track.review_claims(tuple(typed(ReadinessReview, r) for r in prerequisites["readiness_reviews"]))
+                    == self.track.review_claims(tuple(typed(ReadinessReview, r) for r in current["readiness_reviews"])),
+                "Current prerequisite context changed before dispatch; retain the exact unlaunched assignment and refresh its proposal")
 
     def authorize_worker(self, row):
         # A new dispatch observes the selected operand once. Stopped-result
