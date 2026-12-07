@@ -37,6 +37,22 @@ and M1 progress remain unchanged; old serialized tracks with up to eight raw
 observation digests remain readable and coalesce on refresh. Execution/history
 capacities and Guard limits are unchanged.
 
+#109 repairs the required-observation boundary: governing Issue content has a
+purpose-specific coverage witness in the existing adapter. A later required GET
+or closing inventory that already discloses changed identity/title/body/author
+invalidates that dependent observation. This also applies to the targeted
+original reader when a later operand observes the same governing source. The
+earlier content and verdict remain historical; the reader neither retargets
+them nor starts an automatic unchanged retry. No extra HTTP read is introduced.
+
+Selected PR completeness includes the required detail and stability records
+for that linked PR. List/detail and closing-list checks bind its actual native
+identity, refs and disposition. Unrelated PR churn does not become a universal
+inventory-equality gate. Closed/unmerged historical PRs require their verified
+identity/disposition, rather than every live publication operand. Current
+admission consumes this scoped completeness; publication's separate PR/effect
+fences remain responsible for their own action operands.
+
 Personal enrollment/run format 3 separates the raw original digest from the
 semantic contract and its explicit field policy. Setup consent excludes raw
 observation digest churn and still binds the actual contract, source, paths,
@@ -75,7 +91,8 @@ Already linked attempts are never automatically re-enrolled. Semantic judgment
 independence excludes Issue authors and authors of explicitly governing decision
 comments; ordinary non-governing discussion does not disqualify a reviewer.
 
-Matched targeted no-reference reads remain six native requests per Issue. The
+The original #101 matched targeted no-reference path used six native requests;
+#104's scoped discussion removal later reduced that matched path to five. The
 discarded duplicate OriginalRead receipt hashing is removed; coverage and immutable
 witness provenance remain. New judgment admission requires a real fresh read;
 no timing/token improvement or whole-campaign qualification is claimed. Defaults

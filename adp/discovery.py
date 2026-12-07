@@ -139,6 +139,7 @@ def complete_snapshot(snapshot, identities=None, *, fields=()):
     required = {"repository", "repository-refresh", "issues", "pulls", "issues-refresh", "pulls-refresh",
                 "inventory-stable", "context-stable"}
     selected = None if identities is None else set(identities)
+    pull_sources, historical_sources = set(), set()
     if selected is not None and not selected <= {i.identity for i in snapshot.issues}:
         return False
     if selected is not None:
@@ -146,7 +147,28 @@ def complete_snapshot(snapshot, identities=None, *, fields=()):
         required.add("issues-stable" if any(c.name == "issues-stable" for c in snapshot.coverage) else "inventory-stable")
         if any(r.kind == "PULL_REQUEST" for i in snapshot.issues if i.identity in selected for r in i.relations):
             required.update(("pulls", "pulls-refresh"))
-            required.add("pulls-stable" if any(c.name == "pulls-stable" for c in snapshot.coverage) else "inventory-stable")
+            for issue in snapshot.issues:
+                if issue.identity not in selected:
+                    continue
+                for relation in issue.relations:
+                    if relation.kind != "PULL_REQUEST":
+                        continue
+                    matches = [p for p in snapshot.pulls if snapshot.repository.name.lower() == relation.target.repository.lower()
+                        and p.number == relation.target.number and relation.target.issue_id in (None, p.identity.issue_id)]
+                    if len(matches) != 1:
+                        return False
+                    pull = matches[0]
+                    name = "pull:" + str(pull.number)
+                    records = [c for c in snapshot.coverage if c.name == name]
+                    if len(records) != 1:
+                        return False
+                    pull_sources.add(records[0].source)
+                    if pull.state == "closed" and pull.merged is False:
+                        historical_sources.add(records[0].source)
+                    required.add(name)
+                    stable = "pull-stable:" + str(pull.number)
+                    required.add(stable if any(c.name == stable for c in snapshot.coverage) else
+                        "pulls-stable" if any(c.name == "pulls-stable" for c in snapshot.coverage) else "inventory-stable")
     ignored_comments = set()
     from .discovery_schema import referenced_decisions
     for issue in snapshot.issues:
@@ -165,7 +187,8 @@ def complete_snapshot(snapshot, identities=None, *, fields=()):
         required.update(prefix + ":metadata:" + name for name in fields)
     prefixes = None if selected is None else tuple("issue:" + key(i) + ":" for i in selected)
     applicable = [c for c in snapshot.coverage if c.name not in ignored_comments and (":metadata:" not in c.name or c.name.rsplit(":", 1)[1] in fields)
-        and (prefixes is None or c.name in required or c.name.startswith(prefixes))]
+        and not (selected is not None and c.source in historical_sources and c.name.startswith("pull-incomplete:"))
+        and (prefixes is None or c.name in required or c.name.startswith(prefixes) or c.source in pull_sources)]
     return required <= {c.name for c in applicable} and all(c.status == "COMPLETE" for c in applicable)
 
 

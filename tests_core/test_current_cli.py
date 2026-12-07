@@ -9,11 +9,11 @@ from adp.personal_cli import run
 from adp.personal_storage import load_state
 from personal_fixtures import NativePersonalReads
 from personal_track_fixtures import TrackFixture
-from test_current_track import CurrentTrackTests
+import test_current_track as current_track
 
 
 class CurrentNextCLITests(TrackFixture):
-    add_native = CurrentTrackTests.add_native
+    add_native = current_track.CurrentTrackTests.add_native
 
     def settled(self, required):
         self.choices = replace(self.choices, github_ci=required)

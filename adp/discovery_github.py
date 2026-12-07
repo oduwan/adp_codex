@@ -147,6 +147,32 @@ def _issue_revision(item: dict) -> str:
         "author": _author(item)})
 
 
+def _document_contract(item):
+    target = _target(item)
+    return {"id": target.issue_id, "url": item["url"].lower(), "number": target.number,
+        "body": item["title"] + "\n\n" + (item.get("body") or ""), "author": _author(item)}
+
+
+def _pull_contract(item):
+    target = _target(item)
+    merged = item.get("merged")
+    if type(merged) is not bool:
+        # GitHub list records expose merged_at; merged itself belongs to detail.
+        merged = False if item.get("state") == "open" else (
+            item["merged_at"] is not None if "merged_at" in item else None)
+    value = {"id": target.issue_id, "url": item["url"].lower(), "number": target.number,
+        "state": item.get("state"), "merged": merged}
+    if value["state"] != "closed" or merged is not False:
+        for field in ("head", "base"):
+            part = item.get(field) or {}
+            value[field] = {"sha": part.get("sha"), "ref": part.get("ref"),
+                "repository": _repo_id(part["repo"]) if part.get("repo") else None}
+        value["draft"] = item.get("draft")
+        if merged:
+            value.update(merge_sha=item.get("merge_commit_sha"), merged_at=item.get("merged_at"))
+    return value
+
+
 def native_field(row, name):
     """Only supported native selector/governing fields, with known absence."""
     try:
@@ -285,8 +311,28 @@ class GitHubDiscoveryAdapter:
                 retry = max(0, int(reset) - self._now)
         self._coverage_items.append(Coverage(name, status, API + path, self._fingerprint(path, values), pages, detail, retry))
 
+    def _check_bound_observation(self, path, values, names):
+        """Later native knowledge cannot leave a dependent witness complete."""
+        self._coverage_items = [replace(c, status="UNKNOWN" if values is None else "CHANGED",
+            detail="Required native operand changed or became unavailable during this observation")
+            if c.name in names and c.status == "COMPLETE" and (
+                values is None or c.digest != self._fingerprint(path, values)) else c for c in self._coverage_items]
+
+    def _observe_document(self, path, row):
+        names = {c.name for c in self._coverage_items if ":decision-issue:" in c.name
+            and c.name.endswith(":contract") and c.source.lower() == (API + path).lower()}
+        if names:
+            try:
+                require(row is not None and row.get("url", "").lower() == (API + path).lower(),
+                    "Required document identity unavailable")
+                values = _document_contract(row)
+            except (ADPError, KeyError, TypeError, ValueError, AttributeError):
+                values = None
+            self._check_bound_observation(path, values, names)
+
     def _one(self, path, name):
         response = self._get(path)
+        self._observe_document(path, response.body if response.status == 200 and type(response.body) is dict else None)
         if response.status != 200 or type(response.body) is not dict:
             status, detail = self._failure(response)
             self._coverage(name, path, status, None, 0, detail, response)
@@ -430,7 +476,9 @@ class GitHubDiscoveryAdapter:
                         target = _target(raw)
                         require(target.repository.lower() == name.lower() and target.number == int(issue_number),
                             "Required authoritative Issue identity differs")
-                        found = Text(_id(raw), raw["title"] + "\n\n" + (raw.get("body") or ""), _author(raw), raw["updated_at"], reference)
+                        document = _document_contract(raw)
+                        self._coverage(label + ":decision-issue:" + digest(reference) + ":contract", route, "COMPLETE", document, 1)
+                        found = Text(document["id"], document["body"], document["author"], raw["updated_at"], reference)
                     comments += (found,)
                 pending.extend(governing_references(found.body))
             document_targets = {tuple(re.fullmatch(r'https://github\.com/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)', ref).groups())
@@ -556,16 +604,20 @@ class GitHubDiscoveryAdapter:
                     continue
                 require(current.get("number") == number and _id(current) == _id(row)
                         and current.get("url") == API + route, "PR identity mismatch")
-                if (row.get("head", {}).get("sha"), row.get("updated_at")) != (current.get("head", {}).get("sha"), current.get("updated_at")):
-                    self._coverage("pull-stable:" + str(number), route, "CHANGED", None, 0, "PR HEAD/revision changed during observation")
+                contract = _pull_contract(current)
+                stable = _pull_contract(row) == contract
+                self._coverage("pull-stable:" + str(number), route, "COMPLETE" if stable else "CHANGED", contract, 1,
+                    "" if stable else "Required PR identity/refs/disposition changed during observation")
                 head, base = current.get("head") or {}, current.get("base") or {}
-                require(base.get("repo") is not None and _repo_id(base["repo"]) == rid, "Foreign PR base repository")
+                historical = current.get("state") == "closed" and current.get("merged") is False
+                require((historical and base.get("repo") is None) or base.get("repo") is not None and _repo_id(base["repo"]) == rid,
+                    "Foreign or unavailable PR base repository")
                 pr = PullRequest(Identity(rid, _id(current)), number, f"{repo.url}/pull/{number}", current["state"],
                     current["updated_at"], self._fingerprint(route, current), head.get("sha"), head.get("ref"),
                     _repo_id(head["repo"]) if head.get("repo") else None, base.get("sha"), base.get("ref"),
                     current.get("merged"), current.get("draft"), current.get("merge_commit_sha"), current.get("merged_at"),
                     _author({"user": current["merged_by"]}) if type(current.get("merged_by")) is dict else None)
-                if None in (pr.head_sha, pr.head_ref, pr.head_repository_id, pr.base_sha, pr.base_ref, pr.merged, pr.draft):
+                if not historical and None in (pr.head_sha, pr.head_ref, pr.head_repository_id, pr.base_sha, pr.base_ref, pr.merged, pr.draft):
                     self._coverage("pull-incomplete:" + str(number), route, "UNKNOWN", None, 0, "Incomplete PR refs/disposition")
                 require(number not in pulls, "Duplicate PR inventory")
                 pulls[number] = pr
@@ -580,8 +632,24 @@ class GitHubDiscoveryAdapter:
             try:
                 if type(row) is dict and "pull_request" not in row:
                     final_rows[_id(row)] = row
+                    if type(row.get("number")) is int:
+                        self._observe_document(prefix + "/issues/" + str(row["number"]), row)
             except ADPError:
                 continue  # Inventory coverage retains the missing identity.
+        initial_documents = {row.get("url", "").lower() for row in issue_rows if type(row) is dict}
+        final_documents = {row.get("url", "").lower() for row in final_rows.values()}
+        for c in tuple(self._coverage_items):
+            if (":decision-issue:" in c.name and c.name.endswith(":contract")
+                    and c.source.lower() in initial_documents - final_documents):
+                self._observe_document(c.source.removeprefix(API), None)
+        for number in pulls:
+            route = prefix + "/pulls/" + str(number)
+            matches = [row for row in refreshed_pulls if type(row) is dict and row.get("number") == number]
+            try:
+                contract = _pull_contract(matches[0]) if len(matches) == 1 else None
+            except (ADPError, KeyError, TypeError, ValueError, AttributeError):
+                contract = None
+            self._check_bound_observation(route, contract, {"pull-stable:" + str(number)})
         for number, issue in issues.items():
             final = final_rows.get(issue.identity.issue_id)
             # Required hydrated work must remain stable through the closing
