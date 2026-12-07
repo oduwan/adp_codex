@@ -79,7 +79,7 @@ class EvidenceBoundaryTests(PersonalFixture):
 
     def test_infrastructure_gate_status_alone_supplies_no_source_correction(self):
         flow=PersonalProduct.__new__(PersonalProduct)
-        flow.personal=SimpleNamespace(plan={'github_ci':True})
+        flow.personal=SimpleNamespace(plan={'check_requirements':'PRESENT'})
         for status in ('ERROR','TIMEOUT','CANCELLED','UNKNOWN','FAIL'):
             gate={'status':status}
             flow.record=lambda:{'gates':[gate],'review':None}

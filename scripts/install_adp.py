@@ -445,7 +445,11 @@ class Codex:
                         while b"\n" in buffer:
                             line, _, rest = buffer.partition(b"\n")
                             buffer[:] = rest
-                            response = json.loads(line)
+                            try:
+                                response = json.loads(line)
+                            except (ValueError, UnicodeError):
+                                raise Refusal("Malformed Codex discovery response during " + phase + ".") from None
+                            require(type(response) is dict, "Malformed Codex discovery object during " + phase + ".")
                             if response.get("id") == response_id:
                                 require("result" in response, "Codex refused fresh " + phase + " discovery.")
                                 return response["result"]
