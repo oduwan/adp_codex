@@ -84,7 +84,7 @@ No installation or runtime execution follows from discovering a capability.
    `next-preview --next-issue 2 --path ORIGINAL_REQUIRED_PATH` with the actual
    project branch/message/check choices and `--seconds` window. Separately
    confirm `next` with identical choices, `--reviewed TOKEN --setup-approved
-   SETUP_TOKEN --authorize-memory-write`. It releases the reconciled completed
+   SETUP_TOKEN --authorize-memory-write`. It releases the reconciled settled
    previous owner and enrolls exactly this distinct original scope/window.
    It starts no worker. Use the returned private directory for a newly approved
    `preview`/`run`; its original Reviewer must still obtain READY admission.
