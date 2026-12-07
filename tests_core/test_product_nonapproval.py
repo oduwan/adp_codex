@@ -1,5 +1,8 @@
 """Current Product nonapproval is a real failed judgment, never an approval."""
 from dataclasses import replace
+from copy import deepcopy
+from unittest.mock import patch
+from adp.errors import ADPError
 import json
 
 from adp.guard_types import Outcome
@@ -40,3 +43,11 @@ class NonapprovalTests(ProductFixture):
         # historical operation result is silently rewritten by this release.
         old={**worker,'context':{**worker['context'],'prompt_version':9}}
         self.assertEqual(PersonalProduct.review_result(old)['status'],'UNKNOWN')
+        changed=deepcopy(self.product.record())
+        newer=deepcopy(changed['execution'][-1])
+        newer.update(phase='PREPARED',reservation={'request_id':'newer-unsettled-original'})
+        changed['execution'].append(newer)
+        with patch.object(self.product,'record',return_value=changed),self.assertRaisesRegex(ADPError,'latest Product finding'):
+            self.product.correction_feedback()
+        self.assertEqual((len(self.requests),self.c.memory.inspect()),(count,state))
+

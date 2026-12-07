@@ -1686,9 +1686,10 @@ class PersonalProduct:
             worker = self.c.worker(row["review"])
             result = worker["observation"]["result"]
             if result["approved"] is False and result["outcome"] in (Outcome.FAIL, Outcome.PASS):
-                entries = [e for e in row["execution"] if e["view"]["operation"] == "REVIEW"
-                    and e["reservation"] == self.review_binding(worker)]
-                require(entries and entries[-1]["phase"] == "COMPLETE", "Original Product finding is not projected/accounted")
+                entries = [e for e in row["execution"] if e["view"]["operation"] == "REVIEW"]
+                require(entries and entries[-1]["phase"] == "COMPLETE"
+                    and entries[-1]["reservation"] == self.review_binding(worker),
+                    "Current latest Product finding is not projected/accounted")
                 self.accounted_review(worker, entries[-1], original_last=False)
                 require(worker["request"]["revision"] == self.c.revision(), "Product finding belongs to another source")
                 return result
