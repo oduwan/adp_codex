@@ -96,6 +96,13 @@ No installation or runtime execution follows from discovering a capability.
    NEXT retains exact setup/owner transfer and starts no successor Worker.
    The current selected executable work is COMPLETE only with actual acceptance.
 
+The ordinary next-preview and next CLI paths construct the existing bounded
+native and check readers explicitly. NEXT does not need Product construction:
+a legitimately cancelled/superseded predecessor can have no Product record.
+Required CI uses its current reader; CI-off does not observe native check
+identity. Current eligibility/base, exact separate setup/operation consent and
+owner transfer remain mandatory; no successor Worker is launched by enrollment.
+
 The project owns checks, languages, toolchains, CI and execution security.
 ADP observes its actual prescribed evidence through #21, never creates a runner,
 dispatches a workflow or substitutes a synthetic result. NOT_REQUIRED records

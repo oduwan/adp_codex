@@ -402,8 +402,8 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
             return report, 4 if report["status"].startswith("BLOCKED") else 0
         if action in TRACK:
             from .personal_track_cli import dispatch
-            if transport is None and action in ("track-preview", "track-enroll", "track-status"):
-                transport = PersonalGitHubRead(discovery_token(getattr(args, "token_env", "GH_TOKEN")))
+            if transport is None and action in ("track-preview", "track-enroll", "track-status", "next-preview", "next"):
+                transport, ci_transport = _read_transports(discovery_token(getattr(args, "token_env", "GH_TOKEN")))
             result = dispatch(args, retained(args), transport=transport, ci_transport=ci_transport,
                 publication_transport=publication_transport, runtime=runtime, clock=clock)
             report.update(result)

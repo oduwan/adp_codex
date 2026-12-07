@@ -73,16 +73,16 @@ def dispatch(args, personal, *, transport=None, ci_transport=None, publication_t
             view, approval = PersonalTrack.registration(c, tuple(args.track_issue), selector=selector)
             return {"status": "TRACK_PROPOSED", "approval": approval, "result": {"repository": view["repository"],
                 "numbers": view["numbers"], "native_snapshot": digest(view["snapshot"]),
-                "effects": "Freeze unchanged originals only; no worker, new window or GitHub mutation."}}
+                "effects": "Select a bounded current backlog and retain original witnesses; no worker, new window or GitHub mutation."}}
         if action == "track-enroll":
             track = PersonalTrack.register(c, tuple(args.track_issue), reviewed=args.reviewed, authorized=args.authorize_memory_write, selector=selector)
             return {"status": "TRACK_ENROLLED", "result": {"original_issues": sorted(o.issue.number for o in track.originals.values()),
                 "execution": "NOT_STARTED", "next_admission": "NOT_AUTHORIZED"}}
-        require(c.track is not None, "Select the immutable original track first")
+        require(c.track is not None, "Register the bounded current personal track first")
         result = c.track.status(transport=publication_transport)[0]
         return {"status": result["status"], "result": result}
     c = ProductCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock)
-    require(c.track is not None, "Select the immutable original track first")
+    require(c.track is not None, "Register the bounded current personal track first")
     f = None if action in ("next-preview", "next") else (PersonalReport(c, transport=publication_transport) if action.startswith("report") else PersonalProduct(c, transport=publication_transport))
     if action == "completion-preview":
         return c.track.completion_preview(f)
@@ -109,7 +109,7 @@ def dispatch(args, personal, *, transport=None, ci_transport=None, publication_t
             "current_native_snapshot": digest(view["snapshot"]), "accepted_dependencies": view["completions"],
             "effects": ("No new writes or authority; reconnect to the original next directory/window."
                 if proposed["status"] == "NEXT_ALREADY_ENROLLED" else
-                "Release the completed old owner, set up this distinct new scope/window. No worker or GitHub mutation."),
+                "Release the settled old owner, set up this distinct new scope/window. No worker or GitHub mutation."),
             "source_sync": "Exact current native base must already be local; ADP does not fetch."}
         return proposed
     result = c.track.next(f, choices, reviewed=args.reviewed, setup_approval=args.setup_approved,
