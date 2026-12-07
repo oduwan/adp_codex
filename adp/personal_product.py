@@ -135,7 +135,9 @@ class PersonalProduct:
         observed = worker["observation"]
         result = observed["result"]
         approved = result["approved"] and result["outcome"] == Outcome.PASS and result["criteria"] == ["product"]
-        return {"status": "PRODUCT_REVIEWED" if approved else "REQUIRES_CORRECTION" if result["outcome"] == Outcome.FAIL else "UNKNOWN",
+        rejected = result["outcome"] == Outcome.FAIL or (worker["context"].get("prompt_version", 5) >= 9
+            and result["outcome"] == Outcome.PASS and result["approved"] is False)
+        return {"status": "PRODUCT_REVIEWED" if approved else "REQUIRES_CORRECTION" if rejected else "UNKNOWN",
             "revision": worker["request"]["revision"], "request_id": worker["request"]["id"],
             "receipt": observed["receipt"], "verdict": result, "stopped": observed["stopped"],
             "accounting": "ACCOUNTED", "execution_completion": "COMPLETE"}
@@ -1684,8 +1686,10 @@ class PersonalProduct:
             return row["gates"][-1]
         if row["review"] is not None:
             worker = self.c.worker(row["review"])
-            if worker["observation"]["result"]["approved"] is False and (self.c.episode or worker["observation"]["result"]["outcome"] == Outcome.FAIL):
-                return worker["observation"]["result"]
+            result = worker["observation"]["result"]
+            if result["approved"] is False and (result["outcome"] == Outcome.FAIL
+                    or worker["context"].get("prompt_version", 5) >= 9 and result["outcome"] == Outcome.PASS):
+                return result
         return None
 
     def correct(self, entry):

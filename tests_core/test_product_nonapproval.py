@@ -1,0 +1,40 @@
+"""Current Product nonapproval is a real failed judgment, never an approval."""
+from dataclasses import replace
+import json
+
+from adp.guard_types import Outcome
+from adp.personal_product import PersonalProduct
+from personal_product_fixtures import ProductFixture
+
+
+class NonapprovalTests(ProductFixture):
+    def setUp(self):
+        super().setUp()
+        self.choices=replace(self.choices,github_ci=False,seconds=3600)
+
+    def dispatch(self,request):
+        observed=super().dispatch(request)
+        if json.loads(request.prompt.split('\n',1)[1])['purpose']=='product':
+            observed=replace(observed,result=replace(observed.result,outcome=Outcome.PASS,approved=False,criteria=(),
+                summary='Concrete independent Product requirement rejection'))
+            self.observed[request.id]=observed
+        return observed
+
+    def test_actual_current_product_nonapproval_retains_raw_result_and_correction_finding(self):
+        self.product_ready();self.create_pr()
+        preview=self.product.execution_preview('REVIEW')
+        result=self.product.execute('REVIEW',reviewed=preview['approval'],authorized=True)
+        self.assertEqual((result['status'],result['verdict']['outcome'],result['verdict']['approved']),('REQUIRES_CORRECTION','PASS',False))
+        worker=self.c.worker(self.product.record()['review'])
+        self.assertEqual(worker['phase'],'ACCOUNTED')
+        item=self.c.guard._snapshot(self.c.task_id,worker['requirement'])[2]
+        self.assertEqual(item['last']['observation']['outcome'],'FAIL')
+        self.assertEqual(self.product.correction_feedback(),worker['observation']['result'])
+        self.assertEqual(result['permission_to_continue'],'NOT_GRANTED_BY_RESULT')
+        count,state=len(self.requests),self.c.memory.inspect()
+        self.product.review_status()
+        self.assertEqual((len(self.requests),self.c.memory.inspect()),(count,state))
+        # Older literal stage projections keep their own interpretation; no
+        # historical operation result is silently rewritten by this release.
+        old={**worker,'context':{**worker['context'],'prompt_version':7}}
+        self.assertEqual(PersonalProduct.review_result(old)['status'],'UNKNOWN')
