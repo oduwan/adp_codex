@@ -680,7 +680,8 @@ class PersonalCoordinator:
                 and worker["observation"]["stopped"] is True
                 and worker["observation"]["request_digest"] == digest(worker["request"]),
                 "Original accounted contract/source/stop witness differs")
-        _, task, item = self.guard._snapshot(self.task_id, worker["requirement"])
+        current_state, task, item = self.guard._snapshot(self.task_id, worker["requirement"])
+        require(worker["guard_context"] == self.guard._context(current_state, task), "Original result Guard context differs")
         require(task["source_revision"] == worker["request"]["revision"], "Accounted result belongs to another source")
         assignment = task["assignments"].get(worker["assignment"]["assignment_id"])
         require(worker["phase"] == "ACCOUNTED" and assignment is not None and assignment["status"] == "accepted"

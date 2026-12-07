@@ -171,6 +171,19 @@ class ResultProjectionTests(PersonalFixture):
         self.assertEqual(self.c.record(), row)
         self.assertEqual(self.c.memory.inspect(), state)
         product.write_text(content)
+        # Visit another actual source identity in canonical history, then the
+        # same SHA again: its newer iteration must not adopt the old result.
+        import subprocess
+        original_sha = worker['request']['revision']
+        tree = subprocess.check_output(['git', '-C', str(self.personal.feature), 'rev-parse', original_sha + '^{tree}'], text=True).strip()
+        other = subprocess.check_output(['git', '-C', str(self.personal.feature), 'commit-tree', tree, '-p', original_sha, '-m', 'Controlled other source identity'], text=True).strip()
+        self.c.memory.set_revision(self.c.task_id, other)
+        self.c.memory.set_revision(self.c.task_id, original_sha)
+        later_iteration = self.c.memory.inspect()
+        with self.assertRaises(ADPError):
+            self.c.worker_accounted(worker)
+        self.assertEqual(self.c.record(), row)
+        self.assertEqual(self.c.memory.inspect(), later_iteration)
         self.c.memory.handoff()
         self.c.memory.claim('controlled-new-generation')
         next_owner = self.c.memory.inspect()
