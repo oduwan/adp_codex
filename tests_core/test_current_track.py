@@ -138,6 +138,26 @@ class CurrentTrackTests(TrackFixture):
         worker = self.c.worker(self.c.record()['original_review'])
         self.assertTrue(worker['context']['track_preparation']['readiness_reviews'][0]['completed'])
         self.assertEqual(len(self.requests), 1)
+        admitted_body = external['body']
+        external['body'] += ' Current externally accepted prerequisite revision.'
+        self.c.fresh()
+        current_context = self.c.context('develop')
+        current_dependencies = current_context['prerequisites']
+        self.assertEqual(current_dependencies['admitted_scope_applicability'], 'HISTORICAL_WITNESS_NOT_CURRENT_ACCEPTANCE')
+        self.assertEqual(current_dependencies['current_native'][0]['contract']['body'], external['body'])
+        self.assertTrue(current_dependencies['readiness_reviews'][0]['completed'])
+        self.assertEqual(worker['context']['track_preparation']['snapshot']['issues'][-1]['body'], admitted_body)
+        unchanged = self.c.memory.inspect()
+        external['body'] += ' Another actual required condition.'
+        # Real fresh acceptance is requalified, but the prior role operands must
+        # not be retargeted to this newly accepted native contract.
+        with self.assertRaisesRegex(ADPError, 'prerequisite context changed'):
+            self.c.observe_work_contract({'context':current_context,
+                'request':{'deadline':self.now + 300}})
+        self.assertEqual(self.c.memory.inspect(), unchanged)
+        self.assertEqual(len(self.requests), 1)
+        external['body'] = admitted_body
+        self.c.fresh()
         # A current authenticated adverse assessment must override the current
         # prepared positive without removing the retained Scope result.
         def adverse(snapshots):

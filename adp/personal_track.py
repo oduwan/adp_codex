@@ -589,7 +589,8 @@ class PersonalTrack:
         planner = DependencyPlanner(authority=self.c.readiness_authority, clock=self.c.clock)
         reviews = tuple(r for r in getattr(self, "current_external_reviews", ()) if r.identity in identities
             and r.identity in issues and planner._verified((snapshot,), issues[r.identity], r, self.c.clock()))
-        return {"current_native": rows, "readiness_reviews": [data(r) for r in reviews]}
+        from .discovery_schema import json_value
+        return {"current_native": json_value(encode(rows)), "readiness_reviews": [data(r) for r in reviews]}
 
     def qualify_external(self, identity, subject):
         fields(subject, "kind review")
