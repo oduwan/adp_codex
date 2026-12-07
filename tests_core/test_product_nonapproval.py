@@ -50,4 +50,3 @@ class NonapprovalTests(ProductFixture):
         with patch.object(self.product,'record',return_value=changed),self.assertRaisesRegex(ADPError,'latest Product finding'):
             self.product.correction_feedback()
         self.assertEqual((len(self.requests),self.c.memory.inspect()),(count,state))
-
