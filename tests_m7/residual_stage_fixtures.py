@@ -131,7 +131,16 @@ class ResidualStageFixture(ProductFixture):
         from adp.guard_types import Action, ActionKind
         c = self.c
         print("SEEDED_PREREQUISITE_BEGIN " + purpose, flush=True)
-        context = self.product.review_context() if purpose == "product" else c.context(purpose)
+        proposal = None
+        if purpose == "product":
+            # Current v7 evidence belongs to one exact ordinary REVIEW. Seed
+            # its selected entry, then let real M1/M2 finalization complete it.
+            proposal = self.product.execution_preview("REVIEW")
+            product = self.product.record()
+            product["execution"].append({"view": proposal["result"], "approval": proposal["approval"],
+                "binding": proposal["binding"], "phase": "PREPARED", "checks": [], "result": None, "reservation": None})
+            self.product.save(product)
+        context = self.product.review_context(_facts=proposal["result"]["facts"]) if proposal else c.context(purpose)
         request = WorkerRequest(secrets.token_hex(32), c.task_id, c.memory.inspect()["state"]["generation"],
             Role.DEVELOPER if purpose == "develop" else Role.REVIEWER, c.revision(), str(workspace),
             prompt(purpose, context), 300, self.now + 300)
@@ -142,6 +151,8 @@ class ResidualStageFixture(ProductFixture):
             "result_source": None, "result_admin": None, "expires_at": c.personal.plan["window"]["expires_at"],
             "host": self.runtime.host, "guard_context": None}
         c.workers.save(row)
+        if proposal:
+            self.product.bind_review_execution(proposal["approval"], row)
         action = Action("worker:" + request.id if purpose == "develop" else "personal:independent-observation",
             ActionKind.CHECK if purpose == "develop" else ActionKind.REVIEW, "worker:" + request.id, "Retained independent fixture evidence", seconds=300)
         action = c.worker_action(row, action)
@@ -151,6 +162,12 @@ class ResidualStageFixture(ProductFixture):
         row.update(phase="STOPPED", observation=data(observed), result_source=source_seal(workspace), result_admin=admin_seal(workspace))
         c.workers.save(row)
         c.workers.finish(row)
+        if proposal:
+            product = self.product.record()
+            entry = next(e for e in product["execution"] if e["approval"] == proposal["approval"])
+            self.assertEqual(product["review"], request.id)
+            self.assertEqual((entry["phase"], entry["result"]["accounting"]), ("COMPLETE", "ACCOUNTED"))
+            self.assertEqual(entry["reservation"], self.product.review_binding(c.worker(request.id)))
         print("SEEDED_PREREQUISITE_ACCOUNTED " + purpose, flush=True)
         return c.worker(request.id)
 
@@ -219,5 +236,5 @@ class ResidualStageFixture(ProductFixture):
         self.all_pulls[-1]["draft"] = False  # A separately authorized external actor marks it ready.
         self.assertEqual(self.execute_product("CI", accept_native=True)["status"], "PASS")
         worker = self.seed_worker("product", self.personal.feature)
-        row = p.record(); row["review"] = worker["request"]["id"]; p.save(row)
+        self.assertEqual(p.record()["review"], worker["request"]["id"])
         return p
