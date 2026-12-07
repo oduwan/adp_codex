@@ -59,6 +59,21 @@ class WorkReconciliationTests(TrackFixture):
         self.assertEqual(self.c.memory.inspect(), canonical)
         self.assertEqual(self.c.worker(scope["request"]["id"]), worker)
         raw["body"] += " Another relevant requirement."
+        # Status boundary only: this stub creates no receipt or acceptance and
+        # makes no M1 transition. It does not qualify product completion.
+        def historical_result(selected, **kwargs):
+            capture = kwargs.get("_capture")
+            if capture is not None:
+                capture[selected] = (None, canonical, None, None, None)
+            return {"packet": self.c.track.archive.reference(witnessed)}
+        with patch.object(self.c.track, "accepted", side_effect=historical_result):
+            status, _, applicable = self.c.track.status()
+        self.assertNotIn(identity, applicable)
+        row = next(r for r in status["issues"] if r["issue"] == 1)
+        self.assertEqual(row["applicability"], "WORK_CONTRACT_CHANGED")
+        self.assertEqual(row["status"], "NEEDS_CONTRACT_REASSESSMENT")
+        self.assertEqual(row["completion"], "VERIFIED_HISTORICAL_ACCEPTANCE_CURRENT_MERGE")
+        self.assertIsNone(status["next_issue"])
         with self.assertRaises(PersonalBlocked) as stale:
             self.c.fresh()
         self.assertEqual(stale.exception.reason, "WORK_CONTRACT_CHANGED")

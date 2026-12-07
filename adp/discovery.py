@@ -8,7 +8,7 @@ from dataclasses import replace
 from .guard_types import data
 from .schema import bundle, integer, require
 from .discovery_schema import (MAX_ITEMS, digest, json_value, key, validate_identity,
-    validate_progress, validate_review, validate_snapshot, validate_track, work_contract)
+    validate_progress, validate_review, validate_snapshot, validate_track, work_contract, contract_authors)
 from .discovery_types import (Candidate, Identity, MemoryBinding, ProgressRecord,
     ReadinessAuthority, ReadinessReview, Snapshot, Status, Track)
 
@@ -167,7 +167,7 @@ class DependencyPlanner:
         validate_review(review)
         if review.identity != issue.identity or review.evidence is None or self.authority is None:
             return False
-        if review.evidence.reviewer in issue.authors or not (review.observed_at <= now <= review.expires_at
+        if review.evidence.reviewer in contract_authors(issue) or not (review.observed_at <= now <= review.expires_at
                 and 0 < review.expires_at - review.observed_at <= 3600):
             return False
         subject = review_subject(snapshots, review)

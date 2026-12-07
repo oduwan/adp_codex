@@ -654,6 +654,8 @@ class PersonalTrack:
         from .guard_types import Attestation
         observation = self.current()
         snapshot, completed, receipts = observation.snapshot, {}, {}
+        current_issues = {i.identity: i for i in snapshot.issues}
+        historical, inapplicable = {}, {}
         links = self.links()
         active = []
         for link in links:
@@ -678,7 +680,18 @@ class PersonalTrack:
                     "ACTIVE_CAMPAIGN", "ACTIVE_RESERVATION") if d in dispositions), "UNSETTLED_GUARD")
                 raise PersonalBlocked("TRACK_GUARD_UNSETTLED", "", status="PENDING" if detail in ("ACTIVE_RESERVATION", "ACTIVE_CAMPAIGN") else "BLOCKED", subreason=detail)
             if accepted is not None:
-                completed[identity] = accepted
+                historical[identity] = accepted
+                if identity not in current_issues or not complete_snapshot(snapshot, (identity,)):
+                    inapplicable[identity] = "REQUIRED_CURRENT_TASK_OBSERVATION_UNAVAILABLE"
+                else:
+                    try:
+                        self.original_issue(identity, current_issues[identity])
+                    except PersonalBlocked as error:
+                        if error.reason != "WORK_CONTRACT_CHANGED":
+                            raise
+                        inapplicable[identity] = error.reason
+                    else:
+                        completed[identity] = accepted
             else:
                 active.append(identity)
         require(len(active) <= 1, "Only one uncompleted original/window may be active")
@@ -727,23 +740,31 @@ class PersonalTrack:
         by_identity = {candidate.identity: candidate for candidate in planned.candidates}
         eligible, rows = [], []
         for identity, original in sorted(self.originals.items(), key=lambda row: row[1].issue.number):
-            candidate = by_identity[identity]
+            candidate = by_identity.get(identity)
+            if candidate is None:
+                rows.append({"issue": original.issue.number, "identity": data(identity), "status": "UNKNOWN",
+                    "m4_status": "UNKNOWN", "native_blockers": [], "completion": "HISTORICAL" if identity in historical else "NOT_ACCEPTED",
+                    "applicability": "REQUIRED_CURRENT_TASK_OBSERVATION_UNAVAILABLE"})
+                continue
             blockers = [self.originals[dependency].issue.number if dependency in self.originals else "UNKNOWN"
                 for dependency in candidate.prerequisites if by_identity[dependency].status != Status.DONE]
             status = str(candidate.status)
+            if identity in inapplicable:
+                status = "NEEDS_CONTRACT_REASSESSMENT" if inapplicable[identity] == "WORK_CONTRACT_CHANGED" else "UNKNOWN"
             if identity not in completed and blockers:
                 # Display native blocking alongside, not instead of, actual M4
                 # semantic readiness. No unreviewed task is called READY.
                 status = "BLOCKED_DEPENDENCY"
-            if (not active and not planned.cycles and identity not in completed and not blockers
+            if (not active and not planned.cycles and identity not in completed and identity not in {typed(Identity, r["identity"]) for r in links} and not blockers
                     and candidate.status == Status.NEEDS_SPEC and candidate.issue.state == "open"):
                 eligible.append(identity)
             rows.append({"issue": original.issue.number, "identity": data(identity), "status": status,
                 "m4_status": str(candidate.status), "native_blockers": blockers,
-                "completion": "VERIFIED_HISTORICAL_ACCEPTANCE_CURRENT_MERGE" if identity in completed else "NOT_ACCEPTED"})
+                "completion": "VERIFIED_HISTORICAL_ACCEPTANCE_CURRENT_MERGE" if identity in historical else "NOT_ACCEPTED",
+                "applicability": inapplicable.get(identity, "CURRENT" if identity in completed else "NOT_ASSESSED")})
         next_identity = eligible[0] if len(eligible) == 1 else None
         return {"status": "COMPLETE" if len(completed) == len(self.originals) else "ACTIVE_ORIGINAL" if active
-                else "NEXT_SCOPE_REQUIRED" if next_identity else "BLOCKED", "issues": rows,
+                else "NEXT_SCOPE_REQUIRED" if next_identity else "NEEDS_CONTRACT_REASSESSMENT" if inapplicable else "BLOCKED", "issues": rows,
             "next_issue": self.originals[next_identity].issue.number if next_identity else None,
             "next_admission": "NOT_AUTHORIZED", "native_observed_at": snapshot.observed_at,
             "genuine_runtime_qualification": "NOTRUN"}, observation, completed

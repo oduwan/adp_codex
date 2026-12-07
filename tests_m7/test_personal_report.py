@@ -12,7 +12,7 @@ from adp.discovery_types import Identity, Issue, Relation, Target, Text
 from adp.errors import ADPError
 from adp.execution_github import GitHubForgeBackend
 from adp.execution_types import ExternalObservation
-from adp.personal_report import PersonalReport, own_report_delta
+from adp.personal_report import PersonalReport, report_target_witness
 from adp.personal_report_child import validate_report
 from personal_track_fixtures import TrackFixture
 
@@ -24,32 +24,26 @@ class PersonalReportReceiptTests(unittest.TestCase):
             "html_url": "https://github.com/personal/project/issues/2#issuecomment-500",
             "issue_url": API + "/repos/personal/project/issues/2"}
 
-    def test_opaque_comment_and_author_delta_preserves_original_native_dependencies(self):
+    def test_post_effect_target_witness_preserves_result_after_relevant_work_changes(self):
+        from adp.discovery_schema import contract_digest, digest
         raw = {"id": 1002, "node_id": "I2", "number": 2, "url": API + "/repos/personal/project/issues/2",
-            "title": "Original", "body": "Original acceptance", "state": "open", "state_reason": None,
-            "updated_at": "2026-11-09T08:00:00Z", "user": {"id": 71, "node_id": "U_original"}, "labels": [], "assignees": []}
-        edge = Relation("BLOCKED_BY", Target("personal/project", 1, "I1"), "NATIVE", "native:source")
+            "title": "Original", "body": "Original acceptance", "state": "open", "updated_at": "2026-11-09T08:00:00Z"}
         before = Issue(Identity("17", "I2"), 2, "https://github.com/personal/project/issues/2", raw["title"], raw["body"],
-            "open", None, raw["updated_at"], _issue_revision(raw), (), (), ("github-user:U_original",), (), (edge,))
-        from adp.discovery_schema import contract_digest
-        before = replace(before, revision=contract_digest(before))
-        comment = self.comment()
-        raw = dict(raw, updated_at=comment["created_at"])
-        text = Text(_id(comment), comment["body"], _author(comment), comment["updated_at"],
-            API + "/repos/personal/project/issues/2/comments#" + _id(comment))
-        after = replace(before, updated_at=raw["updated_at"], revision=_issue_revision(raw), comments=(text,),
-            authors=tuple(sorted((*before.authors, text.author))))
-        after = replace(after, revision=contract_digest(after))
-        self.assertTrue(own_report_delta(before, after, comment, raw))
-        for changed in (replace(after, body="Extra unapproved scope"), replace(after, relations=()),
-                replace(after, comments=(replace(text, body="Changed product claim"),)), replace(after, revision="0" * 64)):
-            with self.subTest(changed=changed.revision), self.assertRaises(ADPError):
-                own_report_delta(before, changed, comment, raw)
-        incidental = dict(raw, updated_at="2026-11-09T08:00:02Z")
-        self.assertTrue(own_report_delta(before, after, comment, incidental))
-        wrong = dict(raw, node_id="I_foreign")
+            "open", None, raw["updated_at"], "a" * 64, (), (), ("github-user:U_original",), (), ())
+        contract = contract_digest(before)
+        witness = report_target_witness(before, raw, contract=contract)
+        changed = dict(raw, body="Changed acceptance after actual comment delivery", state="closed", updated_at="later")
+        after = report_target_witness(before, changed, contract=contract)
+        self.assertNotEqual(witness["native_digest"], after["native_digest"])
+        self.assertEqual(after["native_digest"], digest(changed))
+        self.assertEqual(after["work_applicability"], "NOT_ASSESSED_BY_EFFECT_SETTLEMENT")
+        self.assertEqual(after["permission_to_continue"], "NOT_GRANTED_BY_RESULT")
+        self.assertEqual(before.body, "Original acceptance")
+        for malformed in (dict(raw, node_id="I_foreign"), dict(raw, number=3), dict(raw, url=API + "/repos/foreign/project/issues/2")):
+            with self.subTest(raw=malformed), self.assertRaises(ADPError):
+                report_target_witness(before, malformed, contract=contract)
         with self.assertRaises(ADPError):
-            own_report_delta(before, after, comment, wrong)
+            report_target_witness(replace(before, body="Tampered old witness"), raw, contract=contract)
 
     def test_exact_report_identity_foreign_actor_alias_and_split_inventory_fail_closed(self):
         f = object.__new__(PersonalReport)

@@ -42,6 +42,7 @@ def work_contract(issue: Issue, *, governing_labels=(), governing_assignees=Fals
         matches = [c for c in issue.comments if c.source == reference or
             reference.startswith(issue.url + '#') and (c.id == number or c.source.endswith('#' + number))]
         require(len(matches) == 1, "Required referenced decision is unavailable: " + reference)
+        require(matches[0].author != "UNKNOWN", "Required referenced decision author is unavailable: " + reference)
         decisions.append((reference, matches[0].author, matches[0].body))
     return {"identity": data(issue.identity), "number": issue.number, "url": issue.url,
         "title": issue.title, "body": issue.body, "decisions": decisions,
@@ -59,6 +60,11 @@ def contract_digest(issue: Issue, **policy):
 def contract_changes(before: Issue, after: Issue, **policy):
     old, current = work_contract(before, **policy), work_contract(after, **policy)
     return tuple(name for name in old if old[name] != current[name])
+
+
+def contract_authors(issue: Issue):
+    """Independent semantic judgments exclude actual governing authors only."""
+    return tuple(sorted(set(issue.authors) | {author for _, author, _ in work_contract(issue)["decisions"]}))
 
 
 def key(identity: Identity) -> str:

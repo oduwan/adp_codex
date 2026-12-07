@@ -36,22 +36,19 @@ class PersonalReportTransport(PersonalProductTransport):
     http_child = "personal_report_child.py"
 
 
-def own_report_delta(before, after, comment, raw):
-    """Authenticate the actual own comment, independently of incidental edits."""
+def report_target_witness(before, raw, *, contract, policy=None):
+    """Post-effect target provenance; never current-work or NEXT authority."""
     from .discovery_schema import contract_digest
-    require(before.identity == after.identity and before.url == after.url
-            and _id(raw) == after.identity.issue_id and raw.get("number") == after.number
-            and raw.get("title") == after.title and (raw.get("body") or "") == after.body,
-            "Own report target identity/content is unverified")
-    require(before.revision == contract_digest(before) and after.revision == contract_digest(after),
-            "Own report task-version witness is inconsistent")
-    require(contract_digest(before) == contract_digest(after), "Relevant work contract changed during report")
-    matches = [text for text in after.comments if text.id == _id(comment)]
-    require(len(matches) == 1 and matches[0].body == comment["body"]
-            and matches[0].author == _author(comment) and matches[0].updated_at == comment["updated_at"]
-            and not any(text.id == matches[0].id for text in before.comments),
-            "Exact original report comment/author/body is unverified")
-    return True
+    require(contract_digest(before, **(policy or {})) == contract, "Original approved REPORT contract witness changed")
+    require(type(raw) is dict and _id(raw) == before.identity.issue_id and raw.get("number") == before.number
+            and raw.get("url") == API + "/repos/" + before.url.removeprefix("https://github.com/")
+            and raw.get("html_url", before.url) == before.url,
+            "Own report target identity is unverified")
+    timestamp = raw.get("updated_at")
+    return {"schema_version": 2, "identity": data(before.identity), "target": before.url,
+        "native_digest": digest(raw), "native_timestamp": timestamp if type(timestamp) is str and len(timestamp) <= 64 else None,
+        "state": raw.get("state") if raw.get("state") in ("open", "closed") else "UNKNOWN",
+        "work_applicability": "NOT_ASSESSED_BY_EFFECT_SETTLEMENT", "permission_to_continue": "NOT_GRANTED_BY_RESULT"}
 
 
 class PersonalReport(PersonalProduct):
@@ -394,18 +391,15 @@ class PersonalReport(PersonalProduct):
                     "accounting": "ALREADY_RECONCILED", "runtime_qualification": "NOTRUN"}
             # Reconcile only this authenticated own comment addition.
             p = self.personal.plan
-            issues = []
-            self.publication.current_original(_issues=issues, _prerequisites=())
-            matches = [i for i in issues if data(i.identity) == self.c.track.link["identity"]]
-            require(len(matches) == 1, "Exact original report Issue identity required")
-            after = matches[0]
             owner = owned_repository(self.read, p["repository"]["name"], self.personal.repository_id)
             raw = self.service.request("GET", self.target.api + "/issues/" + str(p["issue"]))
             require(owner["account_id"] == p["owner"]["account_id"] and owner["repository_id"] == self.personal.repository_id
                     and owner["read_access"] is True, "Current report read identity changed")
-            own_report_delta(typed(Issue, row["before"]), after, comment, raw)
+            before = typed(Issue, row["before"])
+            after = report_target_witness(before, raw, contract=row["view"]["original_observation"][before.url]["contract"],
+                policy=p["contract_policy"])
             expected = read_private(self.report_path)
-            row.update(observation=data(observed), comment=comment, after=data(after))
+            row.update(observation=data(observed), comment=comment, after=after)
             def persist():
                 require(read_private(self.report_path) == expected, "Report accounting evidence changed")
                 atomic(self.report_path, encode(row, LIMIT))

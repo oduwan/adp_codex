@@ -14,7 +14,7 @@ from pathlib import Path
 from .config import safe_path
 from .discovery import DependencyPlanner
 from .discovery_schema import (compact, digest, exact, json_value, key, text, typed,
-    validate_identity, validate_issue, validate_repository, validate_snapshot)
+    validate_identity, validate_issue, validate_repository, validate_snapshot, contract_authors)
 from .discovery_types import Identity, Status
 from .execution_privacy import credential_shaped
 from .guard_types import Attestation, data
@@ -347,7 +347,7 @@ class TicketPreparer:
         require(type(review) is PreparationReview, "Independent preparation review required")
         typed(PreparationReview, data(review))
         string(review.preparer, 128)
-        excluded = (*original.issue.authors, review.preparer)
+        excluded = (*contract_authors(original.issue), review.preparer)
         if not _receipt(scope.evidence, self.authority, "ticket/original-scope", original_scope_subject(scope), excluded):
             return PreparationResult(Status.BLOCKED_OPERATOR, ("Original scope interpretation is not independently authenticated",))
         if any(c.kind == ChangeKind.UNKNOWN for c in proposal.changes):

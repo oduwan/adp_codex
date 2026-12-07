@@ -69,6 +69,12 @@ class CurrentContractTests(unittest.TestCase):
             comments=(Text("99", "Required check", "project", "then", reference),))
         after = replace(before, comments=(replace(before.comments[0], body="Different required check"),))
         self.assertEqual(contract_changes(before, after), ("decisions",))
+        snapshot = replace(self.snapshot, issues=(before, self.snapshot.issues[1]))
+        own = self.authority.sign((snapshot,), replace(self.reviews[0], evidence=None), reviewer="project")
+        self.assertEqual(self.planner.plan((snapshot,), reviews=(own,)).candidates[0].status, Status.NEEDS_SPEC)
+        ordinary = replace(snapshot, issues=(replace(before, body="Ordinary bounded acceptance"), self.snapshot.issues[1]))
+        independent = self.authority.sign((ordinary,), replace(self.reviews[0], evidence=None), reviewer="project")
+        self.assertEqual(self.planner.plan((ordinary,), reviews=(independent,)).candidates[0].status, Status.READY)
         wrong = replace(before, body="See https://github.com/elsewhere/product/issues/7#issuecomment-99")
         with self.assertRaisesRegex(ADPError, "Required referenced decision is unavailable"):
             contract_digest(wrong)

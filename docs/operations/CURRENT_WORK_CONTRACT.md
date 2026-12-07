@@ -61,6 +61,19 @@ operands, preserving exact source/owner/grant/payload and actual effect receipts
 The own-PR and own-REPORT whole-Issue-equality workarounds are removed. A REPORT
 still authenticates the exact observed comment, target, actor and body; unrelated
 conversation does not impersonate that effect or authorize its repetition.
+Post-effect REPORT projection retains its approved before witness, exact comment
+receipt and a tagged native target-identity/digest witness. It does not reread
+requirements/dependencies or require unchanged work to settle a proven effect.
+Current applicability and further permission remain separate. Historical full
+Issue after witnesses remain readable without conversion. This removes six
+unnecessary selected-context GETs from that local projection path.
+
+Current DONE requires an applicable admitted version plus actual historical
+acceptance. A changed/unavailable completed operand retains its historical
+result but receives no fresh completed attestation and cannot satisfy an edge.
+Already linked attempts are never automatically re-enrolled. Semantic judgment
+independence excludes Issue authors and authors of explicitly governing decision
+comments; ordinary non-governing discussion does not disqualify a reviewer.
 
 Matched targeted no-reference reads remain six native requests per Issue. The
 discarded duplicate OriginalRead receipt hashing is removed; coverage and immutable
