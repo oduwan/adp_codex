@@ -209,7 +209,7 @@ class NegativeReadEnvelopeTests(unittest.TestCase):
         transport = FixtureTransport(entries)
         current = read_originals(transport, "opaque", name, (base,), clock=lambda: 100, request_limit=128)
         self.assertIn("https://github.com/" + name + "/issues/1", current)
-        entries[base + "/comments?per_page=100&page=1"] = Response(403, None)
+        transport.responses[base + "/comments?per_page=100&page=1"] = Response(403, None)
         with self.assertRaises(ADPError):
             read_originals(transport, "opaque", name, (base,), clock=lambda: 100, request_limit=128)
 

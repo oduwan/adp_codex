@@ -463,4 +463,5 @@ def prepare(track):
     require(result.status == Status.READY and result.packet is not None, "Actual TicketPreparer refused the original admission")
     immutable(c.personal.state / "prepared-track.json", {"schema_version": 1, "packet": result.packet_reference,
         "worker": worker["request"]["id"], "bundle": digest(bundle)})
+    track.originals[typed(Identity, track.link["identity"])] = originals[typed(Identity, track.link["identity"])]
     return result.packet

@@ -93,6 +93,41 @@ class PersonalTrack:
                 and sorted(view["numbers"]) == sorted(o.issue.number for o in originals)
                 and read_private(first.state / LINK)["snapshot"] == digest(view["snapshot"]),
                 "Retain the exact original track selection/approval evidence")
+        # The registration index remains the first identity witness. A later
+        # admitted version is already named by the existing prepared packet.
+        # Bind that pointer to its original independent Worker material; owning
+        # consumers still verify actual stop, M1/M2, source and current policy.
+        for identity in self.originals:
+            pointer = read_private(self.root / "links" / (digest(identity) + ".json"), optional=True)
+            if pointer is None:
+                continue
+            personal = self.personal if pointer["directory"] == str(self.personal.directory) else load_state(Path(pointer["directory"]))
+            require(pointer["identity"] == data(identity) == personal.intent["original"]["identity"]
+                    and pointer["setup"] == personal.intent["approval"], "Admitted version belongs to another execution")
+            prepared = read_private(personal.state / "prepared-track.json", optional=True)
+            if prepared is None:
+                continue
+            fields(prepared, "schema_version packet worker bundle")
+            fingerprint(prepared["worker"]); fingerprint(prepared["bundle"])
+            packet = self.archive.packet(prepared["packet"])
+            witness = self.archive.original(packet.original_reference)
+            worker = read_private(personal.state / "workers" / (prepared["worker"] + ".json"))
+            context = worker["context"]
+            require(prepared["schema_version"] == 1 and worker["purpose"] == "original" and worker["phase"] == "ACCOUNTED"
+                    and worker["request"]["id"] == prepared["worker"] and packet.identity == witness.issue.identity == identity
+                    and context["original"] == data(witness.issue)
+                    and worker["observation"]["stopped"] is True
+                    and worker["observation"]["result"]["outcome"] == "PASS"
+                    and worker["observation"]["result"]["approved"] is True
+                    and worker["observation"]["result"]["criteria"] == ["original"]
+                    and worker["observation"]["request_digest"] == digest(worker["request"])
+                    and prepared["bundle"] == digest(context["track_preparation"])
+                    and context["track_preparation"]["scope"]["original_reference"] == packet.original_reference
+                    and [o for o in context["track_preparation"]["originals"] if o["issue"]["identity"] == data(identity)] == [data(witness)]
+                    and packet.allowed_paths == tuple(personal.admission_plan["paths"])
+                    and packet.checks == tuple(personal.admission_plan["required_check_names"]),
+                    "Prepared task version is not its original independent judgment")
+            self.originals[identity] = witness
 
     @staticmethod
     @read_operation("track.registration", transport=lambda c, numbers: c.transport)
@@ -211,7 +246,13 @@ class PersonalTrack:
         from .discovery_schema import contract_changes
         require(identity in self.originals and observed.identity == identity, "Wrong witnessed Issue identity")
         expected = self.c.contract_issue() if data(identity) == self.link["identity"] else self.originals[identity].issue
-        changes = contract_changes(expected, observed)
+        policy = dict(self.personal.plan["contract_policy"])
+        pointer = read_private(self.root / "links" / (digest(identity) + ".json"), optional=True)
+        if pointer is not None and pointer["directory"] != str(self.personal.directory):
+            prior = load_state(Path(pointer["directory"])).admission_plan.get("contract_policy", {})
+            policy = {"governing_labels": sorted(set(policy["governing_labels"]) | set(prior.get("governing_labels", ()))),
+                "governing_assignees": policy["governing_assignees"] or prior.get("governing_assignees", False)}
+        changes = contract_changes(expected, observed, **policy)
         if changes:
             raise PersonalBlocked("WORK_CONTRACT_CHANGED", "Changed fields: " + ", ".join(changes) + ". Retain historical results; reassess this current task version before dependent work.")
         return True
@@ -377,7 +418,7 @@ class PersonalTrack:
                     "Actual independent exact-source acceptance is missing")
         packet = self.archive.packet(receipt["packet"])
         require(packet.identity == identity and packet.original_issue_revision == self.originals[identity].issue.revision
-                and packet.original_reference == self.archive.frozen_reference(identity)
+                and packet.original_reference == self.archive.reference(self.originals[identity])
                 and packet.allowed_paths == tuple(personal.plan["paths"])
                 and packet.checks == tuple(personal.admission_plan["required_check_names"] if not episode else personal.plan["required_check_names"]), "Accepted immutable packet differs")
         gate = receipt["ci"]
@@ -456,16 +497,19 @@ class PersonalTrack:
         return tuple(sorted(done - {selected.identity}))
 
     def publication_prerequisites(self, *, _capture=None):
-        """Fresh receipt facts; the caller separately reobserves ALL raw originals.
+        """Select operands from admitted work; reobserve them before dispatch.
 
-        The immutable admission graph selects opaque IDs only. It is neither a
-        current observation nor a cached READY/acceptance grant. Publication's
-        exact complete raw-map comparison proves its native edges still agree
-        with the full actual preflight, which already qualified this closure.
+        The retained graph is not current authority. The selected contract and
+        actual version witnesses define the required read set. Independent
+        native reads and accepted-receipt checks still reject relevant drift.
         """
         from .discovery import DependencyPlanner
         from .discovery_types import Identity
         snapshot = self.seed()
+        selected = typed(Identity, self.link["identity"])
+        witnesses = {identity: original.issue for identity, original in self.originals.items()}
+        witnesses[selected] = self.c.contract_issue()
+        snapshot = replace(snapshot, issues=tuple(witnesses.get(issue.identity, issue) for issue in snapshot.issues))
         # Historical graph parsing only: use its actual recorded observation
         # time. No candidate status/READY is consumed here; raw current native
         # originals and accepted prerequisite receipts are qualified below.
@@ -473,17 +517,19 @@ class PersonalTrack:
         native = {candidate.identity: candidate.prerequisites for candidate in planned.candidates}
         issues = {issue.identity: issue for issue in snapshot.issues}
         cyclic = {identity for component in planned.cycles for identity in component}
-        selected = typed(Identity, self.link["identity"])
         pending, done = [selected], set()
         while pending:
             identity = pending.pop()
             if identity in done:
                 continue
-            require(identity in self.originals and identity in issues and identity in native and identity not in cyclic,
-                    "Original publication closure is missing or cyclic")
-            edges = lambda issue: {r for r in issue.relations if r.kind == "BLOCKED_BY" and r.confidence == "NATIVE"}
-            require(edges(issues[identity]) == edges(self.originals[identity].issue),
-                    "Admission prerequisite identities differ from the frozen original")
+            if identity in cyclic:
+                raise PersonalBlocked("NATIVE_DEPENDENCY_CYCLE", "Resolve the actual prerequisite cycle before dispatch; no edge was dropped.")
+            if identity not in self.originals or identity not in issues or identity not in native:
+                raise PersonalBlocked("REQUIRED_DEPENDENCY_WITNESS_UNAVAILABLE", "Observe and assess the required prerequisite witness before dispatch.")
+            explicit = {(r.target.repository.lower(), r.target.number, r.target.issue_id) for r in issues[identity].relations
+                        if r.kind == "BLOCKED_BY" and r.confidence == "NATIVE"}
+            if len(explicit) != len(native[identity]):
+                raise PersonalBlocked("REQUIRED_DEPENDENCY_WITNESS_UNAVAILABLE", "An actual native prerequisite is missing or identity-conflicting; observe it before dispatch.")
             if identity != selected:
                 require(self.accepted(identity, **({"_capture": _capture} if _capture is not None else {})) is not None,
                         "Publication requires actual current accepted prerequisite evidence")
