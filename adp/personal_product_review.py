@@ -454,7 +454,7 @@ class ProductCoordinator(PersonalCoordinator):
                     result = f.execute("REVIEW", reviewed=proposal["approval"], authorized="REVIEW" in choices.operations,
                         reassess_review=choices.reassess_review, _lease=lease)
                     reached_stage("REVIEW", result)
-                    failed = result["status"] == "REQUIRES_CORRECTION"
+                    failed = f.correction_feedback() is not None
                     if not failed and result["status"] != "PRODUCT_REVIEWED":
                         return stop(result["status"], result)
                 if failed or f.correction_feedback() is not None:

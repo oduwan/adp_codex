@@ -135,9 +135,7 @@ class PersonalProduct:
         observed = worker["observation"]
         result = observed["result"]
         approved = result["approved"] and result["outcome"] == Outcome.PASS and result["criteria"] == ["product"]
-        rejected = result["outcome"] == Outcome.FAIL or (worker["context"].get("prompt_version", 5) >= 9
-            and result["outcome"] == Outcome.PASS and result["approved"] is False)
-        return {"status": "PRODUCT_REVIEWED" if approved else "REQUIRES_CORRECTION" if rejected else "UNKNOWN",
+        return {"status": "PRODUCT_REVIEWED" if approved else "REQUIRES_CORRECTION" if result["outcome"] == Outcome.FAIL else "UNKNOWN",
             "revision": worker["request"]["revision"], "request_id": worker["request"]["id"],
             "receipt": observed["receipt"], "verdict": result, "stopped": observed["stopped"],
             "accounting": "ACCOUNTED", "execution_completion": "COMPLETE"}
@@ -1687,8 +1685,12 @@ class PersonalProduct:
         if row["review"] is not None:
             worker = self.c.worker(row["review"])
             result = worker["observation"]["result"]
-            if result["approved"] is False and (result["outcome"] == Outcome.FAIL
-                    or worker["context"].get("prompt_version", 5) >= 9 and result["outcome"] == Outcome.PASS):
+            if result["approved"] is False and result["outcome"] in (Outcome.FAIL, Outcome.PASS):
+                entries = [e for e in row["execution"] if e["view"]["operation"] == "REVIEW"
+                    and e["reservation"] == self.review_binding(worker)]
+                require(entries and entries[-1]["phase"] == "COMPLETE", "Original Product finding is not projected/accounted")
+                self.accounted_review(worker, entries[-1], original_last=False)
+                require(worker["request"]["revision"] == self.c.revision(), "Product finding belongs to another source")
                 return result
         return None
 
