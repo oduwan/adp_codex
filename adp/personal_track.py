@@ -605,7 +605,7 @@ class PersonalTrack:
             row.update(contract=work_contract(issues[identity], **policy), governing_policy=policy)
         accepted = getattr(self, "current_prerequisite_receipts", []) if snapshot is getattr(self, "prerequisite_snapshot", None) else []
         return {"current_native": json_value(encode(rows)), "readiness_reviews": [data(r) for r in reviews],
-            "accepted_observations": [r for r in accepted if typed(Identity, r["identity"]) in identities]}
+            "accepted_observations": sorted((r for r in accepted if typed(Identity, r["identity"]) in identities), key=lambda row:digest(row["identity"]))}
 
     def qualify_external(self, identity, subject):
         fields(subject, "kind review")
@@ -891,7 +891,8 @@ class PersonalTrack:
 
     @staticmethod
     def review_claims(reviews):
-        return [{k: v for k, v in data(r).items() if k not in ("evidence", "observed_at", "expires_at")} for r in reviews]
+        return sorted(({k: v for k, v in data(r).items() if k not in ("evidence", "observed_at", "expires_at")} for r in reviews),
+            key=lambda row: digest(row["identity"]))
 
     def next_reviews(self, snapshot, issue_number):
         from .discovery import relevant_context

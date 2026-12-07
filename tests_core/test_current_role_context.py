@@ -59,6 +59,7 @@ class CurrentRoleContextTests(unittest.TestCase):
         track = PersonalTrack.__new__(PersonalTrack)
         track.c, track.personal, track.current_external_reviews = coordinator, coordinator.personal, tuple(reviews)
         coordinator.track = track
+        self.assertEqual(track.review_claims((reviews[1],reviews[2])), track.review_claims((reviews[2],reviews[1])))
         track.contract_policy = lambda identity:{'governing_labels':[], 'governing_assignees':False}
         track.current_prerequisite_receipts = [{'identity':data(dependency.identity), 'receipt':'controlled-existing-receipt'}]
         track.prerequisite_snapshot = snapshot
