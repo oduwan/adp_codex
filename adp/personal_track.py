@@ -559,12 +559,13 @@ class PersonalTrack:
                 if current_review is not None and dependency not in assessed:
                     raise PersonalBlocked("CURRENT_PREREQUISITE_REASSESSMENT_REQUIRED", "Current independent prerequisite assessment conflicts with completed history; retain the result and reassess acceptance.")
                 if accepted is not None:
-                    from .discovery_schema import contract_changes
-                    if contract_changes(self.originals[dependency].issue, issues[dependency], **self.personal.plan["contract_policy"]):
+                    try:
+                        self.original_issue(dependency, issues[dependency])
+                    except PersonalBlocked as error:
+                        if error.reason != "WORK_CONTRACT_CHANGED":
+                            raise
                         self.original_issue(dependency, issues[dependency], allow_external=True)
                         accepted = None
-                    else:
-                        self.original_issue(dependency, issues[dependency])
                 if accepted is None and dependency in assessed and _capture is not None:
                     review = next(r for r in reviews if r.identity == dependency)
                     _capture[dependency] = {"kind": "EXTERNAL_READINESS", "review": data(review)}
