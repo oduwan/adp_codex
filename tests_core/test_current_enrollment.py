@@ -19,7 +19,7 @@ class CurrentPersonalEnrollmentTests(PersonalFixture):
     def test_current_personal_enrollment_one_store_and_repeat_preserves_owner(self):
         before = snapshot(self.base)
         plan, original, docs = self.plan()
-        self.assertEqual(plan['schema_version'], 2)
+        self.assertEqual(plan['schema_version'], 3)
         self.assertIsNone(plan['backup_repository'])
         self.assertEqual(snapshot(self.base), before)
         personal = apply_personal(plan, original, docs, approved=approval(plan), authorized=True,
@@ -34,6 +34,13 @@ class CurrentPersonalEnrollmentTests(PersonalFixture):
         again = apply_personal(plan, original, docs, approved=approval(plan), authorized=True,
                               transport=self.transport, clock=lambda: self.now)
         self.assertEqual(again.memory().inspect(), observed)
+        self.transport.api.responses[self.prefix + '/issues/1'].body['updated_at'] = '2026-12-07T00:00:00Z'
+        refreshed, witness, governance = self.plan(approved=approval(plan))
+        self.assertEqual(approval(refreshed), approval(plan))
+        same = apply_personal(refreshed, witness, governance, approved=approval(plan), authorized=True,
+                              transport=self.transport, clock=lambda: self.now)
+        self.assertEqual(same.intent, personal.intent)
+        self.assertEqual(same.memory().inspect(), observed)
 
     def test_old_plan_refuses_before_any_setup_or_marker_write(self):
         plan, original, docs = self.plan()

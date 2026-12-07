@@ -49,6 +49,8 @@ class PersonalChoices:
     use_redundant_copy: bool = False
     backup_repository: str | None = None
     github_ci: bool | None = None
+    governing_labels: tuple[str, ...] = ()
+    governing_assignees: bool = False
 
 
 @measured("project.governance")
@@ -81,7 +83,6 @@ def _selection(repo, remote, expected_id, transport):
     checkout = local_checkout(repo, remote)
     owner = owned_repository(transport, checkout["repository"], expected_id)
     observation = inspect_project(checkout, transport, owner["repository_id"], personal_owner=owner)
-    require(complete_snapshot(observation.snapshot), "Complete native discovery is required for personal setup")
     return observation, owner
 
 
@@ -100,6 +101,8 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
     selected = [issue for issue in observation.snapshot.issues if issue.number == choices.issue and issue.state == "open"]
     require(len(selected) == 1, "Select one observed open issue")
     original = selected[0]
+    from .discovery_schema import contract_digest
+    require(complete_snapshot(observation.snapshot, (original.identity,)), "Required selected-Issue observation is incomplete")
     require(type(choices.paths) is tuple and 0 < len(choices.paths) <= 32
             and len(set(choices.paths)) == len(choices.paths), "Select the bounded paths needed by the original ticket")
     for path in choices.paths:
@@ -130,7 +133,11 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
     docs = governance(root)
     # The complete original is the acceptance contract. This opaque criterion
     # names it without rewriting, truncating or inventing acceptance prose.
-    criterion = "original-ticket:" + original.revision
+    from .discovery_schema import compact
+    compact(choices.governing_labels, 64, 128)
+    require(type(choices.governing_assignees) is bool, "Declare whether assignees govern the task contract")
+    contract_policy = {"governing_labels": list(choices.governing_labels), "governing_assignees": choices.governing_assignees}
+    criterion = "original-ticket:" + contract_digest(original, **contract_policy)
     current_branch = checkout["ref"].removeprefix("refs/heads/")
     default = repository["default_branch"]
     require(default is not None, "Observe the default branch before feature preparation")
@@ -195,9 +202,10 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
                 "An existing enrollment cannot be replaced with another directory, plan or budget")
     from .backup import selection as backup_selection
     proposed = {
-        "schema_version": 2, "mode": "PERSONAL", "repository": repository, "owner": owner,
+        "schema_version": 3, "mode": "PERSONAL", "repository": repository, "owner": owner,
         "checkout": checkout, "administration": administration(root), "issue": original.number, "issue_id": original.identity.issue_id,
         "original_digest": digest(original_data), "discovery_digest": observation.facts["discovery_digest"],
+        "contract_digest": contract_digest(original, **contract_policy), "contract_policy": contract_policy,
         "governance_digest": document_digest, "governance": public_docs,
         "native_prerequisites": [data(edge) for edge in original.relations if edge.confidence == "NATIVE" and edge.kind == "BLOCKED_BY"],
         "admission": "BLOCKED_DEPENDENCY" if any(edge.confidence == "NATIVE" and edge.kind == "BLOCKED_BY"
@@ -236,10 +244,13 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
 
 def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_transport=None, clock=None,
                    _track_link=None):
+    from .discovery_schema import contract_digest, typed
+    from .discovery_types import Issue
     read_clock = clock or (lambda: int(time.time()))
     now = read_clock()
     # Refuse unsupported representations before marker, intent or track-link writes.
     validate_plan(plan, Path(plan["effects"]["directory"]))
+    require(plan["schema_version"] == 3, "Fresh setup requires the current work-contract format; preserve historical enrollments")
     require(authorized and approved == approval(plan), "Approve the exact personal plan and local memory writes")
     token_parts(approved, now)
     if _track_link is not None:
@@ -258,7 +269,7 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
     retained = Path(plan["effects"]["directory"]) / INTENT
     if retained.exists():
         existing = load_state(retained.parent)
-        require(existing.admission_plan == plan and existing.intent["approval"] == approved,
+        require(approval(existing.admission_plan) == approval(plan) and existing.intent["approval"] == approved,
                 "The original enrollment cannot be reapproved or replaced")
         existing.live(read_clock(), owner=existing.intent["phase"] == "ENROLLED")
         if existing.intent["phase"] == "ENROLLED":
@@ -267,7 +278,7 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
                         "Do not adopt an enrolled standalone task into an unfinished track intent")
             candidates = [row for row in observation.snapshot.issues if row.identity.issue_id == plan["issue_id"]]
             require(observation.checkout == checkout and owner == plan["owner"] and len(candidates) == 1
-                    and digest(data(candidates[0])) == plan["original_digest"]
+                    and contract_digest(candidates[0], **plan["contract_policy"]) == plan["contract_digest"]
                     and digest(governance(Path(checkout["path"]))) == plan["governance_digest"],
                     "Personal access, original ticket or governance changed")
             return existing
@@ -278,10 +289,12 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
         accept_native_job_records=plan["accept_native_job_records"],
         seconds=plan["window"]["expires_at"] - plan["window"]["issued_at"],
         use_redundant_copy=plan["backup_repository"] is not None, backup_repository=plan["backup_repository"],
-        github_ci=github_ci_required(plan))
+        github_ci=github_ci_required(plan), governing_labels=tuple(plan["contract_policy"]["governing_labels"]),
+        governing_assignees=plan["contract_policy"]["governing_assignees"])
     current, current_original, current_docs = plan_personal(observation, owner, choices,
         approved=approved, ci_transport=ci_transport, clock=read_clock)
-    require((current, current_original, current_docs) == (plan, original, docs),
+    require(approval(current) == approval(plan) and contract_digest(typed(Issue, current_original), **plan["contract_policy"]) == contract_digest(typed(Issue, original), **plan["contract_policy"])
+            and current_docs == docs,
             "Current source, original ticket, policy or personal plan changed")
     directory = Path(plan["effects"]["directory"])
     pointer = Path(plan["effects"]["marker"])

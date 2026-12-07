@@ -149,6 +149,8 @@ class PersonalCoordinator:
         # Recheck immutable retained consent and the actual owner. Do not rerun
         # Git configuration discovery for every nested evidence verification.
         p = self.personal.plan
+        if self.personal.admission_plan["schema_version"] != 3:
+            raise PersonalBlocked("FRESH_ENROLLMENT_REQUIRED", "Preserve the historical enrollment; prepare an isolated current-format enrollment.")
         if self.track is not None:
             self.track.require_attachment()
         if self.episode:
@@ -200,8 +202,8 @@ class PersonalCoordinator:
     def record(self):
         row = read_private(self.path, optional=True)
         if row is not None:
-            fields(row, "schema_version approval generation phase revision original_review developer candidate code_review actions coordination gates feedback observations feature_administration")
-            require(row["schema_version"] == 2 and type(row["schema_version"]) is int
+            fields(row, "schema_version approval generation phase revision original_review developer candidate code_review actions coordination gates feedback observations feature_administration" + (" contract contract_at" if row.get("schema_version") == 3 else ""))
+            require(row["schema_version"] in (2, 3) and type(row["schema_version"]) is int
                     and row["approval"] == self.personal.intent["approval"]
                     and type(row["generation"]) is int and row["generation"] > 0,
                     "Personal execution journal or generation changed")
@@ -412,22 +414,29 @@ class PersonalCoordinator:
         self.live()
 
     @historical_operation
-    def fresh(self, *, _history_capture=None):
+    def fresh(self, *, _history_capture=None, _reconcile=False):
         """Complete remote admission; routine local transitions use local()."""
         self.live()
         plan = self.personal.plan
         observation, owner = selection(Path(plan["checkout"]["path"]), plan["checkout"]["remote"], self.personal.repository_id, self.transport)
         self._check_checkout(observation.checkout)
         original = [i for i in observation.snapshot.issues if i.identity.issue_id == plan["issue_id"]]
-        require(owner == plan["owner"] and len(original) == 1,
-                "The original issue, native prerequisites or ownership changed")
-        try:
-            require(self.original_matches(original[0]), "The original issue, native prerequisites or ownership changed")
-        except ADPError as error:
-            if type(error) is not ADPError or getattr(error, "reason", None) is not None:
-                raise  # Keep actual budget, transport and attributed refusals.
-            raise PersonalBlocked("ORIGINAL_ISSUE_UNVERIFIED",
-                "Authenticate the unchanged original Issue and its exact observed own PR. Unrelated Issue changes or an unverified PR cannot authorize continuation; preserve the original admission and receipts.") from error
+        if owner != plan["owner"]:
+            raise PersonalBlocked("CURRENT_OWNER_OR_ACCESS_CHANGED", "Reobserve the current account and repository access; preserve the owning attempt.")
+        if len(original) != 1:
+            conflict = any(i.number == plan["issue"] for i in observation.snapshot.issues)
+            raise PersonalBlocked("CURRENT_TASK_IDENTITY_CONFLICT" if conflict else "SELECTED_TASK_OBSERVATION_UNAVAILABLE",
+                "The selected stable Issue identity is not completely observed. Resolve its required native Issue/decision observations before dispatch.")
+        from .discovery import complete_snapshot
+        if not complete_snapshot(observation.snapshot, (original[0].identity,)):
+            raise PersonalBlocked("REQUIRED_TASK_OBSERVATION_INCOMPLETE", "Resolve required selected-Issue identity, dependency, reference or membership observations before dispatch.")
+        if original[0].state != "open":
+            raise PersonalBlocked("CURRENT_TASK_CLOSED", "Settle the original attempt and explicitly cancel/supersede it, or assess actual completion; closure is not acceptance.")
+        if _reconcile:
+            self.reconcile_contract(original[0])
+        else:
+            self.original_matches(original[0])
+        self.current_observation = observation
         if self.track is not None:
             self.track.prerequisites(observation)
             if self.record() is None or self.record()["phase"] in ("SCOPE", "FEATURE", "FEATURE_TRANSITION"):
@@ -440,7 +449,50 @@ class PersonalCoordinator:
         return observation
 
     def original_matches(self, issue):
-        return digest(data(issue)) == self.personal.plan["original_digest"]
+        from .discovery_schema import contract_changes
+        if issue.state != "open":
+            raise PersonalBlocked("CURRENT_TASK_CLOSED", "Stop new dispatch and settle/cancel the owning attempt; closure alone is not acceptance.")
+        before = self.contract_issue()
+        changes = contract_changes(before, issue, **self.personal.plan["contract_policy"])
+        if set(changes) & {"identity", "number", "url"}:
+            raise PersonalBlocked("CURRENT_TASK_IDENTITY_CONFLICT", "Reconcile the stable repository/Issue identity; do not treat an identity conflict as a requirements edit.")
+        if changes:
+            from .discovery_schema import contract_digest
+            raise PersonalBlocked("WORK_CONTRACT_CHANGED", "Changed fields: " + ", ".join(changes) +
+                ". Observed contract: " + contract_digest(issue, **self.personal.plan["contract_policy"]) +
+                ". Reassess dependent judgments within the existing paths, roles and limits; amend delegation if insufficient.")
+        return True
+
+    def contract_issue(self):
+        from .discovery_types import Issue
+        row = self.record()
+        if row is not None and row.get("contract") is not None:
+            return typed(Issue, row["contract"])
+        return getattr(self, "admission_issue", typed(Issue, self.personal.intent["original"]))
+
+    def reconcile_contract(self, issue):
+        """Change the current plan; never rewrite a Worker or reset accounting."""
+        from .discovery_schema import contract_changes
+        changes = contract_changes(self.contract_issue(), issue, **self.personal.plan["contract_policy"])
+        if not changes:
+            return
+        require(not set(changes) & {"identity", "number", "url"}, "Current task identity conflicts with the original attempt")
+        self.workers.fence()
+        require(all(w["phase"] == "ACCOUNTED" for w in self.workers.records()), "Account original stopped Workers before contract reassessment")
+        execution = self.memory.observation()["state"]["execution"]
+        require(all(a["status"] == "OBSERVED" for a in execution["actions"].values()), "Settle original effects before contract reassessment")
+        row = self.record()
+        if row is None:
+            self.admission_issue = issue
+            return
+        require(row["coordination"] is None, "Settle the original coordination reservation before reassessment")
+        if row["schema_version"] != 3:
+            raise PersonalBlocked("FRESH_ENROLLMENT_REQUIRED", "Preserve the historical run; use the current contract format.")
+        used = sum(w["purpose"] == "original" for w in self.workers.records())
+        if used >= self.personal.plan["window"]["scope_reviewers"]:
+            raise PersonalBlocked("CONTRACT_JUDGMENT_BUDGET_EXHAUSTED", "Changed fields: " + ", ".join(changes) + ". Scope judgment allowance is consumed (1 used, 0 remaining). A concrete delegation amendment is required; preserve original results and cumulative costs. No replacement Worker was dispatched.")
+        row.update(contract=data(issue), contract_at=self.clock(), original_review=None, candidate=None, code_review=None, phase="SCOPE")
+        self.save(row)
 
     def accounting_material(self):
         return read_private(self.personal.root.state / "accounting-recovery" / "intent.json")["blueprint"]["material"]
@@ -448,7 +500,7 @@ class PersonalCoordinator:
     def context(self, purpose, *, _plan=None):
         plan, row = self.personal.plan if _plan is None else _plan, self.record()
         context = {"purpose": purpose, "repository_id": self.personal.repository_id,
-            "original": self.personal.intent["original"], "governance": self.personal.intent["governance"],
+            "original": data(getattr(self, "admission_issue", self.contract_issue())), "governance": self.personal.intent["governance"],
             "paths": plan["paths"], "feature_branch": plan["feature"]["branch"],
             "commit_message": plan["commit_message"], "commit_body": plan["commit_body"],
             "prescribed_checks": (self.personal.admission_plan["required_check_names"]
@@ -626,7 +678,7 @@ class PersonalCoordinator:
         spec = self.specification("develop")
         item = self.guard._get(state, task, identifier)
         active = self.guard._active(state, task, item, permit.token)
-        require(row["schema_version"] == 2 and row["generation"] == state["generation"]
+        require(row["schema_version"] == 3 and row["generation"] == state["generation"]
                 and task["key"] == key(self.task_id) and identifier == requirement_id(spec.contract, spec.gate)
                 and item["mode"] == "normal" and active["bounded"] is False,
                 "Only the current normal prospective personal attempt can close an internal stage")
@@ -765,7 +817,32 @@ class PersonalCoordinator:
             require(candidate["purpose"] == "candidate" and candidate["context"] == self.context("candidate", _plan=self.worker_plan(candidate)), "Staged scope review is stale")
             self.workers.actual(candidate, approval=True, accounted=True)
 
+    def observe_work_contract(self, worker):
+        from .personal_publication import read_originals
+        from .runtime_limits import operation_scope, settings_for
+        from .discovery_schema import contract_digest
+        from .discovery_types import Issue
+        p, issues = self.personal.plan, []
+        prerequisites = self.track.publication_prerequisites() if self.track is not None else ()
+        numbers = (p["issue"], *(self.track.originals[i].issue.number for i in prerequisites))
+        with operation_scope(settings_for(self.transport), name="personal.worker_admission",
+                seconds=min(p["window"]["expires_at"], worker["request"]["deadline"]) - self.clock()) as budget:
+            read_originals(self.transport, self.personal.repository_id, p["repository"]["name"],
+                tuple("/repos/" + p["repository"]["name"] + "/issues/" + str(n) for n in numbers),
+                clock=self.clock, request_limit=budget.maximum_calls, _issues=issues)
+        selected = [i for i in issues if i.identity.issue_id == p["issue_id"]]
+        require(len(selected) == 1, "Selected Worker task observation is unavailable")
+        if self.track is not None:
+            for issue in issues:
+                self.track.original_issue(issue.identity, issue)
+        self.original_matches(selected[0])
+        require(contract_digest(typed(Issue, worker["context"]["original"]), **p["contract_policy"]) == contract_digest(selected[0], **p["contract_policy"]),
+                "Exact Worker contract witness is stale; do not retarget this assignment")
+
     def authorize_worker(self, row):
+        # A new dispatch observes the selected operand once. Stopped-result
+        # accounting never calls this current-contract gate.
+        self.observe_work_contract(row)
         entry = None
         if (row["purpose"] != "original" and
                 getattr(self.runtime.observe, "__func__", None) is CodexExecRuntime.observe):
@@ -920,7 +997,7 @@ class PersonalCoordinator:
         row = self.record()
         if row is None:
             require(key(self.task_id) not in self.memory.observation()["tasks"], "Lost private execution journal cannot reset existing M1 work")
-            row = {"schema_version": 2, "approval": self.personal.intent["approval"],
+            row = {"schema_version": 3, "approval": self.personal.intent["approval"], "contract": data(getattr(self, "admission_issue", self.contract_issue())), "contract_at": self.clock(),
                 "generation": self.memory.observation()["state"]["generation"], "phase": "SCOPE", "revision": self.revision(),
                 "original_review": None, "developer": None, "candidate": None, "code_review": None,
                 "actions": {}, "coordination": None, "gates": [], "feedback": [], "observations": 0,
@@ -943,7 +1020,7 @@ class PersonalCoordinator:
         if row["coordination"] is None:
             action = Action("personal:coordinator", ActionKind.CHECK, "personal:" + label,
                 "One observed local operation and project-check disposition", seconds=min(300, self.seconds_left()))
-            if row["schema_version"] == 2 and label.startswith("commit:") and row["developer"] is not None:
+            if row["schema_version"] == 3 and label.startswith("commit:") and row["developer"] is not None:
                 developer = self.worker(row["developer"])
                 require(label == "commit:" + developer["request"]["id"], "Commit belongs to another logical attempt")
                 action = replace(action, kind=self.development_kind(developer), exit_criteria=self.development_stage(developer, "COMMIT"))
@@ -986,7 +1063,7 @@ class PersonalCoordinator:
         require(measured.evidence == (reference,) and measured.outcome == outcome and coordination["next_phase"] == next_phase,
                 "Retained coordinator result differs")
         if item["active"] is not None:
-            internal = (row["schema_version"] == 2 and row["phase"] == "SOURCE_TRANSITION"
+            internal = (row["schema_version"] == 3 and row["phase"] == "SOURCE_TRANSITION"
                 and row["developer"] is not None and coordination["label"] == "commit:" + row["developer"]
                 and measured.outcome == Outcome.PASS)
             observe = self.guard.observe_stage if internal else self.guard.observe
@@ -1064,7 +1141,7 @@ class PersonalCoordinator:
         self.save(row)
 
     def _run(self):
-        self.fresh()
+        self.fresh(_reconcile=True)
         self.workers.fence()
         caps = self.runtime.capabilities()
         require(type(self.runtime) is CodexExecRuntime, "Personal execution requires the actual Codex runtime")
@@ -1076,7 +1153,8 @@ class PersonalCoordinator:
             review = self.workers.execute("original", self.context("original"), Path(self.personal.plan["checkout"]["path"]))
             self.workers.actual(review, approval=True, accounted=True)
             row = self.record()
-            row.update(original_review=review["request"]["id"], phase="FEATURE")
+            row.update(original_review=review["request"]["id"], phase=("CODE" if row["developer"] is not None else "DEVELOP")
+                if row["feature_administration"] is not None else "FEATURE")
             self.save(row)
         self.original_approval()
         if self.track is not None:
@@ -1259,7 +1337,7 @@ class PersonalCoordinator:
         state = self.memory.observation()
         root = self.personal.feature if self.personal.feature.exists() else Path(self.personal.plan["checkout"]["path"])
         view = {"mode": "PERSONAL", "operation": operation, "approval": self.personal.intent["approval"],
-            "development_protocol": row["schema_version"] if row else 2,
+            "development_protocol": 2,
             "checkpoint": state["checkpoint"], "generation": state["state"]["generation"],
             "journal": digest(row), "worker_inventory": digest(self.workers.records()),
             "workspace": str(self.personal.feature), "revision": self.revision(),

@@ -33,9 +33,13 @@ class TicketPreparationTests(unittest.TestCase):
         self.assertEqual(p.archive.original(p.reference).issue, p.snapshot.issues[0])
         self.assertEqual(p.archive.freeze(p.snapshot, p.original.issue.identity), p.reference)
         updated = replace(p.snapshot, issues=(replace(p.original.issue, body="Rewritten acceptance", revision="a" * 64),))
-        with self.assertRaisesRegex(ADPError, "already frozen"):
-            p.archive.freeze(updated, p.original.issue.identity)
+        version = p.archive.freeze(updated, p.original.issue.identity)
+        self.assertNotEqual(version, p.reference)
+        self.assertEqual(p.archive.original(version).issue, updated.issues[0])
+        self.assertEqual(p.archive.frozen_reference(p.original.issue.identity), p.reference)
         self.assertEqual(p.archive.original(p.reference), p.original)
+        p.adapter.snapshot = updated
+        self.assertNotEqual(p.prepare().status, Status.READY)
 
     def test_distinct_project_profiles_preserved_without_adp_conventions(self):
         second = self.root / "other"

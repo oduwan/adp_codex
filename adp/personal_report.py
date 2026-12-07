@@ -3,12 +3,11 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-from datetime import datetime
 import re
 import secrets
 
 from .personal_read_frame import qualified as historical_operation
-from .discovery_github import API, _author, _id, _issue_revision, inferred
+from .discovery_github import API, _author, _id
 from .discovery_schema import digest, typed
 from .discovery_types import Identity, Issue
 from .errors import ADPError
@@ -38,26 +37,20 @@ class PersonalReportTransport(PersonalProductTransport):
 
 
 def own_report_delta(before, after, comment, raw):
-    """Lossless, purpose-bound reconciliation of this exact authorized addition."""
-    require(comment["body"] and comment["updated_at"] == comment["created_at"]
-            and after.updated_at == comment["created_at"] and _issue_revision(raw) == after.revision,
-            "Own report timing/version is not causally qualified")
-    require(datetime.fromisoformat(after.updated_at.replace("Z", "+00:00")) >=
-            datetime.fromisoformat(before.updated_at.replace("Z", "+00:00")), "Own report cannot reverse original source time")
-    prior = dict(raw, updated_at=before.updated_at)
-    require(_issue_revision(prior) == before.revision, "Original source version changed beyond the authorized comment")
-    extra = [text for text in after.comments if text not in before.comments]
-    require(len(extra) == 1 and extra[0].id == _id(comment) and extra[0].body == comment["body"]
-            and extra[0].author == _author(comment)
-            and extra[0].updated_at == comment["updated_at"], "Unexpected comment/author/body delta")
-    # Use the canonical repository name from the authenticated source URL.
-    repository = after.url.split("https://github.com/", 1)[1].split("/issues/", 1)[0]
-    additions = inferred(extra[0].body, repository, extra[0].source)
-    retained = replace(after, updated_at=before.updated_at, revision=before.revision,
-        comments=tuple(t for t in after.comments if t != extra[0]),
-        authors=tuple(a for a in after.authors if a != extra[0].author or a in before.authors),
-        relations=tuple(r for r in after.relations if r not in additions))
-    require(retained == before, "Original scope, native dependencies or previous evidence changed")
+    """Authenticate the actual own comment, independently of incidental edits."""
+    from .discovery_schema import contract_digest
+    require(before.identity == after.identity and before.url == after.url
+            and _id(raw) == after.identity.issue_id and raw.get("number") == after.number
+            and raw.get("title") == after.title and (raw.get("body") or "") == after.body,
+            "Own report target identity/content is unverified")
+    require(before.revision == contract_digest(before) and after.revision == contract_digest(after),
+            "Own report task-version witness is inconsistent")
+    require(contract_digest(before) == contract_digest(after), "Relevant work contract changed during report")
+    matches = [text for text in after.comments if text.id == _id(comment)]
+    require(len(matches) == 1 and matches[0].body == comment["body"]
+            and matches[0].author == _author(comment) and matches[0].updated_at == comment["updated_at"]
+            and not any(text.id == matches[0].id for text in before.comments),
+            "Exact original report comment/author/body is unverified")
     return True
 
 

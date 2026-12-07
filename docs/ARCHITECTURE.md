@@ -114,6 +114,8 @@ to M8 and remains NOTRUN.
 
 ## Personal single-Issue product composition (#41)
 
+The [current-work contract](operations/CURRENT_WORK_CONTRACT.md) prospectively revises #42: GitHub owns desired work, while existing M1/private records retain exact execution witnesses and costs. Currentness is scoped by purpose and relevance.
+
 New personal enrollment freezes the optional `github_ci` selection in its exact
 approved plan. Omitted/false uses NOT_REQUIRED without native identity discovery,
 observations or CI charges; true retains native exact-SHA qualification. Local

@@ -172,7 +172,7 @@ class TicketArchive:
             baseline = self.directory / ("baseline-" + key(identity) + ".json")
             if baseline.exists():
                 saved = json_value(self._read(baseline), MAX_ARTIFACT)
-                require(saved == value, "Original ticket already frozen; edited scope cannot replace it")
+                require(saved["issue"]["identity"] == value["issue"]["identity"], "Witness identity changed")
             raw = encode(value, MAX_ARTIFACT)
             fingerprint = _hash(value)
             content = self.directory / ("original-" + fingerprint + ".json")
@@ -196,8 +196,15 @@ class TicketArchive:
         validate_issue(original.issue, original.repository)
         integer(original.observed_at)
         baseline = json_value(self._read(self.directory / ("baseline-" + key(original.issue.identity) + ".json")), MAX_ARTIFACT)
-        require(baseline == value, "Original identity baseline differs")
+        require(baseline["issue"]["identity"] == value["issue"]["identity"]
+                and baseline["repository"]["id"] == value["repository"]["id"], "Original identity baseline differs")
         return original
+
+    def reference(self, original):
+        """An exact immutable version, distinct from the first identity witness."""
+        reference = ORIGINAL + _hash(data(original))
+        require(self.original(reference) == original, "Exact task-version witness is unavailable")
+        return reference
 
     def frozen_reference(self, identity: Identity):
         """Read the first observation without replacing it on refresh."""

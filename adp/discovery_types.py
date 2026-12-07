@@ -134,6 +134,8 @@ class ReadinessReview:
     observed_at: int = 0
     expires_at: int = 0
     evidence: Attestation | None = None
+    governing_labels: tuple[str, ...] = ()
+    governing_assignees: bool = False
 
 
 class ReadinessAuthority(Protocol):

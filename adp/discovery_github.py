@@ -143,9 +143,8 @@ def _issue_revision(item: dict) -> str:
     # Bind the semantic issue revision, not those representation differences.
     return digest({"id": _id(item), "url": item.get("url"), "number": item.get("number"),
         "title": item.get("title"), "body": item.get("body"), "state": item.get("state"),
-        "state_reason": item.get("state_reason"), "updated_at": item.get("updated_at"),
-        "author": _author(item), "labels": sorted(l["name"] if type(l) is dict else l for l in item.get("labels", [])),
-        "assignees": sorted(_id(a) for a in item.get("assignees", []))})
+        "state_reason": item.get("state_reason"),
+        "author": _author(item)})
 
 
 def _target(item: dict) -> Target:
@@ -244,6 +243,16 @@ class GitHubDiscoveryAdapter:
         semantic = self._semantic(path, values)
         return digest(sorted(semantic, key=digest) if inventory else semantic)
 
+    @staticmethod
+    def _membership(rows):
+        # Membership and native selection fields; selected Issue observations
+        # independently own requirements and lifecycle currentness.
+        try:
+            return digest(sorted(({"id": _id(r), "number": _target(r).number, "url": r.get("url"),
+                "pull_request": "pull_request" in r} for r in rows), key=lambda r: (str(r["id"]), str(r["number"]))))
+        except (ADPError, KeyError, TypeError, AttributeError):
+            return None  # Unknown membership must not become an empty inventory.
+
     def _coverage(self, name, path, status, values, pages, detail="", response=None):
         retry = None
         if response is not None:
@@ -333,7 +342,7 @@ class GitHubDiscoveryAdapter:
         dependencies = self._pages(base + "/dependencies/blocked_by", label + ":blocked_by")
         children = self._pages(base + "/sub_issues", label + ":sub_issues")
         comments = tuple(sorted((Text(_id(c), c.get("body") or "", _author(c), c["updated_at"],
-            f"{API}{base}/comments#{_id(c)}") for c in comments_raw), key=lambda c: c.id))
+            c.get("html_url") or f"{API}{base}/comments#{_id(c)}") for c in comments_raw), key=lambda c: c.id))
         relations = [Relation("BLOCKED_BY", _target(dep), "NATIVE", API + base + "/dependencies/blocked_by") for dep in dependencies]
         relations.extend(Relation("SUB_ISSUE", _target(child), "NATIVE", API + base + "/sub_issues") for child in children)
         notices = []
@@ -353,6 +362,21 @@ class GitHubDiscoveryAdapter:
                                "Malformed timeline event/cross-reference; known issue retained")
         body = row.get("body") or ""
         text(body)
+        decisions = sorted(set(re.findall(r'https://github\.com/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)#issuecomment-([0-9]+)', body)))
+        require(len(decisions) <= 16, "Referenced decision inventory exceeds bounds")
+        for name, issue_number, comment_number in decisions:
+            reference = f"https://github.com/{name}/issues/{issue_number}#issuecomment-{comment_number}"
+            if name == repo.name and int(issue_number) == number:
+                continue
+            route = f"/repos/{name}/issues/{issue_number}/comments"
+            native = self._pages(route, label + ":decision:" + comment_number)
+            matches = [c for c in native if type(c) is dict and str(c.get("id")) == comment_number]
+            if len(matches) != 1:
+                self._coverage(label + ":decision-missing:" + comment_number, route, "UNKNOWN", None, 0,
+                    "Required referenced decision is unavailable")
+            else:
+                c = matches[0]
+                comments += (Text(_id(c), c.get("body") or "", _author(c), c["updated_at"], reference),)
         relations.extend(inferred(body, repo.name, API + base + ":body"))
         for comment in comments:
             relations.extend(inferred(comment.body, repo.name, comment.source))
@@ -361,13 +385,16 @@ class GitHubDiscoveryAdapter:
             self._coverage(label + ":stable", base, "CHANGED", None, 0, "Issue changed or became inaccessible during observation")
         else:
             self._coverage(label + ":stable", base, "COMPLETE", current, 1)
+            row = current  # Latest metadata; governing callers bind their declared fields.
         issue = Issue(iid, number, f"{repo.url}/issues/{number}", row["title"], body, row["state"],
             row.get("state_reason"), row["updated_at"], _issue_revision(row),
             tuple(sorted(l["name"] if type(l) is dict else l for l in row.get("labels", []))),
             tuple(sorted(_id(a) for a in row.get("assignees", []))),
-            tuple(sorted({_author(row), *(c.author for c in comments)})), comments,
+            (_author(row),), comments,
             tuple(sorted(set(relations), key=lambda r: (r.kind, r.target.repository, r.target.number, r.source))), tuple(sorted(set(notices))))
         from .discovery_schema import validate_issue
+        from .discovery_schema import contract_digest
+        issue = replace(issue, revision=contract_digest(issue))
         validate_issue(issue, repo)
         if "UNKNOWN" in issue.authors:
             self._coverage(label + ":authors", base, "UNKNOWN", None, 0, "Canonical source author identity unavailable")
@@ -434,6 +461,12 @@ class GitHubDiscoveryAdapter:
         # offer a transaction; drift is reported rather than silently mixed.
         refreshed_issues = self._pages(prefix + "/issues", "issues-refresh", "state=all&sort=created&direction=asc")
         refreshed_pulls = self._pages(prefix + "/pulls", "pulls-refresh", "state=all&sort=created&direction=asc")
+        for resource, before, after in (("issues", issue_rows, refreshed_issues), ("pulls", pull_rows, refreshed_pulls)):
+            membership = (self._membership(before), self._membership(after)) if resource == "issues" else ()
+            stable = (membership[0] is not None and membership[0] == membership[1]) if resource == "issues" else (
+                self._fingerprint(prefix + "/" + resource, before, inventory=True) == self._fingerprint(prefix + "/" + resource, after, inventory=True))
+            self._coverage(resource + "-stable", prefix, "UNKNOWN" if None in membership else "COMPLETE" if stable else "CHANGED", None, int(stable),
+                "" if stable else "Native inventory changed during discovery")
         if (self._fingerprint(prefix + "/issues", issue_rows, inventory=True) != self._fingerprint(prefix + "/issues", refreshed_issues, inventory=True)
                 or self._fingerprint(prefix + "/pulls", pull_rows, inventory=True) != self._fingerprint(prefix + "/pulls", refreshed_pulls, inventory=True)):
             self._coverage("inventory-stable", prefix, "CHANGED", None, 0, "Inventory changed during discovery")

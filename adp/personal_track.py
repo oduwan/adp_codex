@@ -44,9 +44,11 @@ def content(path, body):
     return reference
 
 
-def same_observation(a, b):
-    """Only the time of an otherwise identical GET observation may differ."""
-    return replace(a, observed_at=0) == replace(b, observed_at=0)
+def same_observation(a, b, selected=None, *, work_policy=None):
+    """Compare relevant work/source facts, retaining raw views as provenance."""
+    from .discovery import relevant_context
+    identities = (selected,) if selected is not None else tuple(sorted({i.identity for i in a.issues} | {i.identity for i in b.issues}))
+    return all(relevant_context((a,), identity, work_policy=work_policy) == relevant_context((b,), identity, work_policy=work_policy) for identity in identities)
 
 
 class PersonalTrack:
@@ -206,36 +208,12 @@ class PersonalTrack:
         return snapshot
 
     def original_issue(self, identity, observed):
-        require(identity in self.originals and observed.identity == identity, "Wrong original Issue identity")
-        expected = self.originals[identity].issue
-        pointer = read_private(self.root / "links" / (digest(identity) + ".json"), optional=True)
-        from .personal_episode import effective
-        pointed = effective(load_state(Path(pointer["directory"]))) if pointer is not None else None
-        known_report = read_private(pointed.state / "report.json", optional=True) if pointed is not None else None
-        if observed == expected and (known_report is None or known_report["after"] is None):
-            return True
-        link = next((r for r in self.links() if r["identity"] == data(identity)), None)
-        require(link is not None, "An unadmitted original Issue changed")
-        personal = load_state(Path(link["directory"]))
-        report = read_private(personal.state / "report.json", optional=True)
-        if report is not None and report["after"] is not None:
-            from .personal_product import PersonalProduct
-            require(report["approval"] == PersonalProduct.token(report["view"], report["binding"])
-                    and observed == typed(Issue, report["after"]), "Original source changed after the authorized own report")
-            canonical = personal.memory().inspect()["state"]["execution"]
-            action = canonical["actions"].get(report["action"])
-            require(action is not None and action["operation"] == "REPORT" and action["status"] == "OBSERVED"
-                    and action["payload"]["body"] == report["view"]["body"] and action["payload"]["target"] == observed.url
-                    and canonical["publications"].get(report["action"], {}).get("reference") == report["observation"]["reference"],
-                    "Own comment delta lacks its canonical exact report receipt")
-            observed = typed(Issue, report["before"])
-            if observed == expected:
-                return True
-        # Own native PR links are the accepted #41 relation-only reconciliation.
-        product = read_private(personal.state / "product.json", optional=True)
-        require(product is not None and product["pull"] is not None, "Original scope/version changed")
-        from .personal_product_review import original_with_own_relation
-        original_with_own_relation(data(expected), observed, product["pull"], self.index["repository"]["name"])
+        from .discovery_schema import contract_changes
+        require(identity in self.originals and observed.identity == identity, "Wrong witnessed Issue identity")
+        expected = self.c.contract_issue() if data(identity) == self.link["identity"] else self.originals[identity].issue
+        changes = contract_changes(expected, observed)
+        if changes:
+            raise PersonalBlocked("WORK_CONTRACT_CHANGED", "Changed fields: " + ", ".join(changes) + ". Retain historical results; reassess this current task version before dependent work.")
         return True
 
     def require_attachment(self):
@@ -254,11 +232,7 @@ class PersonalTrack:
         p = self.personal.plan
         observation, owner = selection(Path(p["checkout"]["path"]), p["checkout"]["remote"], self.personal.repository_id, self.c.transport)
         require(owner == p["owner"] and observation.repository == self.index["repository"]
-                and complete_snapshot(observation.snapshot), "Current repository, ownership or native inventory is unknown")
-        found = {i.identity: i for i in observation.snapshot.issues}
-        require(self.originals.keys() <= found.keys(), "An original task is missing")
-        for identity in self.originals:
-            self.original_issue(identity, found[identity])
+                and complete_snapshot(observation.snapshot, ()), "Current repository, ownership or native inventory is unknown")
         return observation
 
     @with_reads
@@ -449,7 +423,7 @@ class PersonalTrack:
 
     @with_reads
     def prerequisites(self, observation, *, transport=None, runtimes=None):
-        require(complete_snapshot(observation.snapshot), "Native dependency coverage is unknown")
+        require(complete_snapshot(observation.snapshot, (self.c.contract_issue().identity,)), "Required native task/dependency coverage is unknown")
         issues = {i.identity: i for i in observation.snapshot.issues}
         selected = typed(Issue, self.personal.intent["original"])
         self.original_issue(selected.identity, issues[selected.identity])
@@ -464,6 +438,7 @@ class PersonalTrack:
                 continue
             require(identity in self.originals and identity in issues and identity not in cyclic,
                     "A native prerequisite is missing or cyclic")
+            require(complete_snapshot(observation.snapshot, (identity,)), "Required prerequisite observation is incomplete")
             self.original_issue(identity, issues[identity])
             for edge in issues[identity].relations:
                 if edge.kind != "BLOCKED_BY" or edge.confidence != "NATIVE":

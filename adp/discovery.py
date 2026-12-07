@@ -8,7 +8,7 @@ from dataclasses import replace
 from .guard_types import data
 from .schema import bundle, integer, require
 from .discovery_schema import (MAX_ITEMS, digest, json_value, key, validate_identity,
-    validate_progress, validate_review, validate_snapshot, validate_track)
+    validate_progress, validate_review, validate_snapshot, validate_track, work_contract)
 from .discovery_types import (Candidate, Identity, MemoryBinding, ProgressRecord,
     ReadinessAuthority, ReadinessReview, Snapshot, Status, Track)
 
@@ -48,8 +48,52 @@ def review_subject(snapshots: tuple[Snapshot, ...], review: ReadinessReview) -> 
         validate_snapshot(snapshot)
     payload = data(review)
     payload.pop("evidence")
-    return digest({"domain": "discovery/readiness", "snapshots": [data(s) for s in sorted(snapshots, key=lambda s: s.repository.id)],
-                   "review": payload})
+    return digest({"domain": "discovery/readiness/2", "context": relevant_context(snapshots, review.identity,
+        extra=(*review.confirmed_dependencies, *((review.duplicate_of,) if review.duplicate_of else ())),
+        work_policy={"governing_labels": review.governing_labels, "governing_assignees": review.governing_assignees}),
+        "review": payload})
+
+
+def relevant_context(snapshots, selected, *, extra=(), work_policy=None):
+    """The selected task and necessary native closure, not the whole backlog.
+
+    Missing targets remain explicit operands. Source and linked PR facts are
+    purpose bindings; arbitrary timeline payloads are not work versions.
+    """
+    issues = {i.identity: (s, i) for s in snapshots for i in s.issues}
+    numbers = {(s.repository.name.lower(), i.number): i.identity for s in snapshots for i in s.issues}
+    pulls = {(s.repository.name.lower(), p.number): p for s in snapshots for p in s.pulls}
+    pending, visited, rows = [selected, *extra], set(), []
+    while pending:
+        identity = pending.pop()
+        if identity in visited:
+            continue
+        visited.add(identity)
+        if identity not in issues:
+            rows.append({"identity": data(identity), "observation": "MISSING"})
+            continue
+        snapshot, issue = issues[identity]
+        native, linked = [], []
+        for relation in issue.relations:
+            target = relation.target
+            route = (target.repository.lower(), target.number)
+            if relation.kind == "BLOCKED_BY" and relation.confidence == "NATIVE":
+                found = numbers.get(route)
+                valid = found is not None and target.issue_id in (None, found.issue_id)
+                native.append((target.repository.lower(), target.number, target.issue_id, "OBSERVED" if valid else "MISSING"))
+                if valid:
+                    pending.append(found)
+            elif relation.kind == "PULL_REQUEST":
+                pull = pulls.get(route)
+                if pull is not None and pull.state == "closed" and pull.merged is False:
+                    continue  # Historical unmerged work is provenance, not current work.
+                linked.append({"target": data(target), "pull": None if pull is None else
+                    {"identity": data(pull.identity), "identity_matches": target.issue_id in (None, pull.identity.issue_id),
+                     **{name: getattr(pull, name) for name in ("state", "head_sha", "head_ref", "head_repository_id", "base_sha", "base_ref", "merged", "draft")}}})
+        rows.append({"repository": data(snapshot.repository), "contract": work_contract(issue, **(work_policy or {})),
+            "state": issue.state, "prerequisites": sorted(native, key=str), "pulls": sorted(linked, key=str),
+            "hierarchy": sorted((data(r.target) for r in issue.relations if r.kind == "SUB_ISSUE"), key=str)})
+    return sorted(rows, key=lambda r: str(r.get("identity", r.get("contract", {}).get("identity"))))
 
 
 def _cycles(graph):
@@ -90,13 +134,27 @@ def _retain(old, current, limit):
     return tuple(records[k] for k in sorted(records))
 
 
-def complete_snapshot(snapshot):
+def complete_snapshot(snapshot, identities=None):
     required = {"repository", "repository-refresh", "issues", "pulls", "issues-refresh", "pulls-refresh",
                 "inventory-stable", "context-stable"}
+    selected = None if identities is None else set(identities)
+    if selected is not None and not selected <= {i.identity for i in snapshot.issues}:
+        return False
+    if selected is not None:
+        required.difference_update(("pulls", "pulls-refresh", "inventory-stable"))
+        required.add("issues-stable" if any(c.name == "issues-stable" for c in snapshot.coverage) else "inventory-stable")
+        if any(r.kind == "PULL_REQUEST" for i in snapshot.issues if i.identity in selected for r in i.relations):
+            required.update(("pulls", "pulls-refresh"))
+            required.add("pulls-stable" if any(c.name == "pulls-stable" for c in snapshot.coverage) else "inventory-stable")
     for issue in snapshot.issues:
+        if selected is not None and issue.identity not in selected:
+            continue
         prefix = "issue:" + key(issue.identity)
         required.update(prefix + ":" + name for name in ("comments", "timeline", "blocked_by", "sub_issues", "current", "stable"))
-    return required <= {c.name for c in snapshot.coverage} and all(c.status == "COMPLETE" for c in snapshot.coverage)
+    prefixes = None if selected is None else tuple("issue:" + key(i) + ":" for i in selected)
+    applicable = [c for c in snapshot.coverage if prefixes is None or c.name in required
+        or c.name.startswith(prefixes)]
+    return required <= {c.name for c in applicable} and all(c.status == "COMPLETE" for c in applicable)
 
 
 class DependencyPlanner:
@@ -210,8 +268,8 @@ class DependencyPlanner:
             status = Status.READY
             if snapshot is None:
                 status, why = Status.UNKNOWN, ["Issue absent from refresh; prior observation/evidence retained"]
-            elif not complete_snapshot(snapshot):
-                status, why = Status.UNKNOWN, ["Discovery inventory or required metadata is incomplete"]
+            elif not complete_snapshot(snapshot, (identity,)):
+                status, why = Status.UNKNOWN, ["Required selected-Issue or inventory observation is incomplete"]
             elif missing[identity]:
                 status, why = Status.BLOCKED_DEPENDENCY, missing[identity]
             elif identity in cyclic:
@@ -285,8 +343,10 @@ class DependencyPlanner:
             progress = _retain(prior.progress if prior else (), (live_progress[identity],) if identity in live_progress else (), 8)
             retained_reviews = _retain(prior.reviews if prior else (), (review_map[identity],) if identity in review_map else (), 8)
             head_history = tuple(sorted(set((prior.head_history + prior.pull_heads if prior else ()) + tuple(heads[identity])), key=lambda p: (p[0], p[1] or "")))
-            history = tuple(sorted(set((prior.observation_history if prior else ()) + (digest(observations[identity]),))))
-            require(len(head_history) <= 64 and len(history) <= 8, "Observation evidence capacity exhausted; explicit disposition required")
+            # One replaceable current view. Immutable approved/executed evidence
+            # lives in reviews/progress and original Worker/effect records.
+            history = (digest(observations[identity]),)
+            require(len(head_history) <= 64, "PR evidence capacity exhausted; explicit disposition required")
             repo = snapshot_map[identity].repository if identity in snapshot_map else prior.repository
             candidates.append(Candidate(identity, observations[identity], repo, statuses[identity], tuple(reasons[identity]),
                 tuple(sorted(graph[identity])), tuple(sorted(set(heads[identity]))), progress, retained_reviews, identity in snapshot_map,

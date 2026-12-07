@@ -1,0 +1,74 @@
+# Current work and immutable execution evidence — #101
+
+GitHub defines desired work. An ADP witness records what a particular judgment,
+assignment or effect actually used; it does not require the backlog to remain
+equal to that past. The reviewed engineering route is Draft PR #62 under #100.
+This prospectively replaces the frozen-currentness interpretation of #42.
+Historical qualification and actual old pilot bytes remain historical facts.
+
+| Observation | Currentness and next action |
+| --- | --- |
+| Timestamp, arbitrary conversation, unrelated Issue or historical cross-reference payload | Replace the current observation; retain applicable work. No new role, Guard charge or approval. |
+| Title/body, explicitly linked decision, native prerequisite or declared governing field | New semantic contract. Old verdict stays at its original witness; dependent judgments cannot approve the new contract, even at the same SHA. |
+| Closed current task | Stop new dispatch. Settle the original result/effects; closure alone is not acceptance. |
+| Missing identity, required decision/dependency observation or changed native policy | A concrete observation/policy blocker. No stale dispatch or waiver. |
+| Different source, assignment, owner, grant or exact effect | Preserve the existing operation-specific fences, stop, CAS and uncertainty rules. |
+
+`discovery_schema.work_contract` is the shared projection of the existing Issue.
+It binds stable identity/navigation, title/body, explicit GitHub issue-comment
+references, native prerequisite identities and disposition notices. Readiness
+and personal configuration may explicitly designate governing labels/assignees;
+arbitrary labels and assignees have no inferred policy. Native comment references
+are read through bounded fixed-origin comment routes, never executed. A missing
+referenced decision is unavailable evidence, never empty acceptance.
+
+Issue `revision` names the default semantic contract. The original observation's
+timestamps, comments, relations and coverage digests remain provenance. Source,
+policy, active PR identity/HEAD and lifecycle state are additional purpose-specific
+operands; a contract hash alone never grants operation authority.
+
+Readiness subjects bind the selected Issue, required native dependency closure,
+source, relevant hierarchy and actual active/merged PR facts, rather than every
+Issue and incidental byte in the repository. Required selected coverage still
+refuses on missing pagination, identity, dependencies or policy. Unavailable
+unrelated detail does not invalidate a complete selected decision. The planner
+coalesces `observation_history` to its one current digest. Actual prior reviews
+and M1 progress remain unchanged; old serialized tracks with up to eight raw
+observation digests remain readable and coalesce on refresh. Execution/history
+capacities and Guard limits are unchanged.
+
+Personal enrollment/run format 3 separates the raw original digest from the
+semantic contract and its explicit field policy. Setup consent excludes raw
+observation digest churn and still binds the actual contract, source, paths,
+operations, checks, owner, grant, time and budgets. Raw witnesses remain protected
+and authenticated. Format-2 records remain readable historical evidence; they
+are not an active legacy route or migrated enrollment. New live use needs a
+reviewed isolated enrollment, preserving all old state and cumulative costs.
+
+RUN can consume an unused Scope judgment for a changed current contract under
+the existing bounded path/operation envelope. Scope can reject an out-of-envelope
+requirement. If its one judgment is already consumed, the result is
+`CONTRACT_JUDGMENT_BUDGET_EXHAUSTED`: a concrete delegation amendment is needed.
+Contract text changes do not replenish roles or M2 counters. No Code review is
+repurposed as Scope authority. Original results remain immutable in Worker/M1
+records. The existing TicketArchive now stores exact versioned OriginalTicket
+witnesses while retaining the first identity witness; this is not a new store.
+
+New Worker dispatches reobserve the selected task and applicable native closure.
+Stopped original accounting remains independent of current contract eligibility.
+Publication and Product pre/post boundaries compare current semantic/action
+operands, preserving exact source/owner/grant/payload and actual effect receipts.
+The own-PR and own-REPORT whole-Issue-equality workarounds are removed. A REPORT
+still authenticates the exact observed comment, target, actor and body; unrelated
+conversation does not impersonate that effect or authorize its repetition.
+
+Matched targeted no-reference reads remain six native requests per Issue. The
+discarded duplicate OriginalRead receipt hashing is removed; coverage and immutable
+witness provenance remain. New judgment admission requires a real fresh read;
+no timing/token improvement or whole-campaign qualification is claimed. Defaults
+remain 10 seconds/request, 150 seconds/operation and 128 requests/operation.
+
+The reported live hash refusal and nested discovery timeout remain cause-UNKNOWN.
+Controlled fixtures establish changed engineering behavior, not a diagnosis of
+either incident or genuine product acceptance. Dynamic selection/NEXT belongs to
+the successor #106; full #58 and live acceptance remain deferred.

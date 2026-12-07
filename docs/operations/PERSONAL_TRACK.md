@@ -1,5 +1,7 @@
 # Personal native Issue track — M10-C
 
+[#101 current-work semantics](CURRENT_WORK_CONTRACT.md) replace frozen-Issue equality. Exact original witnesses, results, effects and costs remain immutable.
+
 GitHub CI is optional for new personal enrollments unless `github_ci=true` was
 approved. See the [CI selection contract](PERSONAL_ENROLLMENT.md): omitted/false
 uses NOT_REQUIRED without observation or charges, never PASS. Native restrictions,
@@ -17,15 +19,13 @@ operator integration. Genuine M8 qualification remains **NOTRUN**.
 Use one owned GitHub.com repository, a clean default-branch source and isolated
 feature worktrees. Select at most eight existing original Issues before the
 first original Reviewer. Native dependencies must stay in that complete observed
-inventory. Freeze every original identity/version/body before development.
+inventory. Retain the exact version actually supplied to each judgment or action; current work follows GitHub relevance.
 Issue text, credentials, closure, a local draft or green CI alone grants neither
 completion nor permission to admit a successor. UNKNOWN/403 is not absence.
 
 Each Issue retains its original one-task/one-round/one-context-at-a-time window,
 role limits, M1 owner and M2 counters. This is an evidence index over canonical
-histories, not another authoritative READY/DONE database. Old personal v1
-enrollment/run and signed-provider behavior remain available without selecting a
-track. No portable-memory or Progress Guard schema migration is introduced.
+histories, not another authoritative READY/DONE database. Old personal enrollments remain readable history; prospective work uses enrollment/run format 3. Signed-provider behavior remains separately selected. No portable-memory or Progress Guard schema migration is introduced.
 
 The exact currently observed native merged base **must already be present in
 the selected owned local source**. ADP does not fetch/import objects. A missing
@@ -86,14 +86,12 @@ dispatches a workflow or substitutes a synthetic result. NOT_REQUIRED records
 verified absence/interpretation, never a zero-test PASS. Ordinary failures and
 review rejection remain same-ticket feedback within the original finite bounds.
 Separate next-window approval cannot renew the previous Issue's budget.
-Publication preflight still runs complete current M4 discovery and actual
-accepted prerequisite verification. Its exact raw observations for every selected
-original (including native dependency pages) are bound into publication consent.
-Both existing pre-upload/pre-CAS callbacks reobserve those complete targeted maps
-and actual accepted prerequisite receipts. This avoids repeating whole-repository
-inventories inside the bounded [shared operation](RUNTIME_LIMITS.md); the raw-map limit
-also stays81. No stale snapshot is called current and no cached READY grants a
-push. Standalone enrollment keeps its single-original map and prerequisite refusal.
+Publication preflight observes the selected task and necessary accepted native
+closure. Pre-upload/pre-CAS callbacks independently refresh those same current
+semantic/action operands and actual accepted prerequisite receipts. Whole-Issue
+own-PR/REPORT equality exceptions and the discarded duplicate raw receipt map
+are removed. Exact effect identity, source/CAS, current policy, owner and limits
+remain binding. Standalone enrollment still requires actual prerequisite acceptance.
 Each object authorization obtains a fresh actual M1 observation. Its generation
 and review seals use that same checkpoint within the call, rather than repeat
 the same inspection. It is never retained for another object or callback; the

@@ -24,22 +24,6 @@ from .schema import require, fields, key
 from .runtime_limits import current_budget
 
 
-def original_with_own_relation(original, observed, identity, repository):
-    """Strip only new, exact native links to this already verified own PR.
-
-    This does not normalize a timestamp, source version, scope or old relation.
-    The caller must authenticate the PR from its durable observed intent.
-    """
-    baseline = typed(Issue, original)
-    added = tuple(r for r in observed.relations if r not in baseline.relations)
-    require(added and all(r.kind == "PULL_REQUEST" and r.confidence == "NATIVE"
-        and r.target.repository == repository and r.target.number == identity["number"]
-        and r.target.issue_id == identity["node_id"] for r in added), "Original ticket has unrelated or ambiguous changes")
-    retained = replace(observed, relations=tuple(r for r in observed.relations if r not in added))
-    require(digest(data(retained)) == digest(original), "Original version, scope or prior evidence changed")
-    return [data(r) for r in added]
-
-
 class ProductCoordinator(PersonalCoordinator):
     def worker_accounted(self, worker):
         if not self.episode and worker["purpose"] == "product" and getattr(self, "product", None) is not None:
@@ -500,26 +484,6 @@ class ProductCoordinator(PersonalCoordinator):
             proposal = self.track.next_preview(report, choices.next_choices, approved=choices.setup_approved)
             return stop("NEXT_PROPOSED", proposal)
         return stop("CORRECTION_CAPACITY_EXHAUSTED")
-
-    def original_matches(self, issue):
-        if super().original_matches(issue):
-            self.original_relation_delta = []
-            return True
-        product = getattr(self, "product", None)
-        require(product is not None and product.record() is not None and product.record()["pull"] is not None,
-                "Only an observed own PR may explain a native relation delta")
-        row = product.record()
-        delta = original_with_own_relation(self.personal.intent["original"], issue, row["pull"], self.personal.plan["repository"]["name"])
-        with product.service.bounded():
-            from .personal_rules import inspect_ref
-            remote = inspect_ref(product.service, writable=False)
-            actions = product.journal.inspect()["state"]["execution"]["actions"].values()
-            require(any(a["task_key"] == key(self.task_id) and a["operation"] == Operation.PUSH
-                        and a["status"] == "OBSERVED" and a["revision"] == remote for a in actions),
-                    "Native own-PR link has no confirmed source publication")
-            product.pull(published_revision=remote)
-        self.original_relation_delta = delta
-        return True
 
     def verify_local_review(self):
         requirement = self.review_requirement()

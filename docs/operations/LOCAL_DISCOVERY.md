@@ -35,9 +35,9 @@ current source/index checks. This changes refusal ordering, not execution rights
 | Enrollment proposal/apply | Existing complete native inventory, stable pagination, identity/owner/policy and exact approval comparison; unchanged. |
 | Track registration/NEXT | Existing full inventory, real accepted predecessors, native source and independent READY/scope rules; unchanged. |
 | Local invocation preview | Actual local subject and original finite consent only. No remote freshness or READY/ALLOW claim; the token never replaces admission. |
-| Every run/resume | Full `fresh()` under the actual invocation lease, before initialization/admission or any Worker. Changed original/comments/edges, owner, rules, incomplete inventory or local subject refuse. |
+| Every run/resume | Full `fresh()` under the actual invocation lease, before initialization/admission or any Worker. Current semantic requirements, lifecycle, owner, rules, required coverage and local subject are checked under [#101](CURRENT_WORK_CONTRACT.md); incidental comment/timestamp changes retain applicable work. |
 | Completion of SCOPE | A fresh complete post-judgment observation before feature or Developer admission. This also applies when a stopped/accounted original Worker is recovered after interrupted pointer persistence. |
-| Track semantic admission | `fresh()` supplies that complete current subject; exact canonical repository and whole snapshot equality to the independently judged bundle remain mandatory before the original TicketPreparer packet. Retained packet requalification retains its original full admission boundary. |
+| Track semantic admission | `fresh()` supplies that complete current subject; exact source/policy and selected semantic context must match the independently judged witness before the original TicketPreparer packet. Retained packet requalification retains its original full admission boundary. |
 | Local Worker, feature/worktree, STAGE, COMMIT, candidate/code review, final draft | `local()` plus the existing purpose-specific current source, paths, index, administration, M1/M2, M3, independent review and stop checks; no full remote inventory. |
 | Actual pre-PR native validation | Fresh exact repository/owner, selected original/comments/native edges and admitted prerequisite closure, current accepted prerequisite receipts, and exact current branch-policy observations. Shared bounded native reader; no unrelated Issue/PR inventory. Only after this may the original check charge/plan/query occur. |
 | Retained active Product REVIEW | Existing current facts/ref/CI checks plus targeted `product.original()` and local verification before consuming the original stopped result. A pending Worker is never redispatched. |
@@ -55,11 +55,11 @@ candidate. They cannot make that candidate publishable, accepted or mergeable.
 There is no atomic GitHub snapshot claim: each required external boundary still
 observes its actual mutable facts, and unknown/partial data remains unavailable.
 
-`read_originals` is the existing `OriginalRead`/M4 stable per-route reader extracted
+`read_originals` uses the existing M4 stable per-route reader extracted
 from `PersonalPublication.current_original`; the latter delegates to it with the
 same operands/bounds. It parses every selected original and accepted native
 predecessor, including comments/edges and independent pagination coverage. It
-never manufactures a full snapshot. A changed edge refuses the frozen scope;
+never manufactures a full snapshot. A changed relevant edge requires scope reassessment;
 it does not silently add work. Native validation uses the existing owning read
 transport and accepted-prerequisite observation mechanisms, not a second port.
 Its existing Budget is additionally bounded by the original active permit and

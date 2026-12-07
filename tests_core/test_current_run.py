@@ -24,7 +24,7 @@ class CurrentRunTests(PersonalFixture):
         self.assertEqual(len(self.requests),4)
         self.assertEqual(len({r.id for r in self.requests}),4)
         row=self.c.record();observed=self.c.memory.inspect()
-        self.assertEqual(row['schema_version'],2)
+        self.assertEqual(row['schema_version'],3)
         self.assertEqual(observed['tasks'][key(self.c.task_id)]['source_revision'],row['revision'])
         before=snapshot(self.base)
         self.assertEqual(self.c.review_requirement(_observation_only=True),self.c.requirement('develop'))

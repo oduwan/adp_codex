@@ -26,6 +26,41 @@ def digest(value: object) -> str:
     return hashlib.sha256(encode(data(value) if is_dataclass(value) else value, MAX_BYTES)).hexdigest()
 
 
+def work_contract(issue: Issue, *, governing_labels=(), governing_assignees=False):
+    """Current work meaning, independent of transport/history observations.
+
+    Title/body edits are conservatively relevant. Native prerequisites bind by
+    identity, never timeline payload/source. A comment explicitly linked from
+    the body is governing; arbitrary conversation is not. Project selection
+    fields are supplied explicitly by the caller, not inferred from prose.
+    The complete raw Issue remains the immutable assignment/effect witness.
+    """
+    references = sorted(set(re.findall(r'https://github\.com/[\w.-]+/[\w.-]+/issues/[1-9][0-9]*#issuecomment-[0-9]+', issue.body)))
+    decisions = []
+    for reference in references:
+        number = reference.rsplit('issuecomment-', 1)[1]
+        matches = [c for c in issue.comments if c.source == reference or
+            reference.startswith(issue.url + '#') and (c.id == number or c.source.endswith('#' + number))]
+        require(len(matches) == 1, "Required referenced decision is unavailable: " + reference)
+        decisions.append((reference, matches[0].author, matches[0].body))
+    return {"identity": data(issue.identity), "number": issue.number, "url": issue.url,
+        "title": issue.title, "body": issue.body, "decisions": decisions,
+        "disposition_notices": sorted(issue.notices),
+        "prerequisites": sorted({(r.target.repository.lower(), r.target.number, r.target.issue_id)
+            for r in issue.relations if r.kind == "BLOCKED_BY" and r.confidence == "NATIVE"}, key=str),
+        "labels": sorted(set(issue.labels) & set(governing_labels)),
+        "assignees": sorted(issue.assignees) if governing_assignees else []}
+
+
+def contract_digest(issue: Issue, **policy):
+    return digest(work_contract(issue, **policy))
+
+
+def contract_changes(before: Issue, after: Issue, **policy):
+    old, current = work_contract(before, **policy), work_contract(after, **policy)
+    return tuple(name for name in old if old[name] != current[name])
+
+
 def key(identity: Identity) -> str:
     validate_identity(identity)
     return digest(data(identity))
@@ -69,6 +104,8 @@ def typed(cls, value):
         require(type(value) is str and value in set(cls), "Invalid discovery enum")
         return cls(value)
     if is_dataclass(cls):
+        if cls is ReadinessReview and type(value) is dict:
+            value = {"governing_labels": [], "governing_assignees": False, **value}
         require(type(value) is dict and set(value) == {f.name for f in dc_fields(cls)}, "Invalid closed discovery fields")
         hints = get_type_hints(cls)
         return cls(**{name: typed(hints[name], v) for name, v in value.items()})
@@ -191,6 +228,7 @@ def validate_review(review):
     text(review.scope, 2048)
     compact(review.acceptance, 16, 512)
     compact(review.policy_references, 16, 512)
+    compact(review.governing_labels, 64, 128)
     require(review.specification in {"KNOWN", "AMBIGUOUS", "UNKNOWN"}
             and review.policy in {"KNOWN", "DENIED", "UNKNOWN"}, "Invalid readiness assessment")
     require(len(review.confirmed_dependencies) <= 64 and len(review.active_prs) <= 32, "Too many confirmed dependencies/PRs")
@@ -250,7 +288,7 @@ def validate_track(track):
         for dependency in candidate.prerequisites:
             validate_identity(dependency)
         require(len(candidate.progress) <= 8 and len(candidate.reviews) <= 8, "Retained evidence capacity exhausted")
-        require(len(candidate.head_history) <= 64 and len(candidate.observation_history) <= 8, "Retained observation capacity exhausted")
+        require(len(candidate.head_history) <= 64 and len(candidate.observation_history) <= 8, "Invalid current/historical observation view")
         for pr_key, sha in (*candidate.pull_heads, *candidate.head_history):
             require(KEY.fullmatch(pr_key), "Invalid retained PR identity")
             exact(sha)

@@ -40,53 +40,34 @@ POLICY_ASSENT = "I reviewed the supplied current project governance: this exact 
 TOKEN = re.compile(r"publish[12]\.([0-9]{1,12})\.([0-9]{1,12})\.([0-9a-f]{32})\.([0-9a-f]{64})\Z")
 
 
-class OriginalRead:
-    """Transparent receipt digests of the actual selected M4 observations.
-
-    The full successful preflight validates these same responses, not a later
-    unrelated baseline. Targeted reobservation still uses M4's complete paging
-    and control-header checks. Raw issue/comment bodies are never retained here.
-    """
-    SUFFIXES = ("comments", "timeline", "dependencies/blocked_by", "sub_issues")
-
-    def __init__(self, transport, base, *, additional=()):
-        self.transport, self.base, self.observed = transport, base, {}
-        self.bases = (base, *additional)
-        require(type(additional) is tuple and 1 <= len(self.bases) <= 8
-                and len(set(self.bases)) == len(self.bases), "Bounded unique original observations required")
-
-    def get(self, path):
-        response = self.transport.get(path)
-        if any(path == base or any(path.startswith(base + "/" + suffix + "?") for suffix in self.SUFFIXES)
-               for base in self.bases):
-            if response.status != 200 or response.body is None:
-                response.raise_cause()
-            require(response.status == 200, "Complete current original-ticket evidence required")
-            observed = digest({"body": response.body,
-                "pagination": [(k.lower(), v) for k, v in response.headers if k.lower() == "link"]})
-            require(path not in self.observed or self.observed[path] == observed, "Original-ticket evidence changed during observation")
-            self.observed[path] = observed
-            require(len(self.observed) <= 81, "Original-ticket evidence exceeds accepted paging bounds")
-        return response
-
-
-def read_originals(read, repository_id, name, bases, *, clock, request_limit, _issues=None):
+def read_originals(read, repository_id, name, bases, *, clock, request_limit, _issues=None, contract_policy=None):
     """Existing stable bounded native original read; never a complete inventory."""
-    capture = OriginalRead(read, bases[0], additional=bases[1:])
-    observer = GitHubDiscoveryAdapter(name, capture,
+    require(type(bases) is tuple and 1 <= len(bases) <= 8 and len(set(bases)) == len(bases), "Bounded unique task operands required")
+    observer = GitHubDiscoveryAdapter(name, read,
         max_requests=request_limit, clock=clock)
     observer._halt, observer._requests, observer._coverage_items, observer._now = False, 0, [], clock()
     from .discovery_types import Repository
     repo = Repository(repository_id, observer.name, "https://github.com/" + observer.name, None, None, None)
+    contracts = {}
     for index, base in enumerate(bases):
-        row = observer._one(base, "original-before:" + str(index))
-        issue = observer._issue(row, repo)
+        try:
+            row = observer._one(base, "original-before:" + str(index))
+            issue = observer._issue(row, repo)
+        except ADPError as error:
+            if getattr(error, "reason", None) is not None:
+                raise  # Keep actual budget, attributed transport or domain refusal.
+            raise PersonalBlocked("REQUIRED_ISSUE_OBSERVATION_UNVERIFIED",
+                "Required Issue/native-context read is unavailable or inconsistent at " + base + ". Resolve this observation before dispatch.") from error
         require(issue.number == int(base.rsplit("/", 1)[1]), "Original Issue identity differs from its route")
         if _issues is not None:
             _issues.append(issue)
-    require(all(item.status == "COMPLETE" for item in observer._coverage_items),
-            "Original-ticket pagination, permissions or stability is unverified")
-    return capture.observed
+        from .discovery_schema import contract_digest
+        contracts[issue.url] = {"identity": data(issue.identity), "contract": contract_digest(issue, **(contract_policy or {})), "state": issue.state}
+    incomplete = next((item for item in observer._coverage_items if item.status != "COMPLETE"), None)
+    if incomplete is not None:
+        raise PersonalBlocked("REQUIRED_ISSUE_OBSERVATION_INCOMPLETE", "Required native observation " + incomplete.name +
+            " is " + incomplete.status + "; resolve pagination, access or relevant drift before dispatch.")
+    return contracts
 
 
 
@@ -270,7 +251,8 @@ class PersonalPublication:
     def current_original(self, *, _issues=None, _prerequisites=None):
         bases = self.original_bases() if _prerequisites is None else self.original_bases(prerequisites=_prerequisites)
         return read_originals(self.read, self.personal.repository_id, self.personal.plan["repository"]["name"], bases,
-            clock=self.clock, request_limit=self.service.limits.request_limit, _issues=_issues)
+            clock=self.clock, request_limit=self.service.limits.request_limit, _issues=_issues,
+            contract_policy=self.personal.plan.get("contract_policy"))
 
     def remote(self, *, _identity=None):
         p = self.personal.plan

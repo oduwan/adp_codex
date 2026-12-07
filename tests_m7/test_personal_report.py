@@ -31,18 +31,23 @@ class PersonalReportReceiptTests(unittest.TestCase):
         edge = Relation("BLOCKED_BY", Target("personal/project", 1, "I1"), "NATIVE", "native:source")
         before = Issue(Identity("17", "I2"), 2, "https://github.com/personal/project/issues/2", raw["title"], raw["body"],
             "open", None, raw["updated_at"], _issue_revision(raw), (), (), ("github-user:U_original",), (), (edge,))
+        from adp.discovery_schema import contract_digest
+        before = replace(before, revision=contract_digest(before))
         comment = self.comment()
         raw = dict(raw, updated_at=comment["created_at"])
         text = Text(_id(comment), comment["body"], _author(comment), comment["updated_at"],
             API + "/repos/personal/project/issues/2/comments#" + _id(comment))
         after = replace(before, updated_at=raw["updated_at"], revision=_issue_revision(raw), comments=(text,),
             authors=tuple(sorted((*before.authors, text.author))))
+        after = replace(after, revision=contract_digest(after))
         self.assertTrue(own_report_delta(before, after, comment, raw))
         for changed in (replace(after, body="Extra unapproved scope"), replace(after, relations=()),
                 replace(after, comments=(replace(text, body="Changed product claim"),)), replace(after, revision="0" * 64)):
             with self.subTest(changed=changed.revision), self.assertRaises(ADPError):
                 own_report_delta(before, changed, comment, raw)
-        wrong = dict(raw, updated_at="2026-11-09T08:00:02Z")
+        incidental = dict(raw, updated_at="2026-11-09T08:00:02Z")
+        self.assertTrue(own_report_delta(before, after, comment, incidental))
+        wrong = dict(raw, node_id="I_foreign")
         with self.assertRaises(ADPError):
             own_report_delta(before, after, comment, wrong)
 

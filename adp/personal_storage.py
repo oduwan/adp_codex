@@ -142,8 +142,11 @@ def token_parts(token: str, now: int):
 
 def approval(plan: dict) -> str:
     window = plan["window"]
+    # Raw observations authenticate provenance, not a second work contract.
+    # Historical v2 receipts remain readable; only v3 is prospectively enrolled.
+    subject = {k: v for k, v in plan.items() if k not in ("original_digest", "discovery_digest")} if plan["schema_version"] == 3 else plan
     return ".".join(("p1", str(window["issued_at"]), str(window["expires_at"]),
-                     window["nonce"], digest(plan)))
+                     window["nonce"], digest(subject)))
 
 
 def assert_public(value_) -> None:
@@ -162,8 +165,9 @@ def validate_plan(plan, directory):
     fields(plan, "schema_version mode repository owner checkout administration issue issue_id original_digest discovery_digest "
         "governance_digest governance native_prerequisites admission feature paths criterion commit_message commit_body "
         "checks check_requirements required_check_names check_identity_status unresolved_check_names accept_native_job_records "
-        "branch_rules operations merge_mode publication author window guard effects backup_repository")
-    require(type(plan["schema_version"]) is int and plan["schema_version"] == 2 and plan["mode"] == "PERSONAL",
+        "branch_rules operations merge_mode publication author window guard effects backup_repository" +
+        (" contract_digest contract_policy" if plan.get("schema_version") == 3 else ""))
+    require(type(plan["schema_version"]) is int and plan["schema_version"] in (2, 3) and plan["mode"] == "PERSONAL",
             "Unsupported personal plan")
     repository, checkout, feature, window, effects = (plan[name] for name in ("repository", "checkout", "feature", "window", "effects"))
     fields(repository, "repository_id database_id node_id name default_branch")
@@ -223,8 +227,14 @@ def validate_plan(plan, directory):
         product_path(path)
     integer(plan["issue"], 1)
     string(plan["issue_id"])
-    for name in ("original_digest", "discovery_digest", "governance_digest"):
+    for name in ("original_digest", "discovery_digest", "governance_digest", *(("contract_digest",) if plan["schema_version"] == 3 else ())):
         require(type(plan[name]) is str and re.fullmatch("[0-9a-f]{64}", plan[name]), "Invalid personal evidence digest")
+    if plan["schema_version"] == 3:
+        fields(plan["contract_policy"], "governing_labels governing_assignees")
+        from .discovery_schema import compact
+        require(type(plan["contract_policy"]["governing_labels"]) is list, "Invalid governing-label configuration")
+        compact(tuple(plan["contract_policy"]["governing_labels"]), 64, 128)
+        require(type(plan["contract_policy"]["governing_assignees"]) is bool, "Invalid governing assignee selection")
     expected_ops = ["INSPECT", "EDIT", "STAGE", "COMMIT", "VALIDATE"] + (["BRANCH"] if feature["prepare"] else [])
     require(plan["operations"] == expected_ops and plan["merge_mode"] == "MANUAL"
             and plan["publication"] == "NOT_DELEGATED", "Personal mode has no implicit external effects")
@@ -335,8 +345,12 @@ def load_state(directory: Path) -> PersonalState:
     require(row["original"]["identity"]["repository_id"] == row["plan"]["repository"]["repository_id"]
             and row["original"]["identity"]["issue_id"] == row["plan"]["issue_id"]
             and row["original"]["number"] == row["plan"]["issue"]
-            and row["plan"]["criterion"] == "original-ticket:" + row["original"]["revision"],
+            and row["plan"]["criterion"] == "original-ticket:" + (row["plan"]["contract_digest"] if row["plan"]["schema_version"] == 3 else row["original"]["revision"]),
             "Original ticket and personal scope identity differ")
+    if row["plan"]["schema_version"] == 3:
+        from .discovery_schema import contract_digest, typed
+        from .discovery_types import Issue
+        require(row["plan"]["contract_digest"] == contract_digest(typed(Issue, row["original"]), **row["plan"]["contract_policy"]), "Retained work contract changed")
     personal = PersonalState(directory, row)
     if row["phase"] == "ENROLLED":
         observed = personal.memory().observation()
