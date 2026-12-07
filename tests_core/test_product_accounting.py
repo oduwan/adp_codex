@@ -147,6 +147,13 @@ class ProductAccountingTests(ProductFixture):
         self.assertEqual(repeated['observation']['verdict']['outcome'], 'PASS')
         self.assertIn({'code': 'WINDOW_EXPIRED'}, repeated['observation']['blockers'])
         self.assertEqual(self.c.memory.inspect(), before)
+        from adp.personal_runner import AdvanceSelection
+        with patch.object(self.c, '_advance_proposal', side_effect=ADPError('Controlled later permission refusal')):
+            with self.assertRaises(ADPError) as refused:
+                self.c.advance(AdvanceSelection(('REVIEW',), stop_after='REVIEW'), reviewed='old-approval', authorized=True)
+        known = refused.exception.known_result['product_review']
+        self.assertEqual((known['verdict']['outcome'], known['projection'], known['window']), ('PASS', 'COMPLETE', 'EXPIRED'))
+        self.assertEqual((len(self.requests), self.http.effects, self.c.memory.inspect()), (requests, effects, before))
         self.now = 1000
         # A canonical writer after the base status closed cannot produce a
         # mixed-checkpoint Product append. No extra lifecycle is reconstructed.
@@ -171,6 +178,7 @@ class ProductAccountingTests(ProductFixture):
         released = self.c.status()
         self.assertEqual(released['status'], 'OWNER_NOT_ACTIVE')
         self.assertEqual(released['product_review']['reason'], 'OWNER_NOT_ACTIVE')
+        self.assertEqual(released['product_review']['retained_worker']['verdict']['outcome'], 'PASS')
 
     def test_notrun_retains_worker_verdict_m1_unknown_and_actual_m2_notrun(self):
         self.product_outcome = Outcome.NOTRUN
