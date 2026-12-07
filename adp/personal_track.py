@@ -543,6 +543,10 @@ class PersonalTrack:
         assessed = {c.identity for c in planned.candidates if c.status == Status.DONE}
         cyclic = {identity for component in planned.cycles for identity in component}
         native = {candidate.identity: candidate.prerequisites for candidate in planned.candidates}
+        def require_complete(identity):
+            policy = self.contract_policy(identity, tuple(verified.values()))
+            required_fields = (("labels",) if policy["governing_labels"] else ()) + (("assignees",) if policy["governing_assignees"] else ())
+            require(complete_snapshot(observation.snapshot, (identity,), fields=required_fields), "Required prerequisite observation is incomplete")
         pending, done, receipt_summaries = [selected.identity], set(), {}
         while pending:
             identity = pending.pop()
@@ -550,9 +554,7 @@ class PersonalTrack:
                 continue
             require(identity in issues and identity not in cyclic,
                     "A native prerequisite is missing or cyclic")
-            policy = self.contract_policy(identity, tuple(verified.values()))
-            required_fields = (("labels",) if policy["governing_labels"] else ()) + (("assignees",) if policy["governing_assignees"] else ())
-            require(complete_snapshot(observation.snapshot, (identity,), fields=required_fields), "Required prerequisite observation is incomplete")
+            require_complete(identity)
             if identity == selected.identity:
                 self.original_issue(identity, issues[identity])
             for edge in issues[identity].relations:
@@ -564,6 +566,7 @@ class PersonalTrack:
                 require(len(matches) == 1 and matches[0] != selected.identity and matches[0] in native[identity],
                         "Missing/ambiguous/cyclic native prerequisite")
                 dependency = matches[0]
+                require_complete(dependency)
                 accepted = self.accepted(dependency, transport=transport, runtime=(runtimes or {}).get(dependency), _capture=_capture) if dependency in self.originals else None
                 current_review = verified.get(dependency)
                 if current_review is not None and dependency not in assessed:
