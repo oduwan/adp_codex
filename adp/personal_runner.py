@@ -16,7 +16,7 @@ from .personal_read_frame import qualified as historical_operation
 from .codex_runtime import CodexExecRuntime
 from .config import Config
 from .discovery_schema import digest, typed
-from .discovery_types import Identity
+from .discovery_types import Identity, Issue
 from .enrollment import local_checkout
 from .errors import ADPError, Conflict, GitError
 from .execution_memory import invocation_lock
