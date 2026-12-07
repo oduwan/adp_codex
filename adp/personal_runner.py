@@ -1280,7 +1280,7 @@ class PersonalCoordinator:
         for _ in range(max(1, self.personal.plan["window"]["developers"])):
             row = self.record()
             if row["phase"] == "DEVELOP":
-                if row["feedback"] and (row["feedback"][-1].get("outcome") in (Outcome.UNKNOWN, Outcome.NOTRUN)
+                if row["feedback"] and (row["feedback"][-1].get("outcome") in (Outcome.UNKNOWN, Outcome.NOTRUN, Outcome.ERROR, Outcome.SKIP)
                         or row["feedback"][-1].get("status") in ("ERROR", "TIMEOUT", "CANCELLED")):
                     return {**self.status(), "status": "DEVELOPMENT_EVIDENCE_REQUIRED", "execution": "STOPPED",
                         "correction": "NOT_JUSTIFIED_BY_UNKNOWN", "next_action": "RESOLVE_ORIGINAL_EVIDENCE_WITHIN_EXISTING_LIMITS"}

@@ -52,6 +52,12 @@ class EvidenceBoundaryTests(PersonalFixture):
     def test_code_unknown_does_not_dispatch_another_developer(self):
         self.boundary('code',Outcome.UNKNOWN)
 
+    def test_developer_error_is_retained_without_automatic_replacement(self):
+        self.boundary('develop',Outcome.ERROR)
+
+    def test_developer_skip_is_retained_without_automatic_replacement(self):
+        self.boundary('develop',Outcome.SKIP)
+
     def test_preview_contract_cannot_change_between_revalidation_and_scope_admission(self):
         from adp.discovery_schema import work_contract
         self.purpose,self.outcome='develop',Outcome.PASS

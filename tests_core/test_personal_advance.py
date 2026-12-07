@@ -102,6 +102,13 @@ class AdvanceFixture(TrackFixture):
             print('ADVANCE_REFUSAL',getattr(error,'reason',None),causal_details(error),file=sys.stderr,flush=True)
             raise
 
+    def tearDown(self):
+        import os,shutil
+        destination=os.environ.get('ADP_CURRENT_ADVANCE_EVIDENCE_DIRECTORY')
+        if destination and self.base.exists() and not Path(destination).exists():
+            shutil.copytree(self.base,destination)
+        super().tearDown()
+
     def capture_ci(self):
         """Retain the actual pre-accounting result even on a closing refusal."""
         from adp.discovery_schema import digest
@@ -123,6 +130,17 @@ class AdvanceFixture(TrackFixture):
                 receipts.append(evidence)
                 print('ACTUAL_CI_ACCOUNTING',json.dumps(evidence,sort_keys=True),flush=True)
         patch.object(PersonalProduct,'conclude_ci',capture).start()
+        from adp.project_validation import ProjectValidation
+        import traceback
+        original_unknown=ProjectValidation._unknown
+        def retain_unknown(validation,request,reason):
+            cause=sys.exception()
+            if cause is not None:
+                print('ACTUAL_PROJECT_OBSERVATION_REFUSAL',json.dumps({'reason':reason,'type':type(cause).__name__,
+                    'message':str(cause)[:512],'frames':[{'file':Path(f.filename).name,'function':f.name,'line':f.lineno}
+                        for f in traceback.extract_tb(cause.__traceback__)[-8:]]},sort_keys=True),flush=True)
+            return original_unknown(validation,request,reason)
+        patch.object(ProjectValidation,'_unknown',retain_unknown).start()
         return receipts
 
 

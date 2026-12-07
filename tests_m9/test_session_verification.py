@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock,patch
+import json
 
 from scripts import install_adp as installer
 from adp.codex_runtime import CodexExecRuntime
@@ -57,3 +58,16 @@ class SessionVerificationTests(unittest.TestCase):
                 with self.assertRaisesRegex(installer.Refusal,'response bound during initialize'):codex.skills()
                 launch.assert_called_once()
                 process.wait.assert_called_once_with(timeout=2)
+
+    def test_unsupported_skill_result_shape_retains_its_phase(self):
+        for result in (None,[],{}, {'data':[None]}, {'data':[{'cwd':'/unused','skills':None}]}):
+            with tempfile.TemporaryDirectory() as root:
+                codex=installer.Codex('/unused',Path(root)/'codex',Path(root))
+                process=Mock();process.wait.return_value=0
+                replies=[b'{"id":1,"result":{}}\n',json.dumps({'id':2,'result':result}).encode()+b'\n']
+                with patch.object(installer.subprocess,'Popen') as launch,patch.object(installer.selectors,'DefaultSelector'),\
+                        patch.object(installer.time,'monotonic',return_value=0),patch.object(installer.os,'read',side_effect=replies):
+                    launch.return_value.__enter__.return_value=process
+                    with self.assertRaisesRegex(installer.Refusal,'during skills/list'):codex.skills()
+                    launch.assert_called_once()
+                    process.wait.assert_called_once_with(timeout=2)

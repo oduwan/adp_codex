@@ -467,9 +467,11 @@ class Codex:
                     result = exchange([{"method": "initialized"},
                                        {"id": 2, "method": "skills/list", "params": {
                                            "cwds": [str(self.cwd)], "forceReload": True}}], 2, "skills/list")
-                    entries = result["data"]
-                    require(len(entries) == 1 and entries[0]["cwd"] == str(self.cwd),
-                            "Unsupported Codex skill listing shape.")
+                    entries = result.get("data") if type(result) is dict else None
+                    require(type(entries) is list and len(entries) == 1 and type(entries[0]) is dict
+                            and entries[0].get("cwd") == str(self.cwd) and type(entries[0].get("skills")) is list
+                            and all(type(skill) is dict for skill in entries[0]["skills"]),
+                            "Unsupported Codex discovery result during skills/list.")
                     return entries[0]["skills"]
                 finally:
                     process.stdin.close()
