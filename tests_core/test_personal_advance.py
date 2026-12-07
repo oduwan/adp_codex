@@ -272,6 +272,19 @@ class AdvanceTests(AdvanceFixture):
         # Cold successor qualification reuses the actual accepted receipt as
         # current context, without launching a successor Worker.
         cold=ProductCoordinator(child,self.transport,NativePersonalReads(self),runtime=self.runtime,clock=lambda:self.now)
+        # The static discovery fixture still names the old default commit;
+        # that mismatch must refuse before new admission, preserving history.
+        with self.assertRaisesRegex(ADPError,'native base differs'):
+            cold.fresh()
+        material=cold.track.role_prerequisites(cold.current_observation.snapshot)
+        self.assertEqual(len(material['accepted_observations']),1)
+        from adp.network_git import GitHubCAS
+        from adp.personal_product_http import PersonalProjectRead
+        p=child.plan
+        target=GitHubTarget(self.rid,p['repository']['node_id'],17,*self.name.split('/'),p['feature']['branch'])
+        native=TrackTransport(self,self.store,target)
+        service=GitHubCAS(target,native);service.bind_control(cold.memory.control)
+        cold.transport=PersonalProjectRead(service)
         current=cold.fresh()
         material=cold.track.role_prerequisites(current.snapshot)
         self.assertEqual(len(material['accepted_observations']),1)

@@ -54,6 +54,17 @@ class EvidenceBoundaryTests(PersonalFixture):
 
     def test_developer_error_is_retained_without_automatic_replacement(self):
         self.boundary('develop',Outcome.ERROR)
+        from adp.cli import parser
+        from adp.personal_cli import run
+        self.transport.api.responses[self.prefix+'/issues/1'].body['body'] += ' New current requirements.'
+        args=parser().parse_args(['personal','doctor','--repo',str(self.a),'--remote','forge','--directory',str(self.directory)])
+        before,count=self.c.memory.inspect(),len(self.requests)
+        report,status=run(args,transport=self.transport,runtime=self.runtime,clock=lambda:self.now)
+        self.assertEqual((status,report['blockers'][0]['code']),(4,'WORK_CONTRACT_CHANGED'))
+        actual=next(w for w in report['result']['workers'] if w['role']=='develop')
+        self.assertEqual((actual['verdict']['outcome'],actual['accounting']),('ERROR','ACCOUNTED'))
+        self.assertEqual(actual['applicability']['contract'],'DIFFERENT_LAST_OBSERVED_REQUIREMENTS')
+        self.assertEqual((self.c.memory.inspect(),len(self.requests)),(before,count))
 
     def test_developer_skip_is_retained_without_automatic_replacement(self):
         self.boundary('develop',Outcome.SKIP)
