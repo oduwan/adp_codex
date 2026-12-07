@@ -117,3 +117,38 @@ follows from these measurements.
 
 No #78/#86/#76/#81/#82/#83, full qualification, pilot, installation, merge or
 release is included. Limits remain 10/150/128 and all narrower original bounds.
+
+## Developer/Code result ownership (#102)
+
+`PersonalWorkers.finish` owns original stop verification and M1/M2 accounting.
+`PersonalCoordinator.worker_accounted` alone projects a protocol-v2 Developer or
+Code result into the existing run journal. `_run` consumes its phase; it does
+not repeat pointer, feedback or save operations. Scope, Candidate, commit/check
+and Product transitions retain their separate owning contracts.
+
+| Accounted role/result | Existing run projection |
+| --- | --- |
+| Developer PASS | Exact Developer pointer, STAGE |
+| Developer FAIL/UNKNOWN/NOTRUN | Exact pointer, DEVELOP, actual feedback once |
+| Code PASS with exact code criteria | Exact Code pointer, CHECKS |
+| Code rejection/noncompletion | DEVELOP, actual feedback once |
+
+The hook authenticates the original request/record, assignment, contract witness,
+source/admin seals, accepted result, stop and original Guard context. It records
+an already-accounted fact under the current synchronized M1 owner, using the
+existing protected atomic journal write and closing M1 boundary. Like Product
+finalization, grant expiry does not erase this result or prevent that local
+projection. The projection neither changes canonical accounting nor grants the
+next action. Current execution still needs live authority, source, policy and
+Guard checks at its actual boundary. A duplicate original result makes zero
+projection saves and never rewinds a later phase.
+
+Resume settles an original stopped result and projects a pending accounted
+Developer/Code result before contract reassessment. A changed GitHub contract
+can then block further judgment within the remaining original allowance, while
+the actual old verdict, witness and cumulative costs remain intact. Raw NOTRUN
+and its receipt remain distinct from M1's UNKNOWN delivery bridge; original
+stop/deadline rules and absence of approval/progress remain unchanged.
+
+Read-only status includes verdict, accounting, projection disposition and
+`permission_to_continue=NOT_GRANTED_BY_RESULT`. It never repairs or dispatches.

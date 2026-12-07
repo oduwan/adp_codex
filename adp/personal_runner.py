@@ -7,6 +7,7 @@ project-evidence ports directly. Code review never implies product acceptance.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from copy import deepcopy
 import hashlib
 import re
 from pathlib import Path
@@ -666,13 +667,27 @@ class PersonalCoordinator:
         row = self.record()
         if row["phase"] != ("DEVELOP" if worker["purpose"] == "develop" else "CODE"):
             return  # A retained read must never rewind a later phase.
+        before = deepcopy(row)
+        observed = self.memory.observation()
+        require(observed["health"] == "SYNCED" and observed["local_owner"]
+                and worker == self.worker(worker["request"]["id"]), "Original result/owner differs")
+        root = Path(worker["request"]["workspace"])
+        require(worker["context"]["original"] == data(self.contract_issue())
+                and worker["request"]["revision"] == row["revision"] == value(root, "rev-parse", "HEAD")
+                and source_seal(root) == worker["result_source"] and admin_seal(root) == worker["result_admin"]
+                and worker["observation"]["stopped"] is True
+                and worker["observation"]["request_digest"] == digest(worker["request"]),
+                "Original accounted contract/source/stop witness differs")
         _, task, item = self.guard._snapshot(self.task_id, worker["requirement"])
+        require(task["source_revision"] == worker["request"]["revision"], "Accounted result belongs to another source")
         assignment = task["assignments"].get(worker["assignment"]["assignment_id"])
         require(worker["phase"] == "ACCOUNTED" and assignment is not None and assignment["status"] == "accepted"
                 and assignment["result"] == self.workers.result(worker) and item["last"] is not None
                 and item["last"]["context"] == worker["guard_context"]
                 and worker["observation"]["receipt"] in item["last"]["observation"]["evidence"], "Exact accounted logical result is missing")
         result = worker["observation"]["result"]
+        if worker["purpose"] == "code":
+            require(worker["context"]["developer"] == row["developer"], "Another Developer owns this Code result")
         if (worker["purpose"] == "code" and result["outcome"] == Outcome.PASS and result["approved"] is True
                 and result["criteria"] != ["code"]):
             raise PersonalBlocked("INDEPENDENT_REVIEW_PURPOSE_MISMATCH", "The stopped Reviewer approved another purpose.",
@@ -693,7 +708,16 @@ class PersonalCoordinator:
             row.update(code_review=None, phase="DEVELOP")
         if row["phase"] == "DEVELOP" and (not row["feedback"] or row["feedback"][-1] != result):
             row["feedback"].append(result)
-        self.save(row)
+        if row != before:
+            # Like Product finalization: this records an already accepted fact,
+            # including after grant expiry. It grants no next action and never
+            # invokes live()/Guard admission or rewrites canonical accounting.
+            from .personal_read_frame import forbid_writes
+            forbid_writes()
+            require(self.record() == before, "Result projection predecessor changed")
+            self.memory._view_boundary(observed)
+            atomic(self.path, encode(row, LIMIT))
+            self.memory._view_boundary(observed)
 
     def qualify_development_stage(self, state, task, identifier, permit, measured):
         """Read-only, lock-held qualification of two fixed intermediate stages.
@@ -1162,8 +1186,19 @@ class PersonalCoordinator:
 
     def _run(self):
         require(self.record() is None or "disposition" not in self.record(), "The owning attempt is explicitly cancelled/superseded; no new dispatch")
-        self.fresh(_reconcile=True)
         self.workers.fence()
+        for worker in self.workers.records():
+            if worker["phase"] == "STOPPED":
+                self.workers.finish(worker)  # Original identity/stop/M1/M2 only.
+            elif worker["phase"] == "ACCOUNTED" and worker["purpose"] in ("develop", "code"):
+                current = self.record()
+                if current["phase"] != ("DEVELOP" if worker["purpose"] == "develop" else "CODE") or current["developer"] == worker["request"]["id"]:
+                    continue
+                _, _, item = self.guard._snapshot(self.task_id, worker["requirement"])
+                if item["last"] is not None and item["last"]["context"] == worker["guard_context"]:
+                    self.workers.actual(worker)  # Known fact; no future Guard ALLOW.
+                    self.worker_accounted(worker)
+        self.fresh(_reconcile=True)
         caps = self.runtime.capabilities()
         require(type(self.runtime) is CodexExecRuntime, "Personal execution requires the actual Codex runtime")
         if not all((caps.independent_contexts, caps.workspace_write, caps.observe, caps.cancel)):
@@ -1196,30 +1231,16 @@ class PersonalCoordinator:
             row = self.record()
             if row["phase"] == "DEVELOP":
                 self.allowed(self.requirement("develop", _admit=row["developer"] is None))
-                developer = self.workers.execute("develop", self.context("develop"), self.personal.feature)
+                self.workers.execute("develop", self.context("develop"), self.personal.feature)
                 row = self.record()
-                row["developer"] = developer["request"]["id"]
-                row["phase"] = "STAGE" if developer["observation"]["result"]["outcome"] == Outcome.PASS else "DEVELOP"
-                if row["phase"] == "DEVELOP" and (not row["feedback"] or row["feedback"][-1] != developer["observation"]["result"]):
-                    row["feedback"].append(developer["observation"]["result"])
-                self.save(row)
                 if row["phase"] == "DEVELOP":
                     continue
             if self.record()["phase"] in ("STAGE", "CANDIDATE", "COMMIT", "SOURCE_TRANSITION"):
                 self.commit_and_checks()
             row = self.record()
             if row["phase"] == "CODE":
-                reviewer = self.workers.execute("code", self.context("code"), self.personal.feature)
-                result = reviewer["observation"]["result"]
+                self.workers.execute("code", self.context("code"), self.personal.feature)
                 row = self.record()
-                if result["approved"] and result["outcome"] == Outcome.PASS:
-                    self.workers.actual(reviewer, approval=True, accounted=True)
-                    row.update(code_review=reviewer["request"]["id"], phase="CHECKS")
-                else:
-                    row.update(code_review=None, phase="DEVELOP")
-                    if not row["feedback"] or row["feedback"][-1] != result:
-                        row["feedback"].append(result)
-                self.save(row)
                 if row["phase"] == "DEVELOP":
                     continue
             if self.record()["phase"] == "CHECKS":
@@ -1482,7 +1503,13 @@ class PersonalCoordinator:
                 and r["request"]["generation"] == assignment["generation"]
                 and task["source_revision"] == assignment["source_revision"] == r["request"]["revision"])
             workers.append({"role": r["purpose"], "phase": r["phase"], "request_id": r["request"]["id"],
-                "runtime_status": str(actual.status) if bound else "UNKNOWN", "stopped": actual.stopped if bound else None})
+                "runtime_status": str(actual.status) if bound else "UNKNOWN", "stopped": actual.stopped if bound else None,
+                "verdict": r["observation"]["result"] if r["observation"] is not None else None,
+                "accounting": "ACCOUNTED" if r["phase"] == "ACCOUNTED" and assignment is not None and assignment["status"] == "accepted" else "UNSETTLED",
+                "projection": ("RECORDED" if row and (row["developer"] == r["request"]["id"] or row["code_review"] == r["request"]["id"]
+                    or r["purpose"] == "code" and r["observation"] is not None and r["observation"]["result"] in row["feedback"])
+                    else "PENDING" if r["phase"] == "ACCOUNTED" and r["purpose"] in ("develop", "code") else "ROLE_SPECIFIC"),
+                "permission_to_continue": "NOT_GRANTED_BY_RESULT"})
             if running and status == "ACTIVE_RESERVATION":status = "RUNNING"
         self.memory._view_boundary(observed)  # Closing canonical subject; no mixed writer prefix.
         return {"mode": "PERSONAL", "status": status, "phase": phase, "progress_guard": decisions, "guard_observations": guards,
