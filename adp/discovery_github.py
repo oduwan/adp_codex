@@ -366,7 +366,8 @@ class GitHubDiscoveryAdapter:
             from .discovery_schema import governing_references
             scoped = self.selection is not None or self.task is not None
             own_comments = any(r.startswith(repo.url + "/issues/" + str(number) + "#issuecomment-") for r in governing_references(body))
-            if not scoped or own_comments:
+            comments_loaded = not scoped or own_comments
+            if comments_loaded:
                 comments_raw = self._pages(base + "/comments", label + ":comments")
             else:
                 comments_raw = []
@@ -413,7 +414,12 @@ class GitHubDiscoveryAdapter:
                     require(NAME.fullmatch(name), "Unsupported authoritative native repository route")
                     route = f"/repos/{name}/issues/{issue_number}"
                     if comment_number is not None:
-                        native = comments_raw if name == repo.name and int(issue_number) == number else self._pages(route + "/comments", label + ":decision:" + comment_number)
+                        same_issue = name.lower() == repo.name.lower() and int(issue_number) == number
+                        if same_issue and not comments_loaded:
+                            self._coverage_items = [c for c in self._coverage_items if c.name != label + ":comments"]
+                            comments_raw = self._pages(base + "/comments", label + ":comments")
+                            comments_loaded = True
+                        native = comments_raw if same_issue else self._pages(route + "/comments", label + ":decision:" + comment_number)
                         matches = [c for c in native if type(c) is dict and str(c.get("id")) == comment_number]
                         require(len(matches) == 1 and matches[0].get("html_url", reference) == reference,
                             "Required referenced native comment identity is unavailable")

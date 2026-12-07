@@ -44,11 +44,11 @@ def read_originals(read, repository_id, name, bases, *, clock, request_limit, _i
     """Existing stable bounded native original read; never a complete inventory."""
     require(type(bases) is tuple and 1 <= len(bases) <= 8 and len(set(bases)) == len(bases), "Bounded unique task operands required")
     observer = GitHubDiscoveryAdapter(name, read,
-        max_requests=request_limit, clock=clock)
+        max_requests=request_limit, clock=clock, task=int(bases[0].rsplit("/", 1)[1]))
     observer._halt, observer._requests, observer._coverage_items, observer._now = False, 0, [], clock()
     from .discovery_types import Repository
     repo = Repository(repository_id, observer.name, "https://github.com/" + observer.name, None, None, None)
-    contracts, primary_prefix = {}, None
+    contracts, primary_prefix, unneeded_comments = {}, None, set()
     for index, base in enumerate(bases):
         try:
             row = observer._one(base, "original-before:" + str(index))
@@ -64,10 +64,13 @@ def read_originals(read, repository_id, name, bases, *, clock, request_limit, _i
             primary_prefix = "issue:" + issue_key(issue.identity) + ":"
         if _issues is not None:
             _issues.append(issue)
-        from .discovery_schema import contract_digest
+        from .discovery_schema import contract_digest, referenced_decisions, key as issue_key
+        if not any(r[0].startswith(issue.url + "#issuecomment-") for r in referenced_decisions(issue)):
+            unneeded_comments.add("issue:" + issue_key(issue.identity) + ":comments")
         contracts[issue.url] = {"identity": data(issue.identity), "contract": contract_digest(issue, **(contract_policy or {})), "state": issue.state}
     required_metadata = ({"labels"} if (contract_policy or {}).get("governing_labels") else set()) | ({"assignees"} if (contract_policy or {}).get("governing_assignees") else set())
     incomplete = next((item for item in observer._coverage_items if item.status != "COMPLETE"
+        and not (item.status == "NOTRUN" and item.name in unneeded_comments)
         and (":metadata:" not in item.name or item.name.rsplit(":", 1)[1] in required_metadata or item.name.startswith(primary_prefix) and item.name.rsplit(":", 1)[1] in required_fields)), None)
     if incomplete is not None:
         raise PersonalBlocked("REQUIRED_ISSUE_OBSERVATION_INCOMPLETE", "Required native observation " + incomplete.name +

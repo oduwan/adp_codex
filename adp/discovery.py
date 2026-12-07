@@ -148,13 +148,17 @@ def complete_snapshot(snapshot, identities=None, *, fields=()):
             required.update(("pulls", "pulls-refresh"))
             required.add("pulls-stable" if any(c.name == "pulls-stable" for c in snapshot.coverage) else "inventory-stable")
     ignored_comments = set()
-    from .discovery_schema import governing_references
+    from .discovery_schema import referenced_decisions
     for issue in snapshot.issues:
         if selected is not None and issue.identity not in selected:
             continue
         prefix = "issue:" + key(issue.identity)
         required.update(prefix + ":" + name for name in ("timeline", "blocked_by", "sub_issues", "current", "stable"))
-        if selected is None or any(r.startswith(issue.url + "#issuecomment-") for r in governing_references(issue.body)):
+        try:
+            own_decisions = any(r[0].startswith(issue.url + "#issuecomment-") for r in referenced_decisions(issue))
+        except ADPError:
+            return False
+        if selected is None or own_decisions:
             required.add(prefix + ":comments")
         else:
             ignored_comments.add(prefix + ":comments")

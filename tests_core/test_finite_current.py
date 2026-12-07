@@ -13,12 +13,22 @@ from discovery_fixtures import issue, responses
 from adp.discovery_github import Response
 from adp.personal_enrollment import PersonalChoices
 from adp.discovery_schema import digest
+from types import SimpleNamespace
+from adp.personal_product import PersonalProduct
+from adp.guard_types import ActionKind
+import json
 
 
 class EvidenceBoundaryTests(PersonalFixture):
     enroll = projection.ResultProjectionTests.enroll
-    dispatch = projection.ResultProjectionTests.dispatch
     interrupted = projection.ResultProjectionTests.interrupted
+
+    def dispatch(self,request):
+        observed=projection.ResultProjectionTests.dispatch(self,request)
+        if getattr(self,'nonapproving_code',False) and json.loads(request.prompt.split('\n',1)[1])['purpose']=='code':
+            observed=replace(observed,result=replace(observed.result,approved=False,criteria=(),summary='Concrete independent source finding'))
+            self.observed[request.id]=observed
+        return observed
 
     def boundary(self, purpose, outcome):
         worker = self.interrupted(purpose,outcome)
@@ -41,6 +51,39 @@ class EvidenceBoundaryTests(PersonalFixture):
 
     def test_code_unknown_does_not_dispatch_another_developer(self):
         self.boundary('code',Outcome.UNKNOWN)
+
+    def test_preview_contract_cannot_change_between_revalidation_and_scope_admission(self):
+        from adp.discovery_schema import work_contract
+        self.purpose,self.outcome='develop',Outcome.PASS
+        self.enroll()
+        contract=work_contract(self.c.contract_issue(),**self.personal.plan['contract_policy'])
+        self.transport.api.responses[self.prefix+'/issues/1'].body['body'] += ' New current requirement after preview.'
+        _,token=self.c.invocation()
+        with self.assertRaises(ADPError) as changed:
+            self.c.run(reviewed=token,authorized=True,_work=contract)
+        self.assertEqual(changed.exception.reason,'ADVANCE_WORK_CONTRACT_CHANGED')
+        self.assertEqual(self.requests,[])
+        self.assertFalse(any(self.c.memory.inspect()['tasks'][k]['assignments'] for k in self.c.memory.inspect()['tasks']))
+
+    def test_actual_nonapproving_reviewer_translation_remains_a_failed_evaluation(self):
+        self.nonapproving_code=True
+        worker=self.interrupted('code',Outcome.PASS)
+        self.c.worker_accounted(worker)
+        self.assertFalse(worker['observation']['result']['approved'])
+        item=self.c.guard._snapshot(self.c.task_id,worker['requirement'])[2]
+        self.assertEqual(item['last']['observation']['outcome'],'FAIL')
+        before,count=self.c.memory.inspect(),len(self.requests)
+        prospective={'purpose':'develop','request':{'id':'f'*64},'context':self.c.context('develop')}
+        self.assertEqual(self.c.development_kind(prospective),ActionKind.CORRECTION)
+        self.assertEqual((self.c.memory.inspect(),len(self.requests)),(before,count))
+
+    def test_infrastructure_gate_status_alone_supplies_no_source_correction(self):
+        flow=PersonalProduct.__new__(PersonalProduct)
+        flow.personal=SimpleNamespace(plan={'github_ci':True})
+        for status in ('ERROR','TIMEOUT','CANCELLED','UNKNOWN','FAIL'):
+            gate={'status':status}
+            flow.record=lambda:{'gates':[gate],'review':None}
+            self.assertEqual(flow.correction_feedback(),gate if status=='FAIL' else None)
 
 
 class CancelAdvanceTests(AdvanceFixture):

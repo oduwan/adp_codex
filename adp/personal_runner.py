@@ -653,11 +653,12 @@ class PersonalCoordinator:
         recorded = any(r["observation"] is not None and r["phase"] == "ACCOUNTED"
             and r["purpose"] in ("develop", "candidate", "code", "product")
             and r["observation"]["result"] == finding
-            and finding["outcome"] == Outcome.FAIL
+            and (finding["outcome"] == Outcome.FAIL or finding["outcome"] == Outcome.PASS
+                and r["purpose"] != "develop" and finding["approved"] is not True)
             for r in self.workers.records())
         product = getattr(self, "product", None)
         product_record = product.record() if product is not None else None
-        recorded = recorded or any(g == finding and g["status"] in ("FAIL", "ERROR", "TIMEOUT", "CANCELLED")
+        recorded = recorded or any(g == finding and g["status"] == "FAIL"
             for g in self.record()["gates"] + (product_record["gates"] if product_record else []))
         require(recorded, "Correction feedback has no actual retained failed evaluation")
         return ActionKind.CORRECTION
@@ -1229,7 +1230,7 @@ class PersonalCoordinator:
         row["phase"] = "DEVELOP"
         self.save(row)
 
-    def _run(self):
+    def _run(self, *, _work=None):
         require(self.record() is None or "disposition" not in self.record(), "The owning attempt is explicitly cancelled/superseded; no new dispatch")
         self.workers.fence()
         for worker in self.workers.records():
@@ -1244,6 +1245,10 @@ class PersonalCoordinator:
                     self.workers.actual(worker)  # Known fact; no future Guard ALLOW.
                     self.worker_accounted(worker)
         self.fresh(_reconcile=True)
+        if _work is not None:
+            from .discovery_schema import work_contract
+            if work_contract(self.contract_issue(), **self.personal.plan["contract_policy"]) != _work:
+                raise PersonalBlocked("ADVANCE_WORK_CONTRACT_CHANGED", "The current contract changed after the finite preview. Obtain its current proposal within the original paths, roles and limits; no old token or judgment is retargeted.")
         caps = self.runtime.capabilities()
         require(type(self.runtime) is CodexExecRuntime, "Personal execution requires the actual Codex runtime")
         if not all((caps.independent_contexts, caps.workspace_write, caps.observe, caps.cancel)):
@@ -1275,7 +1280,8 @@ class PersonalCoordinator:
         for _ in range(max(1, self.personal.plan["window"]["developers"])):
             row = self.record()
             if row["phase"] == "DEVELOP":
-                if row["feedback"] and row["feedback"][-1].get("outcome") in (Outcome.UNKNOWN, Outcome.NOTRUN):
+                if row["feedback"] and (row["feedback"][-1].get("outcome") in (Outcome.UNKNOWN, Outcome.NOTRUN)
+                        or row["feedback"][-1].get("status") in ("ERROR", "TIMEOUT", "CANCELLED")):
                     return {**self.status(), "status": "DEVELOPMENT_EVIDENCE_REQUIRED", "execution": "STOPPED",
                         "correction": "NOT_JUSTIFIED_BY_UNKNOWN", "next_action": "RESOLVE_ORIGINAL_EVIDENCE_WITHIN_EXISTING_LIMITS"}
                 self.allowed(self.requirement("develop", _admit=row["developer"] is None))
@@ -1439,7 +1445,7 @@ class PersonalCoordinator:
         return view, "personal-run:" + digest(view)
 
     @historical_operation
-    def run(self, *, reviewed, authorized, operation="run", _lease=None):
+    def run(self, *, reviewed, authorized, operation="run", _lease=None, _work=None):
         try:
             require(authorized, "Separately approve the exact finite personal invocation")
             _, initial_token = self.invocation(operation)
@@ -1493,7 +1499,7 @@ class PersonalCoordinator:
                                 "Reconcile worker/operation intents before handoff")
                         self.memory.handoff()
                         return {"status": "HANDED_OFF", "execution": "STOPPED", "authority": "REVOKED"}
-                    return self._run()
+                    return self._run(_work=_work)
                 finally:
                     self.stop_workers()
 

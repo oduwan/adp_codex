@@ -11,6 +11,35 @@ from discovery_fixtures import discover, issue
 
 
 class GoverningContextTests(unittest.TestCase):
+    def test_scoped_indirect_document_loads_own_governing_comment_once(self):
+        reference = 'https://github.com/alpha/product/issues/9'
+        comment = 'https://github.com/alpha/product/issues/1#issuecomment-99'
+        comments = '/repos/alpha/product/issues/1/comments?per_page=100&page=1'
+        rows = [issue(1,body='Architecture: '+reference)]
+        snapshot,transport = discover(rows,task=1,changed={
+            '/repos/alpha/product/issues/9':Response(200,issue(9,body='Decision: '+comment)),
+            comments:Response(200,[{'id':99,'body':'Required decision','user':{'id':8},'updated_at':'then','html_url':comment}])})
+        self.assertTrue(complete_snapshot(snapshot,(snapshot.issues[0].identity,)))
+        self.assertEqual(transport.calls.count(comments),1)
+        self.assertEqual(len([c for c in snapshot.coverage if c.name.endswith(':comments')]),1)
+        self.assertEqual(len(work_contract(snapshot.issues[0])['decisions']),2)
+
+    def test_actual_operation_reader_skips_only_unneeded_discussion(self):
+        from adp.discovery_github import FixtureTransport
+        from adp.personal_publication import read_originals
+        from discovery_fixtures import responses
+        path='/repos/alpha/product/issues/1/comments?per_page=100&page=1'
+        entries=responses([issue(1)]);entries[path]=Response(403,{})
+        read=FixtureTransport(entries)
+        self.assertTrue(read_originals(read,'repo-opaque-A','alpha/product',('/repos/alpha/product/issues/1',),clock=lambda:100,request_limit=128))
+        self.assertNotIn(path,read.calls)
+        row=issue(1,body='Decision: https://github.com/alpha/product/issues/1#issuecomment-99')
+        entries=responses([row]);entries[path]=Response(403,{})
+        read=FixtureTransport(entries)
+        with self.assertRaises(ADPError):
+            read_originals(read,'repo-opaque-A','alpha/product',('/repos/alpha/product/issues/1',),clock=lambda:100,request_limit=128)
+        self.assertIn(path,read.calls)
+
     def test_declared_architecture_native_issue_and_transitive_decision_are_bound(self):
         reference = 'https://github.com/alpha/product/issues/9'
         comment = reference + '#issuecomment-99'

@@ -1680,7 +1680,7 @@ class PersonalProduct:
 
     def correction_feedback(self):
         row = self.record()
-        if github_ci_required(self.personal.plan) and row["gates"] and row["gates"][-1]["status"] in ("FAIL", "ERROR", "TIMEOUT", "CANCELLED"):
+        if github_ci_required(self.personal.plan) and row["gates"] and row["gates"][-1]["status"] == "FAIL":
             return row["gates"][-1]
         if row["review"] is not None:
             worker = self.c.worker(row["review"])

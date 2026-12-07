@@ -52,6 +52,20 @@ class ProductCoordinator(PersonalCoordinator):
                 return {"mode": "PERSONAL", "status": "OBSERVATION_UNAVAILABLE", "foreground": "UNKNOWN"}
         return result
 
+    def _advance_native(self, transport):
+        """Existing bounded native transport; no publication/feature required."""
+        from .network_git import GitHubCAS, GitHubTarget
+        from .personal_product_http import PersonalProductTransport
+        p = self.personal.plan
+        target = GitHubTarget(self.personal.repository_id, p["repository"]["node_id"], p["repository"]["database_id"],
+            *p["repository"]["name"].split("/"), p["feature"]["branch"])
+        http = transport or PersonalProductTransport(target, protected_roots=(self.personal.directory,
+            self.personal.feature, p["checkout"]["path"]))
+        service = GitHubCAS(target, http, personal=True, clock=self.clock)
+        service.personal_context = (p["repository"], p["owner"])
+        service.bind_control(self.memory.control)
+        return target, http, service
+
     def _advance_proposal(self, choices, transport):
         from .personal_runner import AdvanceSelection
         from .network_git import GitHubCAS, GitHubTarget
@@ -75,13 +89,7 @@ class ProductCoordinator(PersonalCoordinator):
             product_text(choices.title, choices.body)
         invocation, _ = self.invocation()
         p = self.personal.plan
-        target = GitHubTarget(self.personal.repository_id, p["repository"]["node_id"], p["repository"]["database_id"],
-            *p["repository"]["name"].split("/"), p["feature"]["branch"])
-        http = transport or PersonalProductTransport(target, protected_roots=(self.personal.directory,
-            self.personal.feature, p["checkout"]["path"]))
-        service = GitHubCAS(target, http, personal=True, clock=self.clock)
-        service.personal_context = (p["repository"], p["owner"])
-        service.bind_control(self.memory.control)
+        target, http, service = self._advance_native(transport)
         read = PersonalProjectRead(service)
         # A distinct bounded admission observation, never the lifecycle Budget.
         with service.bounded(name="personal.advance_preview", seconds=p["window"]["expires_at"] - self.clock()):
@@ -160,7 +168,12 @@ class ProductCoordinator(PersonalCoordinator):
         from .personal_report import PersonalReport
         from .personal_storage import read_private
         require(self.track is not None, "NEXT requires the current selector and retained track")
-        report = PersonalReport(self, transport=transport)
+        cancelled = (self.record() or {}).get("disposition") is not None
+        report = None if cancelled else PersonalReport(self, transport=transport)
+        if report is None:
+            _, http, service = self._advance_native(transport)
+        else:
+            http, service = report.transport, report.service
         retained = self.track.next_record()
         if retained is not None:
             # A durable handoff is an existing subject, including after release.
@@ -179,10 +192,10 @@ class ProductCoordinator(PersonalCoordinator):
         self.check_administration(self.record())
         invocation, _ = self.invocation("handoff")
         p = self.personal.plan
-        binding = report.transport.credential_binding
-        with report.service.bounded(name="personal.advance_preview", seconds=p["window"]["expires_at"] - self.clock()):
-            report.service._check_stop()
-            current, observation, completed = self.track.status(transport=report.transport)
+        binding = http.credential_binding
+        with service.bounded(name="personal.advance_preview", seconds=p["window"]["expires_at"] - self.clock()):
+            service._check_stop()
+            current, observation, completed = self.track.status(transport=http)
             identity = typed(Issue, self.personal.intent["original"]).identity
             accepted = completed.get(identity)
             disposition = (self.record() or {}).get("disposition")
@@ -192,6 +205,7 @@ class ProductCoordinator(PersonalCoordinator):
                 or cancelled and settled is not None and settled["status"] == disposition["kind"],
                 "NEXT requires actual accepted/reported work or an explicitly settled cancellation")
             if accepted is not None:
+                report = report or PersonalReport(self, transport=http)
                 reported = report.report_status()
                 require(reported["status"] == "REPORTED", "NEXT requires the settled original REPORT")
                 source = invocation["actual_checkout"]
@@ -216,10 +230,10 @@ class ProductCoordinator(PersonalCoordinator):
                         "Select the clean current native default/base source; tree equivalence is insufficient")
             self.live()
             require(self.memory.observation()["checkpoint"] == invocation["checkpoint"]
-                    and report.transport.credential_binding == binding, "NEXT owning subject or credential changed")
+                    and http.credential_binding == binding, "NEXT owning subject or credential changed")
         view = {"subject": "NEXT", "invocation": invocation, "selection": choices.values(),
             "accepted_completion": digest(accepted) if accepted is not None else None,
-            "settled_disposition": disposition if accepted is None else None, "report": digest(report.report_record()),
+            "settled_disposition": disposition if accepted is None else None, "report": digest(report.report_record() if report is not None else None),
             "track": current, "snapshot": data(replace(observation.snapshot, observed_at=0)),
             "checkout": checkout, "facts": facts, "window": p["window"],
             "next_intent": digest(read_private(self.personal.state / "next-intent.json", optional=True))}
@@ -277,10 +291,11 @@ class ProductCoordinator(PersonalCoordinator):
                         "Separate successor admission is not delegated")
                 require(result["result"]["approval"] == choices.next_reviewed
                         and result["result"]["setup_approval"] == choices.setup_approved, "Exact successor approvals changed")
-                product = PersonalProduct(self, transport=transport)
+                product = None if view.get("settled_disposition") is not None else PersonalProduct(self, transport=transport)
                 if view.get("subject") == "NEXT":
                     self.live()
-                    require(product.transport.credential_binding == binding, "NEXT credential changed before handoff")
+                    actual_transport = product.transport if product is not None else self._advance_native(transport)[1]
+                    require(actual_transport.credential_binding == binding, "NEXT credential changed before handoff")
                 return self.track.next(product, choices.next_choices,
                     reviewed=choices.next_reviewed, setup_approval=choices.setup_approved, authorized=choices.authorize_memory)
             return result
@@ -305,10 +320,11 @@ class ProductCoordinator(PersonalCoordinator):
         if view.get("subject") == "NEXT":
             if view["track"]["status"] != "NEXT_SCOPE_REQUIRED" or choices.next_choices is None:
                 return stop(view["track"]["status"], view["track"])
-            report = PersonalReport(self, transport=transport)
+            report = None if view.get("settled_disposition") is not None else PersonalReport(self, transport=transport)
             proposal = self.track.next_preview(report, choices.next_choices, approved=choices.setup_approved)
             self.live()
-            require(report.transport.credential_binding == binding, "NEXT credential changed during preview")
+            actual_transport = report.transport if report is not None else self._advance_native(transport)[1]
+            require(actual_transport.credential_binding == binding, "NEXT credential changed during preview")
             return stop(proposal["status"], proposal)
         def permitted(stage):
             return stage in choices.operations and stages.index(stage) <= through
@@ -344,7 +360,7 @@ class ProductCoordinator(PersonalCoordinator):
             if not permitted("RUN"):
                 return stop("NOT_DELEGATED", "RUN")
             _, run_token = self.invocation()
-            result = self.run(reviewed=run_token, authorized="RUN" in choices.operations, _lease=lease)
+            result = self.run(reviewed=run_token, authorized="RUN" in choices.operations, _lease=lease, _work=view["original"])
             reached_stage("RUN", result)
             if result["status"] != "LOCAL_DRAFT_CODE_REVIEWED":
                 return stop(result["status"], result)
@@ -411,7 +427,7 @@ class ProductCoordinator(PersonalCoordinator):
                 gate_revision = latest.get("revision", (latest.get("gate") or {}).get("request", {}).get("revision")) if latest else None
                 if latest is not None and gate_revision == revision and latest["policy"] != view["external"]["policy"]["digest"]:
                     return stop("POLICY_REASSESSMENT_REQUIRED", "Retained CI/Product evidence belongs to another native policy")
-                failed = latest is not None and gate_revision == revision and latest["status"] in ("FAIL", "ERROR", "TIMEOUT", "CANCELLED")
+                failed = latest is not None and gate_revision == revision and latest["status"] == "FAIL"
                 needs_ci = ci_required and (latest is None or gate_revision != revision or latest["status"] not in ("PASS", "NOT_REQUIRED")
                     or not 0 <= self.clock() - latest["observed_at"] <= 300)
                 if needs_ci and not failed:
@@ -422,7 +438,7 @@ class ProductCoordinator(PersonalCoordinator):
                     result = f.execute("CI", reviewed=proposal["approval"], authorized="CI" in choices.operations,
                         accept_native=choices.accept_native, confirm_no_checks=choices.confirm_no_checks, _lease=lease)
                     reached_stage("CI", result)
-                    failed = result["status"] in ("FAIL", "ERROR", "TIMEOUT", "CANCELLED")
+                    failed = result["status"] == "FAIL"
                     if not failed and result["status"] not in ("PASS", "NOT_REQUIRED"):
                         return stop(result["status"], result)
                 if through == 3:

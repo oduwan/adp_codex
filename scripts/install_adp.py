@@ -453,7 +453,7 @@ class Codex:
                             chunk = os.read(process.stdout.fileno(), 65536)
                             total += len(chunk)
                             require(chunk and total <= MAX_RESPONSE,
-                                    "Codex discovery exited or exceeded the response bound.")
+                                    "Codex discovery exited or exceeded the response bound during " + phase + ".")
                             buffer.extend(chunk)
                     raise Refusal("Fresh Codex skill discovery timed out during " + phase + ".")
 

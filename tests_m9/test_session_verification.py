@@ -46,3 +46,14 @@ class SessionVerificationTests(unittest.TestCase):
             with patch('adp.codex_runtime.subprocess.check_output',side_effect=[b'codex-cli 0.2',b'unsupported']) as observe:
                 self.assertFalse(cold.capabilities().independent_contexts)
                 self.assertEqual(observe.call_count,2)
+
+    def test_initialize_eof_retains_its_phase_without_retry(self):
+        with tempfile.TemporaryDirectory() as root:
+            codex=installer.Codex('/unused',Path(root)/'codex',Path(root))
+            process=Mock();process.wait.return_value=0
+            with patch.object(installer.subprocess,'Popen') as launch,patch.object(installer.selectors,'DefaultSelector'),\
+                    patch.object(installer.time,'monotonic',return_value=0),patch.object(installer.os,'read',return_value=b''):
+                launch.return_value.__enter__.return_value=process
+                with self.assertRaisesRegex(installer.Refusal,'response bound during initialize'):codex.skills()
+                launch.assert_called_once()
+                process.wait.assert_called_once_with(timeout=2)
