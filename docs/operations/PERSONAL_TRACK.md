@@ -17,7 +17,7 @@ operator integration. Genuine M8 qualification remains **NOTRUN**.
 ## Supported envelope
 
 Use one owned GitHub.com repository, a clean default-branch source and isolated
-feature worktrees. Approve a stable repository selector before the first Scope Reviewer: optional
+feature worktrees. Approve a bounded current repository selector before the first Scope Reviewer: optional
 native milestone, all configured membership labels, and NUMBER order or an
 explicit ordered priority-label mapping. Issue number and stable identity break
 ties; an unlabelled member follows configured priorities. At most eight distinct
@@ -30,7 +30,7 @@ completion nor permission to admit a successor. UNKNOWN/403 is not absence.
 
 Each Issue retains its original one-task/one-round/one-context-at-a-time window,
 role limits, M1 owner and M2 counters. This is an evidence index over canonical
-histories, not another authoritative READY/DONE database. Old personal enrollments remain readable history; prospective work uses enrollment/run format 3. Signed-provider behavior remains separately selected. Track index/registration format 2 records the selector; old frozen tracks remain historical evidence and need fresh isolated enrollment for this route. No portable-memory or Progress Guard schema migration is introduced.
+histories, not another authoritative READY/DONE database. Old personal enrollments remain readable history; prospective work uses enrollment/run format 3. Signed-provider behavior remains separately selected. Track index format 2 and prospective registration view 3 record the selector; old frozen tracks remain historical evidence and need fresh isolated enrollment for this route. No portable-memory or Progress Guard schema migration is introduced.
 
 The exact currently observed native merged base **must already be present in
 the selected owned local source**. ADP does not fetch/import objects. A missing
@@ -236,3 +236,22 @@ eligible Issue, requirements or accepted dependency invalidates the exact intent
 Fresh review evidence is reverified at apply and dispatch; frozen proof is never
 an authority cache. Reconnection rebuilds the current view from GitHub and
 retains all admitted identities, original witnesses, results and charges.
+
+Registration consent (prospective view version 3) uses the same selector/current
+work projection as NEXT. It binds the explicit initial witnessed identities and
+open states, selector membership/order and finite task cap, the current task and
+necessary observed contract context, plus the original setup/source/owner/window
+approval and M1 checkpoint. A future task timestamp, unrelated discussion or
+future body that is not governing current work does not require fresh consent.
+Current governing requirements, identity/scope, policy, source, authority or
+checkpoint changes still refuse the old operation.
+
+The full raw snapshot remains immutable provenance. After an interrupted
+registration, a current equivalent decision can finish the same attachment using
+that retained raw snapshot and approval, without duplicate enrollment or Worker
+execution. A replay of an already attached registration checks its exact stored
+approval, selector and original witnessed numbers; subsequently admitted tasks
+do not replace that original selection record. The replay grants no new work or
+freshness authority. Historical version 1/2 evidence keeps its original verifier;
+an interrupted older-format registration needs a fresh isolated enrollment,
+without rewriting retained pilot evidence or resetting accounting.

@@ -51,6 +51,27 @@ def same_observation(a, b, selected=None, *, work_policy=None):
     return all(relevant_context((a,), identity, work_policy=work_policy) == relevant_context((b,), identity, work_policy=work_policy) for identity in identities)
 
 
+def _selection_subject(snapshot, selector, selected, work_policy):
+    """Existing current selector/work operands shared by both consents."""
+    from .discovery import selected_member, selection_key, relevant_context
+    membership = [(data(i.identity), i.state, selection_key(selector, i)[:2]) for i in snapshot.issues
+        if selected_member(selector, i) is True and i.identity not in selector.context]
+    return {"selection": data(selector), "membership": sorted(membership, key=str),
+        "work": relevant_context((snapshot,), selected, work_policy=work_policy)}
+
+
+def _registration_binding(view, plan):
+    snapshot = typed(Snapshot, view["snapshot"])
+    if view["schema_version"] in (1, 2):
+        # Authenticate retained historical bytes under their original contract.
+        return {**view, "snapshot": data(replace(snapshot, observed_at=0))}
+    require(view["schema_version"] == 3, "Unsupported registration consent")
+    selected = next(i.identity for i in snapshot.issues if i.number == plan["issue"])
+    subject = _selection_subject(snapshot, typed(Selection, view["selection"]), selected, plan["contract_policy"])
+    witnesses = [(i.number, data(i.identity), i.state) for i in snapshot.issues if i.number in view["numbers"]]
+    return {**view, "snapshot": {**subject, "witnesses": sorted(witnesses, key=lambda row: row[0])}}
+
+
 class PersonalTrack:
     def __init__(self, coordinator):
         self.c, self.personal = coordinator, coordinator.personal
@@ -85,15 +106,20 @@ class PersonalTrack:
         registration = read_private(self.root / "registration.json")
         fields(registration, "view approval")
         view = registration["view"]
-        fields(view, "schema_version repository setup numbers snapshot checkpoint" + (" selection" if view["schema_version"] == 2 else ""))
-        binding = {**view, "snapshot": data(replace(typed(Snapshot, view["snapshot"]), observed_at=0))}
-        require(type(view["schema_version"]) is int and view["schema_version"] in (1, 2)
+        fields(view, "schema_version repository setup numbers snapshot checkpoint" + (" selection" if view["schema_version"] in (2, 3) else ""))
+        binding = _registration_binding(view, first.admission_plan)
+        require(type(view["schema_version"]) is int and view["schema_version"] in (1, 2, 3)
                 and registration["approval"] == "personal-track:" + digest(binding)
                 and view["repository"] == self.index["repository"]
                 and view["setup"] == first.intent["approval"]
                 and sorted(view["numbers"]) == sorted(o.issue.number for o in originals)
                 and read_private(first.state / LINK)["snapshot"] == digest(view["snapshot"]),
                 "Retain the exact original track selection/approval evidence")
+        if view["schema_version"] == 3:
+            require(view["selection"] == self.index["selection"]
+                    and sorted((i.number, i.identity) for i in typed(Snapshot, view["snapshot"]).issues if i.number in view["numbers"])
+                        == sorted((o.issue.number, o.issue.identity) for o in originals),
+                    "Registration selector/native witnesses differ")
         # Additional admitted identities are authenticated by the existing
         # setup links and archive, never by current membership or a new ledger.
         pointers = [(path, read_private(path)) for path in sorted((self.root / "links").glob("*.json"))]
@@ -170,9 +196,18 @@ class PersonalTrack:
         require(len(originals) == len(numbers) and c.personal.plan["issue"] in numbers
                 and all(i.state == "open" for i in originals)
                 and all(selected_member(selector, i) is True and i.identity not in selector.context for i in originals if i.number == c.personal.plan["issue"]), "Observed open original Issues required")
-        view = {"schema_version": 2, "selection": data(selector), "repository": c.personal.plan["repository"], "setup": c.personal.intent["approval"],
+        view = {"schema_version": 3, "selection": data(selector), "repository": c.personal.plan["repository"], "setup": c.personal.intent["approval"],
             "numbers": sorted(numbers), "snapshot": data(snapshot), "checkpoint": c.memory.observation()["checkpoint"]}
-        binding = {**view, "snapshot": data(replace(snapshot, observed_at=0))}
+        binding = _registration_binding(view, c.personal.admission_plan)
+        # Qualify the observed context bodies this decision actually uses. An
+        # unresolved external target remains an explicit operand, not acceptance.
+        known = {i.identity for i in snapshot.issues}
+        operands = tuple(typed(Identity, r["contract"]["identity"] if "contract" in r else r["identity"])
+            for r in binding["snapshot"]["work"])
+        require(complete_snapshot(snapshot, tuple(i for i in operands if i in known), fields=(
+                    *(("labels",) if c.personal.plan["contract_policy"]["governing_labels"] else ()),
+                    *(("assignees",) if c.personal.plan["contract_policy"]["governing_assignees"] else ()))),
+                "Required registration context observation is incomplete")
         return view, "personal-track:" + digest(binding)
 
     @staticmethod
@@ -200,7 +235,12 @@ class PersonalTrack:
             path = c.personal.state / LINK
             if path.exists():
                 track = cls(c)
-                require(sorted(o.issue.number for o in track.originals.values()) == sorted(numbers), "Original track cannot be replaced")
+                retained = read_private(track.root / "registration.json")
+                view = retained["view"]
+                require(view["schema_version"] == 3 and retained["approval"] == reviewed
+                        and sorted(view["numbers"]) == sorted(numbers)
+                        and view["selection"] == data(selector or Selection(c.personal.repository_id)),
+                        "Existing attachment requires its exact original registration consent/selector")
                 return track
             require(not c.episode, "Accounting episode must retain its original track attachment")
             view, token = cls.registration(c, numbers, selector=selector)
@@ -209,8 +249,8 @@ class PersonalTrack:
             create_private(root)
             retained = read_private(root / "registration.json", optional=True)
             if retained is not None:
-                expected = {**retained["view"], "snapshot": data(replace(typed(Snapshot, retained["view"]["snapshot"]), observed_at=0))}
-                current = {**view, "snapshot": data(replace(typed(Snapshot, view["snapshot"]), observed_at=0))}
+                expected = _registration_binding(retained["view"], c.personal.admission_plan)
+                current = _registration_binding(view, c.personal.admission_plan)
                 require(retained["approval"] == reviewed and expected == current, "Original track registration changed")
                 view = retained["view"]
             else:
@@ -917,12 +957,8 @@ class PersonalTrack:
         return tuple(r for r in getattr(self, "current_external_reviews", ()) if r.identity in identities)
 
     def next_subject(self, snapshot, issue_number):
-        from .discovery import selected_member, selection_key, relevant_context
         selected = next(i.identity for i in snapshot.issues if i.number == issue_number)
-        membership = [(data(i.identity), i.state, selection_key(self.selection, i)[:2]) for i in snapshot.issues
-            if selected_member(self.selection, i) is True and i.identity not in self.selection.context]
-        return {"selection": data(self.selection), "membership": sorted(membership, key=str),
-            "work": relevant_context((snapshot,), selected, work_policy=self.personal.plan["contract_policy"])}
+        return _selection_subject(snapshot, self.selection, selected, self.personal.plan["contract_policy"])
 
     def next_binding(self, capture, view=None):
         if not self.c.episode:
