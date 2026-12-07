@@ -255,3 +255,13 @@ do not replace that original selection record. The replay grants no new work or
 freshness authority. Historical version 1/2 evidence keeps its original verifier;
 an interrupted older-format registration needs a fresh isolated enrollment,
 without rewriting retained pilot evidence or resetting accounting.
+
+NEXT uses existing planner eligibility and selector ordering. A complete native
+cycle blocks that component and its dependants; it does not veto an independent
+scope proposal. An unresolved earlier competing task can change which task
+comes first, so its required graph/current evidence must be resolved. Existing
+positive dependency/cycle facts can prove an earlier task ineligible without
+requiring its unrelated context. Later unrelated context is outside this
+choice. Native authentication/rate stops remain global; no incomplete read is
+converted to acceptance. Cancellation stays NOT_ACCEPTED, Scope preparation
+stays NEEDS_SPEC until independent review, and NEXT never starts a Worker.

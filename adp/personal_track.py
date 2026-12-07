@@ -929,7 +929,7 @@ class PersonalTrack:
                 # Display native blocking alongside, not instead of, actual M4
                 # semantic readiness. No unreviewed task is called READY.
                 status = "BLOCKED_DEPENDENCY"
-            if (not active and not planned.cycles and identity not in completed and identity not in {typed(Identity, r["identity"]) for r in links} and not blockers
+            if (not active and identity not in completed and identity not in {typed(Identity, r["identity"]) for r in links} and not blockers
                     and candidate in ordered and candidate.issue.state == "open"):
                 eligible.append(identity)
             rows.append({"issue": issue.number, "identity": data(identity), "status": dispositions.get(identity, status),
@@ -938,6 +938,28 @@ class PersonalTrack:
                 "applicability": inapplicable.get(identity, "CURRENT" if identity in completed else "NOT_ASSESSED")})
         eligible.sort(key=lambda i: next(n for n, c in enumerate(ordered) if c.identity == i))
         next_identity = eligible[0] if eligible else None
+        if next_identity is not None:
+            from .discovery import selection_key
+            from .discovery_schema import key as issue_key
+            coverage = {c.name: c.status for c in snapshot.coverage}
+            known_graph = {c.identity for c in planned.candidates
+                if coverage.get("issue:" + issue_key(c.identity) + ":blocked_by") == "COMPLETE"}
+            cyclic = {i for cycle in planned.cycles if set(cycle) <= known_graph for i in cycle}
+            admitted = {typed(Identity, r["identity"]) for r in links} | set(completed)
+            selected_key = selection_key(self.selection, current_issues[next_identity])
+            for competitor in planned.candidates:
+                if (competitor.identity in admitted or not competitor.selected or not competitor.executable
+                        or not competitor.observed or competitor.issue.state != "open"
+                        or selection_key(self.selection, competitor.issue) >= selected_key):
+                    continue
+                if competitor.identity in cyclic or (competitor.identity in known_graph
+                        and any(by_identity[d].status != Status.DONE for d in competitor.prerequisites)):
+                    continue  # A proven blocker excludes this earlier component.
+                if competitor.identity not in known_graph or competitor.status == Status.UNKNOWN:
+                    # Missing earlier operands can change which task comes first;
+                    # later unrelated uncertainty cannot change this decision.
+                    next_identity = None
+                    break
         return {"status": "ACTIVE_ORIGINAL" if active else "COMPLETE" if all(c.status == Status.DONE for c in planned.candidates if c.selected and c.executable) and any(c.selected and c.executable for c in planned.candidates)
                 else "NEXT_SCOPE_REQUIRED" if next_identity else "NEEDS_CONTRACT_REASSESSMENT" if inapplicable else "BLOCKED", "issues": rows,
             "next_issue": current_issues[next_identity].number if next_identity else None,
