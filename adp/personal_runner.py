@@ -447,6 +447,20 @@ class PersonalCoordinator:
                 raise PersonalBlocked("CURRENT_TASK_REMOVED_FROM_SELECTION" if member is False else "SELECTOR_OBSERVATION_INCOMPLETE", "Settle the original attempt before cancellation/handoff; no new dispatch.")
         if original[0].state != "open":
             raise PersonalBlocked("CURRENT_TASK_CLOSED", "Settle the original attempt and explicitly cancel/supersede it, or assess actual completion; closure is not acceptance.")
+        from .discovery import classify_pulls
+        owned = None
+        product = getattr(self, "product", None)
+        record = product.record() if product is not None else None
+        if record is not None and record["pull"] is not None:
+            actions = self.memory.observation()["state"]["execution"]["actions"]
+            for intent in record["intents"]:
+                action = actions.get(intent["action"])
+                if intent["view"]["operation"] == "PR" and intent["observation"] is not None and action is not None and action["status"] == "OBSERVED":
+                    # Ownership comes from the actual original operation, never
+                    # from a text link. Later effect ports still bind HEAD/policy.
+                    owned = Identity(self.personal.repository_id, record["pull"]["node_id"])
+        if any(kind in ("ACTIVE_WORK", "UNVERIFIED") for _, kind in classify_pulls(original[0], observation.snapshot, owned=owned)):
+            raise PersonalBlocked("ACTIVE_PR_RECONCILIATION_REQUIRED", "Resolve the actual conflicting/unverified linked PR before new Worker admission. Historical closed unmerged PRs remain evidence.")
         if _reconcile:
             self.reconcile_contract(original[0])
         else:
@@ -833,30 +847,14 @@ class PersonalCoordinator:
             self.workers.actual(candidate, approval=True, accounted=True)
 
     def observe_work_contract(self, worker):
-        from .personal_publication import read_originals
         from .runtime_limits import operation_scope, settings_for
         from .discovery_schema import contract_digest
-        from .discovery_types import Issue
-        p, issues = self.personal.plan, []
-        prerequisites = self.track.publication_prerequisites() if self.track is not None else ()
-        numbers = (p["issue"], *(self.track.witnessed_issue(i).number for i in prerequisites))
+        p = self.personal.plan
         with operation_scope(settings_for(self.transport), name="personal.worker_admission",
-                seconds=min(p["window"]["expires_at"], worker["request"]["deadline"]) - self.clock()) as budget:
-            read_originals(self.transport, self.personal.repository_id, p["repository"]["name"],
-                tuple("/repos/" + p["repository"]["name"] + "/issues/" + str(n) for n in numbers),
-                clock=self.clock, request_limit=budget.maximum_calls, _issues=issues, contract_policy=p["contract_policy"],
-                required_fields=(("milestone",) if self.track and self.track.selection.milestone is not None else ()) +
-                    (("labels",) if self.track and self.track.selection.labels else ()))
-        selected = [i for i in issues if i.identity.issue_id == p["issue_id"]]
-        require(len(selected) == 1, "Selected Worker task observation is unavailable")
-        if self.track is not None:
-            for issue in issues:
-                self.track.original_issue(issue.identity, issue, allow_external=True)
-        if self.track is not None:
-            from .discovery import selected_member
-            require(selected_member(self.track.selection, selected[0]) is True and selected[0].identity not in self.track.selection.context, "Current task left the delegated selector before Worker dispatch")
-        self.original_matches(selected[0])
-        require(contract_digest(typed(Issue, worker["context"]["original"]), **p["contract_policy"]) == contract_digest(selected[0], **p["contract_policy"]),
+                seconds=min(p["window"]["expires_at"], worker["request"]["deadline"]) - self.clock()):
+            observation = self.fresh()
+        selected = next(i for i in observation.snapshot.issues if i.identity.issue_id == p["issue_id"])
+        require(contract_digest(typed(Issue, worker["context"]["original"]), **p["contract_policy"]) == contract_digest(selected, **p["contract_policy"]),
                 "Exact Worker contract witness is stale; do not retarget this assignment")
 
     def authorize_worker(self, row):

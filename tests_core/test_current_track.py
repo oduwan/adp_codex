@@ -89,6 +89,27 @@ class CurrentTrackTests(TrackFixture):
         self.assertEqual(cold.track.selection, self.track.selection)
         self.assertEqual(len(cold.track.links()), 2)
 
+    def test_historical_pr_scope_is_allowed_and_active_conflict_stops_new_admission(self):
+        self.enroll_track()
+        from discovery_fixtures import pull
+        pr = pull(10, name=self.name, rid=self.rid, state="closed")
+        for path, response in responses([], [pr], name=self.name, rid=self.rid).items():
+            if '/pulls' in path:
+                self.transport.api.responses[path] = response
+        cross = deepcopy(pr)
+        cross['pull_request'] = {'url': self.prefix + '/pulls/10'}
+        self.transport.api.responses[self.prefix + '/issues/1/timeline?per_page=100&page=1'] = Response(200,
+            [{'event': 'cross-referenced', 'source': {'issue': cross}}])
+        self.c.fresh()
+        packet = self.scope_only()
+        self.assertIsNotNone(packet)
+        self.assertEqual(len(self.requests), 1)
+        pr['state'] = 'open'
+        with self.assertRaises(PersonalBlocked) as conflict:
+            self.c.fresh()
+        self.assertEqual(conflict.exception.reason, 'ACTIVE_PR_RECONCILIATION_REQUIRED')
+        self.assertEqual(len(self.requests), 1)
+
     def test_external_provider_native_acceptance_without_adp_history_and_closure_refusal(self):
         self.enroll_track()
         external = self.add_native(4)
