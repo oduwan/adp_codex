@@ -116,7 +116,7 @@ class PersonalReport(PersonalProduct):
             protected_roots=(coordinator.personal.feature, Path(p["checkout"]["path"]), coordinator.personal.directory,
                 Path(__file__).resolve().parents[1]), authorize_write=self.write_authorized)
         super().__init__(coordinator, transport=transport)
-        require(coordinator.track is not None, "Select a frozen personal track first")
+        require(coordinator.track is not None, "Select a current personal track first")
         self.report_path = self.personal.state / "report.json"
 
     def report_record(self, *, _observed=None):

@@ -177,7 +177,8 @@ class ResidualStageFixture(ProductFixture):
     def late_prerequisites(self, *, current=False):
         from adp.personal_git import administration
         from adp.personal_track_preparation import prepare
-        self.choices = replace(self.choices, checks=("unit",), accept_native_job_records=True)
+        required = self.choices.github_ci is not False
+        self.choices = replace(self.choices, checks=("unit",) if required else (), accept_native_job_records=required)
         if not current:
             self.all_pulls, self.all_comments = [], []
             if getattr(self, "private_free", False):
@@ -238,7 +239,8 @@ class ResidualStageFixture(ProductFixture):
             body="Refs #" + str(self.personal.plan["issue"]), accept_plan_unavailable=getattr(self, "private_free", False))
         self.assertEqual(created["status"], "PR_PRESENT")
         self.all_pulls[-1]["draft"] = False  # A separately authorized external actor marks it ready.
-        self.assertEqual(self.execute_product("CI", accept_native=True)["status"], "PASS")
+        if required:
+            self.assertEqual(self.execute_product("CI", accept_native=True)["status"], "PASS")
         worker = self.seed_worker("product", self.personal.feature)
         self.assertEqual(p.record()["review"], worker["request"]["id"])
         return p
