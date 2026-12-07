@@ -668,8 +668,10 @@ class PersonalCoordinator:
         if row["phase"] != ("DEVELOP" if worker["purpose"] == "develop" else "CODE"):
             return  # A retained read must never rewind a later phase.
         before = deepcopy(row)
+        actual = self.workers.actual(worker)  # Original fact, never future Guard ALLOW.
         observed = self.memory.observation()
         require(observed["health"] == "SYNCED" and observed["local_owner"]
+                and worker["request"]["generation"] == row["generation"] == observed["state"]["generation"]
                 and worker == self.worker(worker["request"]["id"]), "Original result/owner differs")
         root = Path(worker["request"]["workspace"])
         require(worker["context"]["original"] == data(self.contract_issue())
@@ -684,10 +686,22 @@ class PersonalCoordinator:
         require(worker["phase"] == "ACCOUNTED" and assignment is not None and assignment["status"] == "accepted"
                 and assignment["result"] == self.workers.result(worker) and item["last"] is not None
                 and item["last"]["context"] == worker["guard_context"]
-                and worker["observation"]["receipt"] in item["last"]["observation"]["evidence"], "Exact accounted logical result is missing")
+                and item["active"] is None
+                and item["last"]["action"]["hypothesis"] == "worker:" + worker["request"]["id"]
+                and item["last"]["observation"]["evidence"] == [actual.receipt]
+                and item["last"]["observation"]["elapsed_seconds"] == actual.elapsed_seconds
+                and item["last"]["observation"]["samples"] == actual.samples
+                and item["last"]["observation"]["payload_bytes"] == actual.payload_bytes,
+                "Exact accounted logical result is missing")
         result = worker["observation"]["result"]
+        measured_outcome = Outcome.FAIL if worker["purpose"] == "code" and result["outcome"] == Outcome.PASS and not (result["approved"] is True and result["criteria"] == ["code"]) else result["outcome"]
+        require(item["last"]["observation"]["outcome"] == measured_outcome, "Original result accounting outcome differs")
         if worker["purpose"] == "code":
             require(worker["context"]["developer"] == row["developer"], "Another Developer owns this Code result")
+            developer = self.worker(row["developer"])
+            require(item["last"]["action"]["kind"] == self.development_kind(developer)
+                    and item["last"]["action"]["exit_criteria"] == self.development_stage(developer, "CODE"),
+                    "Code accounting belongs to another original logical attempt")
         if (worker["purpose"] == "code" and result["outcome"] == Outcome.PASS and result["approved"] is True
                 and result["criteria"] != ["code"]):
             raise PersonalBlocked("INDEPENDENT_REVIEW_PURPOSE_MISMATCH", "The stopped Reviewer approved another purpose.",
