@@ -205,6 +205,20 @@ class CurrentRegistrationTests(TrackFixture):
         self.assertFalse((self.personal.state / 'track-link.json').exists())
         self.assertEqual(self.requests, [])
 
+    def test_unrelated_future_graph_unknown_is_retained_without_current_veto(self):
+        _, token = self.start_registration()
+        from adp.discovery_github import Response
+        route = self.prefix + '/issues/2/dependencies/blocked_by?per_page=100&page=1'
+        self.transport.api.responses[route] = Response(403, None)
+        view, current = PersonalTrack.registration(self.c, self.numbers)
+        self.assertEqual(current, token)
+        self.assertTrue(any(c['name'].endswith(':blocked_by') and c['status'] != 'COMPLETE'
+            for c in view['snapshot']['coverage']))
+        track = PersonalTrack.register(self.c, self.numbers, reviewed=token, authorized=True)
+        retained = read_private(track.root / 'registration.json')['view']
+        self.assertEqual(retained['snapshot'], view['snapshot'])
+        self.assertEqual(self.requests, [])
+
 
 class RegistrationCLIBase(TrackFixture):
     def registration_cli(self, action, *, reviewed=None, authorized=False):
