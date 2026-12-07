@@ -219,7 +219,8 @@ class ResidualStageFixture(ProductFixture):
         self.http.authorize_write = p.write_authorized
         # Seed observed immutable publication prerequisite in the existing M7
         # journal. Its live native ref is real fixture Git; no publication is run.
-        p.journal.upgrade(authorized=True); p.journal.upgrade_product_flow(authorized=True)
+        # Fresh Memory already owns the current execution/product schema.
+        self.assertEqual(p.journal.inspect()["state"]["execution"]["schema_version"], 3)
         from adp.schema import key
         task = c.memory.inspect()["tasks"][key(c.task_id)]
         admitted = {"task_id": c.task_id, "identity": {"repository_id": self.rid, "issue_id": self.personal.plan["issue_id"], "forge": "github"},
