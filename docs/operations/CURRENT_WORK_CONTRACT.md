@@ -106,3 +106,24 @@ The reported live hash refusal and nested discovery timeout remain cause-UNKNOWN
 Controlled fixtures establish changed engineering behavior, not a diagnosis of
 either incident or genuine product acceptance. Dynamic selection/NEXT belongs to
 the successor #106; full #58 and live acceptance remain deferred.
+
+A final Scope admission refusal may occur after the original request has been
+allocated. With the native runtime positively proving NOT_STARTED and the
+original managed runtime directory, source, owner, assignment and Guard permit still bound, the existing
+Worker journal records RETIRING then RETIRED. One canonical checkpoint changes
+that exact M1 assignment to incomplete/result=None and abandons its original
+M2 reservation. The Guard records UNKNOWN attempt accounting, never a Worker
+verdict or completion. Restart finishes the same intent once; status reports
+SETTLED_NONEXECUTION, NOT_STARTED and no stopped/result claim. This path is
+limited to the original Scope request; delivered results retain ACCOUNTED.
+
+Every retained original request still consumes its single Scope allowance.
+Changed work therefore exposes CONTRACT_JUDGMENT_BUDGET_EXHAUSTED when that
+allowance is consumed. Explicit cancellation/supersession can proceed only
+under its existing live authority, settled Guard and effect conditions.
+Retirement itself does not renew expired authority or clear a terminal Guard.
+SUBMITTED, uncertain/starting runtime evidence, foreign provenance, changed
+source, permit, owner or expected-old checkpoint retain their refusal fence;
+the old request can never redispatch even if its old contract appears again.
+The runtime-directory binding and optional retirement field extend fresh Worker records in place; old
+pilots are neither migrated nor reset by this correction.

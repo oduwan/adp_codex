@@ -510,7 +510,7 @@ class PersonalCoordinator:
             return
         require(not set(changes) & {"identity", "number", "url"}, "Current task identity conflicts with the original attempt")
         self.workers.fence()
-        require(all(w["phase"] == "ACCOUNTED" for w in self.workers.records()), "Account original stopped Workers before contract reassessment")
+        require(all(self.workers.settled(w) for w in self.workers.records()), "Account original stopped Workers before contract reassessment")
         execution = self.memory.observation()["state"]["execution"]
         require(all(a["status"] == "OBSERVED" for a in execution["actions"].values()), "Settle original effects before contract reassessment")
         row = self.record()
@@ -1460,7 +1460,7 @@ class PersonalCoordinator:
                         state = self.memory.observation()["state"]
                         from .personal_episode import settled_guards
                         require(settled_guards(self.personal, state)
-                            and all(w["phase"] == "ACCOUNTED" for w in self.workers.records())
+                            and all(self.workers.settled(w) for w in self.workers.records())
                             and all(a["status"] == "OBSERVED" for a in state["execution"]["actions"].values())
                             and not list(self.memory.control.glob("network-stop-*.json")),
                             "Settle original Workers, effects and Guard before explicit cancellation")
@@ -1491,7 +1491,7 @@ class PersonalCoordinator:
                             current = PersonalPublication(self).status()
                             require(current["status"] in ("PUBLICATION_PRESENT", "PUBLICATION_PRESENT_GUARD_STOPPED") and current["canonical_status"] == "OBSERVED"
                                     and not current["unconfirmed_transport"], "Reobserve exact publication before ownership release")
-                        require(all(r["phase"] == "ACCOUNTED" for r in self.workers.records())
+                        require(all(self.workers.settled(r) for r in self.workers.records())
                                 and (self.record() is None or self.record()["coordination"] is None)
                                 and (self.record() is None or all(a["status"] == "OBSERVED"
                                     and ("worktree" not in a or a["worktree"]["status"] == "OBSERVED") for a in self.record()["actions"].values()))
@@ -1627,6 +1627,16 @@ class PersonalCoordinator:
                 projection = "PENDING_RECORD_RECONCILIATION"
             if projection == "PENDING" and item and worker["guard_context"] != self.guard._context(observed["state"], task):
                 projection = "PENDING_CONTEXT_RECONCILIATION"
+            nonexecution = False
+            if worker["phase"] == "RETIRED":
+                try:
+                    nonexecution = self.workers.settled(worker, _observed=observed, _historical=True)
+                except (ADPError, OSError, ValueError, TypeError, KeyError):
+                    pass
+            if nonexecution:
+                from .execution_types import RuntimeObservation
+                actual = typed(RuntimeObservation, worker["retirement"]["observed"])
+                bound, projection = True, "NO_RESULT_NONEXECUTION"
             workers.append({"role": worker["purpose"], "phase": worker["phase"], "request_id": request["id"],
                 "assignment": worker["assignment"]["assignment_id"] if worker["assignment"] else None,
                 "iteration": (worker["guard_context"] or {}).get("iteration"),
@@ -1638,7 +1648,7 @@ class PersonalCoordinator:
                 "observed_outcome": str(actual.result.outcome) if bound and actual.result is not None else None,
                 "delivery_outcome": assignment["result"]["outcome"] if assigned and assignment["status"] == "accepted" else None,
                 "evidence_status": "RUNTIME_VERIFIED" if verified else "RUNTIME_RECORD_CONFLICT" if bound and retained is not None and actual.status == RuntimeStatus.COMPLETED else "RETAINED_UNVERIFIED" if retained else "NOT_RECORDED",
-                "accounting": "ACCOUNTED" if accounted else "UNSETTLED", "projection": projection,
+                "accounting": "ACCOUNTED" if accounted else "SETTLED_NONEXECUTION" if nonexecution else "UNSETTLED", "projection": projection,
                 "applicability": {"contract": contract, "source": applicable_source, "policy": "NOT_REQUALIFIED_BY_STATUS"},
                 "witness": "workers/" + request["id"] + ".json", "receipt": retained["receipt"] if retained else None,
                 "elapsed_seconds": retained["elapsed_seconds"] if retained else None,

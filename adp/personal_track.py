@@ -804,10 +804,14 @@ class PersonalTrack:
                     active.append(identity)
                 else:
                     dispositions[identity] = disposition["kind"]
+                    from .personal_runner import PersonalCoordinator
                     fields(disposition, "kind approval contract checkpoint")
                     require(disposition["kind"] in ("CANCELLED", "SUPERSEDED")
                         and disposition["contract"] == digest(typed(Issue, journal["contract"]))
-                        and all(read_private(p)["phase"] == "ACCOUNTED" for p in (personal.state / "workers").glob("*.json")),
+                        and all(read_private(p)["phase"] == "ACCOUNTED" or
+                            PersonalCoordinator(personal, transport, None, runtime=(runtimes or {}).get(identity),
+                            clock=self.c.clock).workers.settled(read_private(p), _observed=state, _historical=True)
+                            for p in (personal.state / "workers").glob("*.json")),
                         "Original cancellation is not settled")
         require(len(active) <= 1, "Only one uncompleted original/window may be active")
         reviews = []

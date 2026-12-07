@@ -247,10 +247,22 @@ class PersonalWorkers:
 
     def _read(self, path):
         row = read_private(path)
-        fields(row, "schema_version purpose request context assignment requirement permit phase observation source admin outside result_source result_admin expires_at host guard_context" + (" grant_checkpoint" if "grant_checkpoint" in row else ""))
+        fields(row, "schema_version purpose request context assignment requirement permit phase observation source admin outside result_source result_admin expires_at host guard_context" + (" grant_checkpoint" if "grant_checkpoint" in row else "")
+            + (" retirement" if "retirement" in row else "")
+            + (" runtime_directory" if "runtime_directory" in row else ""))
         require(row["schema_version"] == 1 and type(row["schema_version"]) is int
-                and row["purpose"] in ROLES and row["phase"] in ("SEED", "PREPARED", "SUBMITTED", "STOPPED", "ACCOUNTED"),
+                and row["purpose"] in ROLES and row["phase"] in ("SEED", "PREPARED", "SUBMITTED", "STOPPED", "ACCOUNTED", "RETIRING", "RETIRED"),
                 "Unsupported personal worker record")
+        require(("retirement" in row) == (row["phase"] in ("RETIRING", "RETIRED")),
+                "Nonexecution phase/intent differs")
+        if "retirement" in row:
+            from .policy_schema import sha
+            fields(row["retirement"], "base observed settlement")
+            sha(row["retirement"]["base"])
+            if row["phase"] == "RETIRED":
+                sha(row["retirement"]["settlement"])
+            else:
+                require(row["retirement"]["settlement"] is None, "Unfinished nonexecution has no checkpoint")
         request = typed(WorkerRequest, row["request"])
         require(request.id == path.stem and request.role == ROLES[row["purpose"]][0]
                 and request.task_id == self.c.task_id and request.prompt == prompt(row["purpose"], row["context"]),
@@ -531,10 +543,135 @@ class PersonalWorkers:
             self._invalidate()
             raise
 
+    def _not_started(self, row):
+        """Native absence before submission, never a synthetic stop/result."""
+        require(type(self.c.runtime) is CodexExecRuntime
+                and getattr(self.c.runtime.observe, "__func__", None) is CodexExecRuntime.observe
+                and row.get("runtime_directory") == str(self.c.runtime.directory)
+                    == str(self.c.personal.state / "runtime"),
+                "Native runtime absence provenance is required")
+        request = typed(WorkerRequest, row["request"])
+        observed = self.c.runtime.observe(request.id)
+        require(observed == RuntimeObservation(request.id, row["host"], RuntimeStatus.NOT_STARTED,
+                    None, None, "runtime:not-started", 0)
+                and row["host"] == self.c.runtime.host
+                and not (self.c.runtime.directory / (request.id + ".stop.json")).exists(),
+                "Never-dispatched runtime evidence is unavailable")
+        return observed
+
+    @staticmethod
+    def _retirement_reference(row):
+        return "personal:not-started:" + digest({name: row[name]
+            for name in ("request", "assignment", "requirement", "permit", "guard_context", "runtime_directory")})
+
+    def _retired_checkpoint(self, row, checkpoint):
+        intent = row["retirement"]
+        metadata = {}
+        state, tasks = self.c.memory._read_ref(checkpoint, _metadata=metadata)
+        require(metadata["parents"] == [intent["base"]], "Nonexecution checkpoint parent differs")
+        before, old_tasks = self.c.memory._read_ref(intent["base"])
+        task_key = key(self.c.task_id)
+        old = old_tasks[task_key]["assignments"][row["assignment"]["assignment_id"]]
+        assignment = tasks[task_key]["assignments"][row["assignment"]["assignment_id"]]
+        original = before["progress_guard"]["requirements"][row["requirement"]]
+        item = state["progress_guard"]["requirements"][row["requirement"]]
+        require(state["owner"] == before["owner"] and state["generation"] == before["generation"] == row["request"]["generation"]
+                and old["worker"] == "worker:" + row["request"]["id"]
+                and old["generation"] == row["request"]["generation"]
+                and old["source_revision"] == old_tasks[task_key]["source_revision"] == row["request"]["revision"]
+                and old["status"] == "pending" and old["result"] is None
+                and assignment == dict(old, status="incomplete")
+                and original["active"] is not None and original["active"]["id"] == row["permit"]["token"]
+                and original["active"]["context"] == row["guard_context"]
+                and item["active"] is None and item["sequence"] == original["sequence"] + 1
+                and item["last"]["action"] == original["active"]["action"]
+                and item["last"]["context"] == row["guard_context"]
+                and item["last"]["observation"] == data(Observation(Outcome.UNKNOWN,
+                    (self._retirement_reference(row),), tuple(original["unresolved"]))),
+                "Original atomic nonexecution settlement differs")
+        return state, assignment
+
+    def settled(self, row, *, _observed=None, _historical=False):
+        if row["phase"] == "ACCOUNTED":
+            return True  # Existing callers retain their stopped-result fence.
+        if row["phase"] != "RETIRED":
+            return False
+        require(row["purpose"] == "original" and row["observation"] is None
+                and row["result_source"] is None and row["result_admin"] is None,
+                "Nonexecution cannot contain a Worker result")
+        fields(row["retirement"], "base observed settlement")
+        require(row["retirement"]["observed"] == data(self._not_started(row)), "Retained absence witness differs")
+        checkpoint = row["retirement"]["settlement"]
+        settled, assignment = self._retired_checkpoint(row, checkpoint)
+        current = _observed or self.c.memory.observation()
+        require(current["health"] == "SYNCED" and (_historical or current["local_owner"]
+                and current["state"]["generation"] == settled["generation"]
+                and current["state"]["owner"] == settled["owner"])
+                and current["tasks"][key(self.c.task_id)]["assignments"].get(row["assignment"]["assignment_id"]) == assignment,
+                "Current nonexecution owner/assignment differs")
+        self.c.memory._write_git("merge-base", "--is-ancestor", checkpoint, current["checkpoint"])
+        return True
+
+    def retire(self, row):
+        """Finish one final-admission refusal under the original M1/M2 identity."""
+        require(self._scope() is not None, "Owning invocation is required for nonexecution settlement")
+        require(row["purpose"] == "original" and row["phase"] in ("PREPARED", "RETIRING", "RETIRED")
+                and row == self.record(row["request"]["id"]) and row["observation"] is None,
+                "Only the original unsubmitted request can retire")
+        if row["phase"] == "RETIRED":
+            require(self.settled(row), "Nonexecution is unsettled")
+            return row
+        observed = self._not_started(row)
+        request = typed(WorkerRequest, row["request"])
+        require(value(Path(request.workspace), "rev-parse", "HEAD") == request.revision
+                and source_seal(Path(request.workspace)) == row["source"]
+                and admin_seal(Path(request.workspace)) == row["admin"], "Unlaunched source/admin differs")
+        with self.c.memory.transaction():
+            head, state, tasks = self.c.memory._start()
+            task = self.c.memory._task(tasks, self.c.task_id)
+            assignment = task["assignments"].get(row["assignment"]["assignment_id"])
+            require(request.generation == state["generation"] and task["source_revision"] == request.revision
+                    and assignment is not None and assignment["worker"] == "worker:" + request.id
+                    and assignment["generation"] == request.generation and assignment["source_revision"] == request.revision,
+                    "Original nonexecution owner/assignment differs")
+            if row["phase"] == "RETIRING" and head != row["retirement"]["base"]:
+                self._retired_checkpoint(row, head)  # Interrupted after the sole canonical write.
+            else:
+                item = self.c.guard._get(state, task, row["requirement"])
+                active = item["active"]
+                require(assignment["status"] == "pending" and assignment["result"] is None
+                        and active is not None and active["id"] == row["permit"]["token"]
+                        and active["context"] == row["guard_context"] == self.c.guard._context(state, task)
+                        and active["action"]["hypothesis"] == "worker:" + request.id,
+                        "Original nonexecution reservation differs")
+                if row["phase"] == "PREPARED":
+                    row.update(phase="RETIRING", retirement={"base": head, "observed": data(observed), "settlement": None})
+                    self.save(row)  # Durable intent precedes both canonical changes.
+                require(row["retirement"] == {"base": head, "observed": data(observed), "settlement": None},
+                        "Nonexecution intent changed")
+                previous = deepcopy(item)
+                self.c.guard._abandon_transition(state, task, item, row["requirement"], self._retirement_reference(row))
+                from .accounting_policy import observe
+                from .guard_schema import record
+                observe(state, task, previous, item)
+                item["sequence"] += 1
+                record(item, row["requirement"], self.c.memory.repository_id)
+                assignment["status"] = "incomplete"
+                head = self.c.memory._checkpoint(head, state, tasks)["checkpoint"]
+            row["retirement"]["settlement"] = head
+            row["phase"] = "RETIRED"
+            self.save(row)
+        return row
+
     def fence(self):
         """No private process or unrecorded M1 assignment escapes handoff/restart."""
         scope = self._scope()
         try:
+            for row in self.records():
+                if row["phase"] == "RETIRING":
+                    self.retire(row)
+                elif row["phase"] == "RETIRED":
+                    require(self.settled(row), "Nonexecution is unsettled")
             rows = self.records()
             requests = {row["request"]["id"] for row in rows}
             state = self.c.memory.observation()
@@ -572,6 +709,7 @@ class PersonalWorkers:
             require(len(matches) <= 1, "Ambiguous personal request")
             if matches:
                 row = matches[0]
+                require(row["phase"] not in ("RETIRING", "RETIRED"), "Retired request cannot dispatch or deliver a judgment")
                 if execution is not None:
                     self.c.product.bind_review_execution(execution, row)
                 if row["phase"] in ("ACCOUNTED", "STOPPED"):
@@ -610,6 +748,7 @@ class PersonalWorkers:
                 row = {"schema_version": 1, "purpose": purpose, "request": data(request), "context": context,
                     "assignment": None, "requirement": requirement, "permit": None,
                     "phase": "SEED", "observation": None, "source": full_source, "admin": admin_seal(workspace),
+                    "runtime_directory": str(self.c.runtime.directory),
                     "outside": source_seal(workspace, tuple(self.c.personal.plan["paths"])) if role == Role.DEVELOPER else full_source,
                     "result_source": None, "result_admin": None,
                     "expires_at": self.c.personal.plan["window"]["expires_at"], "host": caps.host, "guard_context": None}
@@ -660,7 +799,12 @@ class PersonalWorkers:
                 require(self.c.clock() < request.deadline and value(workspace, "rev-parse", "HEAD") == request.revision
                         and source_seal(workspace) == row["source"] and admin_seal(workspace) == row["admin"],
                         "Source or containment changed before worker dispatch")
-                self.c.authorize_worker(row)
+                try:
+                    self.c.authorize_worker(row)
+                except ADPError:
+                    if purpose == "original":
+                        self.retire(row)
+                    raise
                 row["phase"] = "SUBMITTED"
                 self.save(row)
                 actual = self.c.runtime.dispatch(request)
