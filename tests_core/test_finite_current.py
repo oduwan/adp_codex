@@ -65,6 +65,27 @@ class EvidenceBoundaryTests(PersonalFixture):
         self.assertEqual(self.requests,[])
         self.assertFalse(any(self.c.memory.inspect()['tasks'][k]['assignments'] for k in self.c.memory.inspect()['tasks']))
 
+    def test_current_preview_contract_reaches_the_actual_unused_scope(self):
+        from adp.discovery_schema import work_contract
+        self.purpose,self.outcome='develop',Outcome.PASS
+        self.enroll()
+        raw=self.transport.api.responses[self.prefix+'/issues/1'].body
+        raw['body'] += ' Current clarification inside the original admitted paths.'
+        expected=work_contract(replace(self.c.contract_issue(),body=raw['body']),**self.personal.plan['contract_policy'])
+        execute=self.c.workers.execute
+        def stop_after_scope(purpose,*args,**kwargs):
+            worker=execute(purpose,*args,**kwargs)
+            if purpose=='original':raise projection.Interrupted('Controlled stop after actual current Scope')
+            return worker
+        _,token=self.c.invocation()
+        with patch.object(self.c.workers,'execute',side_effect=stop_after_scope),self.assertRaises(projection.Interrupted):
+            self.c.run(reviewed=token,authorized=True,_work=expected)
+        worker=self.c.workers.records()[0]
+        self.assertEqual(len(self.requests),1)
+        self.assertEqual((worker['purpose'],worker['phase']),('original','ACCOUNTED'))
+        self.assertEqual(worker['context']['original']['body'],raw['body'])
+        self.assertTrue(worker['observation']['stopped'])
+
     def test_actual_nonapproving_reviewer_translation_remains_a_failed_evaluation(self):
         self.nonapproving_code=True
         worker=self.interrupted('code',Outcome.PASS)
