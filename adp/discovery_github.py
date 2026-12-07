@@ -550,6 +550,14 @@ class GitHubDiscoveryAdapter:
                 continue  # Inventory coverage retains the missing identity.
         for number, issue in issues.items():
             final = final_rows.get(issue.identity.issue_id)
+            # Required hydrated work must remain stable through the closing
+            # inventory. Unhydrated unrelated bodies do not affect a task read.
+            expected = digest({"id": issue.identity.issue_id, "url": API + prefix + "/issues/" + str(number),
+                "number": number, "title": issue.title, "body": issue.body, "state": issue.state,
+                "state_reason": issue.state_reason, "author": issue.authors[0]})
+            if final is not None and _issue_revision(final) != expected:
+                self._coverage_items = [replace(c, status="CHANGED", detail="Required task contract changed before closing inventory")
+                    if c.name == "issue:" + key(issue.identity) + ":stable" else c for c in self._coverage_items]
             for field in ("milestone", "labels", "assignees"):
                 coverage_name = "issue:" + key(issue.identity) + ":metadata:" + field
                 latest = native_field(final, field) if final is not None else (False, None)

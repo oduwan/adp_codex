@@ -179,3 +179,65 @@ class CurrentTrackTests(TrackFixture):
         with self.assertRaises(PersonalBlocked) as stale:
             self.c.fresh()
         self.assertEqual(stale.exception.reason, 'EXTERNAL_PREREQUISITE_ASSESSMENT_REQUIRED')
+
+    def test_current_replacement_acceptance_keeps_real_prior_adp_history(self):
+        self.choices = replace(self.choices, governing_labels=('scope:restricted',))
+        self.enroll_track()
+        accepted = self.merged()  # One real M1/M2/native-protocol controlled sequence.
+        previous = self.c.track
+        identity = next(i for i, o in previous.originals.items() if o.issue.number == 1)
+        immutable_receipt = previous.completion_path(identity).read_bytes()
+        old_workers = {p.name: p.read_bytes() for p in (self.personal.state / 'workers').glob('*.json')}
+        requests = len(self.requests)
+        original = self.transport.api.responses[self.prefix + '/issues/1'].body
+        original['labels'] = ['scope:restricted']
+        authority = Authority()
+        def reviews(snapshots, *, governed=True, completed=True):
+            snapshot = snapshots[0]
+            return tuple(authority.sign(snapshots, replace(r, evidence=None,
+                completed=completed and r.identity == identity,
+                governing_labels=('scope:restricted',) if governed else (),
+                observed_at=snapshot.observed_at, expires_at=self.now + 300)) for r in assessed(snapshot, authority))
+        self.c.readiness = SimpleNamespace(reviews=reviews)
+        self.c.readiness_authority = authority
+        state = self.c.track.status(transport=self.http)[0]
+        self.assertEqual(state['next_issue'], 2)
+        self.synchronize(accepted['merge'])
+        self.advance(2)  # Existing exact setup/handoff; no successor Worker.
+        self.c.readiness = SimpleNamespace(reviews=reviews)
+        self.c.readiness_authority = authority
+        capture = {}
+        self.c.fresh()
+        dependencies = self.c.track.publication_prerequisites(_capture=capture)
+        self.assertEqual(dependencies, (identity,))
+        self.assertEqual(capture[identity]['kind'], 'EXTERNAL_READINESS')
+        self.assertEqual(previous.completion_path(identity).read_bytes(), immutable_receipt)
+        self.assertEqual({p.name: p.read_bytes() for p in (previous.personal.state / 'workers').glob('*.json')}, old_workers)
+        self.assertEqual(len(self.requests), requests)
+        # A newly signed proof that omits an admitted governing field is still
+        # insufficient to replace the old inapplicable result.
+        self.c.readiness = SimpleNamespace(reviews=lambda snapshots: reviews(snapshots, governed=False))
+        with self.assertRaises(PersonalBlocked) as omitted:
+            self.c.track.publication_prerequisites()
+        self.assertEqual(omitted.exception.reason, 'WORK_CONTRACT_CHANGED')
+        self.c.readiness = SimpleNamespace(reviews=lambda snapshots: reviews(snapshots, completed=False))
+        with self.assertRaises(PersonalBlocked) as adverse:
+            self.c.track.publication_prerequisites()
+        self.assertEqual(adverse.exception.reason, 'CURRENT_PREREQUISITE_REASSESSMENT_REQUIRED')
+        self.c.readiness = SimpleNamespace(reviews=reviews)
+        frozen = self.c.track.current(task=2).snapshot
+        stale = reviews((frozen,))
+        original['labels'] = []
+        self.c.readiness = SimpleNamespace(reviews=lambda snapshots: stale)
+        # The old accepted contract is applicable again after this edit; change
+        # acceptance too so neither old history nor stale replacement can pass.
+        original['body'] += ' New unresolved acceptance.'
+        with self.assertRaises(PersonalBlocked) as changed:
+            self.c.track.publication_prerequisites()
+        self.assertEqual(changed.exception.reason, 'WORK_CONTRACT_CHANGED')
+        self.assertEqual(len(self.requests), requests)
+        self.assertEqual(previous.completion_path(identity).read_bytes(), immutable_receipt)
+        import os, shutil
+        destination = os.environ.get('ADP_TRACK_EVIDENCE_DIRECTORY')
+        if destination:
+            shutil.copytree(self.base, destination)

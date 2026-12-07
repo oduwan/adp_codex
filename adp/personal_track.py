@@ -294,7 +294,9 @@ class PersonalTrack:
                 reviews, authority = self.external_reviews(observation.snapshot)
                 assessed = DependencyPlanner(authority=authority, clock=self.c.clock).plan((observation.snapshot,), reviews=reviews)
                 candidate = next((c for c in assessed.candidates if c.identity == identity), None)
-                if candidate is not None and candidate.status == Status.DONE and not contract_changes(candidate.issue, observed, **policy):
+                review = next((r for r in reviews if r.identity == identity), None)
+                governed = review is not None and set(policy["governing_labels"]) <= set(review.governing_labels) and (not policy["governing_assignees"] or review.governing_assignees)
+                if governed and candidate is not None and candidate.status == Status.DONE and not contract_changes(candidate.issue, observed, **policy):
                     return True  # Current independent acceptance; old verdict remains inapplicable.
         if changes:
             raise PersonalBlocked("WORK_CONTRACT_CHANGED", "Changed fields: " + ", ".join(changes) + ". Retain historical results; reassess this current task version before dependent work.")
