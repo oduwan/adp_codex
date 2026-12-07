@@ -74,6 +74,9 @@ class AdvanceFixture(TrackFixture):
         plan=self.personal.plan
         target=GitHubTarget(self.rid,plan['repository']['node_id'],17,*self.name.split('/'),plan['feature']['branch'])
         self.http=TrackTransport(self,self.store,target)
+        from adp.discovery_schema import typed
+        from adp.discovery_types import Identity
+        self.http_by_identity[typed(Identity,self.personal.intent['original']['identity'])]=self.http
         self.c=ProductCoordinator(self.personal,self.transport,NativePersonalReads(self),runtime=self.runtime,clock=lambda:self.now)
         self.track=self.c.track
         pubinit=PersonalPublication.__init__;productinit=PersonalProduct.__init__
