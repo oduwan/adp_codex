@@ -144,8 +144,11 @@ class ResidualStageFixture(ProductFixture):
         request = WorkerRequest(secrets.token_hex(32), c.task_id, c.memory.inspect()["state"]["generation"],
             Role.DEVELOPER if purpose == "develop" else Role.REVIEWER, c.revision(), str(workspace),
             prompt(purpose, context), 300, self.now + 300)
+        # Admission precedes assignment, as in the supported Worker path. A
+        # retained existing requirement must never be recreated after launch.
+        requirement = c.requirement(purpose, _admit=purpose in ("original", "candidate", "develop"))
         row = {"schema_version": 1, "purpose": purpose, "request": data(request), "context": context,
-            "assignment": c.memory.assign(c.task_id, "worker:" + request.id), "requirement": c.requirement(purpose),
+            "assignment": c.memory.assign(c.task_id, "worker:" + request.id), "requirement": requirement,
             "permit": None, "phase": "PREPARED", "observation": None, "source": source_seal(workspace),
             "admin": admin_seal(workspace), "outside": source_seal(workspace, tuple(c.personal.plan["paths"]) if purpose == "develop" else ()),
             "result_source": None, "result_admin": None, "expires_at": c.personal.plan["window"]["expires_at"],
