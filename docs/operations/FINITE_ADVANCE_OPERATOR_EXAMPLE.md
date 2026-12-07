@@ -31,7 +31,9 @@ The Skill obtains the actual finite preview and shows one plan containing:
   nor verified absence. Local validation and independent reviews remain
   mandatory; positively observed native checks still bind MERGE. If the operator
   selects REQUIRED instead, show that selection and its native-record assent,
-  include CI, and stop on pending, failed, unknown or unqualified required CI.
+  include CI, and stop on pending, unknown or unqualified required CI. An actual
+  recorded in-scope failure may take the displayed CORRECT branch if its
+  prerequisites and remaining limits permit; otherwise it stops.
 - **Bounds:** the existing grant and its exact returned expiry, cumulative role
   and check usage, all narrower Worker/Guard/CI limits, and per-operation
   10-second request / 150-second operation / 128-request defaults. For an unused
