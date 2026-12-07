@@ -653,7 +653,7 @@ class PersonalCoordinator:
         recorded = any(r["observation"] is not None and r["phase"] == "ACCOUNTED"
             and r["purpose"] in ("develop", "candidate", "code", "product")
             and r["observation"]["result"] == finding
-            and (finding["outcome"] != Outcome.PASS or r["purpose"] != "develop" and finding["approved"] is not True)
+            and finding["outcome"] == Outcome.FAIL
             for r in self.workers.records())
         product = getattr(self, "product", None)
         product_record = product.record() if product is not None else None
@@ -1275,6 +1275,9 @@ class PersonalCoordinator:
         for _ in range(max(1, self.personal.plan["window"]["developers"])):
             row = self.record()
             if row["phase"] == "DEVELOP":
+                if row["feedback"] and row["feedback"][-1].get("outcome") in (Outcome.UNKNOWN, Outcome.NOTRUN):
+                    return {**self.status(), "status": "DEVELOPMENT_EVIDENCE_REQUIRED", "execution": "STOPPED",
+                        "correction": "NOT_JUSTIFIED_BY_UNKNOWN", "next_action": "RESOLVE_ORIGINAL_EVIDENCE_WITHIN_EXISTING_LIMITS"}
                 self.allowed(self.requirement("develop", _admit=row["developer"] is None))
                 self.workers.execute("develop", self.context("develop"), self.personal.feature)
                 row = self.record()

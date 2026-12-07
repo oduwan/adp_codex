@@ -21,7 +21,7 @@ The original HOLD results remain historical; repaired qualification is separate.
 This opt-in extends the existing ProductCoordinator/PersonalCoordinator. It is
 not a second controller or writer. Existing manual verbs and signed routing
 remain. Start from an explicitly enrolled original and, for completion/REPORT/
-NEXT, the already frozen native track. No setup, PR-ready, fetch, automatic
+NEXT, the current selector and retained native execution track. No setup, PR-ready, fetch, automatic
 acceptance or implicit successor execution is introduced.
 
 `advance-preview` and `advance` are shared by `adp personal` and `adp codex ...
@@ -69,7 +69,7 @@ the same shared optional backup hooks as manual commands, once after mandatory
 success and outside its network Budget. Backup stays OFF unless originally
 selected; failure remains nonblocking, with no retry or restore.
 
-NEXT requires a uniquely eligible frozen original, exact current native base
+NEXT uses the first current eligible Issue in the declared deterministic order, exact current native base
 already local in the correct checkout, explicit new choices/window and separately
 approved NEXT/setup tokens. Missing choices returns NEXT_SCOPE_REQUIRED. Actual
 NEXT runs after the old invocation lease closes, through the existing track and
@@ -81,6 +81,30 @@ Real interruption uses the existing cleanup/confirmed-stop/accounting primitives
 unconfirmed stop remains UNKNOWN. No new supervisor, daemon or scheduler exists.
 Synthetic qualification does not prove actual model quality/tokens or authorize a
 pilot, installation, integration merge or later issue.
+
+## Current backlog and stage ownership — #100/#104
+
+| Boundary | Existing owner and actual decision |
+| --- | --- |
+| Current work / Scope | Native semantic contract plus existing Scope Reviewer. An unused Scope can judge a new current version inside the admitted paths/roles; the preview binds that version and an old exact token refuses. Used judgment capacity cannot be replenished by an edit. |
+| RUN | PersonalCoordinator and sole result projector. A concrete recorded FAIL may justify correction; UNKNOWN/NOTRUN stops with the actual outcome/accounting and no replacement attempt. |
+| PUSH / PR | Existing publication/Product effect owner, current contract/source/policy/CAS and exact payload. Unknown delivery is original-effect reconciliation only. |
+| CI / Product REVIEW | Existing qualified check owner and independent Product role; NOT_REQUIRED, required UNKNOWN and actual PASS/FAIL remain distinct. |
+| MERGE / COMPLETE | Actual native readiness/approvals and exact merge delegation, then separately observed project acceptance. A result is never permission. |
+| REPORT / NEXT | Existing accepted receipt and original REPORT effect; current selector/dependencies/order plus exact successor setup and ownership transfer. Settled cancellation/supersession bypasses fictitious COMPLETE/REPORT, keeps dependents blocked and may propose unrelated work. No successor Worker is launched. |
+
+The existing `_advance_selected` stage order and `stop_after` remain the single
+finite executor. Stage selection is not authorization. Ordinary native metadata
+and unrelated future edits refresh without new judgments or a phase rewind.
+Required governing references/fields, relevant source and policy still bind the
+actual operation. Scoped observations skip non-governing discussion with
+truthful NOTRUN coverage; missing required references/dependencies still refuse.
+No extra scheduler, controller, transition store, role or progress score exists.
+See the [current result/context views](../RESULT_AND_CONTEXT_VIEWS.md) and
+[installation/session ownership](INSTALL_ADP.md#verification-lifetime-and-caller-ownership).
+
+The sections below retain historical qualification dispositions at their original
+sources; they are not a new operator ritual or a requirement to replay campaigns.
 
 ## Current qualification hold
 

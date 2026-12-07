@@ -128,12 +128,16 @@ class CurrentBacklogTests(unittest.TestCase):
         denied = "/repos/alpha/product/issues/4/comments?per_page=100&page=1"
         snapshot, transport = discover(self.rows, selection=selection, changed={denied: Response(403, {})})
         _, full = discover(self.rows)
-        self.assertEqual(len(full.calls) - len(transport.calls), 10)
+        self.assertEqual(len(full.calls) - len(transport.calls), 12)
         self.assertNotIn(denied, transport.calls)
         self.assertTrue(self.planner.plan((snapshot,), selection=selection).selection_complete)
         required, transport = discover(self.rows, selection=selection, task=2, changed={denied: Response(403, {}),
             "/repos/alpha/product/issues/2/dependencies/blocked_by?per_page=100&page=1": Response(200, [self.rows[3]])})
-        self.assertIn(denied, transport.calls)
+        self.assertNotIn(denied, transport.calls)
+        self.assertTrue(__import__('adp.discovery', fromlist=['complete_snapshot']).complete_snapshot(required, (required.issues[3].identity,)))
+        required, _ = discover(self.rows, selection=selection, task=2, changed={
+            "/repos/alpha/product/issues/2/dependencies/blocked_by?per_page=100&page=1": Response(200, [self.rows[3]]),
+            "/repos/alpha/product/issues/4/dependencies/blocked_by?per_page=100&page=1": Response(403, {})})
         self.assertFalse(__import__('adp.discovery', fromlist=['complete_snapshot']).complete_snapshot(required, (required.issues[3].identity,)))
 
     def test_malformed_inventory_member_cannot_disappear_into_complete_selection(self):

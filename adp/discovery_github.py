@@ -363,7 +363,14 @@ class GitHubDiscoveryAdapter:
         comments, relations, notices = (), [], []
         body = row.get("body") or ""
         if context:
-            comments_raw = self._pages(base + "/comments", label + ":comments")
+            from .discovery_schema import governing_references
+            scoped = self.selection is not None or self.task is not None
+            own_comments = any(r.startswith(repo.url + "/issues/" + str(number) + "#issuecomment-") for r in governing_references(body))
+            if not scoped or own_comments:
+                comments_raw = self._pages(base + "/comments", label + ":comments")
+            else:
+                comments_raw = []
+                self._coverage(label + ":comments", base + "/comments", "NOTRUN", None, 0, "Non-governing discussion is outside this decision")
             timeline = self._pages(base + "/timeline", label + ":timeline")
             dependencies = self._pages(base + "/dependencies/blocked_by", label + ":blocked_by")
             children = self._pages(base + "/sub_issues", label + ":sub_issues")

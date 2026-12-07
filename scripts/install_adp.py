@@ -435,7 +435,7 @@ class Codex:
                 buffer = bytearray()
                 total = 0
 
-                def exchange(requests, response_id):
+                def exchange(requests, response_id, phase):
                     nonlocal total
                     for request in requests:
                         process.stdin.write(json.dumps(request).encode() + b"\n")
@@ -447,7 +447,7 @@ class Codex:
                             buffer[:] = rest
                             response = json.loads(line)
                             if response.get("id") == response_id:
-                                require("result" in response, "Codex refused fresh skills/list discovery.")
+                                require("result" in response, "Codex refused fresh " + phase + " discovery.")
                                 return response["result"]
                         if readable.select(remaining):
                             chunk = os.read(process.stdout.fileno(), 65536)
@@ -455,14 +455,14 @@ class Codex:
                             require(chunk and total <= MAX_RESPONSE,
                                     "Codex discovery exited or exceeded the response bound.")
                             buffer.extend(chunk)
-                    raise Refusal("Fresh Codex skill discovery timed out.")
+                    raise Refusal("Fresh Codex skill discovery timed out during " + phase + ".")
 
                 try:
                     exchange([{"id": 1, "method": "initialize", "params": {
-                        "clientInfo": {"name": "adp-installer", "version": "1"}}}], 1)
+                        "clientInfo": {"name": "adp-installer", "version": "1"}}}], 1, "initialize")
                     result = exchange([{"method": "initialized"},
                                        {"id": 2, "method": "skills/list", "params": {
-                                           "cwds": [str(self.cwd)], "forceReload": True}}], 2)
+                                           "cwds": [str(self.cwd)], "forceReload": True}}], 2, "skills/list")
                     entries = result["data"]
                     require(len(entries) == 1 and entries[0]["cwd"] == str(self.cwd),
                             "Unsupported Codex skill listing shape.")

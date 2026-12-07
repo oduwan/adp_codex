@@ -63,6 +63,12 @@ class ProductCoordinator(PersonalCoordinator):
         from .personal_storage import read_private
         require(type(choices) is AdvanceSelection, "Exact typed advance choices required")
         selected = choices.values()
+        disposition = (self.record() or {}).get("disposition")
+        if disposition is not None:
+            if "NEXT" in choices.operations and choices.stop_after == "NEXT":
+                return self._advance_next_proposal(choices, transport)
+            return {"status": disposition["kind"], "completion": "NOT_ACCEPTED",
+                "next_action": "PROPOSE_CURRENT_NEXT", "successor_execution": "NOT_AUTHORIZED"}, None, None
         if choices.operations == ("NEXT",) and choices.stop_after == "NEXT":
             return self._advance_next_proposal(choices, transport)
         if "PR" in choices.operations:
@@ -103,7 +109,18 @@ class ProductCoordinator(PersonalCoordinator):
                 require(self.track is not None, "Original reported track required")
                 self.track.original_issue(issues[0].identity, issues[0])
             else:
-                require(self.original_matches(issues[0]), "Advance original scope changed")
+                from .personal_storage import PersonalBlocked
+                try:
+                    self.original_matches(issues[0])
+                except PersonalBlocked as error:
+                    if (error.reason != "WORK_CONTRACT_CHANGED" or "RUN" not in choices.operations
+                            or any(w["purpose"] == "original" for w in self.workers.records())):
+                        raise
+                    # Preview current requirements within the existing finite
+                    # paths/roles; actual RUN reconciles before its first Scope.
+                    # No old token or already-used judgment is retargeted.
+            from .discovery_schema import work_contract
+            current_work = work_contract(issues[0], **p["contract_policy"])
             external = {"base_ref": base_ref, "base_sha": base, "expected_old": old, "policy": policy,
                 "feature_policy": service.personal_policy, "credential_provenance": http.credential_provenance,
                 "merge_methods": [m for m, k in (("merge", "allow_merge_commit"), ("squash", "allow_squash_merge")) if repo.get(k) is True]}
@@ -115,7 +132,8 @@ class ProductCoordinator(PersonalCoordinator):
             require(getattr(self, "product", None) is not None, "Current Product Review required")
             self.product.reassessment(choices.reassess_review, proposing=True)
         view = {"invocation": invocation, "selection": selected, "external": external, "retained": retained,
-            "original": self.personal.intent["original"], "governance": self.personal.intent["governance"],
+            "original": current_work, "original_witness": digest(self.personal.intent["original"]),
+            "governance": self.personal.intent["governance"],
             "paths": p["paths"], "window": p["window"], "backup_repository": p["backup_repository"],
             "runtime_limits": service.limits.values(), "publication_warrant": WARRANT, "publication_rules_assent": POLICY_ASSENT,
             "report_rule": "Existing PersonalReport accepted-completion summary, original Issue target only; no closure/edit",
@@ -128,7 +146,7 @@ class ProductCoordinator(PersonalCoordinator):
             view["accepted_completion"] = digest(accepted)
         elif choices.confirm_acceptance:
             from .personal_product import PersonalProduct
-            require(self.track is not None, "Completion requires the frozen original track")
+            require(self.track is not None, "Completion requires the current selector and retained track")
             completion = self.track.completion_preview(PersonalProduct(self, transport=transport))
             require(choices.completion_reviewed == completion["approval"], "Actual accepted-completion proposal changed")
             view["completion"] = completion
@@ -141,7 +159,7 @@ class ProductCoordinator(PersonalCoordinator):
         from .git import value
         from .personal_report import PersonalReport
         from .personal_storage import read_private
-        require(self.track is not None, "NEXT requires the frozen original track")
+        require(self.track is not None, "NEXT requires the current selector and retained track")
         report = PersonalReport(self, transport=transport)
         retained = self.track.next_record()
         if retained is not None:
@@ -167,16 +185,24 @@ class ProductCoordinator(PersonalCoordinator):
             current, observation, completed = self.track.status(transport=report.transport)
             identity = typed(Issue, self.personal.intent["original"]).identity
             accepted = completed.get(identity)
-            require(accepted is not None and accepted["setup"] == self.personal.intent["approval"],
-                    "NEXT requires the actual accepted original predecessor")
-            reported = report.report_status()
-            require(reported["status"] == "REPORTED", "NEXT requires the settled original REPORT")
-            source = invocation["actual_checkout"]
-            require(source["clean"] and source["sha"] == accepted["source"] == self.revision()
-                    and source["ref"] == accepted["merge_payload"]["head_ref"] == report.target.ref
-                    and report.port._value("--no-replace-objects", "rev-parse", "HEAD^{tree}") == accepted["tree"],
-                    "NEXT predecessor feature/source changed")
-            facts = report.facts()
+            disposition = (self.record() or {}).get("disposition")
+            settled = next((r for r in current["issues"] if r["identity"] == data(identity)), None)
+            cancelled = disposition is not None and disposition["kind"] in ("CANCELLED", "SUPERSEDED")
+            require(accepted is not None and accepted["setup"] == self.personal.intent["approval"]
+                or cancelled and settled is not None and settled["status"] == disposition["kind"],
+                "NEXT requires actual accepted/reported work or an explicitly settled cancellation")
+            if accepted is not None:
+                reported = report.report_status()
+                require(reported["status"] == "REPORTED", "NEXT requires the settled original REPORT")
+                source = invocation["actual_checkout"]
+                require(source["clean"] and source["sha"] == accepted["source"] == self.revision()
+                        and source["ref"] == accepted["merge_payload"]["head_ref"] == report.target.ref
+                        and report.port._value("--no-replace-objects", "rev-parse", "HEAD^{tree}") == accepted["tree"],
+                        "NEXT predecessor feature/source changed")
+                facts = report.facts()
+            else:
+                facts = {"base_ref": "refs/heads/" + p["repository"]["default_branch"],
+                    "base_sha": self.track.native_base(self, current=True)}
             checkout = observation.checkout
             if current["status"] == "NEXT_SCOPE_REQUIRED" and choices.next_choices is not None:
                 from .personal_storage import PersonalBlocked
@@ -192,7 +218,8 @@ class ProductCoordinator(PersonalCoordinator):
             require(self.memory.observation()["checkpoint"] == invocation["checkpoint"]
                     and report.transport.credential_binding == binding, "NEXT owning subject or credential changed")
         view = {"subject": "NEXT", "invocation": invocation, "selection": choices.values(),
-            "accepted_completion": digest(accepted), "report": digest(report.report_record()),
+            "accepted_completion": digest(accepted) if accepted is not None else None,
+            "settled_disposition": disposition if accepted is None else None, "report": digest(report.report_record()),
             "track": current, "snapshot": data(replace(observation.snapshot, observed_at=0)),
             "checkout": checkout, "facts": facts, "window": p["window"],
             "next_intent": digest(read_private(self.personal.state / "next-intent.json", optional=True))}
@@ -456,7 +483,7 @@ class ProductCoordinator(PersonalCoordinator):
                     return stop(result["status"], result)
             if through == 5:
                 return stop(f.status(manual_method=choices.merge_method)["status"])
-            require(self.track is not None, "Completion/REPORT/NEXT require the frozen original track")
+            require(self.track is not None, "Completion/REPORT/NEXT require the current selector and retained track")
             identity = typed(Issue, self.personal.intent["original"]).identity
             accepted = self.track.accepted(identity, transport=transport, runtime=self.runtime)
             if accepted is None:

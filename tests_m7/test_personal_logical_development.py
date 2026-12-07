@@ -31,17 +31,19 @@ class LogicalDevelopmentTests(PersonalFixture):
         observed = existing.PersonalExecutionTests.dispatch(self, request)
         purpose = json.loads(request.prompt.split("\n", 1)[1])["purpose"]
         if purpose == "develop":
+            developers = sum(r.role == "DEVELOPER" for r in self.requests)
+            if developers == 1:
+                (Path(request.workspace) / 'product').write_text('partial implementation\n')
             command = [sys.executable, "-B", "-c", "assert open('product').read() == 'original ticket implemented\\n'"]
             local = subprocess.run(command, cwd=request.workspace, capture_output=True, timeout=10, check=False)
-            self.assertEqual(local.returncode, 0, local.stderr)
+            self.assertEqual(local.returncode, 1 if developers == 1 else 0, local.stderr)
             summary = json.dumps({"change": "Original fixture implementation", "checks": [{
                 "command": "python -B -c '<original product assertion>'", "outcome": "PASS", "result": "exit 0"}],
                 "limitations": "Real local Python assertion; synthetic Codex receipt, no CI"})
             observed = replace(observed, result=replace(observed.result, summary=summary))
-            developers = sum(r.role == "DEVELOPER" for r in self.requests)
             if developers == 1:
-                observed = replace(observed, result=replace(observed.result, outcome=Outcome.NOTRUN,
-                    summary="Recorded first-attempt noncompletion; candidate not accepted"))
+                observed = replace(observed, result=replace(observed.result, outcome=Outcome.FAIL,
+                    summary=local.stderr.decode()[-700:]))
         elif purpose == "code" and getattr(self, "reject_code", False):
             observed = replace(observed, result=replace(observed.result, outcome=Outcome.FAIL, approved=False,
                 criteria=(), summary="Concrete independent exact-SHA fixture finding"))

@@ -130,7 +130,21 @@ class AdvanceTests(AdvanceFixture):
     def test_actual_single_lease_five_roles_and_separate_readiness_acceptance_report(self):
         ci_receipts=self.capture_ci()
         choices=self.start();before=self.c.memory.inspect()
+        # Current GitHub requirements can evolve before the unused Scope
+        # judgment without replacing setup or expanding paths/limits.
+        original=self.transport.api.responses[self.prefix+'/issues/1'].body
+        original['body'] += ' Clarified acceptance within the same admitted paths.'
         proposed=self.c.advance_preview(choices,transport=self.http)
+        self.assertEqual(proposed['result']['original']['body'],original['body'])
+        original['updated_at']='2026-12-07T10:00:00Z'
+        unrelated=self.transport.api.responses[self.prefix+'/issues/3'].body
+        unrelated['body'] += ' Future task clarification.'
+        self.assertEqual(self.c.advance_preview(choices,transport=self.http)['approval'],proposed['approval'])
+        original['body'] += ' Another current requirement.'
+        with self.assertRaises(ADPError):
+            self.c.advance(choices,reviewed=proposed['approval'],authorized=True,transport=self.http)
+        self.assertEqual(self.requests,[])
+        original['body']=original['body'].replace(' Another current requirement.','')
         self.assertEqual(self.c.memory.inspect(),before);self.assertEqual(self.requests,[])
         self.assertEqual(proposed['result']['window'],self.personal.plan['window'])
         self.assertEqual(proposed['result']['window']['expires_at'],4600)
@@ -141,6 +155,11 @@ class AdvanceTests(AdvanceFixture):
         self.assertTrue(all(w['phase']=='ACCOUNTED' for w in self.c.workers.records()))
         self.assertEqual([x['stage'] for x in result['stages']],['RUN','PUSH','PR','CI','REVIEW'])
         state=self.c.memory.inspect();requests=len(self.requests);effects=deepcopy(self.http.effects)
+        for n in range(12):
+            original['updated_at']='2026-12-07T11:00:'+str(n).zfill(2)+'Z'
+            self.c.fresh()
+            self.assertEqual(len(self.requests),requests)
+            self.assertEqual(self.c.memory.inspect(),state)
         self.http.rules=[{'type':'required_linear_history'}]
         changed=self.advance(choices)
         self.assertEqual(changed['status'],'POLICY_REASSESSMENT_REQUIRED',changed)
@@ -229,6 +248,17 @@ class AdvanceTests(AdvanceFixture):
         self.assertEqual(len(self.requests),workers)
         self.assertEqual(len(self.all_comments),1);self.assertEqual(len(self.all_pulls),1)
         self.assertEqual(original_personal.intent['approval'],self.personal.intent['approval'])
+        # Cold successor qualification reuses the actual accepted receipt as
+        # current context, without launching a successor Worker.
+        cold=ProductCoordinator(child,self.transport,NativePersonalReads(self),runtime=self.runtime,clock=lambda:self.now)
+        current=cold.fresh()
+        material=cold.track.role_prerequisites(current.snapshot)
+        self.assertEqual(len(material['accepted_observations']),1)
+        self.assertEqual(material['accepted_observations'][0]['source'],receipt['source'])
+        self.assertEqual(len(self.requests),workers)
+        import os,shutil
+        destination=os.environ.get('ADP_CURRENT_ADVANCE_EVIDENCE_DIRECTORY')
+        if destination:shutil.copytree(self.base,destination)
 
     def test_missing_or_changed_delegation_and_pending_intents_never_launch(self):
         choices=self.start();proposed=self.c.advance_preview(choices,transport=self.http)

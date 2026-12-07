@@ -1,0 +1,73 @@
+"""Finite current-work boundaries; actual M1/M2, controlled Worker/native ports."""
+from copy import deepcopy
+from dataclasses import replace
+from unittest.mock import patch
+
+from adp.guard_types import Outcome
+from adp.errors import ADPError
+from adp.personal_runner import AdvanceSelection
+from personal_fixtures import PersonalFixture
+import test_result_projection as projection
+from test_personal_advance import AdvanceFixture
+from discovery_fixtures import issue, responses
+from adp.discovery_github import Response
+from adp.personal_enrollment import PersonalChoices
+from adp.discovery_schema import digest
+
+
+class EvidenceBoundaryTests(PersonalFixture):
+    enroll = projection.ResultProjectionTests.enroll
+    dispatch = projection.ResultProjectionTests.dispatch
+    interrupted = projection.ResultProjectionTests.interrupted
+
+    def boundary(self, purpose, outcome):
+        worker = self.interrupted(purpose,outcome)
+        self.c.worker_accounted(worker)
+        before, count = self.c.memory.inspect(),len(self.requests)
+        for _ in range(2):
+            _, token = self.c.invocation()
+            result = self.c.run(reviewed=token,authorized=True)
+            self.assertEqual(result['status'],'DEVELOPMENT_EVIDENCE_REQUIRED')
+            actual = next(w for w in result['workers'] if w['request_id']==worker['request']['id'])
+            self.assertEqual((actual['verdict']['outcome'],actual['accounting']),(outcome,'ACCOUNTED'))
+        self.assertEqual((self.c.memory.inspect(),len(self.requests)),(before,count))
+        self.assertEqual(self.c.record()['feedback'][-1],worker['observation']['result'])
+
+    def test_developer_unknown_is_not_an_automatic_correction(self):
+        self.boundary('develop',Outcome.UNKNOWN)
+
+    def test_developer_notrun_keeps_original_accounting_without_replacement(self):
+        self.boundary('develop',Outcome.NOTRUN)
+
+    def test_code_unknown_does_not_dispatch_another_developer(self):
+        self.boundary('code',Outcome.UNKNOWN)
+
+
+class CancelAdvanceTests(AdvanceFixture):
+    def test_settled_cancel_uses_actual_next_without_acceptance_report_or_worker(self):
+        selected = self.start()
+        row = issue(4,name=self.name)
+        self.transport.api.responses.update({path:value for path,value in responses([row],name=self.name,rid=self.rid).items()
+            if path.startswith(self.prefix+'/issues/4')})
+        self.transport.api.responses[self.prefix+'/issues?state=all&sort=created&direction=asc&per_page=100&page=1'].body.append(row)
+        _, token = self.c.invocation('cancel')
+        self.c.run(reviewed=token,authorized=True,operation='cancel')
+        before = self.c.memory.inspect()
+        stopped = self.c.advance_preview(selected,transport=self.http)
+        self.assertEqual((stopped['status'],stopped['completion']),('CANCELLED','NOT_ACCEPTED'))
+        observation = self.track.current()
+        target = next(i for i in observation.snapshot.issues if i.number==4)
+        choices = PersonalChoices(4,self.track.root/'windows'/digest(target.identity),('product',),
+            branch='work/issue-4',checks=('unit',),accept_native_job_records=True)
+        next_selected = replace(selected,operations=('NEXT',),stop_after='NEXT',next_choices=choices)
+        proposal = self.c.advance_preview(next_selected,transport=self.http)
+        self.assertIsNone(proposal['result']['accepted_completion'])
+        self.assertEqual(proposal['result']['settled_disposition']['kind'],'CANCELLED')
+        result = self.c.advance(next_selected,reviewed=proposal['approval'],authorized=True,transport=self.http)
+        self.assertEqual(result['status'],'NEXT_PROPOSED')
+        self.assertEqual(result['result']['result']['plan']['issue'],4)
+        self.assertEqual(self.c.memory.inspect(),before)
+        self.assertEqual(self.requests,[])
+        self.assertEqual(self.http.effects,[])
+        self.assertFalse((self.personal.state/'report.json').exists())
+        self.assertFalse((self.track.root/'accepted').exists())

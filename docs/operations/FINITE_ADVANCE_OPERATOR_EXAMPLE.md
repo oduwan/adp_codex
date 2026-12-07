@@ -3,7 +3,15 @@
 The engine already relays stage tokens through `advance-preview` → `advance`.
 The Skill correction is recognition and explanation, with no new engine flag or
 orchestrator. This example uses an illustrative already-enrolled original; read
-the actual original and engine preview before proposing a real plan.
+the current GitHub contract and engine preview before proposing a real plan.
+GitHub edits desired work; the retained admission and results are historical
+witnesses. The actual preview shows the current semantic contract plus its
+original witness. An unused Scope may judge a relevant edit within the same
+paths/roles/window; a stale exact operation token still refuses. After judgment,
+required reassessment uses remaining cumulative capacity or a concrete amendment,
+never a reset. Incidental timestamps/comments and unrelated future edits need
+no new approval or Worker. Future membership/priority changes affect NEXT rather
+than preempt a running Worker.
 
 Operator request:
 

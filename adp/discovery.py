@@ -147,14 +147,20 @@ def complete_snapshot(snapshot, identities=None, *, fields=()):
         if any(r.kind == "PULL_REQUEST" for i in snapshot.issues if i.identity in selected for r in i.relations):
             required.update(("pulls", "pulls-refresh"))
             required.add("pulls-stable" if any(c.name == "pulls-stable" for c in snapshot.coverage) else "inventory-stable")
+    ignored_comments = set()
+    from .discovery_schema import governing_references
     for issue in snapshot.issues:
         if selected is not None and issue.identity not in selected:
             continue
         prefix = "issue:" + key(issue.identity)
-        required.update(prefix + ":" + name for name in ("comments", "timeline", "blocked_by", "sub_issues", "current", "stable"))
+        required.update(prefix + ":" + name for name in ("timeline", "blocked_by", "sub_issues", "current", "stable"))
+        if selected is None or any(r.startswith(issue.url + "#issuecomment-") for r in governing_references(issue.body)):
+            required.add(prefix + ":comments")
+        else:
+            ignored_comments.add(prefix + ":comments")
         required.update(prefix + ":metadata:" + name for name in fields)
     prefixes = None if selected is None else tuple("issue:" + key(i) + ":" for i in selected)
-    applicable = [c for c in snapshot.coverage if (":metadata:" not in c.name or c.name.rsplit(":", 1)[1] in fields)
+    applicable = [c for c in snapshot.coverage if c.name not in ignored_comments and (":metadata:" not in c.name or c.name.rsplit(":", 1)[1] in fields)
         and (prefixes is None or c.name in required or c.name.startswith(prefixes))]
     return required <= {c.name for c in applicable} and all(c.status == "COMPLETE" for c in applicable)
 

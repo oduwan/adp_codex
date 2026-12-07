@@ -43,7 +43,7 @@ class CurrentContractTests(unittest.TestCase):
     def test_unrelated_incomplete_metadata_does_not_poison_selected_task(self):
         other = self.snapshot.issues[1]
         from adp.discovery_schema import key
-        coverage = tuple(replace(c, status="UNKNOWN") if c.name == "issue:" + key(other.identity) + ":comments" else c
+        coverage = tuple(replace(c, status="UNKNOWN") if c.name == "issue:" + key(other.identity) + ":blocked_by" else c
                          for c in self.snapshot.coverage)
         snapshot = replace(self.snapshot, coverage=coverage)
         self.assertFalse(complete_snapshot(snapshot))

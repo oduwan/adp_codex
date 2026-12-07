@@ -13,9 +13,18 @@ and public release are not implemented here.
 ## Start
 
 Use `"$HOME/.local/share/adp-codex-install/current/bin/adp"` for every ADP
-command below. For read-only archival observation, first use the static `adp
-personal capabilities` below and do not probe Codex. For other operations first
-run `adp codex capabilities`. Require a single JSON result
+command below. Consume a valid exact-generation prelaunch handoff already supplied
+in this session: source/archive/file identities, enabled managed Skill path,
+Codex home and effective project configuration must match. Do not start nested
+Codex discovery again at each stage. A changed generation, disabled Skill,
+changed configuration/cwd or missing required discovery fact invalidates that
+handoff; perform one bounded paired installer verification, preserving its
+actual initialize/skills-list phase on failure, then stop without an unchanged
+retry. The old reported nested timeout cause remains UNKNOWN.
+
+For read-only archival observation, first use the static `adp personal
+capabilities` below and do not probe Codex. For other operations observe
+`adp codex capabilities` once per current engine/runtime session. Require a single JSON result
 with `interface: "adp-codex"`, `schema_version: 1`, and the requested action in
 `actions`. A missing launcher, incompatible result or failing probe needs the
 paired [managed installation or installer verify](../../docs/operations/INSTALL_ADP.md).
@@ -148,7 +157,7 @@ before requesting new execution. A safety/resource Guard refusal remains binding
 For an explicitly requested personal lifecycle, require `advance-preview` and
 `advance` in personal capabilities. Use the exact managed engine above for both
 `adp personal` and `adp codex ... --personal`; never probe an older launcher or
-fall back to PATH. Select only the existing enrollment and frozen original track.
+fall back to PATH. Select only the existing enrollment, current selector and retained execution track.
 Setup and track registration remain separate; this command does not enroll tasks.
 
 Recognize “yes-to-all”, “do not ask at every technical step”, and equivalent
@@ -271,9 +280,13 @@ For a finite native dependency track, use the
 [personal track protocol](../../docs/operations/PERSONAL_TRACK.md). Require
 `track-preview`, `track-status`, `report-preview` and `next-preview` in personal
 capabilities. Approve current repository/milestone/label selection and explicit number or configured priority-label ordering before the first Scope Reviewer, then use `track-enroll`. Initial Issue witnesses do not freeze future membership; context umbrellas do not duplicate child work. Keep the
-existing per-Issue run/publication/PR/CI/merge gates. Only actual accepted
-completion, confirmed through `completion-preview`/`complete`, may unblock a
-successor. A closed Issue, draft, CI result or review alone cannot do so.
+existing per-Issue run/publication/PR/CI/merge gates. Actual native dependencies
+need applicable acceptance: an ADP completion confirmed through
+`completion-preview`/`complete`, or current independently verified external
+acceptance through M4. A closed Issue, draft, CI result or review alone is
+insufficient. Completed owned work needs actual acceptance and REPORT before
+NEXT. A settled explicit cancellation can propose unrelated eligible work
+without fabricating acceptance or REPORT; it never satisfies a dependency.
 
 Use read-only `track-status` to show actual M4 readiness, native blockers,
 historical accepted evidence and the first current eligible Issue in declared order or its concrete blocker.
