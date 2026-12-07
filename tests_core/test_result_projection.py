@@ -32,7 +32,7 @@ class ResultProjectionTests(PersonalFixture):
         if purpose == self.purpose:
             result = replace(observed.result, outcome=self.outcome,
                 approved=self.purpose == 'code' and self.outcome == Outcome.PASS,
-                criteria=('code',) if self.purpose == 'code' and self.outcome == Outcome.PASS else ())
+                criteria=(('foreign',) if getattr(self, 'foreign_code', False) else ('code',)) if self.purpose == 'code' and self.outcome == Outcome.PASS else ())
             observed = replace(observed, result=result)
             self.observed[request.id] = observed
         return observed
@@ -163,5 +163,15 @@ class ResultProjectionTests(PersonalFixture):
         product.write_text(product.read_text() + ' wrong source')
         with self.assertRaises(ADPError):
             self.c.worker_accounted(worker)
+        self.assertEqual(self.c.record(), row)
+        self.assertEqual(self.c.memory.inspect(), state)
+
+    def test_exact_code_purpose_is_required_on_actual_accounted_result(self):
+        self.foreign_code = True
+        worker = self.interrupted('code', Outcome.PASS)
+        state, row = self.c.memory.inspect(), self.c.record()
+        with self.assertRaises(PersonalBlocked) as refusal:
+            self.c.worker_accounted(worker)
+        self.assertEqual(refusal.exception.subreason, 'REVIEW_PURPOSE_MISMATCH')
         self.assertEqual(self.c.record(), row)
         self.assertEqual(self.c.memory.inspect(), state)
