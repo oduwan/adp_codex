@@ -173,6 +173,23 @@ class RequiredDecisionCoverageTests(unittest.TestCase):
         unrelated = replace(owner, coverage=tuple(replace(c, status='UNKNOWN') if c.name.endswith(':blocked_by') else c
             for c in owner.coverage))
         self.assertEqual(planner.plan((primary, unrelated), reviews=reviews).candidates[0].status, Status.READY)
+        changed_transport = FixtureTransport(responses([issue(2, name='beta/product')],
+            [pull(10, name='beta/product', rid='repo-opaque-B')], name='beta/product', rid='repo-opaque-B'))
+        get = changed_transport.get
+        header_reads = 0
+        def changed_owner(path):
+            nonlocal header_reads
+            response = get(path)
+            if path == '/repos/beta/product':
+                header_reads += 1
+                if header_reads == 2:
+                    return Response(200, {**response.body, 'id': 'changed-repository-identity'})
+            return response
+        changed_transport.get = changed_owner
+        changed = GitHubDiscoveryAdapter('beta/product', changed_transport,
+            expected_id='repo-opaque-B', clock=lambda: 100).discover()
+        self.assertTrue(any(c.name == 'context-stable' and c.status == 'CHANGED' for c in changed.coverage))
+        self.assertNotEqual(planner.plan((primary, changed), reviews=reviews).candidates[0].status, Status.READY)
         self.assertEqual((tuple(first_transport.calls), tuple(owner_transport.calls)), calls)
 
     def test_targeted_reader_refuses_governing_source_drift_observed_by_later_operand(self):

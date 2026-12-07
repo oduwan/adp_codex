@@ -148,7 +148,7 @@ def _complete_pull(snapshot, target):
         return False
     names = {c.name for c in snapshot.coverage}
     stable = "pull-stable:" + str(pull.number)
-    required = {"repository", "repository-refresh", "pulls", "pulls-refresh", name,
+    required = {"repository", "repository-refresh", "context-stable", "pulls", "pulls-refresh", name,
         stable if stable in names else "pulls-stable" if "pulls-stable" in names else "inventory-stable"}
     historical = pull.state == "closed" and pull.merged is False
     applicable = [c for c in snapshot.coverage if (c.name in required or c.source == records[0].source)
