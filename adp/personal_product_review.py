@@ -349,10 +349,11 @@ class ProductCoordinator(PersonalCoordinator):
             "action": e["action"], "phase": actions.get(e["action"], {}).get("status", "PRIVATE_INTENT")}
             for e in intents if actions.get(e["action"], {}).get("status") != "OBSERVED"]
         workers = self.workers.records()
-        if pending or retained or any(w["phase"] != "ACCOUNTED" for w in workers) or (self.record() or {}).get("coordination"):
+        unsettled = [w["request"]["id"] for w in workers if not self.workers.settled(w, _observed=observed)]
+        if pending or retained or unsettled or (self.record() or {}).get("coordination"):
             return stop("RECONCILIATION_REQUIRED", {"actions": pending,
                 "executions": retained,
-                "requests": [w["request"]["id"] for w in workers if w["phase"] != "ACCOUNTED"]})
+                "requests": unsettled})
         for identifier, item in observed["state"]["progress_guard"]["requirements"].items():
             if key(self.task_id) in item["tasks"]:
                 self.allowed(identifier, _observed=observed)

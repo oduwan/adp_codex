@@ -108,9 +108,10 @@ def _subject(c):
             "Reconcile original coordination first")
     c.workers.fence()
     workers = c.workers.records()
-    require(all(w["phase"] == "ACCOUNTED" for w in workers), "Reconcile original Workers first")
+    require(all(c.workers.settled(w, _observed=observed) for w in workers), "Reconcile original Workers first")
     for worker in workers:
-        c.workers.actual(worker, accounted=True)
+        if worker["phase"] == "ACCOUNTED":
+            c.workers.actual(worker, accounted=True)
     actions = observed["state"]["execution"]["actions"]
     require(all(a["status"] == "OBSERVED" for a in actions.values())
             and all(a["status"] == "OBSERVED" and a.get("worktree", {}).get("status", "OBSERVED") == "OBSERVED"

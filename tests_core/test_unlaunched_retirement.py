@@ -309,6 +309,27 @@ class UnlaunchedRetirementTests(PersonalFixture):
         self.assertIsNone(worker['verdict'])
         self.assertIsNone(worker['stopped'])
 
+    def test_advance_and_continuation_do_not_request_nonexistent_result(self):
+        worker = self.race()
+        from adp.discovery_schema import digest
+        from adp.personal_continuation import _subject
+        from adp.personal_product_review import ProductCoordinator
+        from adp.personal_runner import AdvanceSelection
+        self.c = ProductCoordinator(self.personal, self.transport, None, runtime=self.runtime, clock=lambda: self.now)
+        state = self.c.memory.inspect()
+        with invocation_lock(self.c.memory.control, memory=self.c.memory) as lease:
+            current, subject = _subject(self.c)
+            self.assertEqual(subject['workers'], digest([worker]))
+            advanced = self.c._advance_selected(AdvanceSelection((), stop_after='RUN'), {}, None, lease, None)
+        self.assertEqual((advanced['status'], advanced['result']), ('NOT_DELEGATED', 'RUN'))
+        self.assertEqual(self.c.memory.inspect(), state)
+        _, reviewed = self.c.invocation()
+        with self.assertRaises(PersonalBlocked) as exhausted:
+            self.c.run(reviewed=reviewed, authorized=True)
+        self.assertEqual(exhausted.exception.reason, 'CONTRACT_JUDGMENT_BUDGET_EXHAUSTED')
+        self.assertEqual(self.c.memory.inspect(), state)
+        self.assertEqual(self.requests, [])
+
 
 from personal_track_fixtures import TrackFixture
 
