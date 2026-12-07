@@ -87,7 +87,7 @@ pilot, installation, integration merge or later issue.
 | Boundary | Existing owner and actual decision |
 | --- | --- |
 | Current work / Scope | Native semantic contract plus existing Scope Reviewer. An unused Scope can judge a new current version inside the admitted paths/roles; the preview binds that version and an old exact token refuses. Used judgment capacity cannot be replenished by an edit. |
-| RUN | PersonalCoordinator and sole result projector. A concrete recorded FAIL may justify correction; UNKNOWN/NOTRUN stops with the actual outcome/accounting and no replacement attempt. |
+| RUN | PersonalCoordinator and sole result projector. A concrete recorded FAIL or an authenticated nonapproving Reviewer evaluation may justify correction. UNKNOWN/NOTRUN/ERROR/SKIP stops with the actual outcome/accounting and no replacement attempt. Infrastructure check ERROR/TIMEOUT/CANCELLED alone supplies no source-correction finding. |
 | PUSH / PR | Existing publication/Product effect owner, current contract/source/policy/CAS and exact payload. Unknown delivery is original-effect reconciliation only. |
 | CI / Product REVIEW | Existing qualified check owner and independent Product role; NOT_REQUIRED, required UNKNOWN and actual PASS/FAIL remain distinct. |
 | MERGE / COMPLETE | Actual native readiness/approvals and exact merge delegation, then separately observed project acceptance. A result is never permission. |
@@ -100,6 +100,12 @@ Required governing references/fields, relevant source and policy still bind the
 actual operation. Scoped observations skip non-governing discussion with
 truthful NOTRUN coverage; missing required references/dependencies still refuse.
 No extra scheduler, controller, transition store, role or progress score exists.
+Product's literal retained stage status is unchanged across this update, including
+an earlier prompt9 UNKNOWN. Current correction eligibility is derived separately
+from the latest exact COMPLETE REVIEW reservation, actual stopped/accounted result
+and current source; an older same-SHA finding cannot supersede a newer review.
+Doctor/reconnect refusal also retains a safe read-only result view when available;
+that observation neither settles original work nor grants another action.
 See the [current result/context views](../RESULT_AND_CONTEXT_VIEWS.md) and
 [installation/session ownership](INSTALL_ADP.md#verification-lifetime-and-caller-ownership).
 
