@@ -17,7 +17,7 @@ from .git import value
 from .schema import integer, require, string
 from .runtime_limits import BudgetRefusal, causal_details, http_request, read_operation, settings_for
 from .discovery_schema import (MAX_ITEMS, NAME, digest, json_value, key, text,
-    validate_snapshot)
+    validate_snapshot, pull_operands_complete)
 from .discovery_types import (Coverage, Identity, Issue, PullRequest, Relation,
     Repository, Snapshot, Target, Text)
 
@@ -617,7 +617,7 @@ class GitHubDiscoveryAdapter:
                     _repo_id(head["repo"]) if head.get("repo") else None, base.get("sha"), base.get("ref"),
                     current.get("merged"), current.get("draft"), current.get("merge_commit_sha"), current.get("merged_at"),
                     _author({"user": current["merged_by"]}) if type(current.get("merged_by")) is dict else None)
-                if not historical and None in (pr.head_sha, pr.head_ref, pr.head_repository_id, pr.base_sha, pr.base_ref, pr.merged, pr.draft):
+                if not pull_operands_complete(pr):
                     self._coverage("pull-incomplete:" + str(number), route, "UNKNOWN", None, 0, "Incomplete PR refs/disposition")
                 require(number not in pulls, "Duplicate PR inventory")
                 pulls[number] = pr

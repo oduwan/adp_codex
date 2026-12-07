@@ -52,6 +52,10 @@ inventory-equality gate. Closed/unmerged historical PRs require their verified
 identity/disposition, rather than every live publication operand. Current
 admission consumes this scoped completeness; publication's separate PR/effect
 fences remain responsible for their own action operands.
+For the existing multi-repository API, required PR coverage belongs to the
+explicitly supplied snapshot of that PR's repository. The planner passes those
+snapshots to completeness; missing/ambiguous owners remain unresolved and no
+cross-repository crawling is introduced.
 
 Personal enrollment/run format 3 separates the raw original digest from the
 semantic contract and its explicit field policy. Setup consent excludes raw

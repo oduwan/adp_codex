@@ -5,7 +5,7 @@ import unittest
 
 from adp.discovery import DependencyPlanner, complete_snapshot, review_subject
 from adp.discovery_github import FixtureTransport, GitHubDiscoveryAdapter, Response
-from adp.discovery_types import Status
+from adp.discovery_types import Relation, Status, Target
 from adp.personal_publication import read_originals
 from adp.personal_storage import PersonalBlocked
 from discovery_fixtures import Authority, assessed, discover, issue, pull, responses
@@ -150,6 +150,30 @@ class RequiredDecisionCoverageTests(unittest.TestCase):
         snapshot, _ = self.observe([issue(1)], [historical])
         self.assertTrue(complete_snapshot(snapshot, (self.selected(snapshot).identity,)))
         self.assertEqual(self.plan(snapshot).candidates[0].status, Status.READY)
+
+    def test_linked_pr_qualifies_against_its_explicit_owner_snapshot_without_crawling(self):
+        primary, first_transport = discover([issue(1)], task=1)
+        owner, owner_transport = discover([issue(2, name='beta/product')],
+            [pull(10, name='beta/product', rid='repo-opaque-B')], name='beta/product', rid='repo-opaque-B')
+        linked = replace(primary.issues[0], relations=(Relation('PULL_REQUEST',
+            Target('beta/product', 10, owner.pulls[0].identity.issue_id), 'NATIVE', 'fixture:cross-reference'),))
+        primary = replace(primary, issues=(linked,))
+        snapshots = (primary, owner)
+        authority = Authority()
+        reviews = assessed(primary, authority, snapshots=snapshots)
+        planner = DependencyPlanner(authority=authority, clock=lambda: 100)
+        calls = (tuple(first_transport.calls), tuple(owner_transport.calls))
+        self.assertEqual(planner.plan(snapshots, reviews=reviews).candidates[0].status, Status.READY)
+        self.assertTrue(complete_snapshot(primary, (linked.identity,), snapshots=snapshots))
+        self.assertFalse(complete_snapshot(primary, (linked.identity,)))
+        self.assertNotEqual(planner.plan((primary,), reviews=reviews).candidates[0].status, Status.READY)
+        incomplete = replace(owner, coverage=tuple(replace(c, status='CHANGED') if c.name == 'pull-stable:10' else c
+            for c in owner.coverage))
+        self.assertNotEqual(planner.plan((primary, incomplete), reviews=reviews).candidates[0].status, Status.READY)
+        unrelated = replace(owner, coverage=tuple(replace(c, status='UNKNOWN') if c.name.endswith(':blocked_by') else c
+            for c in owner.coverage))
+        self.assertEqual(planner.plan((primary, unrelated), reviews=reviews).candidates[0].status, Status.READY)
+        self.assertEqual((tuple(first_transport.calls), tuple(owner_transport.calls)), calls)
 
     def test_targeted_reader_refuses_governing_source_drift_observed_by_later_operand(self):
         rows = [issue(1, body='Architecture: ' + self.reference), issue(2, body='Acceptance v1')]

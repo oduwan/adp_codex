@@ -9,7 +9,8 @@ from .guard_types import data
 from .errors import ADPError
 from .schema import bundle, integer, require
 from .discovery_schema import (MAX_ITEMS, digest, json_value, key, validate_identity,
-    validate_progress, validate_review, validate_snapshot, validate_track, validate_selection, work_contract, contract_authors)
+    validate_progress, validate_review, validate_snapshot, validate_track, validate_selection, work_contract, contract_authors,
+    pull_operands_complete)
 from .discovery_types import (Candidate, Identity, MemoryBinding, ProgressRecord,
     ReadinessAuthority, ReadinessReview, Selection, Snapshot, Status, Track)
 
@@ -135,40 +136,47 @@ def _retain(old, current, limit):
     return tuple(records[k] for k in sorted(records))
 
 
-def complete_snapshot(snapshot, identities=None, *, fields=()):
+def _complete_pull(snapshot, target):
+    matches = [p for p in snapshot.pulls if p.number == target.number
+        and p.identity.repository_id == snapshot.repository.id and target.issue_id in (None, p.identity.issue_id)]
+    if len(matches) != 1 or not pull_operands_complete(matches[0]):
+        return False
+    pull = matches[0]
+    name = "pull:" + str(pull.number)
+    records = [c for c in snapshot.coverage if c.name == name]
+    if len(records) != 1:
+        return False
+    names = {c.name for c in snapshot.coverage}
+    stable = "pull-stable:" + str(pull.number)
+    required = {"repository", "repository-refresh", "pulls", "pulls-refresh", name,
+        stable if stable in names else "pulls-stable" if "pulls-stable" in names else "inventory-stable"}
+    historical = pull.state == "closed" and pull.merged is False
+    applicable = [c for c in snapshot.coverage if (c.name in required or c.source == records[0].source)
+        and not (historical and c.name.startswith("pull-incomplete:"))]
+    return required <= {c.name for c in applicable} and all(c.status == "COMPLETE" for c in applicable)
+
+
+def complete_snapshot(snapshot, identities=None, *, fields=(), snapshots=()):
     required = {"repository", "repository-refresh", "issues", "pulls", "issues-refresh", "pulls-refresh",
                 "inventory-stable", "context-stable"}
     selected = None if identities is None else set(identities)
-    pull_sources, historical_sources = set(), set()
+    if type(snapshots) is not tuple or len(snapshots) > 16:
+        return False
+    explicit = (snapshot, *(s for s in snapshots if s != snapshot))
     if selected is not None and not selected <= {i.identity for i in snapshot.issues}:
         return False
     if selected is not None:
         required.difference_update(("pulls", "pulls-refresh", "inventory-stable"))
         required.add("issues-stable" if any(c.name == "issues-stable" for c in snapshot.coverage) else "inventory-stable")
-        if any(r.kind == "PULL_REQUEST" for i in snapshot.issues if i.identity in selected for r in i.relations):
-            required.update(("pulls", "pulls-refresh"))
-            for issue in snapshot.issues:
-                if issue.identity not in selected:
+        for issue in snapshot.issues:
+            if issue.identity not in selected:
+                continue
+            for relation in issue.relations:
+                if relation.kind != "PULL_REQUEST":
                     continue
-                for relation in issue.relations:
-                    if relation.kind != "PULL_REQUEST":
-                        continue
-                    matches = [p for p in snapshot.pulls if snapshot.repository.name.lower() == relation.target.repository.lower()
-                        and p.number == relation.target.number and relation.target.issue_id in (None, p.identity.issue_id)]
-                    if len(matches) != 1:
-                        return False
-                    pull = matches[0]
-                    name = "pull:" + str(pull.number)
-                    records = [c for c in snapshot.coverage if c.name == name]
-                    if len(records) != 1:
-                        return False
-                    pull_sources.add(records[0].source)
-                    if pull.state == "closed" and pull.merged is False:
-                        historical_sources.add(records[0].source)
-                    required.add(name)
-                    stable = "pull-stable:" + str(pull.number)
-                    required.add(stable if any(c.name == stable for c in snapshot.coverage) else
-                        "pulls-stable" if any(c.name == "pulls-stable" for c in snapshot.coverage) else "inventory-stable")
+                owners = [s for s in explicit if s.repository.name.lower() == relation.target.repository.lower()]
+                if len(owners) != 1 or not _complete_pull(owners[0], relation.target):
+                    return False
     ignored_comments = set()
     from .discovery_schema import referenced_decisions
     for issue in snapshot.issues:
@@ -187,8 +195,7 @@ def complete_snapshot(snapshot, identities=None, *, fields=()):
         required.update(prefix + ":metadata:" + name for name in fields)
     prefixes = None if selected is None else tuple("issue:" + key(i) + ":" for i in selected)
     applicable = [c for c in snapshot.coverage if c.name not in ignored_comments and (":metadata:" not in c.name or c.name.rsplit(":", 1)[1] in fields)
-        and not (selected is not None and c.source in historical_sources and c.name.startswith("pull-incomplete:"))
-        and (prefixes is None or c.name in required or c.name.startswith(prefixes) or c.source in pull_sources)]
+        and (prefixes is None or c.name in required or c.name.startswith(prefixes))]
     return required <= {c.name for c in applicable} and all(c.status == "COMPLETE" for c in applicable)
 
 
@@ -396,7 +403,7 @@ class DependencyPlanner:
                 status, why = Status.UNKNOWN, ["Issue absent from refresh; prior observation/evidence retained"]
             elif not complete_snapshot(snapshot, (identity,), fields=(
                     *(("labels",) if review is not None and review.governing_labels else ()),
-                    *(("assignees",) if review is not None and review.governing_assignees else ()))):
+                    *(("assignees",) if review is not None and review.governing_assignees else ())), snapshots=snapshots):
                 status, why = Status.UNKNOWN, ["Required selected-Issue or inventory observation is incomplete"]
             elif missing[identity]:
                 status, why = Status.BLOCKED_DEPENDENCY, missing[identity]

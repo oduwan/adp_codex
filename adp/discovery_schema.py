@@ -99,6 +99,12 @@ def contract_authors(issue: Issue):
     return tuple(sorted(set(issue.authors) | {row[1] for row in work_contract(issue)["decisions"]}))
 
 
+def pull_operands_complete(pull):
+    """Historical identity/disposition and live PR operands have distinct needs."""
+    return pull.state == "closed" and pull.merged is False or None not in (
+        pull.head_sha, pull.head_ref, pull.head_repository_id, pull.base_sha, pull.base_ref, pull.merged, pull.draft)
+
+
 def key(identity: Identity) -> str:
     validate_identity(identity)
     return digest(data(identity))
