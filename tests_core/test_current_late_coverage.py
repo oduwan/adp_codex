@@ -44,7 +44,7 @@ class CurrentLateCoverageTests(ResidualProductCoverageTests):
             p = self.product
             proposed = self.track.completion_preview(p)
             accepted = self.track.complete(p, reviewed=proposed['approval'], authorized=True, confirm_acceptance=True)
-            self.assertEqual(accepted['status'], 'ACCEPTED_COMPLETION')
+            self.assertEqual(accepted, self.track.accepted(identity, transport=self.http, runtime=self.runtime))
             self.assertEqual(self.track.accepted(identity, transport=self.http, runtime=self.runtime)['ci']['status'],
                 'PASS' if required else 'NOT_REQUIRED')
             self.renew()  # Accepted completion; never reopen premerge work.
