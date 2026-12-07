@@ -1746,7 +1746,7 @@ class PersonalProduct:
             self.active = original_active
         if result["status"] != "PASS":
             self.c.conclude(permit, "personal:merge-ci:" + digest(result), Outcome.FAIL if result["status"] in ("FAIL", "ERROR", "TIMEOUT", "CANCELLED") else Outcome.UNKNOWN)
-            raise PersonalBlocked("CURRENT_CI_NOT_QUALIFIED", "Use the actual current project result as same-ticket feedback while original budgets remain; no merge was submitted.", status="REQUIRES_CORRECTION" if result["status"] in ("FAIL", "ERROR") else "PENDING_VALIDATION")
+            raise PersonalBlocked("CURRENT_CI_NOT_QUALIFIED", "Retain the actual current project result and original limits. Only concrete FAIL justifies source correction; unavailable observation needs its bounded evidence disposition. No merge was submitted.", status="REQUIRES_CORRECTION" if result["status"] == "FAIL" else "PENDING_VALIDATION")
         require(self.validation_binding() == v["validation"], "Changed current CI invalidates product review and merge approval")
 
     @network_operation("product.status")
