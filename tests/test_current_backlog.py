@@ -127,6 +127,8 @@ class CurrentBacklogTests(unittest.TestCase):
         selection = Selection("repo-opaque-A", milestone=1, context=(Identity("repo-opaque-A", self.rows[0]["node_id"]),))
         denied = "/repos/alpha/product/issues/4/comments?per_page=100&page=1"
         snapshot, transport = discover(self.rows, selection=selection, changed={denied: Response(403, {})})
+        _, full = discover(self.rows)
+        self.assertEqual(len(full.calls) - len(transport.calls), 10)
         self.assertNotIn(denied, transport.calls)
         self.assertTrue(self.planner.plan((snapshot,), selection=selection).selection_complete)
         required, transport = discover(self.rows, selection=selection, task=2, changed={denied: Response(403, {}),
