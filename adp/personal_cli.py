@@ -165,7 +165,7 @@ def advance_dispatch(args, personal, *, transport, ci_transport, runtime, clock,
     successor = None
     require(args.next_issue is not None or args.github_ci is None, "CI policy changes require a separately approved successor scope")
     if args.next_issue is not None:
-        require(c.track is not None and args.next_seconds is not None, "Supply exact frozen successor scope and its new finite window")
+        require(c.track is not None and args.next_seconds is not None, "Supply exact current successor scope and its new finite window")
         from .personal_track_cli import next_choices
         successor = next_choices(args, personal, c.track, seconds=args.next_seconds)
     selected = AdvanceSelection(operations=tuple(args.allow_operation), stop_after=args.stop_after, title=args.title, body=args.body,
@@ -366,9 +366,9 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
         result = getattr(error, "known_result", None)
         if isinstance(result, dict):
             return result
-        if c is not None:
+        if c is not None and not c.episode:
             try:
-                return c.status()  # Read facts only; no settlement, native retry or permission.
+                return c.status()  # Ordinary local facts only; no historical native requalification.
             except (ADPError, OSError, ValueError, TypeError, KeyError):
                 pass
         return None
