@@ -441,6 +441,7 @@ class PersonalCoordinator:
             required_fields.add("milestone")
         if not complete_snapshot(observation.snapshot, (original[0].identity,), fields=required_fields):
             raise PersonalBlocked("REQUIRED_TASK_OBSERVATION_INCOMPLETE", "Resolve required selected-Issue identity, dependency, reference or membership observations before dispatch.")
+        self.current_observation = observation
         if self.track is not None and self.track.selection is not None:
             from .discovery import selected_member
             member = selected_member(self.track.selection, original[0])
@@ -462,6 +463,7 @@ class PersonalCoordinator:
                     owned = Identity(self.personal.repository_id, record["pull"]["node_id"])
         if any(kind in ("ACTIVE_WORK", "UNVERIFIED") for _, kind in classify_pulls(original[0], observation.snapshot, owned=owned)):
             raise PersonalBlocked("ACTIVE_PR_RECONCILIATION_REQUIRED", "Resolve the actual conflicting/unverified linked PR before new Worker admission. Historical closed unmerged PRs remain evidence.")
+        self.current_observation = observation
         if _reconcile:
             self.reconcile_contract(original[0])
         else:
@@ -527,7 +529,7 @@ class PersonalCoordinator:
     def accounting_material(self):
         return read_private(self.personal.root.state / "accounting-recovery" / "intent.json")["blueprint"]["material"]
 
-    def context(self, purpose, *, _plan=None):
+    def context(self, purpose, *, _plan=None, _worker=None):
         plan, row = self.personal.plan if _plan is None else _plan, self.record()
         context = {"purpose": purpose, "repository_id": self.personal.repository_id,
             "original": data(getattr(self, "admission_issue", self.contract_issue())), "governance": self.personal.intent["governance"],
@@ -544,7 +546,14 @@ class PersonalCoordinator:
                 "Developer local tests and independent reviews remain mandatory. Never waive binding governance "
                 "or native merge restrictions; inspect relevant source and actual local failures.")
         from .personal_workers import PROMPT_VERSION
-        context.update(development_protocol=2, prompt_version=PROMPT_VERSION)
+        from .discovery_schema import contract_digest
+        version = _worker["context"]["prompt_version"] if _worker is not None else PROMPT_VERSION
+        if purpose == "code" and _worker is not None and _worker["purpose"] == "product":
+            version = 5 if version == 5 else 6 if version in (6, 7) else PROMPT_VERSION
+        context.update(development_protocol=2, prompt_version=version)
+        if version == PROMPT_VERSION:
+            context.update(contract_policy=plan["contract_policy"],
+                work_version=contract_digest(typed(Issue, context["original"]), **plan["contract_policy"]))
         context["scope_limit"] = "Only original-ticket behavior and its scoped tests in admitted paths; no unrelated features, suites or infrastructure."
         context["local_validation"] = "Developer must run newly written tests and affected focused regressions locally; temporary workspace artifacts must be removed. Local PASS is not independent approval or CI."
         if purpose != "original":
@@ -649,12 +658,12 @@ class PersonalCoordinator:
         if worker["context"].get("development_protocol") != 2:
             return action
         if worker["purpose"] == "develop":
-            require(worker["context"] == self.context("develop", _plan=self.worker_plan(worker)), "Original prospective development scope changed")
+            require(worker["context"] == self.context("develop", _plan=self.worker_plan(worker), _worker=worker), "Original prospective development scope changed")
             return replace(action, kind=self.development_kind(worker), exit_criteria=self.development_stage(worker, "DEVELOP"))
         if worker["purpose"] == "code" and worker["context"]["developer"] is not None:
             current = self.record()
             require(current["phase"] == "CODE" and current["developer"] == worker["context"]["developer"]
-                    and worker["context"] == self.context("code", _plan=self.worker_plan(worker)) and worker["request"]["revision"] == current["revision"],
+                    and worker["context"] == self.context("code", _plan=self.worker_plan(worker), _worker=worker) and worker["request"]["revision"] == current["revision"],
                     "Exact current logical Developer and committed review context required")
             developer = self.worker(worker["context"]["developer"])
             return replace(action, kind=self.development_kind(developer), exit_criteria=self.development_stage(developer, "CODE"))
@@ -802,7 +811,7 @@ class PersonalCoordinator:
         row = self.record()
         require(row is not None and row["original_review"] is not None, "Independent original-scope/policy admission is required")
         review = self.worker(row["original_review"])
-        require(review["purpose"] == "original" and review["context"] == {**self.context("original", _plan=self.worker_plan(review)), "revision": self.personal.admission_plan["checkout"]["head"]},
+        require(review["purpose"] == "original" and review["context"] == {**self.context("original", _plan=self.worker_plan(review), _worker=review), "revision": self.personal.admission_plan["checkout"]["head"]},
                 "Original scope/policy approval context differs")
         self.workers.actual(review, approval=True, accounted=True)
         return review
@@ -882,7 +891,7 @@ class PersonalCoordinator:
         if op == Operation.COMMIT:
             require(payload.subject == p["commit_message"] and payload.body == p["commit_body"], "Commit message differs from the approved local choice")
             candidate = self.worker(self.record()["candidate"])
-            require(candidate["purpose"] == "candidate" and candidate["context"] == self.context("candidate", _plan=self.worker_plan(candidate)), "Staged scope review is stale")
+            require(candidate["purpose"] == "candidate" and candidate["context"] == self.context("candidate", _plan=self.worker_plan(candidate), _worker=candidate), "Staged scope review is stale")
             self.workers.actual(candidate, approval=True, accounted=True)
 
     def observe_work_contract(self, worker):
@@ -1460,6 +1469,12 @@ class PersonalCoordinator:
                     self.memory.handoff()
                     return {"status": "HANDED_OFF", "execution": "STOPPED", "authority": "REVOKED"}
                 return self._run()
+            except (ADPError, OSError, ValueError, TypeError, KeyError) as error:
+                try:
+                    error.known_result = PersonalCoordinator.status(self)
+                except (ADPError, OSError, ValueError, TypeError, KeyError):
+                    pass  # An unavailable observation must never become COMPLETE.
+                raise
             finally:
                 self.stop_workers()
 
@@ -1481,7 +1496,6 @@ class PersonalCoordinator:
             return {"mode": "PERSONAL", "status": "OBSERVATION_UNAVAILABLE", "memory_health": observed["health"],
                 "foreground": "UNKNOWN", "status_authority": "NO_REPLACEMENT_OR_CANCELLATION_FROM_STATUS"}
         row = self.record()
-        require(row is None or row["generation"] == observed["state"]["generation"], "Retained generation differs; preserve historical receipts")
         phase = row["phase"] if row else "ENROLLED"
         decisions = []
         guards = []
@@ -1498,34 +1512,150 @@ class PersonalCoordinator:
             status = "ACTIVE_RESERVATION" if "ACTIVE_RESERVATION" in dispositions else status
         if self.clock() >= self.personal.plan["window"]["expires_at"] and status not in ("OWNER_NOT_ACTIVE", "BLOCKED_PROGRESS_GUARD"):
             status = "WINDOW_EXPIRED"
-        code_review = "NOT_RECORDED"
-        if phase == "LOCAL_DRAFT_CODE_REVIEWED":
-            try:
-                PersonalCoordinator.verify_local_review(self, _observation_only=True)
-                code_review = "CURRENT_LOCAL_SOURCE"
-            except (ADPError, OSError, ValueError, TypeError, KeyError):
-                code_review = "UNVERIFIED_OR_HISTORICAL"
-                if status == phase:
-                    status = "BLOCKED_CODE_REVIEW"
+        from .discovery_schema import contract_changes, contract_digest
+        revision = self.revision()
+        records = self.workers.records()
+        def sequence(worker):
+            return tuple(int(n) for n in worker["assignment"]["assignment_id"].split('-')) if worker["assignment"] else (0, 0)
+        records = sorted(records, key=sequence)
+        by_id = {w["request"]["id"]: w for w in records}
+        projected = {row[name] for name in ("original_review", "developer", "candidate", "code_review") if row and row[name] is not None}
+        for later in records:
+            if later["assignment"] is None:
+                continue
+            context = later["context"]
+            projected.update(i for i in (context.get("developer"), context.get("development_attempt", {}).get("predecessor")) if i in by_id)
+        native = getattr(self, "current_observation", None)
+        current_issue = next((i for i in native.snapshot.issues if i.identity.issue_id == self.personal.plan["issue_id"]), None) if native else None
+        try:
+            last_version = contract_digest(current_issue, **self.personal.plan.get("contract_policy", {})) if current_issue else None
+        except ADPError:
+            last_version = None  # Required current references/governing fields are unavailable.
+        try:
+            admitted_version = contract_digest(self.contract_issue(), **self.personal.plan.get("contract_policy", {}))
+        except ADPError:
+            admitted_version = None  # The old witness may lack a newly required reference.
+        current_work = {"admitted": admitted_version,
+            "last_observed": last_version,
+            "observed_at": native.snapshot.observed_at if native else None,
+            "last_observed_state": current_issue.state if current_issue else None, "freshness": "NOT_REOBSERVED_BY_STATUS"}
+        sources = {}
         workers = []
-        for r in self.workers.records():
-            actual = self.runtime.observe(r["request"]["id"])
-            bound = actual.request_id == r["request"]["id"] and actual.request_digest == digest(r["request"]) and actual.host == r["host"] == self.runtime.host
-            assignment = task["assignments"].get(r["assignment"]["assignment_id"]) if task else None
-            running = (bound and actual.status == RuntimeStatus.RUNNING and actual.stopped is False and assignment is not None
+        for worker in records:
+            request, retained = worker["request"], worker["observation"]
+            try:
+                actual = self.runtime.observe(request["id"])
+            except (ADPError, OSError, ValueError, TypeError, KeyError):
+                actual = None
+            bound = (actual is not None and actual.request_id == request["id"] and actual.request_digest == digest(request)
+                and actual.host == worker["host"] == self.runtime.host)
+            assignment = task["assignments"].get(worker["assignment"]["assignment_id"]) if task and worker["assignment"] else None
+            assigned = (assignment is not None and assignment["worker"] == "worker:" + request["id"]
+                and assignment["generation"] == request["generation"] and assignment["source_revision"] == request["revision"])
+            accounted = (assigned and retained is not None and worker["phase"] == "ACCOUNTED" and assignment["status"] == "accepted"
+                and assignment["result"] == self.workers.result(worker))
+            verified = False
+            if bound and retained is not None and data(actual) == retained:
+                try:
+                    self.workers.actual(worker, _historical=True)
+                    verified = True
+                except (ADPError, OSError, ValueError, TypeError, KeyError):
+                    pass
+            running = (assigned and bound and actual.status == RuntimeStatus.RUNNING and actual.stopped is False
                 and assignment["status"] == "pending" and assignment["generation"] == observed["state"]["generation"]
-                and assignment["worker"] == "worker:" + r["request"]["id"]
-                and r["request"]["generation"] == assignment["generation"]
-                and task["source_revision"] == assignment["source_revision"] == r["request"]["revision"])
-            workers.append({"role": r["purpose"], "phase": r["phase"], "request_id": r["request"]["id"],
-                "runtime_status": str(actual.status) if bound else "UNKNOWN", "stopped": actual.stopped if bound else None,
-                "verdict": r["observation"]["result"] if r["observation"] is not None else None,
-                "accounting": "ACCOUNTED" if r["phase"] == "ACCOUNTED" and assignment is not None and assignment["status"] == "accepted" else "UNSETTLED",
-                "projection": ("RECORDED" if row and (row["developer"] == r["request"]["id"] or row["code_review"] == r["request"]["id"]
-                    or r["purpose"] == "code" and r["observation"] is not None and r["observation"]["result"] in row["feedback"])
-                    else "PENDING" if r["phase"] == "ACCOUNTED" and r["purpose"] in ("develop", "code") else "ROLE_SPECIFIC"),
+                and task["source_revision"] == request["revision"])
+            policy = worker["context"].get("contract_policy", self.personal.admission_plan.get("contract_policy", {}))
+            try:
+                contract = "NOT_REOBSERVED" if current_issue is None else "APPLICABLE_TO_LAST_OBSERVATION" if not contract_changes(
+                    typed(Issue, worker["context"]["original"]), current_issue, **policy) else "DIFFERENT_LAST_OBSERVED_REQUIREMENTS"
+            except ADPError:
+                contract = "REQUIRED_OBSERVATION_UNAVAILABLE"
+            applicable_source = "HISTORICAL_SOURCE"
+            if request["revision"] == revision:
+                root = Path(request["workspace"])
+                if root not in sources:
+                    try:
+                        sources[root] = (source_seal(root), admin_seal(root))
+                    except (ADPError, OSError, ValueError, TypeError, KeyError):
+                        sources[root] = None
+                if sources[root] is None:
+                    applicable_source = "UNVERIFIED_CURRENT_SOURCE"
+                elif sources[root] == (worker["result_source"], worker["result_admin"]):
+                    applicable_source = "EXACT_CURRENT_SOURCE"
+                else:
+                    applicable_source = "SOURCE_OR_ADMIN_CHANGED"
+            item = observed["state"]["progress_guard"]["requirements"].get(worker["requirement"])
+            if row and row["phase"] == "DEVELOP" and worker["purpose"] == "code" and retained is not None and retained["result"] in row["feedback"] and item and item["last"] and item["last"]["action"]["hypothesis"] == "worker:" + request["id"]:
+                projected.add(request["id"])
+            projection = "RECORDED" if request["id"] in projected else "PENDING" if accounted and worker["purpose"] in ("develop", "code") else "ROLE_SPECIFIC"
+            if projection == "RECORDED" and (request["id"] not in {row[name] for name in ("original_review", "developer", "candidate", "code_review") if row and row[name] is not None}
+                    or applicable_source != "EXACT_CURRENT_SOURCE" or contract == "DIFFERENT_LAST_OBSERVED_REQUIREMENTS"):
+                projection = "HISTORICAL"
+            if worker["purpose"] in ("develop", "code") and worker["phase"] == "ACCOUNTED" and not accounted and request["id"] not in projected:
+                projection = "PENDING_RECORD_RECONCILIATION"
+            if projection == "PENDING" and item and worker["guard_context"] != self.guard._context(observed["state"], task):
+                projection = "PENDING_CONTEXT_RECONCILIATION"
+            workers.append({"role": worker["purpose"], "phase": worker["phase"], "request_id": request["id"],
+                "assignment": worker["assignment"]["assignment_id"] if worker["assignment"] else None,
+                "iteration": (worker["guard_context"] or {}).get("iteration"),
+                "work_version": worker["context"].get("work_version", "original-witness:" + digest(worker["context"]["original"])),
+                "source": request["revision"], "runtime_status": str(actual.status) if bound else "UNKNOWN",
+                "stopped": actual.stopped if bound else None,
+                "verdict": retained["result"] if verified else None,
+                "retained_outcome": retained["result"]["outcome"] if retained else None,
+                "observed_outcome": str(actual.result.outcome) if bound and actual.result is not None else None,
+                "delivery_outcome": assignment["result"]["outcome"] if assigned and assignment["status"] == "accepted" else None,
+                "evidence_status": "RUNTIME_VERIFIED" if verified else "RUNTIME_RECORD_CONFLICT" if bound and retained is not None and actual.status == RuntimeStatus.COMPLETED else "RETAINED_UNVERIFIED" if retained else "NOT_RECORDED",
+                "accounting": "ACCOUNTED" if accounted else "UNSETTLED", "projection": projection,
+                "applicability": {"contract": contract, "source": applicable_source, "policy": "NOT_REQUALIFIED_BY_STATUS"},
+                "witness": "workers/" + request["id"] + ".json", "receipt": retained["receipt"] if retained else None,
+                "elapsed_seconds": retained["elapsed_seconds"] if retained else None,
+                "samples": retained["samples"] if retained else None, "payload_bytes": retained["payload_bytes"] if retained else None,
                 "permission_to_continue": "NOT_GRANTED_BY_RESULT"})
-            if running and status == "ACTIVE_RESERVATION":status = "RUNNING"
+            if running and status == "ACTIVE_RESERVATION":
+                status = "RUNNING"
+        code_review = "NOT_RECORDED"
+        if row and row["code_review"] is not None:
+            reviewed = next((w for w in workers if w["request_id"] == row["code_review"]), None)
+            code_review = "RETAINED_EXACT_SOURCE" if reviewed and reviewed["role"] == "code" and reviewed["evidence_status"] == "RUNTIME_VERIFIED" and reviewed["accounting"] == "ACCOUNTED" and reviewed["applicability"]["source"] == "EXACT_CURRENT_SOURCE" and reviewed["verdict"]["outcome"] == "PASS" and reviewed["verdict"]["approved"] is True and reviewed["verdict"]["criteria"] == ["code"] else "HISTORICAL_OR_UNVERIFIED"
+        if phase == "LOCAL_DRAFT_CODE_REVIEWED" and code_review != "RETAINED_EXACT_SOURCE" and status == phase:
+            status = "BLOCKED_CODE_REVIEW"
+        if row and row.get("disposition") is not None and status == phase:
+            status = row["disposition"]["kind"]
+        effects = [{"identity": identifier, "operation": action["operation"], "canonical_status": action["status"], "source": action["revision"],
+            "observation_status": action["observation"]["status"] if action["observation"] else None,
+            "current_native": "NOT_REOBSERVED_BY_STATUS", "permission_to_continue": "NOT_GRANTED_BY_RESULT"}
+            for identifier, action in observed["state"]["execution"]["actions"].items() if action["task_key"] == key(self.task_id)]
+        native_blockers = []
+        if current_issue is not None:
+            if current_issue.state != "open":
+                native_blockers.append("CURRENT_TASK_CLOSED")
+            if self.track is not None:
+                from .discovery import selected_member
+                if selected_member(self.track.selection, current_issue) is not True or current_issue.identity in self.track.selection.context:
+                    native_blockers.append("CURRENT_TASK_REMOVED_FROM_SELECTION")
+            if current_work["last_observed"] is None:
+                native_blockers.append("REQUIRED_TASK_OBSERVATION_INCOMPLETE")
+            elif current_work["admitted"] is None:
+                native_blockers.append("CURRENT_CONTRACT_REASSESSMENT_REQUIRED")
+            elif current_work["admitted"] != current_work["last_observed"]:
+                native_blockers.append("WORK_CONTRACT_CHANGED")
+        if row and row["generation"] != observed["state"]["generation"]:
+            native_blockers.append("OWNING_GENERATION_CHANGED")
+        if not self.episode and observed["state"]["execution"].get("personal_grant") != self.personal.grant:
+            native_blockers.append("EXECUTION_GRANT_SUPERSEDED")
+        if self.personal.admission_plan["schema_version"] != 3:
+            native_blockers.append("FRESH_ENROLLMENT_REQUIRED")
+        if status == phase and native_blockers:
+            status = native_blockers[0]
+        permission = {"status": "NOT_GRANTED_BY_STATUS", "blocker": None if status == phase else status,
+            "native_blockers": native_blockers,
+            "next_action": "RECONCILE_ORIGINAL_RESULT" if any(w["projection"].startswith("PENDING") for w in workers)
+                else "REASSESS_CURRENT_REQUIREMENTS" if any(w["applicability"]["contract"] == "DIFFERENT_LAST_OBSERVED_REQUIREMENTS" for w in workers)
+                else "RECONCILE_ORIGINAL_EFFECT" if any(e["canonical_status"] != "OBSERVED" for e in effects)
+                else "WAIT_FOR_ORIGINAL_WORKER" if status == "RUNNING"
+                else "SETTLE_OR_CANCEL_OWNING_ATTEMPT" if any(b in native_blockers for b in ("CURRENT_TASK_CLOSED", "CURRENT_TASK_REMOVED_FROM_SELECTION"))
+                else "OBSERVE_CURRENT_ACTION_BOUNDARY" if status == phase else "RESOLVE_CURRENT_BLOCKER"}
         self.memory._view_boundary(observed)  # Closing canonical subject; no mixed writer prefix.
         return {"mode": "PERSONAL", "status": status, "phase": phase, "progress_guard": decisions, "guard_observations": guards,
             "code_review": code_review, "remote_scope": "NOT_REOBSERVED_BY_STATUS",
@@ -1533,7 +1663,10 @@ class PersonalCoordinator:
             "local_owner": observed["local_owner"], "generation": observed["state"]["generation"],
             "memory_health": observed["health"], "revision": self.revision(),
             "memory_checkpoint": observed["checkpoint"], "observation_scope": "COHERENT_COMMITTED_M1_NOT_REMOTE_READINESS",
-            "workers": workers, "status_authority": "OBSERVATION_ONLY_NO_REPLACEMENT_OR_CANCELLATION",
+            "workers": workers, "effects": effects, "work_contract": current_work, "permission": permission,
+            "status_authority": "OBSERVATION_ONLY_NO_REPLACEMENT_OR_CANCELLATION",
+            "check_policy": {"admitted_ci": "REQUIRED" if github_ci_required(self.personal.plan) else "NOT_REQUIRED",
+                "required_names": self.personal.plan["required_check_names"], "current_native": "NOT_REOBSERVED_BY_STATUS"},
             "check_results": row["gates"] if row else [], "product_acceptance": "NOT_ACCEPTED",
             "external_operations": "NOT_DELEGATED", "merge": "MANUAL",
             "expires_at": self.personal.plan["window"]["expires_at"], "runtime_qualification": "NOTRUN"}

@@ -15,8 +15,8 @@ from personal_fixtures import PersonalFixture
 from personal_track_fixtures import TrackFixture
 import test_personal_execution as previous
 from test_config import snapshot
-from adp.discovery_schema import digest, typed
-from adp.discovery_types import Identity, ReadinessReview
+from adp.discovery_schema import digest, typed, work_contract
+from adp.discovery_types import Identity, Issue, ReadinessReview
 from adp.errors import ADPError
 from adp.guard_types import data, Outcome
 from adp.personal_track_preparation import ContextAuthority, review_material, reviewed_identities, semantic_bundle, unsigned_policy
@@ -31,7 +31,7 @@ def context(purpose='original'):
     rules=Rules(checks=('unit',),reviews=1)
     sources=[data(SourceClaim(kind,reference,'a'*64,rules,100,200)) for kind,reference in (
         (SourceKind.OPERATOR,'operator:scope'),(SourceKind.GOVERNANCE,'git:HEAD:AGENTS.md'))]
-    value={'prompt_version':PROMPT_VERSION,'development_protocol':2,'purpose':purpose,'repository_id':native.repository.id,
+    value={'prompt_version':5,'development_protocol':2,'purpose':purpose,'repository_id':native.repository.id,
         'original':original,'governance':[{'path':'AGENTS.md','object':'b'*40,'content':'COMPLETE GOVERNANCE é\n'}],
         'paths':['product'],'feature_branch':'work/task','revision':'a'*40,'prescribed_checks':['unit'],
         'check_knowledge':'PRESENT','branch_rules':[{'required':['unit']}],
@@ -128,7 +128,7 @@ class RoleProjectionTests(unittest.TestCase):
 
     def test_explicit_prompt_version_refuses_old_unknown_or_foreign_role_without_rewriting(self):
         full=context();before=deepcopy(full)
-        for version in (None,2,3,4,6,True):
+        for version in (None,2,3,4,10,True):
             bad=deepcopy(full)
             if version is None:bad.pop('prompt_version')
             else:bad['prompt_version']=version
@@ -156,7 +156,7 @@ class WorkerContextEntryTests(PersonalFixture):
         full['original']['body']='REQUIRED é ACCEPTANCE\n'*2000
         self.assertGreater(len(prompt('original',full).encode()),32768)
         before=snapshot(self.base);state=self.c.memory.inspect()
-        with self.assertRaisesRegex(ADPError,'Unsafe or incomplete worker context'):
+        with self.assertRaisesRegex(ADPError,'Narrow the task'):
             self.c.workers.execute('original',full,self.a)
         self.assertEqual(self.requests,[]);self.assertEqual(self.c.memory.inspect(),state)
         self.assertEqual(snapshot(self.base),before)
@@ -183,6 +183,11 @@ class WorkerContextEntryTests(PersonalFixture):
         self.assertEqual(digest(captured[-1]['feedback'][-1]),captured[-1]['development_attempt']['finding'])
         self.assertEqual([json.loads(r.prompt.split('\n',1)[1])['purpose'] for r in self.requests],
             ['original','develop','develop','candidate','code'])
+        history = self.c.status()['workers']
+        developers = [w for w in history if w['role'] == 'develop']
+        self.assertEqual(developers[0]['projection'], 'HISTORICAL')
+        self.assertEqual([w['verdict']['outcome'] for w in developers], ['FAIL', 'PASS'])
+        self.assertTrue(all(w['accounting'] == 'ACCOUNTED' for w in developers))
 
 
 class WorkerContextTrackTests(TrackFixture):
@@ -213,7 +218,7 @@ class WorkerContextTrackTests(TrackFixture):
         captured=[];execute=PersonalWorkers.execute
         def observe(workers,purpose,full,workspace,**kwargs):
             rendered=prompt(purpose,full);visible=json.loads(rendered.split('\n',1)[1])
-            self.assertEqual(visible['original'],full['original']);self.assertEqual(visible['governance'],full['governance'])
+            self.assertEqual(visible['original'],json.loads(json.dumps(work_contract(typed(Issue, full['original']), **full['contract_policy']))));self.assertEqual(visible['governance'],full['governance'])
             if purpose=='original':
                 self.assertEqual(len(full['track_preparation']['originals']),3)
                 self.assertNotIn('snapshot',visible['track_preparation'])

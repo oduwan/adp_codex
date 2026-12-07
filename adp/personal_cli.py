@@ -524,10 +524,14 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
             blocker.update(subreason=exc.subreason,
                 operation=operation)
         report.update(status=exc.status, blockers=[blocker])
+        if isinstance(getattr(exc, "known_result", None), dict):
+            report["result"] = exc.known_result
     except BudgetRefusal as exc:
         report.update(status="BLOCKED", blockers=[{"code": exc.reason,
             "action": "Preserve the original limits and intent. Observe uncertain effects only; do not repeat or renew the operation.",
             **_cause_fields(exc)}])
+        if isinstance(getattr(exc, "known_result", None), dict):
+            report["result"] = exc.known_result
     except CanonicalPermissionError:
         report.update(status="BLOCKED", blockers=[{"code": "LOCAL_PATH_PROTECTION_UNVERIFIED",
             "subreason": "UNSAFE_PERMISSIONS", "operation": operation,
@@ -540,6 +544,8 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
         report.update(status="BLOCKED", blockers=[{"code": "PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED",
             "subreason": "UNKNOWN", "operation": operation,
             "action": "Reconcile the exact original plan, source, private state, permissions and retained receipts; do not reset or retry unknown effects."}])
+        if isinstance(getattr(error, "known_result", None), dict):
+            report["result"] = error.known_result
         reason = getattr(error, "reason", None)
         if type(reason) is str and reason in DIAGNOSTIC_REASONS:
             report["blockers"] = [{"code": reason,

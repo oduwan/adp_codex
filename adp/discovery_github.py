@@ -388,24 +388,44 @@ class GitHubDiscoveryAdapter:
                                    "Malformed timeline event/cross-reference; known issue retained")
             body = row.get("body") or ""
             text(body)
-            decisions = sorted(set(re.findall(r'https://github\.com/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)#issuecomment-([0-9]+)', body)))
-            require(len(decisions) <= 16, "Referenced decision inventory exceeds bounds")
-            for name, issue_number, comment_number in decisions:
-                reference = f"https://github.com/{name}/issues/{issue_number}#issuecomment-{comment_number}"
-                if name == repo.name and int(issue_number) == number:
+            from .discovery_schema import governing_references
+            pending, seen = list(governing_references(body)), set()
+            while pending:
+                reference = pending.pop(0)
+                if reference in seen:
                     continue
-                route = f"/repos/{name}/issues/{issue_number}/comments"
-                native = self._pages(route, label + ":decision:" + comment_number)
-                matches = [c for c in native if type(c) is dict and str(c.get("id")) == comment_number]
-                if len(matches) != 1:
-                    self._coverage(label + ":decision-missing:" + comment_number, route, "UNKNOWN", None, 0,
-                        "Required referenced decision is unavailable")
-                else:
-                    c = matches[0]
-                    comments += (Text(_id(c), c.get("body") or "", _author(c), c["updated_at"], reference),)
-            relations.extend(inferred(body, repo.name, API + base + ":body"))
+                seen.add(reference)
+                require(len(seen) <= 16, "Required governing reference closure exceeds bounds")
+                found = next((c for c in comments if c.source == reference), None)
+                if found is None and reference.startswith(repo.url + "/issues/" + str(number) + "#issuecomment-"):
+                    comment_id = reference.rsplit('issuecomment-', 1)[1]
+                    found = next((c for c in comments if c.id == comment_id or c.source.endswith('#' + comment_id)), None)
+                if found is None:
+                    match = re.fullmatch(r'https://github\.com/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)(?:#issuecomment-([0-9]+))?', reference)
+                    name, issue_number, comment_number = match.groups()
+                    require(NAME.fullmatch(name), "Unsupported authoritative native repository route")
+                    route = f"/repos/{name}/issues/{issue_number}"
+                    if comment_number is not None:
+                        native = comments_raw if name == repo.name and int(issue_number) == number else self._pages(route + "/comments", label + ":decision:" + comment_number)
+                        matches = [c for c in native if type(c) is dict and str(c.get("id")) == comment_number]
+                        require(len(matches) == 1 and matches[0].get("html_url", reference) == reference,
+                            "Required referenced native comment identity is unavailable")
+                        raw = matches[0]
+                        found = Text(_id(raw), raw.get("body") or "", _author(raw), raw["updated_at"], reference)
+                    else:
+                        raw = self._one(route, label + ":decision-issue:" + digest(reference))
+                        target = _target(raw)
+                        require(target.repository.lower() == name.lower() and target.number == int(issue_number),
+                            "Required authoritative Issue identity differs")
+                        found = Text(_id(raw), raw["title"] + "\n\n" + (raw.get("body") or ""), _author(raw), raw["updated_at"], reference)
+                    comments += (found,)
+                pending.extend(governing_references(found.body))
+            document_targets = {tuple(re.fullmatch(r'https://github\.com/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)', ref).groups())
+                for ref in seen if '#issuecomment-' not in ref}
+            relations.extend(edge for edge in inferred(body, repo.name, API + base + ":body")
+                if edge.kind != "RELATED" or (edge.target.repository, str(edge.target.number)) not in document_targets)
             for comment in comments:
-                if comment.source in {f"https://github.com/{name}/issues/{n}#issuecomment-{cid}" for name, n, cid in decisions}:
+                if comment.source in seen and '#issuecomment-' in comment.source:
                     relations.extend(inferred(comment.body, repo.name, comment.source))
             current = self._one(base, label + ":current")
             if current is None or _issue_revision(current) != _issue_revision(row):
@@ -443,7 +463,8 @@ class GitHubDiscoveryAdapter:
             milestone_known, labels_known, assignees_known)
         from .discovery_schema import validate_issue
         from .discovery_schema import contract_digest
-        issue = replace(issue, revision=contract_digest(issue))
+        if context:
+            issue = replace(issue, revision=contract_digest(issue))
         validate_issue(issue, repo)
         if "UNKNOWN" in issue.authors:
             self._coverage(label + ":authors", base, "UNKNOWN", None, 0, "Canonical source author identity unavailable")

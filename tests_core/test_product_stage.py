@@ -31,7 +31,7 @@ class StagePromptTests(unittest.TestCase):
         full.update(prompt_version=6, acceptance_policy={'github_ci': 'NOT_REQUIRED',
             'native_restrictions': 'PLAN_UNAVAILABLE is not absence'})
         self.assertEqual(hashlib.sha256(prompt('product', full).encode()).hexdigest(),
-            '07bc38231687e7cf985b35de824cd8b4e0e34f46b33827a8beeb5c663f11850f')
+            '702a7f3e095524861559e451bebd87d136a27e17888d1858e4da6cd15140b54d')
         native = Native()
         policy = observe_policy(native, native.target, 'refs/heads/trunk',
             personal=(native.repository, native.owner), expected_sha=BASE,
@@ -85,7 +85,7 @@ class CurrentStageTests(AdvanceFixture):
             ('PRODUCT_REVIEWED', 'PASS', 'ACCOUNTED'))
         self.assertEqual(result['permission_to_continue'], 'NOT_GRANTED_BY_RESULT')
         worker = self.c.worker(flow.record()['review'])
-        self.assertEqual(worker['context']['prompt_version'], 7)
+        self.assertEqual(worker['context']['prompt_version'], 9)
         visible = json.loads(worker['request']['prompt'].split('\n', 1)[1])
         self.assertEqual(visible, model_context('product', worker['context']))
         self.assertEqual(visible['acceptance_policy']['github_ci'], 'NOT_REQUIRED')

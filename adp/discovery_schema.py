@@ -26,6 +26,44 @@ def digest(value: object) -> str:
     return hashlib.sha256(encode(data(value) if is_dataclass(value) else value, MAX_BYTES)).hexdigest()
 
 
+def governing_references(body):
+    """Explicit native comment links and declared authoritative Issue sources.
+
+    Other Issue links stay context, never inferred requirements or dependencies.
+    Authoritative/architecture/decision lines and an Authoritative references
+    section are a supported explicit declaration, not a prose priority parser.
+    """
+    comments = set(re.findall(r'https://github\.com/[\w.-]+/[\w.-]+/issues/[1-9][0-9]*#issuecomment-[0-9]+', body))
+    declared, section = [], False
+    for line in body.splitlines():
+        if line.lstrip().startswith('#'):
+            section = bool(re.fullmatch(r'\s*#+\s+Authoritative references\s*', line, re.I))
+        if section or re.match(r'\s*(?:[-*]\s+)?(?:Authoritative(?: specification| references| decisions)?|Architecture|Decision)\s*:', line, re.I):
+            declared.extend(re.findall(r'https://github\.com/[\w.-]+/[\w.-]+/issues/[1-9][0-9]*(?:#issuecomment-[0-9]+)?', line))
+    references = tuple(sorted(comments | set(declared)))
+    require(len(references) <= 16, "Explicit governing reference inventory exceeds bounds")
+    return references
+
+
+def referenced_decisions(issue):
+    pending, visited, decisions = list(governing_references(issue.body)), set(), []
+    while pending:
+        reference = pending.pop(0)
+        if reference in visited:
+            continue
+        visited.add(reference)
+        require(len(visited) <= 16, "Required governing reference closure exceeds bounds")
+        number = reference.rsplit('issuecomment-', 1)[-1]
+        matches = [c for c in issue.comments if c.source == reference or
+            '#issuecomment-' in reference and reference.startswith(issue.url + '#') and (c.id == number or c.source.endswith('#' + number))]
+        require(len(matches) == 1, "Required referenced decision is unavailable: " + reference)
+        value = matches[0]
+        require(value.author != "UNKNOWN", "Required referenced decision author is unavailable: " + reference)
+        decisions.append((reference, value.author, value.body))
+        pending.extend(governing_references(value.body))
+    return sorted(decisions)
+
+
 def work_contract(issue: Issue, *, governing_labels=(), governing_assignees=False):
     """Current work meaning, independent of transport/history observations.
 
@@ -37,15 +75,7 @@ def work_contract(issue: Issue, *, governing_labels=(), governing_assignees=Fals
     """
     require(not governing_labels or issue.labels_observed, "Required governing label observation is unavailable")
     require(not governing_assignees or issue.assignees_observed, "Required governing assignee observation is unavailable")
-    references = sorted(set(re.findall(r'https://github\.com/[\w.-]+/[\w.-]+/issues/[1-9][0-9]*#issuecomment-[0-9]+', issue.body)))
-    decisions = []
-    for reference in references:
-        number = reference.rsplit('issuecomment-', 1)[1]
-        matches = [c for c in issue.comments if c.source == reference or
-            reference.startswith(issue.url + '#') and (c.id == number or c.source.endswith('#' + number))]
-        require(len(matches) == 1, "Required referenced decision is unavailable: " + reference)
-        require(matches[0].author != "UNKNOWN", "Required referenced decision author is unavailable: " + reference)
-        decisions.append((reference, matches[0].author, matches[0].body))
+    decisions = referenced_decisions(issue)
     return {"identity": data(issue.identity), "number": issue.number, "url": issue.url,
         "title": issue.title, "body": issue.body, "decisions": decisions,
         "disposition_notices": sorted(issue.notices),
@@ -66,7 +96,7 @@ def contract_changes(before: Issue, after: Issue, **policy):
 
 def contract_authors(issue: Issue):
     """Independent semantic judgments exclude actual governing authors only."""
-    return tuple(sorted(set(issue.authors) | {author for _, author, _ in work_contract(issue)["decisions"]}))
+    return tuple(sorted(set(issue.authors) | {row[1] for row in work_contract(issue)["decisions"]}))
 
 
 def key(identity: Identity) -> str:

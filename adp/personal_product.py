@@ -156,7 +156,7 @@ class PersonalProduct:
                 and self.review_selection(view, worker),
                 "Selected original Product execution/context differs")
         binding = self.review_binding(worker)
-        if worker["context"]["prompt_version"] == 7:
+        if worker["context"]["prompt_version"] in (7, 9):
             policy = worker["context"]["acceptance_policy"]
             require(policy["native_policy"] == view["facts"]["policy"]
                     and policy["base"] == {"ref": view["facts"]["base_ref"], "sha": view["facts"]["base_sha"]},
@@ -1523,7 +1523,6 @@ class PersonalProduct:
         return candidates[-1]
 
     def review_context(self, *, _latest=None, _worker=None, _facts=None, reassess_review=None):
-        context = self.c.context("code")
         code = self.c.worker(self.c.record()["code_review"])
         latest = self.qualified() if _latest is None else _latest
         if _worker is None and reassess_review is None and self.record()["review"] is not None:
@@ -1533,6 +1532,7 @@ class PersonalProduct:
                 # A template release is never a new attempt. Ordinary repeated
                 # REVIEW retains the existing exact context/request.
                 _worker = selected
+        context = self.c.context("code", _worker=_worker)
         if not self.c.episode and self.personal.grant is not None and not github_ci_required(self.personal.plan):
             # Waiving a CI gate does not hide actual retained failed-check facts
             # from the independent product judgment.
@@ -1550,13 +1550,13 @@ class PersonalProduct:
         from .personal_workers import PRODUCT_PROMPT_VERSION
         version = _worker["context"]["prompt_version"] if _worker is not None else (5 if self.c.episode else PRODUCT_PROMPT_VERSION)
         result["prompt_version"] = version
-        if version in (6, PRODUCT_PROMPT_VERSION):
+        if version in (6, 7, PRODUCT_PROMPT_VERSION):
             result["acceptance_policy"] = {"github_ci": "REQUIRED" if github_ci_required(self.personal.plan) else "NOT_REQUIRED",
                 "prescribed_checks": context["prescribed_checks"],
                 "historical_project_gates": "Retained historical observations; missing CI under superseded operator policy is not a current requirement or PASS.",
                 "local_validation": "Mandatory; assess actual failures and original acceptance requirements.",
                 "native_restrictions": "Binding; PLAN_UNAVAILABLE is not verified absence."}
-            if version == PRODUCT_PROMPT_VERSION:
+            if version in (7, PRODUCT_PROMPT_VERSION):
                 facts = self.review_stage_facts(latest, _worker) if _worker is not None or _facts is None else _facts
                 require(_facts is None or facts == _facts, "Original Product stage facts changed")
                 history = list(context["project_gates"])

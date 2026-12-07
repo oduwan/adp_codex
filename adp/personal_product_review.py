@@ -38,7 +38,9 @@ class ProductCoordinator(PersonalCoordinator):
             if observed.get("checkpoint") != result["memory_checkpoint"] or observed["health"] != "SYNCED":
                 return {"mode": "PERSONAL", "status": "OBSERVATION_UNAVAILABLE", "foreground": "UNKNOWN"}
             if not observed["local_owner"]:
-                result["product_review"] = {**unavailable, "reason": "OWNER_NOT_ACTIVE"}
+                retained = [w for w in result["workers"] if w["role"] == "product"]
+                result["product_review"] = {**unavailable, "reason": "OWNER_NOT_ACTIVE",
+                    "retained_worker": retained[-1] if retained else None}
             else:
                 try:
                     result["product_review"] = self.product.review_status()
@@ -231,12 +233,18 @@ class ProductCoordinator(PersonalCoordinator):
             # Read-only original handoff/reconnect, no released-owner lease.
             return self.advance_preview(choices, transport=transport)
         with invocation_lock(self.memory.control, memory=self.memory) as lease:
-            view, token, binding = self._advance_proposal(choices, transport)
-            if token is None:
-                return view
-            require(token == reviewed, "Advance changed under the original invocation lease")
             try:
+                view, token, binding = self._advance_proposal(choices, transport)
+                if token is None:
+                    return view
+                require(token == reviewed, "Advance changed under the original invocation lease")
                 result = self._advance_selected(choices, view, binding, lease, transport)
+            except (ADPError, OSError, ValueError, TypeError, KeyError) as error:
+                try:
+                    error.known_result = self.status()
+                except (ADPError, OSError, ValueError, TypeError, KeyError):
+                    pass
+                raise
             finally:
                 self.stop_workers()
         # NEXT owns its existing separate track/old-owner/child namespace path.

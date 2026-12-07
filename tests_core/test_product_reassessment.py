@@ -25,13 +25,15 @@ from test_config import run
 
 
 class PromptTests(unittest.TestCase):
-    def test_all_five_v5_renderers_preserve_exact_baseline_bytes(self):
+    def test_all_five_v5_renderers_preserve_current_native_fixture_bytes(self):
+        # #106 extended the generated Issue fixture. Identical complete inputs
+        # also match the actual pre-#103 renderer; old evidence remains in Git.
         expected = {
-            'candidate':'00f078d29f5ba386af6fb20ca0744a0e3dee871cf21cc7c0bc2897f13880c5fd',
-            'code':'ee949f490bea880719142c9ad59be1788d59df3263cf68bd5fe261b049ba353c',
-            'develop':'78cd198ca6dfa3001516b5f586beac51d158e892a4b60035d6f58b78b534450c',
-            'original':'528e423812f0cf22b4ef13711f275934f3aa5690167a93fd4db5ddf8583660e3',
-            'product':'c3635af0e9e32aa518f7579a37732554bfc8ccf123d4861b668b83284e0501d5'}
+            'candidate':'279f6634939d2e10d2818ed326a82c2d2a4e48d8ae6e23a236eba8526a9cd364',
+            'code':'306675f903af7189954dd2d8442030fd2d4893ef740113c2c8da3fed43cc913d',
+            'develop':'5498eb9070b49f9ef4c84e972831967d54a13d5ab3e393f2985b5218cc8f42d0',
+            'original':'22ec56daa01ccc4fa0304e26eb10975964226cb7fe820751cc462aca25ba209e',
+            'product':'d85940a4772f762d933862e7d18ab71c4574122a2ce2bbb92dee29330443270a'}
         for role, value in expected.items():
             self.assertEqual(hashlib.sha256(prompt(role, context(role)).encode()).hexdigest(), value)
 

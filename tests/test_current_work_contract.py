@@ -86,7 +86,10 @@ class CurrentContractTests(unittest.TestCase):
         self.assertEqual(contract_changes(original, edited), ("prerequisites",))
         snapshot = replace(self.snapshot, issues=(edited, self.snapshot.issues[1]))
         track = self.planner.plan((snapshot,), reviews=self.reviews)
-        self.assertEqual(track.candidates[0].status, Status.NEEDS_SPEC)
+        # #106 preserves semantic reassessment while exposing the actual
+        # unaccepted native dependency as the immediate readiness blocker.
+        self.assertEqual(track.candidates[0].status, Status.BLOCKED_DEPENDENCY)
+        self.assertEqual(track.candidates[0].reviews, (self.reviews[0],))
 
 
 if __name__ == "__main__":
