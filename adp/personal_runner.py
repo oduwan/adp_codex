@@ -470,7 +470,14 @@ class PersonalCoordinator:
             self.original_matches(original[0])
         self.current_observation = observation
         if self.track is not None:
-            self.track.prerequisites(observation, dispatch=True)
+            qualified = {}
+            self.track.prerequisites(observation, dispatch=True, _capture=qualified)
+            self.track.current_prerequisite_receipts = [{"identity": data(identity), "receipt": digest(entry[3]),
+                "source": entry[3]["source"], "tree": entry[3]["tree"], "merge": entry[3]["merge"],
+                "witness": str(self.track.completion_path(identity).relative_to(self.track.root)),
+                "applicability": "QUALIFIED_FOR_THIS_NATIVE_OBSERVATION_NOT_PERMISSION"}
+                for identity, entry in qualified.items() if type(entry) is tuple]
+            self.track.prerequisite_snapshot = observation.snapshot
             if self.record() is None or self.record()["phase"] in ("SCOPE", "FEATURE", "FEATURE_TRANSITION"):
                 self.track.native_base(self)
         else:
@@ -921,6 +928,7 @@ class PersonalCoordinator:
             current = self.track.role_prerequisites(observation.snapshot)
             from .discovery_types import ReadinessReview
             require(prerequisites["current_native"] == current["current_native"]
+                and prerequisites.get("accepted_observations", []) == current["accepted_observations"]
                 and self.track.review_claims(tuple(typed(ReadinessReview, r) for r in prerequisites["readiness_reviews"]))
                     == self.track.review_claims(tuple(typed(ReadinessReview, r) for r in current["readiness_reviews"])),
                 "Current prerequisite context changed before dispatch; retain the exact unlaunched assignment and refresh its proposal")

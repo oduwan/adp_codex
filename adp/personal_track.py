@@ -276,16 +276,20 @@ class PersonalTrack:
         require(len(matches) == 1, "Required current dependency witness unavailable")
         return matches[0]
 
-    def original_issue(self, identity, observed, *, allow_external=False):
-        from .discovery_schema import contract_changes
-        require(observed.identity == identity, "Wrong witnessed Issue identity")
-        expected = self.c.contract_issue() if data(identity) == self.link["identity"] else self.witnessed_issue(identity)
+    def contract_policy(self, identity):
         policy = dict(self.personal.plan["contract_policy"])
         pointer = read_private(self.root / "links" / (digest(identity) + ".json"), optional=True)
         if pointer is not None and pointer["directory"] != str(self.personal.directory):
             prior = load_state(Path(pointer["directory"])).admission_plan.get("contract_policy", {})
             policy = {"governing_labels": sorted(set(policy["governing_labels"]) | set(prior.get("governing_labels", ()))),
                 "governing_assignees": policy["governing_assignees"] or prior.get("governing_assignees", False)}
+        return policy
+
+    def original_issue(self, identity, observed, *, allow_external=False):
+        from .discovery_schema import contract_changes
+        require(observed.identity == identity, "Wrong witnessed Issue identity")
+        expected = self.c.contract_issue() if data(identity) == self.link["identity"] else self.witnessed_issue(identity)
+        policy = self.contract_policy(identity)
         changes = contract_changes(expected, observed, **policy)
         if changes and allow_external and data(identity) != self.link["identity"]:
             observation = getattr(self.c, "current_observation", None)
@@ -589,8 +593,19 @@ class PersonalTrack:
         planner = DependencyPlanner(authority=self.c.readiness_authority, clock=self.c.clock)
         reviews = tuple(r for r in getattr(self, "current_external_reviews", ()) if r.identity in identities
             and r.identity in issues and planner._verified((snapshot,), issues[r.identity], r, self.c.clock()))
-        from .discovery_schema import json_value
-        return {"current_native": json_value(encode(rows)), "readiness_reviews": [data(r) for r in reviews]}
+        from .discovery_schema import json_value, work_contract
+        for row in rows:
+            if "contract" not in row:
+                continue
+            identity = typed(Identity, row["contract"]["identity"])
+            policy = self.contract_policy(identity)
+            declarations = [r for r in reviews if r.identity == identity]
+            policy = {"governing_labels": sorted(set(policy["governing_labels"]) | {label for r in declarations for label in r.governing_labels}),
+                "governing_assignees": policy["governing_assignees"] or any(r.governing_assignees for r in declarations)}
+            row.update(contract=work_contract(issues[identity], **policy), governing_policy=policy)
+        accepted = getattr(self, "current_prerequisite_receipts", []) if snapshot is getattr(self, "prerequisite_snapshot", None) else []
+        return {"current_native": json_value(encode(rows)), "readiness_reviews": [data(r) for r in reviews],
+            "accepted_observations": [r for r in accepted if typed(Identity, r["identity"]) in identities]}
 
     def qualify_external(self, identity, subject):
         fields(subject, "kind review")

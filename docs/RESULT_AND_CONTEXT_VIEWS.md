@@ -48,7 +48,10 @@ increase Worker limits. No token usage or performance saving is inferred.
 
 For new later-role inputs, prerequisite material from Scope is an explicitly
 historical witness link. The role also receives the current native prerequisite
-contract closure and currently authenticated independent review claims. Those
+contract closure, currently authenticated independent review claims and compact
+references to ADP completion receipts qualified by that native observation.
+Each prerequisite contract includes the union of selected, prior admitted and
+verified external governing-field declarations. Those
 claims are context, never dispatch authority. A fresh actual admission qualifies
 acceptance again and refuses a changed prerequisite subject before launch. The
 selected task's own PR/base has its separate operation bindings; it is excluded

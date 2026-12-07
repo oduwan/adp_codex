@@ -52,17 +52,29 @@ class CurrentRoleContextTests(unittest.TestCase):
         snapshot = replace(snapshot, issues=(first, dependency, unrelated))
         authority = Authority()
         reviews = list(assessed(snapshot, authority))
-        reviews[1] = authority.sign((snapshot,), replace(reviews[1], evidence=None, completed=True))
+        reviews[1] = authority.sign((snapshot,), replace(reviews[1], evidence=None, completed=True, governing_labels=('dep:governed',)))
         coordinator = SimpleNamespace(contract_issue=lambda:first, readiness_authority=authority,
             personal=SimpleNamespace(plan={'contract_policy':{},'issue_id':first.identity.issue_id,
                 'window':{'expires_at':200}}), clock=lambda:100)
         track = PersonalTrack.__new__(PersonalTrack)
         track.c, track.personal, track.current_external_reviews = coordinator, coordinator.personal, tuple(reviews)
         coordinator.track = track
+        track.contract_policy = lambda identity:{'governing_labels':[], 'governing_assignees':False}
+        track.current_prerequisite_receipts = [{'identity':data(dependency.identity), 'receipt':'controlled-existing-receipt'}]
+        track.prerequisite_snapshot = snapshot
         current = track.role_prerequisites(snapshot)
         self.assertEqual([r['contract']['number'] for r in current['current_native']], [2])
         self.assertEqual(len(current['readiness_reviews']),1)
         self.assertTrue(current['readiness_reviews'][0]['completed'])
+        self.assertEqual(len(current['accepted_observations']), 1)
+        governed = replace(snapshot, issues=(first,replace(dependency,labels=('dep:governed',)),unrelated))
+        signed = authority.sign((governed,),replace(reviews[1],evidence=None))
+        track.current_external_reviews = (signed,)
+        label_context = track.role_prerequisites(governed)
+        self.assertEqual(track.review_claims((signed,)),track.review_claims((reviews[1],)))
+        self.assertNotEqual(label_context['current_native'],current['current_native'])
+        self.assertFalse(label_context['accepted_observations'])
+        track.current_external_reviews = tuple(reviews)
         # A newly edited body does not acquire the old signed DONE claim.
         edited = replace(snapshot, issues=(first, replace(dependency, body='New prerequisite acceptance'), unrelated))
         self.assertFalse(track.role_prerequisites(edited)['readiness_reviews'])
