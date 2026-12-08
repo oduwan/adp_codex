@@ -260,6 +260,56 @@ class RequiredSourceConsistencyTests(unittest.TestCase):
                         self.prefix + '/issues/1/' + path + '?per_page=100&page=1': Response(200, payload)})
                     self.assertEqual(complete_snapshot(current, (current.issues[0].identity,)), not changed)
 
+    def test_native_comment_routes_do_not_hide_identified_conflicts(self):
+        for field, value in (('url', 'https://api.github.com/repos/alpha/product/issues/comments/98'),
+                ('url', None), ('id', 98)):
+            with self.subTest(field=field, value=value):
+                row = self.comment('Acceptance v2'); row[field] = value
+                if value is None: row.pop(field)
+                current, _ = discover([issue(1, body='Decision: ' + self.reference), issue(2)], task=1, changed={
+                    self.route:Response(200, [self.comment()]),
+                    self.prefix + '/issues/1/timeline?per_page=100&page=1': Response(200, [{**row, 'event':'commented'}])})
+                self.assertFalse(complete_snapshot(current, (current.issues[0].identity,)))
+                bound = next(c for c in current.coverage if ':decision-comment:' in c.name and c.name.endswith(':contract'))
+                self.assertNotIn('ABSENT', bound.detail)
+
+    def test_native_document_routes_do_not_hide_identified_conflicts(self):
+        for field, value in (('url', 'https://api.github.com/repos/alpha/product/issues/9'),
+                ('url', None), ('number', 9)):
+            with self.subTest(field=field, value=value):
+                row = issue(2, body='Changed authoritative requirement'); row[field] = value
+                if value is None: row.pop(field)
+                current, _ = discover([issue(1, body='Architecture: https://github.com/alpha/product/issues/2'), issue(2)],
+                    task=1, changed={self.prefix + '/issues/1/timeline?per_page=100&page=1': Response(200,
+                        [{'event':'cross-referenced', 'source':{'issue':row}}])})
+                self.assertFalse(complete_snapshot(current, (current.issues[0].identity,)))
+
+    def test_collection_identity_conflicts_are_unavailable_not_complete_absence(self):
+        for field in ('id', 'all-identities'):
+            broken = self.comment(); broken.pop('id')
+            if field == 'all-identities':
+                broken = {'body':'Unidentifiable native row'}
+            with self.subTest(field=field):
+                current, _ = discover(self.rows(), selection=Selection('repo-opaque-A'), changed={self.route:(
+                    Response(200, [self.comment()]), Response(200, [broken]))})
+                bound = next(c for c in current.coverage if ':decision-comment:' in c.name and c.name.endswith(':contract'))
+                self.assertEqual(bound.status, 'UNKNOWN')
+                self.assertNotIn('ABSENT', bound.detail)
+
+    def test_refused_inventory_does_not_invent_a_second_missing_observation(self):
+        from unittest.mock import patch
+        for kind in ('page-size', 'inventory-size'):
+            with self.subTest(kind=kind):
+                per_page = 3 if kind == 'page-size' else 100
+                route = self.route.replace('100', str(per_page))
+                others = [self.comment('Discussion', reference=self.reference.replace('99', str(n)), identifier=n) for n in (100,101,102)]
+                with patch('adp.discovery_github.MAX_ITEMS', 3):
+                    current, _ = discover(self.rows(), selection=Selection('repo-opaque-A'), per_page=per_page,
+                        changed={route:(Response(200, [self.comment()]), Response(200, others + [self.comment()]))})
+                by_number = {i.number:i for i in current.issues}
+                self.assertTrue(complete_snapshot(current, (by_number[2].identity,)))
+                self.assertFalse(complete_snapshot(current, (by_number[1].identity,)))
+
     def test_duplicate_required_comment_does_not_establish_a_current_witness(self):
         for rows in ([self.comment(), self.comment()], [self.comment(), self.comment('Acceptance v2')]):
             current, _ = discover(self.rows(), selection=Selection('repo-opaque-A'), changed={self.route:(

@@ -162,7 +162,8 @@ def _document_contract(item):
 
 def _comment_identity(path, identifier, item):
     match = re.fullmatch(r"/repos/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)/comments", path)
-    require(match and type(item) is dict and type(item.get("id")) in (str, int)
+    require(match and re.fullmatch(r"[1-9][0-9]*", identifier)
+            and type(item) is dict and type(item.get("id")) in (str, int)
             and str(item["id"]) == identifier,
             "Required native comment operands unavailable")
     base = "/repos/" + match[1] + "/issues/" + match[2]
@@ -361,6 +362,24 @@ class GitHubDiscoveryAdapter:
         self._coverage_items = [replace(c, status=failed[c.name], detail="Required native source identity changed or became unavailable")
             if c.name in failed and c.status != "CHANGED" else c for c in self._coverage_items]
 
+    def _document_routes(self, row):
+        # A conflicting route cannot hide a positively identified native
+        # document. Reuse its existing purpose witness; retain no side cache.
+        routes = set()
+        url = row.get("url", "")
+        if type(url) is str and re.fullmatch(re.escape(API) + r"/repos/[\w.-]+/[\w.-]+/issues/[1-9][0-9]*", url):
+            routes.add(url.removeprefix(API))
+        try:
+            identifier = _id(row)
+            for c in self._coverage_items:
+                if ":decision-issue:" in c.name and c.name.endswith(":identity"):
+                    expected = {"id": identifier, "url": c.source.lower(), "number": int(c.source.rsplit("/", 1)[1])}
+                    if c.digest == self._fingerprint(c.source.removeprefix(API), expected):
+                        routes.add(c.source.removeprefix(API))
+        except (ADPError, KeyError, TypeError, ValueError, AttributeError):
+            pass
+        return routes
+
     def _observe_comments(self, path, rows, *, complete, identifier=None, pointer=False):
         prefix = (API + path + "#issuecomment-").lower()
         bindings = {}
@@ -372,7 +391,22 @@ class GitHubDiscoveryAdapter:
                 continue
             bindings.setdefault(number, set()).add(c.name)
         for number, names in bindings.items():
-            matches = [r for r in rows if type(r) is dict and str(r.get("id")) == number]
+            def identifies(row):
+                if type(row) is not dict:
+                    return False
+                if str(row.get("id")) == number:
+                    return True
+                expected_url = "https://github.com/" + path.split("/repos/", 1)[1].removesuffix("/comments") + "#issuecomment-" + number
+                if row.get("html_url") == expected_url or row.get("url") == API + path.partition("/issues/")[0] + "/issues/comments/" + number:
+                    return True
+                try:
+                    value = {"id": _id(row), "comment_id": number, "url": expected_url.lower()}
+                    return any(c.name.removesuffix(":identity") + ":contract" in names
+                        and c.name.endswith(":identity") and c.digest == self._fingerprint(path, value)
+                        for c in self._coverage_items)
+                except (ADPError, KeyError, TypeError, ValueError, AttributeError):
+                    return False
+            matches = [r for r in rows if identifies(r)]
             bound_path = path + "#issuecomment-" + number
             for row in matches:
                 try:
@@ -391,7 +425,12 @@ class GitHubDiscoveryAdapter:
                 # own collection coverage still retains that partial status.
                 self._check_bound_observation(bound_path, values, names, complete=len(matches) == 1)
             if not matches or len(matches) != 1:
-                absent = complete and not matches
+                try:
+                    identities = [_comment_identity(path, str(r["id"]), r) for r in rows]
+                    valid_inventory = len({v["comment_id"] for v in identities}) == len({v["id"] for v in identities}) == len(identities)
+                except (ADPError, KeyError, TypeError, ValueError, AttributeError):
+                    valid_inventory = False
+                absent = complete and not matches and not pointer and valid_inventory
                 self._check_bound_observation(bound_path, {"absent": True} if absent else None, names, complete=complete,
                     detail="Required comment ABSENT from complete native inventory" if absent else
                         "Required comment unavailable in partial, failed or conflicting native observation")
@@ -412,19 +451,32 @@ class GitHubDiscoveryAdapter:
             for value in values:
                 if type(value) is not dict:
                     continue
-                url = value.get("url", "")
-                if type(url) is str and re.fullmatch(re.escape(API) + r"/repos/[\w.-]+/[\w.-]+/issues/[1-9][0-9]*", url):
-                    self._observe_document(url.removeprefix(API), value, pointer=not inventory)
+                for route in self._document_routes(value):
+                    self._observe_document(route, value, pointer=not inventory)
                 # Timeline's native commented payload is a comment observation;
                 # arbitrary event text is never interpreted as an operand.
                 if row.get("event") == "commented":
-                    match = re.fullmatch(re.escape(API) + r"/repos/([\w.-]+/[\w.-]+)/issues/comments/([0-9]+)", url) if type(url) is str else None
-                    if match:
-                        routes = {c.source.removeprefix(API).partition("#issuecomment-")[0]
-                            for c in self._coverage_items if c.source.endswith("#issuecomment-" + match[2])
-                            and c.source.lower().startswith((API + "/repos/" + match[1] + "/").lower())}
-                        for route in routes:
-                            self._observe_comments(route, [row], complete=complete, identifier=match[2], pointer=True)
+                    # Identify first, then validate every supplied route. A
+                    # contradictory/missing URL must not hide a known native ID.
+                    repos, identifiers = set(), {str(row.get("id"))}
+                    native = re.match(r"/repos/([\w.-]+/[\w.-]+)/issues/[1-9][0-9]*/timeline$", path)
+                    if native:
+                        repos.add(native[1].lower())
+                    for field in ("url", "issue_url", "html_url"):
+                        supplied = row.get(field)
+                        match = re.fullmatch(re.escape(API) + r"/repos/([\w.-]+/[\w.-]+)/issues/comments/([0-9]+)", supplied) if type(supplied) is str else None
+                        if match:
+                            repos.add(match[1].lower()); identifiers.add(match[2])
+                        web = re.fullmatch(r"https://github.com/([\w.-]+/[\w.-]+)/issues/[1-9][0-9]*#issuecomment-([0-9]+)", supplied) if type(supplied) is str else None
+                        if web:
+                            repos.add(web[1].lower()); identifiers.add(web[2])
+                    bindings = set()
+                    for c in self._coverage_items:
+                        match = re.fullmatch(re.escape(API) + r"(/repos/([\w.-]+/[\w.-]+)/issues/[1-9][0-9]*/comments)#issuecomment-([0-9]+)", c.source)
+                        if ":decision-comment:" in c.name and match and match[2].lower() in repos and match[3] in identifiers:
+                            bindings.add((match[1], match[3]))
+                    for route, number in bindings:
+                        self._observe_comments(route, [row], complete=complete, identifier=number, pointer=True)
 
     def _observe_inventory(self, initial, rows, *, complete):
         # Only known inventory members support an absence comparison. An
@@ -471,7 +523,9 @@ class GitHubDiscoveryAdapter:
 
     def _one(self, path, name):
         response = self._get(path)
-        self._observe_document(path, response.body if response.status == 200 and type(response.body) is dict else None)
+        row = response.body if response.status == 200 and type(response.body) is dict else None
+        for route in {path} | (self._document_routes(row) if row is not None else set()):
+            self._observe_document(route, row)
         if response.status != 200 or type(response.body) is not dict:
             status, detail = self._failure(response)
             self._coverage(name, path, status, None, 0, detail, response)
@@ -480,12 +534,15 @@ class GitHubDiscoveryAdapter:
         return response.body
 
     def _pages(self, path, name, query=""):
-        items = self._read_pages(path, name, query)
+        obtained = []
+        items = self._read_pages(path, name, query, _obtained=obtained)
         complete = self._coverage_items[-1].status == "COMPLETE"
-        self._observe_payload(path, items, complete=complete)
+        # Observe each obtained payload once, including rows refused by the
+        # returned inventory's existing bounds. Discarding is not a new read.
+        self._observe_payload(path, obtained, complete=complete)
         return items
 
-    def _read_pages(self, path, name, query=""):
+    def _read_pages(self, path, name, query="", *, _obtained):
         items, page = [], 1
         seen = set()
         while page <= self.max_pages:
@@ -496,17 +553,14 @@ class GitHubDiscoveryAdapter:
                 self._coverage(name, path, status if not items else "PARTIAL", items, page - 1, detail, response)
                 return items
             batch = response.body
+            _obtained.extend(batch)
             if len(batch) > self.per_page:
-                # The bounded response was observed even though its inventory
-                # cannot be accepted. Do not lose known governing changes.
-                self._observe_payload(path, batch, complete=False)
                 self._coverage(name, path, "PARTIAL", items, page - 1, "Page exceeds requested inventory bound")
                 return items
             duplicate = any(self._fingerprint(path, item) in seen for item in batch)
             seen.update(self._fingerprint(path, item) for item in batch)
             items.extend(batch)
             if len(items) > MAX_ITEMS or duplicate:
-                self._observe_payload(path, batch, complete=False)
                 items = items[:MAX_ITEMS]
                 self._coverage(name, path, "PARTIAL", items, page, "Duplicate/overlapping pages or inventory bound exceeded")
                 return items
