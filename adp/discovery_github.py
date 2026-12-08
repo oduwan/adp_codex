@@ -149,8 +149,27 @@ def _issue_revision(item: dict) -> str:
 
 def _document_contract(item):
     target = _target(item)
+    require(type(item.get("title")) is str and "body" in item
+            and (item["body"] is None or type(item["body"]) is str) and _author(item) != "UNKNOWN",
+            "Required native document operands unavailable")
     return {"id": target.issue_id, "url": item["url"].lower(), "number": target.number,
-        "body": item["title"] + "\n\n" + (item.get("body") or ""), "author": _author(item)}
+        "body": item["title"] + "\n\n" + (item["body"] or ""), "author": _author(item)}
+
+
+def _comment_contract(path, identifier, item):
+    match = re.fullmatch(r"/repos/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)/comments", path)
+    require(match and type(item) is dict and type(item.get("id")) in (str, int)
+            and str(item["id"]) == identifier and type(item.get("body")) is str
+            and _author(item) != "UNKNOWN",
+            "Required native comment operands unavailable")
+    base = "/repos/" + match[1] + "/issues/" + match[2]
+    reference = "https://github.com/" + match[1] + "/issues/" + match[2] + "#issuecomment-" + identifier
+    for field, expected in (("html_url", reference), ("issue_url", API + base),
+            ("url", API + "/repos/" + match[1] + "/issues/comments/" + identifier)):
+        require(field not in item or type(item[field]) is str and item[field].lower() == expected.lower(),
+                "Required native comment identity/route differs")
+    return {"id": _id(item), "comment_id": identifier, "url": reference.lower(),
+        "body": item["body"] or "", "author": _author(item)}
 
 
 def _pull_contract(item):
@@ -311,12 +330,100 @@ class GitHubDiscoveryAdapter:
                 retry = max(0, int(reset) - self._now)
         self._coverage_items.append(Coverage(name, status, API + path, self._fingerprint(path, values), pages, detail, retry))
 
-    def _check_bound_observation(self, path, values, names):
-        """Later native knowledge cannot leave a dependent witness complete."""
-        self._coverage_items = [replace(c, status="UNKNOWN" if values is None else "CHANGED",
-            detail="Required native operand changed or became unavailable during this observation")
-            if c.name in names and c.status == "COMPLETE" and (
-                values is None or c.digest != self._fingerprint(path, values)) else c for c in self._coverage_items]
+    def _check_bound_observation(self, path, values, names, *, complete=True, detail=None):
+        """Keep the old witness; later facts can invalidate, never heal it."""
+        changed = []
+        for c in self._coverage_items:
+            if c.name in names and c.status in ("COMPLETE", "UNKNOWN"):
+                status = ("CHANGED" if values is not None and c.digest != self._fingerprint(path, values)
+                    else "UNKNOWN" if values is None or not complete else c.status)
+                if status != c.status:
+                    c = replace(c, status=status, detail=detail or
+                        "Required native operand changed or became unavailable during this observation")
+            changed.append(c)
+        self._coverage_items = changed
+
+    def _observe_comments(self, path, rows, *, complete, identifier=None):
+        prefix = (API + path + "#issuecomment-").lower()
+        bindings = {}
+        for c in self._coverage_items:
+            if ":decision-comment:" not in c.name or not c.name.endswith(":contract") or not c.source.lower().startswith(prefix):
+                continue
+            number = c.source[len(prefix):]
+            if identifier is not None and number != identifier:
+                continue
+            bindings.setdefault(number, set()).add(c.name)
+        for number, names in bindings.items():
+            matches = [r for r in rows if type(r) is dict and str(r.get("id")) == number]
+            bound_path = path + "#issuecomment-" + number
+            for row in matches:
+                try:
+                    values = _comment_contract(path, number, row)
+                except (ADPError, KeyError, TypeError, ValueError, AttributeError):
+                    values = None
+                # A validated matching row is positive source evidence even
+                # if unrelated discussion pages failed. The reading caller's
+                # own collection coverage still retains that partial status.
+                self._check_bound_observation(bound_path, values, names, complete=len(matches) == 1)
+            if not matches or len(matches) != 1:
+                absent = complete and not matches
+                self._check_bound_observation(bound_path, {"absent": True} if absent else None, names, complete=complete,
+                    detail="Required comment ABSENT from complete native inventory" if absent else
+                        "Required comment unavailable in partial, failed or conflicting native observation")
+
+    def _observe_payload(self, path, rows, *, complete):
+        """Only already-supported native payload shapes, without extra reads."""
+        if re.fullmatch(r"/repos/[\w.-]+/[\w.-]+/issues/[1-9][0-9]*/comments", path):
+            self._observe_comments(path, rows, complete=complete)
+        inventory = re.fullmatch(r"/repos/([\w.-]+/[\w.-]+)/issues", path)
+        for row in rows:
+            if type(row) is not dict:
+                continue
+            # Native relation lists and cross-reference events may supply full
+            # Issue documents. Target-only projections do not assert content.
+            values = [row]
+            if row.get("event") == "cross-referenced" and type(row.get("source")) is dict:
+                values.append(row["source"].get("issue"))
+            for value in values:
+                if type(value) is not dict:
+                    continue
+                url = value.get("url", "")
+                if type(url) is str and re.fullmatch(re.escape(API) + r"/repos/[\w.-]+/[\w.-]+/issues/[1-9][0-9]*", url):
+                    if inventory or "title" in value or "body" in value:
+                        self._observe_document(url.removeprefix(API), value)
+                # Timeline's native commented payload is a comment observation;
+                # arbitrary event text is never interpreted as an operand.
+                if row.get("event") == "commented" and ("body" in row or "user" in row):
+                    match = re.fullmatch(re.escape(API) + r"/repos/([\w.-]+/[\w.-]+)/issues/comments/([0-9]+)", url) if type(url) is str else None
+                    if match:
+                        routes = {c.source.removeprefix(API).partition("#issuecomment-")[0]
+                            for c in self._coverage_items if c.source.endswith("#issuecomment-" + match[2])
+                            and c.source.lower().startswith((API + "/repos/" + match[1] + "/").lower())}
+                        for route in routes:
+                            self._observe_comments(route, [row], complete=complete, identifier=match[2])
+    def _observe_inventory(self, initial, rows, *, complete):
+        # Only known inventory members support an absence comparison. An
+        # explicit governing document outside that work inventory remains an
+        # independently read operand, not an invented missing task.
+        def targets(values):
+            result = set()
+            for row in values:
+                target = _target(row)
+                require(target.repository.lower() == self.name.lower(), "Foreign inventory source")
+                result.add(row["url"].lower())
+            return result
+        try:
+            before, after = targets(initial), targets(rows)
+            complete = complete and self._membership(rows) is not None
+        except (ADPError, KeyError, TypeError, ValueError, AttributeError):
+            before = {r.get("url", "").lower() for r in initial if type(r) is dict and type(r.get("url")) is str}
+            after = {r.get("url", "").lower() for r in rows if type(r) is dict and type(r.get("url")) is str}
+            complete = False
+        for c in tuple(self._coverage_items):
+            if ":decision-issue:" in c.name and c.name.endswith(":contract") and c.source.lower() in before - after:
+                self._check_bound_observation(c.source.removeprefix(API), {"absent": True} if complete else None, {c.name},
+                    detail="Required document ABSENT from complete native inventory" if complete else
+                        "Required document unavailable in incomplete native inventory")
 
     def _observe_document(self, path, row):
         names = {c.name for c in self._coverage_items if ":decision-issue:" in c.name
@@ -341,6 +448,12 @@ class GitHubDiscoveryAdapter:
         return response.body
 
     def _pages(self, path, name, query=""):
+        items = self._read_pages(path, name, query)
+        complete = self._coverage_items[-1].status == "COMPLETE"
+        self._observe_payload(path, items, complete=complete)
+        return items
+
+    def _read_pages(self, path, name, query=""):
         items, page = [], 1
         seen = set()
         while page <= self.max_pages:
@@ -352,12 +465,16 @@ class GitHubDiscoveryAdapter:
                 return items
             batch = response.body
             if len(batch) > self.per_page:
+                # The bounded response was observed even though its inventory
+                # cannot be accepted. Do not lose known governing changes.
+                self._observe_payload(path, batch, complete=False)
                 self._coverage(name, path, "PARTIAL", items, page - 1, "Page exceeds requested inventory bound")
                 return items
             duplicate = any(self._fingerprint(path, item) in seen for item in batch)
             seen.update(self._fingerprint(path, item) for item in batch)
             items.extend(batch)
             if len(items) > MAX_ITEMS or duplicate:
+                self._observe_payload(path, batch, complete=False)
                 items = items[:MAX_ITEMS]
                 self._coverage(name, path, "PARTIAL", items, page, "Duplicate/overlapping pages or inventory bound exceeded")
                 return items
@@ -418,11 +535,52 @@ class GitHubDiscoveryAdapter:
             else:
                 comments_raw = []
                 self._coverage(label + ":comments", base + "/comments", "NOTRUN", None, 0, "Non-governing discussion is outside this decision")
+            comments = tuple(sorted((Text(_id(c), c.get("body") or "", _author(c), c["updated_at"],
+                c.get("html_url") or f"{API}{base}/comments#{_id(c)}") for c in comments_raw), key=lambda c: c.id))
+            body = row.get("body") or ""
+            text(body)
+            from .discovery_schema import governing_references
+            pending, seen = list(governing_references(body)), set()
+            while pending:
+                reference = pending.pop(0)
+                if reference in seen:
+                    continue
+                seen.add(reference)
+                require(len(seen) <= 16, "Required governing reference closure exceeds bounds")
+                match = re.fullmatch(r'https://github\.com/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)(?:#issuecomment-([0-9]+))?', reference)
+                name, issue_number, comment_number = match.groups()
+                require(NAME.fullmatch(name), "Unsupported authoritative native repository route")
+                route = f"/repos/{name}/issues/{issue_number}"
+                if comment_number is not None:
+                    same_issue = name.lower() == repo.name.lower() and int(issue_number) == number
+                    if same_issue and not comments_loaded:
+                        self._coverage_items = [c for c in self._coverage_items if c.name != label + ":comments"]
+                        comments_raw = self._pages(base + "/comments", label + ":comments")
+                        comments_loaded = True
+                    native = comments_raw if same_issue else self._pages(route + "/comments", label + ":decision:" + comment_number)
+                    matches = [c for c in native if type(c) is dict and str(c.get("id")) == comment_number]
+                    require(len(matches) == 1, "Required referenced native comment identity is unavailable")
+                    raw = matches[0]
+                    contract = _comment_contract(route + "/comments", comment_number, raw)
+                    source_path = route + "/comments#issuecomment-" + comment_number
+                    complete = next(c.status == "COMPLETE" for c in reversed(self._coverage_items) if c.source.lower() == (API + route + "/comments").lower())
+                    self._coverage(label + ":decision-comment:" + digest(reference) + ":contract", source_path,
+                        "COMPLETE" if complete else "UNKNOWN", contract, 1,
+                        "" if complete else "Required comment read is incomplete")
+                    found = Text(contract["id"], contract["body"], contract["author"], raw["updated_at"], reference)
+                else:
+                    raw = self._one(route, label + ":decision-issue:" + digest(reference))
+                    target = _target(raw)
+                    require(target.repository.lower() == name.lower() and target.number == int(issue_number)
+                            and raw["url"].lower() == (API + route).lower(), "Required authoritative Issue identity differs")
+                    document = _document_contract(raw)
+                    self._coverage(label + ":decision-issue:" + digest(reference) + ":contract", route, "COMPLETE", document, 1)
+                    found = Text(document["id"], document["body"], document["author"], raw["updated_at"], reference)
+                comments = tuple(c for c in comments if c.id != found.id and c.source != reference) + (found,)
+                pending.extend(governing_references(found.body))
             timeline = self._pages(base + "/timeline", label + ":timeline")
             dependencies = self._pages(base + "/dependencies/blocked_by", label + ":blocked_by")
             children = self._pages(base + "/sub_issues", label + ":sub_issues")
-            comments = tuple(sorted((Text(_id(c), c.get("body") or "", _author(c), c["updated_at"],
-                c.get("html_url") or f"{API}{base}/comments#{_id(c)}") for c in comments_raw), key=lambda c: c.id))
             relations = [Relation("BLOCKED_BY", _target(dep), "NATIVE", API + base + "/dependencies/blocked_by") for dep in dependencies]
             relations.extend(Relation("SUB_ISSUE", _target(child), "NATIVE", API + base + "/sub_issues") for child in children)
             notices = []
@@ -440,47 +598,6 @@ class GitHubDiscoveryAdapter:
                 except (ADPError, KeyError, TypeError, ValueError):
                     self._coverage(label + ":invalid-timeline:" + str(event_index), base + "/timeline", "PARTIAL", None, 0,
                                    "Malformed timeline event/cross-reference; known issue retained")
-            body = row.get("body") or ""
-            text(body)
-            from .discovery_schema import governing_references
-            pending, seen = list(governing_references(body)), set()
-            while pending:
-                reference = pending.pop(0)
-                if reference in seen:
-                    continue
-                seen.add(reference)
-                require(len(seen) <= 16, "Required governing reference closure exceeds bounds")
-                found = next((c for c in comments if c.source == reference), None)
-                if found is None and reference.startswith(repo.url + "/issues/" + str(number) + "#issuecomment-"):
-                    comment_id = reference.rsplit('issuecomment-', 1)[1]
-                    found = next((c for c in comments if c.id == comment_id or c.source.endswith('#' + comment_id)), None)
-                if found is None:
-                    match = re.fullmatch(r'https://github\.com/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)(?:#issuecomment-([0-9]+))?', reference)
-                    name, issue_number, comment_number = match.groups()
-                    require(NAME.fullmatch(name), "Unsupported authoritative native repository route")
-                    route = f"/repos/{name}/issues/{issue_number}"
-                    if comment_number is not None:
-                        same_issue = name.lower() == repo.name.lower() and int(issue_number) == number
-                        if same_issue and not comments_loaded:
-                            self._coverage_items = [c for c in self._coverage_items if c.name != label + ":comments"]
-                            comments_raw = self._pages(base + "/comments", label + ":comments")
-                            comments_loaded = True
-                        native = comments_raw if same_issue else self._pages(route + "/comments", label + ":decision:" + comment_number)
-                        matches = [c for c in native if type(c) is dict and str(c.get("id")) == comment_number]
-                        require(len(matches) == 1 and matches[0].get("html_url", reference) == reference,
-                            "Required referenced native comment identity is unavailable")
-                        raw = matches[0]
-                        found = Text(_id(raw), raw.get("body") or "", _author(raw), raw["updated_at"], reference)
-                    else:
-                        raw = self._one(route, label + ":decision-issue:" + digest(reference))
-                        target = _target(raw)
-                        require(target.repository.lower() == name.lower() and target.number == int(issue_number),
-                            "Required authoritative Issue identity differs")
-                        document = _document_contract(raw)
-                        self._coverage(label + ":decision-issue:" + digest(reference) + ":contract", route, "COMPLETE", document, 1)
-                        found = Text(document["id"], document["body"], document["author"], raw["updated_at"], reference)
-                    comments += (found,)
-                pending.extend(governing_references(found.body))
             document_targets = {tuple(re.fullmatch(r'https://github\.com/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)', ref).groups())
                 for ref in seen if '#issuecomment-' not in ref}
             relations.extend(edge for edge in inferred(body, repo.name, API + base + ":body")
@@ -627,21 +744,15 @@ class GitHubDiscoveryAdapter:
         # offer a transaction; drift is reported rather than silently mixed.
         refreshed_issues = self._pages(prefix + "/issues", "issues-refresh", "state=all&sort=created&direction=asc")
         refreshed_pulls = self._pages(prefix + "/pulls", "pulls-refresh", "state=all&sort=created&direction=asc")
+        self._observe_inventory(issue_rows, refreshed_issues,
+            complete=next(c.status == "COMPLETE" for c in reversed(self._coverage_items) if c.name == "issues-refresh"))
         final_rows = {}
         for row in refreshed_issues:
             try:
                 if type(row) is dict and "pull_request" not in row:
                     final_rows[_id(row)] = row
-                    if type(row.get("number")) is int:
-                        self._observe_document(prefix + "/issues/" + str(row["number"]), row)
             except ADPError:
                 continue  # Inventory coverage retains the missing identity.
-        initial_documents = {row.get("url", "").lower() for row in issue_rows if type(row) is dict}
-        final_documents = {row.get("url", "").lower() for row in final_rows.values()}
-        for c in tuple(self._coverage_items):
-            if (":decision-issue:" in c.name and c.name.endswith(":contract")
-                    and c.source.lower() in initial_documents - final_documents):
-                self._observe_document(c.source.removeprefix(API), None)
         for number in pulls:
             route = prefix + "/pulls/" + str(number)
             matches = [row for row in refreshed_pulls if type(row) is dict and row.get("number") == number]

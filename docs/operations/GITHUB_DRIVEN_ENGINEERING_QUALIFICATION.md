@@ -1,3 +1,15 @@
+# Current #107 general-invariant completion — in progress
+
+The 2026-12-08 reassessment reopened #109/#110/#112 at `bcc700b`.
+Their current issue bodies govern completion; #108/#111 remain completed and
+source-applicable. The earlier readiness/no-unresolved-findings claim below is
+superseded. Preserve every earlier archive, passing/failed result and live
+cause-UNKNOWN. A refreshed exact candidate and invariant/path/owner proof map
+will be recorded after all reopened criteria and independent reviews pass.
+No installation, pilots/reset, live acceptance, merge/release or full #58 ran.
+
+---
+
 # GitHub-driven engineering corrections — #107
 
 GitHub defines current desired work; ADP retains execution history and reconciles

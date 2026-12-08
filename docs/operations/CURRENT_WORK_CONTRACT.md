@@ -127,3 +127,26 @@ source, permit, owner or expected-old checkpoint retain their refusal fence;
 the old request can never redispatch even if its old contract appears again.
 The runtime-directory binding and optional retirement field extend fresh Worker records in place; old
 pilots are neither migrated nor reset by this correction.
+
+
+Required-source consistency applies to all supported native Issue documents and
+Issue comments. The existing observer binds route/native identity and required
+content/author once, then invalidates every dependent current witness on later
+known contradiction or unavailability. Governing operands are resolved before
+later context reads; unchanged content, timestamps and unrelated discussion do
+not demand a new judgment. Contradicted witnesses never heal within that read.
+
+| Existing acquisition / consumer | Bound meaning and qualification |
+| --- | --- |
+| Governing Issue detail and ordinary current detail | Native route/ID, title/body/author; later `_one` observations share the bound owner. |
+| Initial/closing work inventory | Full native documents can contradict a bound source. Only a previously observed member's complete authenticated absence proves absence; partial/malformed inventory is UNKNOWN. Explicitly read context outside that inventory is not an invented missing task. |
+| Own comments, preloaded or loaded lazily by a transitive reference | Same purpose binding as external comments; no found-Text shortcut bypasses identity/author checks. |
+| Other Issue/repository comments and transitive Issue/comment declarations | Existing bounded closure and pages only; native identity/route and body/author are required, not the whole discussion. |
+| Native relationship rows / cross-reference Issue payloads | Already obtained full document operands propagate known drift; incomplete semantic payloads invalidate to UNKNOWN. Target-identity-only projections assert no content or deletion. |
+| Native `commented` timeline payload | Verified native comment fields can contradict an earlier required comment; arbitrary event text is not source authority. |
+| Partial/failed pages and complete comment absence | Known changed rows remain CHANGED, including already obtained rows refused by page/inventory bounds. A validated equivalent required row preserves an earlier complete witness; the acquiring caller retains its own partial coverage. Missing partial rows are unavailable/UNKNOWN; complete authenticated absence is a distinct CHANGED/ABSENT observation, never empty acceptance. |
+| Readiness, current-contract admission and `read_originals` | Consume the same observer coverage. Old judgments/witnesses stay historical; consistent changed meaning requires the corresponding independent judgment. |
+
+No new reference kind, fetch, persistent source cache or reconciliation service
+is introduced. Purpose-required PR coverage, historical unmerged classification,
+explicit repository ownership and network/role limits are unchanged.
