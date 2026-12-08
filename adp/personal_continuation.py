@@ -120,7 +120,10 @@ def _subject(c):
         private = read_private(c.personal.state / name, optional=True)
         if private is None:
             continue
-        require(all(e["phase"] == "COMPLETE" for e in private.get("execution", [])), "Reconcile retained execution first")
+        if name == "product.json":
+            from .personal_product import PersonalProduct
+            private = PersonalProduct.retained_record(c)
+        require(all(e["phase"] in ("COMPLETE", "INTERRUPTED") for e in private.get("execution", [])), "Reconcile retained execution first")
         intents = private.get("intents", [])
         if name == "publication.json":
             intents = [{"action": private["action_id"]}]

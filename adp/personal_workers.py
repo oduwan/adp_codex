@@ -596,7 +596,7 @@ class PersonalWorkers:
             return True  # Existing callers retain their stopped-result fence.
         if row["phase"] != "RETIRED":
             return False
-        require(row["purpose"] == "original" and row["observation"] is None
+        require(row["purpose"] in ROLES and row["observation"] is None
                 and row["result_source"] is None and row["result_admin"] is None,
                 "Nonexecution cannot contain a Worker result")
         fields(row["retirement"], "base observed settlement")
@@ -615,11 +615,12 @@ class PersonalWorkers:
     def retire(self, row):
         """Finish one final-admission refusal under the original M1/M2 identity."""
         require(self._scope() is not None, "Owning invocation is required for nonexecution settlement")
-        require(row["purpose"] == "original" and row["phase"] in ("PREPARED", "RETIRING", "RETIRED")
+        require(row["purpose"] in ROLES and row["phase"] in ("PREPARED", "RETIRING", "RETIRED")
                 and row == self.record(row["request"]["id"]) and row["observation"] is None,
-                "Only the original unsubmitted request can retire")
+                "Only the exact unsubmitted request can retire")
         if row["phase"] == "RETIRED":
             require(self.settled(row), "Nonexecution is unsettled")
+            self.c.worker_retired(row)
             return row
         observed = self._not_started(row)
         request = typed(WorkerRequest, row["request"])
@@ -661,6 +662,7 @@ class PersonalWorkers:
             row["retirement"]["settlement"] = head
             row["phase"] = "RETIRED"
             self.save(row)
+        self.c.worker_retired(row)
         return row
 
     def fence(self):
@@ -672,6 +674,7 @@ class PersonalWorkers:
                     self.retire(row)
                 elif row["phase"] == "RETIRED":
                     require(self.settled(row), "Nonexecution is unsettled")
+                    self.c.worker_retired(row)
             rows = self.records()
             requests = {row["request"]["id"] for row in rows}
             state = self.c.memory.observation()
@@ -802,8 +805,7 @@ class PersonalWorkers:
                 try:
                     self.c.authorize_worker(row)
                 except ADPError:
-                    if purpose == "original":
-                        self.retire(row)
+                    self.retire(row)
                     raise
                 row["phase"] = "SUBMITTED"
                 self.save(row)

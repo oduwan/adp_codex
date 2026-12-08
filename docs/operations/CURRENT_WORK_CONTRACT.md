@@ -107,15 +107,29 @@ Controlled fixtures establish changed engineering behavior, not a diagnosis of
 either incident or genuine product acceptance. Dynamic selection/NEXT belongs to
 the successor #106; full #58 and live acceptance remain deferred.
 
-A final Scope admission refusal may occur after the original request has been
+A final Worker admission refusal may occur after the exact request has been
 allocated. With the native runtime positively proving NOT_STARTED and the
 original managed runtime directory, source, owner, assignment and Guard permit still bound, the existing
 Worker journal records RETIRING then RETIRED. One canonical checkpoint changes
 that exact M1 assignment to incomplete/result=None and abandons its original
 M2 reservation. The Guard records UNKNOWN attempt accounting, never a Worker
 verdict or completion. Restart finishes the same intent once; status reports
-SETTLED_NONEXECUTION, NOT_STARTED and no stopped/result claim. This path is
-limited to the original Scope request; delivered results retain ACCOUNTED.
+SETTLED_NONEXECUTION, NOT_STARTED and no stopped/result claim. This same path
+applies to original, develop, candidate, code and product; delivered results
+retain ACCOUNTED. No result-only projector accepts RETIRED.
+
+Direct RUN preserves prior result pointers and actual source/effects. Candidate
+also abandons its original enclosing commit reservation as UNKNOWN partial work
+and records INTERRUPTED in the run journal, preserving observed STAGE without
+inventing COMMIT or Candidate rejection. The interrupted run cannot reserve
+another commit on text reversion. Product REVIEW/reassessment records its bound
+execution as INTERRUPTED, without a verdict/receipt or changing the prior review
+pointer. CORRECT retains its original intent, feedback and publication history
+and marks the enclosing execution INTERRUPTED. It is not a sixth Worker purpose.
+These owner projections replay from the authenticated retirement checkpoint
+before forward consent/currentness checks, including on a cold base coordinator.
+They neither construct new GitHub ports nor settle independently uncertain
+effects. An enclosing operation with actual partial work is not called unrun.
 
 Every retained original request still consumes its single Scope allowance.
 Changed work therefore exposes CONTRACT_JUDGMENT_BUDGET_EXHAUSTED when that

@@ -336,8 +336,10 @@ class ProductCoordinator(PersonalCoordinator):
         pending = [{"action": identifier, "operation": a["operation"], "phase": a["status"]} for identifier, a in actions.items()
             if a["task_key"] == key(self.task_id) and a["status"] != "OBSERVED"]
         product = read_private(self.personal.state / "product.json", optional=True)
+        if product is not None:
+            product = PersonalProduct.retained_record(self)
         retained = [{"approval": e["approval"], "operation": e["view"]["operation"], "phase": e["phase"]}
-            for e in product["execution"] if e["phase"] != "COMPLETE"] if product else []
+            for e in product["execution"] if e["phase"] not in ("COMPLETE", "INTERRUPTED")] if product else []
         intents = list(product["intents"]) if product else []
         report = read_private(self.personal.state / "report.json", optional=True)
         publication = read_private(self.personal.state / "publication.json", optional=True)

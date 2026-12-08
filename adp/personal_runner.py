@@ -210,7 +210,7 @@ class PersonalCoordinator:
                     and type(row["generation"]) is int and row["generation"] > 0,
                     "Personal execution journal or generation changed")
             require(row["phase"] in ("SCOPE", "FEATURE", "FEATURE_TRANSITION", "DEVELOP", "STAGE", "CANDIDATE", "COMMIT",
-                    "SOURCE_TRANSITION", "CODE", "CHECKS", "CHECKS_TRANSITION", "CANDIDATE_REJECTED", "LOCAL_DRAFT_CODE_REVIEWED")
+                    "SOURCE_TRANSITION", "CODE", "CHECKS", "CHECKS_TRANSITION", "CANDIDATE_REJECTED", "LOCAL_DRAFT_CODE_REVIEWED", "INTERRUPTED")
                     and type(row["observations"]) is int and 0 <= row["observations"] <= self.personal.plan["window"]["maximum_check_observations"]
                     and type(row["feedback"]) is list and len(row["feedback"]) <= 8
                     and type(row["gates"]) is list and len(row["gates"]) <= 3, "Malformed personal phase or finite accounting")
@@ -226,10 +226,16 @@ class PersonalCoordinator:
             feature = observed if self.personal.feature == root else reader(self.personal.feature)
             require(feature == row["feature_administration"], "Feature Git administration changed")
 
-    def save(self, row):
+    def save(self, row, *, _factual=False):
         from .personal_read_frame import forbid_writes
         forbid_writes()
-        self.live()
+        if _factual:
+            observed = self.memory.observation()
+            require(self.workers._scope() is not None and observed["health"] == "SYNCED" and observed["local_owner"]
+                    and row["generation"] == observed["state"]["generation"],
+                    "Original owning factual projection required")
+        else:
+            self.live()
         create_private(self.personal.state)
         atomic(self.path, encode(row, LIMIT))
 
@@ -681,6 +687,36 @@ class PersonalCoordinator:
             developer = self.worker(worker["context"]["developer"])
             return replace(action, kind=self.development_kind(developer), exit_criteria=self.development_stage(developer, "CODE"))
         return action
+
+    def worker_retired(self, worker):
+        """Project a settled no-result fact through its existing operation owners."""
+        require(self.workers.settled(worker) and worker["phase"] == "RETIRED",
+                "Original canonical nonexecution settlement required")
+        row = self.record()
+        if worker["purpose"] == "candidate" and row["coordination"] is not None:
+            coordination = row["coordination"]
+            origin = self.source_origin(historical=True)
+            stage = row["actions"].get("stage:" + origin["label"])
+            require(row["phase"] == "CANDIDATE" and row["developer"] == worker["context"]["developer"]
+                    and coordination["label"] == "commit:" + origin["label"]
+                    and worker["context"].get("source_origin", origin) == origin
+                    and (row["developer"] is None or worker["context"]["developer_local_result"]
+                        == self.worker(row["developer"])["observation"]["result"])
+                    and origin["source"] == worker["source"] == source_seal(self.personal.feature)
+                    and worker["admin"] == admin_seal(self.personal.feature)
+                    and worker["request"]["revision"] == row["revision"] == self.revision()
+                    and stage is not None and stage["operation"] == Operation.STAGE and stage["status"] == "OBSERVED"
+                    and stage["revision"] == worker["request"]["revision"]
+                    and "commit:" + origin["label"] not in row["actions"]
+                    and row["candidate"] is None
+                    and all(a["status"] == "OBSERVED" and a.get("worktree", {}).get("status", "OBSERVED") == "OBSERVED"
+                        for a in row["actions"].values()),
+                    "Original Candidate coordination/effects differ")
+            self.conclude(typed(Permit, coordination["permit"]), self.workers._retirement_reference(worker),
+                Outcome.UNKNOWN, next_phase="INTERRUPTED", _interrupted=True)
+        if (self.personal.state / "product.json").exists():
+            from .personal_product import PersonalProduct
+            PersonalProduct.retire_worker(self, worker)
 
     def worker_accounted(self, worker):
         """Save the actual result pointer before a terminal M2 decision returns."""
@@ -1136,7 +1172,7 @@ class PersonalCoordinator:
         self.save(row)
         return permit
 
-    def conclude(self, permit, reference, outcome=Outcome.PASS, *, next_phase=None):
+    def conclude(self, permit, reference, outcome=Outcome.PASS, *, next_phase=None, _interrupted=False):
         requirement = permit.decision.baseline.requirement_id
         _, _, item = self.guard._snapshot(self.task_id, requirement)
         row = self.record()
@@ -1148,7 +1184,7 @@ class PersonalCoordinator:
                     "Coordinator result has no live original reservation")
             coordination["observation"] = data(Observation(outcome, (reference,), tuple(item["unresolved"])))
             coordination["next_phase"] = next_phase
-            self.save(row)  # Preserve the exact intended accounting before M2.
+            self.save(row, **({"_factual": True} if _interrupted else {}))  # Original accounting intent precedes M2.
         measured = typed(Observation, coordination["observation"])
         require(measured.evidence == (reference,) and measured.outcome == outcome and coordination["next_phase"] == next_phase,
                 "Retained coordinator result differs")
@@ -1156,8 +1192,16 @@ class PersonalCoordinator:
             internal = (row["schema_version"] == 3 and row["phase"] == "SOURCE_TRANSITION"
                 and row["developer"] is not None and coordination["label"] == "commit:" + row["developer"]
                 and measured.outcome == Outcome.PASS)
-            observe = self.guard.observe_stage if internal else self.guard.observe
-            observe(self.task_id, requirement, permit, measured)
+            if _interrupted:
+                require(outcome == Outcome.UNKNOWN and next_phase == "INTERRUPTED"
+                        and item["active"]["id"] == permit.token
+                        and item["active"]["context"] == coordination["context"]
+                        and item["active"]["action"] == coordination["action"],
+                        "Original interrupted coordinator reservation differs")
+                self.guard.abandon(self.task_id, requirement, evidence_reference=reference)
+            else:
+                observe = self.guard.observe_stage if internal else self.guard.observe
+                observe(self.task_id, requirement, permit, measured)
         else:
             require(item["last"] is not None and item["last"]["observation"] == coordination["observation"]
                     and item["last"]["context"] == coordination["context"] and item["last"]["action"] == coordination["action"],
@@ -1165,8 +1209,9 @@ class PersonalCoordinator:
         row["coordination"] = None
         if next_phase is not None:
             row["phase"] = next_phase
-        self.save(row)
-        self.allowed(requirement)
+        self.save(row, **({"_factual": True} if _interrupted else {}))
+        if not _interrupted:
+            self.allowed(requirement)
 
     def finish_transition(self):
         row = self.record()
@@ -1249,6 +1294,8 @@ class PersonalCoordinator:
             from .discovery_schema import work_contract
             if work_contract(self.contract_issue(), **self.personal.plan["contract_policy"]) != _work:
                 raise PersonalBlocked("ADVANCE_WORK_CONTRACT_CHANGED", "The current contract changed after the finite preview. Obtain its current proposal within the original paths, roles and limits; no old token or judgment is retargeted.")
+        if (self.record() or {}).get("phase") == "INTERRUPTED":
+            raise PersonalBlocked("INTERRUPTED_NONEXECUTION", "The original Candidate did not execute; preserve staged partial work and consumed allowances. Replan within actual authority or explicitly cancel/supersede.")
         caps = self.runtime.capabilities()
         require(type(self.runtime) is CodexExecRuntime, "Personal execution requires the actual Codex runtime")
         if not all((caps.independent_contexts, caps.workspace_write, caps.observe, caps.cancel)):
@@ -1457,6 +1504,11 @@ class PersonalCoordinator:
                     if operation in ("cancel", "supersede"):
                         self.live()
                         self.workers.fence()
+                        if (self.personal.state / "product.json").exists():
+                            from .personal_product import PersonalProduct
+                            require(all(e["phase"] in ("COMPLETE", "INTERRUPTED")
+                                for e in PersonalProduct.retained_record(self)["execution"]),
+                                "Reconcile the original Product execution before explicit cancellation")
                         state = self.memory.observation()["state"]
                         from .personal_episode import settled_guards
                         require(settled_guards(self.personal, state)

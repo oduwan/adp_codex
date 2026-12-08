@@ -73,29 +73,30 @@ class PersonalProduct:
         self.specification = Requirement(self.c.task_id, "personal-product-effects", ("exact-effects-observed",))
         self.ci_specification = Requirement(self.c.task_id, "personal-post-pr-validation", ("prescribed-ci-qualified",))
 
-    def record(self, *, _observed=None):
-        row = read_private(self.path, optional=True)
-        observed = self.c.memory.observation() if _observed is None else _observed
+    @staticmethod
+    def retained_record(c, *, _observed=None):
+        row = read_private(c.personal.state / "product.json", optional=True)
+        observed = c.memory.observation() if _observed is None else _observed
         if row is None:
             require(observed["health"] == "SYNCED" and observed["state"]["schema_version"] == 3,
                     "Execution needs synchronized explicitly upgraded memory")
-            require(not any(a["operation"] in (Operation.PR, Operation.MERGE) and a["task_key"] == key(self.c.task_id)
+            require(not any(a["operation"] in (Operation.PR, Operation.MERGE) and a["task_key"] == key(c.task_id)
                 for a in observed["state"]["execution"]["actions"].values()),
                 "Missing product intent history cannot authorize replacement effects")
             return None
         fields(row, "schema_version setup generation intents pull gates review execution correction publications")
-        require(type(row["schema_version"]) is int and row["schema_version"] == (2 if self.c.episode else 1)
-                and row["setup"] == self.personal.intent["approval"]
+        require(type(row["schema_version"]) is int and row["schema_version"] == (2 if c.episode else 1)
+                and row["setup"] == c.personal.intent["approval"]
                 and row["generation"] == observed["state"]["generation"]
                 and type(row["intents"]) is list and len(row["intents"]) <= 4
                 and type(row["execution"]) is list and len(row["execution"]) <= 8
-                and type(row["gates"]) is list and len(row["gates"]) <= self.personal.plan["window"]["maximum_check_observations"]
+                and type(row["gates"]) is list and len(row["gates"]) <= c.personal.plan["window"]["maximum_check_observations"]
                 and type(row["publications"]) is list and len(row["publications"]) <= 2,
                 "Product identity, generation or finite history differs")
         for intent in row["intents"]:
             fields(intent, "view approval binding action requirement reservation observation")
             require(intent["view"]["operation"] in ("PR", "MERGE")
-                    and intent["approval"] == self.token(intent["view"], intent["binding"])
+                    and intent["approval"] == PersonalProduct.token(intent["view"], intent["binding"])
                     and intent["action"] == digest({"personal-product": intent["view"]}), "Product consent changed")
             require("availability" not in intent["view"]["facts"]["policy"]
                     or intent["view"].get("plan_disabled_rules_assent") == PLAN_ASSENT,
@@ -103,22 +104,116 @@ class PersonalProduct:
         for execution in row["execution"]:
             fields(execution, "view approval binding phase checks result reservation")
             require(execution["view"]["operation"] in ("CI", "REVIEW", "CORRECT")
-                    and execution["approval"] == self.token(execution["view"], execution["binding"])
-                    and execution["phase"] in ("PREPARED", "SUBMITTED", "COMPLETE")
+                    and execution["approval"] == PersonalProduct.token(execution["view"], execution["binding"])
+                    and execution["phase"] in ("PREPARED", "SUBMITTED", "COMPLETE", "INTERRUPTED")
                     and type(execution["checks"]) is list and len(execution["checks"]) <= 32, "Malformed retained execution")
             for check in execution["checks"]:
                 typed(RequiredCheck, check)
+            if execution["phase"] == "INTERRUPTED":
+                worker = c.worker(execution["reservation"]["request_id"])
+                require(execution["result"] == PersonalProduct.nonexecution_result(c, worker, execution, row),
+                        "Retained interrupted execution differs")
         for publication in row["publications"]:
             fields(publication, "revision action legacy")
             sha(publication["revision"]); fingerprint(publication["action"])
             require(type(publication["legacy"]) is bool, "Malformed publication history")
         return row
 
-    def save(self, row):
+    def record(self, *, _observed=None):
+        return self.retained_record(self.c, _observed=_observed)
+
+    @staticmethod
+    def save_record(c, row):
         from .personal_read_frame import forbid_writes
         forbid_writes()
-        create_private(self.personal.state)
-        atomic(self.path, encode(row, LIMIT))
+        create_private(c.personal.state)
+        atomic(c.personal.state / "product.json", encode(row, LIMIT))
+
+    def save(self, row):
+        self.save_record(self.c, row)
+
+    @staticmethod
+    def nonexecution_result(c, worker, entry, row):
+        require(worker["phase"] == "RETIRED" and c.workers.settled(worker)
+                and entry["reservation"] == PersonalProduct.review_binding(worker)
+                and entry["view"]["operation"] in ("REVIEW", "CORRECT")
+                and entry["view"]["setup"] == c.personal.intent["approval"]
+                and entry["view"]["generation"] == worker["request"]["generation"]
+                and entry["approval"] == PersonalProduct.token(entry["view"], entry["binding"]),
+                "Exact interrupted operation/Worker binding differs")
+        if entry["view"]["operation"] == "REVIEW":
+            require(worker["purpose"] == "product" and entry["view"]["revision"] == worker["request"]["revision"]
+                    and entry["view"]["validation"] == worker["context"]["validation_binding"]
+                    and entry["view"]["pull"] == worker["context"]["pull"]
+                    and entry["view"].get("reassessment") == worker["context"].get("reassessment"),
+                    "Original interrupted REVIEW selection differs")
+        else:
+            correction = row["correction"]
+            require(worker["purpose"] in ("develop", "candidate", "code") and correction is not None
+                    and correction["approval"] == entry["approval"]
+                    and correction["from"] == entry["view"]["revision"]
+                    and correction["feedback"] in worker["context"]["feedback"],
+                    "Original CORRECT intent/nested Worker differs")
+            nested = worker
+            if worker["purpose"] != "develop":
+                nested = c.worker(worker["context"]["developer"])
+                require(nested["purpose"] == "develop" and nested["phase"] == "ACCOUNTED"
+                        and nested["observation"]["result"] == worker["context"]["developer_local_result"]
+                        and correction["feedback"] in nested["context"]["feedback"],
+                        "CORRECT nested source author differs")
+            attempt = nested["context"]["development_attempt"]
+            require(attempt["kind"] == "CORRECTION" and attempt["finding"] == digest(correction["feedback"])
+                    and nested["request"]["revision"] == correction["from"],
+                    "Original CORRECT source/finding differs")
+            if worker["purpose"] == "code":
+                commit = c.record()["actions"].get("commit:" + nested["request"]["id"])
+                require(commit is not None and commit["status"] == "OBSERVED"
+                        and commit["operation"] == Operation.COMMIT
+                        and commit["observation"]["revision"] == worker["request"]["revision"],
+                        "CORRECT committed source differs")
+            else:
+                require(worker["request"]["revision"] == nested["request"]["revision"], "CORRECT uncommitted source differs")
+        return {"status": "INTERRUPTED_NONEXECUTION", "operation": entry["view"]["operation"],
+            "revision": worker["request"]["revision"], "request_id": worker["request"]["id"],
+            "settlement": worker["retirement"]["settlement"], "accounting": "SETTLED_NONEXECUTION",
+            "execution_completion": "INTERRUPTED", "permission_to_continue": "NOT_GRANTED_BY_RESULT"}
+
+    @staticmethod
+    def retire_worker(c, worker):
+        """Local owner projection; cold recovery constructs no network ports."""
+        row = PersonalProduct.retained_record(c)
+        entries = [e for e in row["execution"] if e["view"]["operation"] == "REVIEW"
+            and e["reservation"] == PersonalProduct.review_binding(worker)]
+        correction = row["correction"]
+        if correction is not None and worker["purpose"] in ("develop", "candidate", "code"):
+            entries += [e for e in row["execution"] if e["view"]["operation"] == "CORRECT"
+                and e["approval"] == correction["approval"] and e["phase"] != "COMPLETE"
+                and correction["feedback"] in worker["context"]["feedback"]]
+        if not entries:
+            require(worker["purpose"] != "product", "Original Product Worker has no exact owning execution")
+            return
+        require(len(entries) == 1, "Ambiguous interrupted Product operation")
+        entry = entries[0]
+        if entry["phase"] == "INTERRUPTED":
+            return  # retained_record already authenticates the exact settlement.
+        require(entry is row["execution"][-1] and entry["phase"] == "PREPARED" and entry["result"] is None
+                and all(a["status"] == "OBSERVED" for a in c.memory.observation()["state"]["execution"]["actions"].values()
+                    if a["task_key"] == key(c.task_id))
+                and c.record()["coordination"] is None,
+                "Original Product operation or surrounding effects remain unsettled")
+        if entry["view"]["operation"] == "CORRECT":
+            require(entry["reservation"] is None and entry["view"]["revision"] == correction["from"]
+                    and worker["context"]["original"] == data(c.contract_issue())
+                    and worker["request"]["revision"] == c.record()["revision"],
+                    "Original interrupted CORRECT intent/context differs")
+            entry["reservation"] = PersonalProduct.review_binding(worker)
+        else:
+            require(digest({**row, "execution": row["execution"][:-1]}) == entry["view"]["journal"]
+                    and (entry["view"].get("reassessment") is None
+                        or row["review"] == entry["view"]["reassessment"]["request_id"]),
+                    "Original interrupted REVIEW journal/predecessor differs")
+        entry.update(phase="INTERRUPTED", result=PersonalProduct.nonexecution_result(c, worker, entry, row))
+        PersonalProduct.save_record(c, row)
 
     @staticmethod
     def review_binding(worker):
@@ -148,7 +243,7 @@ class PersonalProduct:
         entry = entries[0]
         view = entry["view"]
         require(worker["purpose"] == "product" and view["operation"] == "REVIEW"
-                and entry["phase"] != "COMPLETE" and entry["result"] is None
+                and entry["phase"] == "PREPARED" and entry["result"] is None
                 and view["revision"] == worker["request"]["revision"] == worker["context"]["revision"]
                 and view["generation"] == worker["request"]["generation"]
                 and view["validation"] == worker["context"]["validation_binding"]
@@ -208,7 +303,7 @@ class PersonalProduct:
             return False
         binding = self.review_binding(worker)
         matches = [e for e in row["execution"] if e["view"]["operation"] == "REVIEW"
-            and e["reservation"] == binding and e["phase"] != "COMPLETE"]
+            and e["reservation"] == binding and e["phase"] == "PREPARED"]
         if not matches:
             return False  # Old/unbound records are readable, never migrated here.
         require(len(matches) == 1 and matches[0] is row["execution"][-1], "Unrelated or newer Product execution exists")
@@ -261,6 +356,8 @@ class PersonalProduct:
             return {"status": "HISTORICAL_UNBOUND_EXECUTION", "phase": entry["phase"], "review_pointer": row["review"],
                 "permission_to_continue": "NOT_GRANTED_BY_RESULT"}
         worker = self.c.worker(entry["reservation"]["request_id"])
+        if entry["phase"] == "INTERRUPTED":
+            return {**self.nonexecution_result(self.c, worker, entry, row), "review_pointer": row["review"]}
         if worker["phase"] != "ACCOUNTED":
             return {"status": "UNACCOUNTED", "phase": entry["phase"], "request_id": worker["request"]["id"]}
         observed, decision, _ = self.accounted_review(worker, entry, original_last=entry["phase"] != "COMPLETE")
@@ -1090,7 +1187,7 @@ class PersonalProduct:
                 proposal = self.execution_preview(operation, approved=reviewed, accept_native=accept_native,
                     confirm_no_checks=confirm_no_checks, reassess_review=reassess_review)
                 require(proposal["approval"] == reviewed, "Execution proposal changed")
-                require(all(e["phase"] == "COMPLETE" for e in row["execution"]), "Reconcile the original local execution first")
+                require(all(e["phase"] in ("COMPLETE", "INTERRUPTED") for e in row["execution"]), "Reconcile the original local execution first")
                 require(len(row["execution"]) < 8, "Finite execution history exhausted")
                 entry = {"view": proposal["result"], "approval": reviewed, "binding": proposal["binding"],
                     "phase": "PREPARED", "checks": [], "result": None, "reservation": None}
@@ -1098,6 +1195,12 @@ class PersonalProduct:
             require(entry["view"]["operation"] == operation and entry["approval"] == self.token(entry["view"], entry["binding"]), "Execution identity changed")
             require((entry["view"].get("reassessment") or {}).get("request_id") == reassess_review,
                     "Original reassessment selection changed")
+            if not admitted and entry["phase"] not in ("COMPLETE", "INTERRUPTED"):
+                self.c.workers.fence()  # Original factual recovery precedes forward authority.
+                entry = next(e for e in self.record()["execution"] if e["approval"] == reviewed)
+            if entry["phase"] == "INTERRUPTED":
+                return {"status": "RETAINED_OBSERVATION", "observation": entry["result"],
+                    "freshness": "NOT_REOBSERVED", "execution": "NOT_REPEATED"}
             if entry["phase"] == "COMPLETE":
                 observation = self.review_response(entry) if operation == "REVIEW" and entry["reservation"] is not None else entry["result"]
                 return {"status": "RETAINED_OBSERVATION", "observation": observation,
@@ -1493,7 +1596,7 @@ class PersonalProduct:
         if proposing:
             row = self.record()
             require(row["review"] == request_id, "Select the current unsuccessful Product Review")
-            require(all(e["phase"] == "COMPLETE" for e in row["execution"]), "Reconcile the original local execution first")
+            require(all(e["phase"] in ("COMPLETE", "INTERRUPTED") for e in row["execution"]), "Reconcile the original local execution first")
             require(len(row["execution"]) < 8 and sum(w["purpose"] in ("code", "product") for w in self.c.workers.records())
                     < self.personal.plan["window"]["code_reviewers"], "Original review capacity exhausted")
             self.c.allowed(worker["requirement"])

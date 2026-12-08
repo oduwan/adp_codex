@@ -8,6 +8,27 @@ cause-UNKNOWN. A refreshed exact candidate and invariant/path/owner proof map
 will be recorded after all reopened criteria and independent reviews pass.
 No installation, pilots/reset, live acceptance, merge/release or full #58 ran.
 
+| Reopened invariant | Existing paths / focused proof | Current disposition |
+| --- | --- | --- |
+| #109 required-source consistency | `RequiredSourceConsistencyTests` covers own/preloaded/lazy/external/transitive Issue/comment reads, detail/closing/native relationship/cross-reference/commented payloads, identity-only and partial semantic rows, route conflicts, authenticated absence, equivalent/partial/refused bounded rows and no healing. `RequiredCommentAdmissionTests` exercises native targeted/current admission; retained required-PR/explicit-owner/readiness and governing controls cover affected integration. The finite acquisition table is in CURRENT_WORK_CONTRACT.md. | Independently approved `4929a3445bc3408d6903f43a5f4419039176b4c1`; 69 affected methods PASS on Python 3.11/3.12 and scaffold PASS. Original 3FAIL and all development/review-correction outcomes retained in `private-issue107-general/109-evidence.json`; overlapping runs are not summed. |
+| #110 all-purpose nonexecution and enclosing owners | Direct RUN original/develop/code; Candidate commit coordination with observed STAGE; bound Product REVIEW/reassessment; CORRECT enclosing an ordinary later role. Shared native-provenance/expiry/CAS/uncertain-submission evidence remains attributable to its source. | In progress; no readiness claim. |
+| #112 necessary competing prerequisite closure | Direct and transitive decisive uncertainty, independent proven blockers and irrelevant uncertainty; actual NEXT preview. | Pending #110; no readiness claim. |
+
+The current #110 finite owner proof uses `GeneralUnlaunchedTests`: a four-purpose
+direct RUN table plus Product completes all five purposes; the table includes
+Candidate's actual STAGE and original coordinator Guard, and a reverted-body RUN
+cannot re-reserve it. REVIEW/reassessment retains its prior result pointer and
+has no fabricated verdict; CORRECT retains feedback/publication facts and cold
+base-coordinator cancellation works. Short owner interruptions cover Candidate
+before/after abandonment and Product before projection, including expiry.
+Negative variants reject changed stage/source/commit, Product pointer/history,
+request binding and CORRECT feedback. Shared native absence/provenance, original
+checkpoint, CAS, uncertain submission, no-refill and Guard controls retain their
+separate original attribution. Exact final results are recorded in the handback.
+The historical format-2 adopted/episode programme is not re-enabled or migrated.
+An attempted old prerequisite fixture failed at its removed legacy API; that
+ERROR remains diagnostic evidence, not a current-path PASS or a new campaign.
+
 ---
 
 # GitHub-driven engineering corrections — #107

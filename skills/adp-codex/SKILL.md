@@ -152,6 +152,14 @@ restrictions, readiness and actual acceptance remain applicable. Reconcile any
 uncertain effect, unconfirmed stop or active reservation using original identities
 before requesting new execution. A safety/resource Guard refusal remains binding.
 
+A final current-work refusal can leave a positively unlaunched request RETIRED
+with SETTLED_NONEXECUTION. It has no Worker verdict or stop receipt and still
+consumes its role allowance. Candidate, REVIEW/reassessment and CORRECT may show
+INTERRUPTED while preserving staged, committed or published partial work. Keep
+those facts; use the existing replan or explicit cancel/supersede proposal within
+actual remaining authority. A consumed Scope judgment requires its concrete
+delegation amendment; text reversion cannot revive the retired request.
+
 ## Explicit finite foreground lifecycle
 
 For an explicitly requested personal lifecycle, require `advance-preview` and
