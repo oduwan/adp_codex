@@ -1543,6 +1543,17 @@ class PersonalCoordinator:
             raise PersonalBlocked("PERSONAL_ROLE_BUDGET_EXHAUSTED", "The original shared Code/Product allowance is exhausted.",
                 subreason="ROLE_BUDGET_EXHAUSTED")
         state, task, guard = self.guard._snapshot(self.task_id, worker["requirement"])
+        if children and children[0]["phase"] in ("SEED", "PREPARED"):
+            child = children[0]
+            assignments = [identifier for identifier, assignment in task["assignments"].items()
+                if assignment["worker"] == "worker:" + child["request"]["id"]]
+            require(len(assignments) <= 1 and (child["assignment"] is None
+                    or assignments == [child["assignment"]["assignment_id"]]),
+                    "Replanned Code assignment differs from its canonical request")
+            for identifier in assignments:
+                # SEED may precede the private assignment save. Use the actual
+                # canonical identity only to reject a contradictory delivery.
+                self.workers._undelivered({**child, "assignment": {"assignment_id": identifier}})
         if guard["active"] is None:
             self.allowed(worker["requirement"])
         else:

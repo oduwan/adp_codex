@@ -20,13 +20,18 @@ from adp.personal_product_review import ProductCoordinator
 from adp.personal_runner import AdvanceSelection, PersonalCoordinator
 from adp.personal_storage import PersonalBlocked
 from adp.schema import encode, key
-from adp.storage import atomic
+from adp.storage import atomic, temporary_slot
 from test_config import run, snapshot
 import test_general_unlaunched as unlaunched
 import test_personal_advance as finite
 import test_personal_execution as execution
 
 NATIVE_OBSERVE = CodexExecRuntime.observe
+
+
+def delivery_claim(worker):
+    return {'schema_version': 1, **worker['assignment'], 'result': {
+        'outcome': 'PASS', 'summary': 'Controlled conflicting child delivery', 'evidence': ['fixture:conflict']}}
 
 
 def retire_code(test, fixture, invoke):
@@ -147,6 +152,41 @@ class CodeReplanTests(unittest.TestCase):
         self.assertEqual(f.c.worker(child['request']['id'])['permit']['token'], permit['id'])
         self.assertEqual(f.c.worker(identifier), worker)
 
+    def child_delivery_at_admission(self, interrupted):
+        f, predecessor = self.retired()
+        authorize = f.c.authorize_worker
+        held = {}
+
+        def claim(worker):
+            if worker['purpose'] == 'code' and 'code_replan' in worker['context']:
+                held['worker'] = deepcopy(worker)
+                held['state'] = f.c.memory.inspect()
+                path = f.c.memory.inbox / (key(worker['assignment']['assignment_id']) + '.json')
+                if interrupted:
+                    path = temporary_slot(path)
+                    path.write_bytes(encode(delivery_claim(worker)))
+                    path.chmod(0o600)
+                else:
+                    path = f.c.memory.deliver(delivery_claim(worker))
+                held['path'], held['bytes'] = path, path.read_bytes()
+            return authorize(worker)
+
+        with patch.object(f.c, 'authorize_worker', side_effect=claim), self.assertRaises(ADPError):
+            self.invoke(f, predecessor['request']['id'])
+        self.assertEqual(len(f.requests), 3)  # No child dispatch despite native absence.
+        child = held['worker']
+        self.assertEqual(f.c.worker(child['request']['id']), child)
+        self.assertEqual(f.c.memory.inspect()['checkpoint'], held['state']['checkpoint'])
+        self.assertEqual(held['path'].read_bytes(), held['bytes'])
+        self.assertFalse(f.runtime._path(child['request']['id']).exists())
+        self.assertEqual(f.c.worker(predecessor['request']['id']), predecessor)
+
+    def test_child_delivery_at_late_admission_blocks_dispatch(self):
+        self.child_delivery_at_admission(False)
+
+    def test_child_interrupted_delivery_at_late_admission_blocks_dispatch(self):
+        self.child_delivery_at_admission(True)
+
     def test_source_contract_and_administration_drift_refuse(self):
         f, worker = self.retired()
         identifier = worker['request']['id']
@@ -237,6 +277,39 @@ class CodeReplanTests(unittest.TestCase):
 
 
 class FiniteCodeReplanTests(finite.AdvanceFixture):
+    def test_conflicting_child_delivery_blocks_finite_recovery(self):
+        self.choices = replace(self.choices, github_ci=False)
+        selection = replace(self.start(), operations=('RUN',), stop_after='RUN', accept_native=False)
+        patch.object(CodexExecRuntime, 'observe', NATIVE_OBSERVE).start()
+        unlaunched.GeneralUnlaunchedTests.native_results(self, self)
+        predecessor = retire_code(self, self, lambda: self.advance(selection))
+        selection = AdvanceSelection(('RUN',), stop_after='RUN', replan_code=predecessor['request']['id'])
+        proposal = self.c.advance_preview(selection, transport=self.http)
+        save = self.c.workers.save
+
+        def interrupted(row):
+            if row['purpose'] == 'code' and 'code_replan' in row['context'] and row['phase'] == 'PREPARED':
+                raise OSError('Controlled interruption after child permit allocation')
+            return save(row)
+
+        with patch.object(self.c.workers, 'save', side_effect=interrupted), self.assertRaises(OSError):
+            self.c.advance(selection, reviewed=proposal['approval'], authorized=True, transport=self.http)
+        child = next(w for w in self.c.workers.records() if 'code_replan' in w['context'])
+        self.assertEqual(child['phase'], 'SEED')
+        before = self.c.memory.inspect()
+        path = self.c.memory.deliver(delivery_claim(child))
+        raw = path.read_bytes()
+        self.c = ProductCoordinator(self.personal, self.transport, None, runtime=self.runtime, clock=lambda: self.now)
+        with self.assertRaises(ADPError):
+            proposal = self.c.advance_preview(selection, transport=self.http)
+            self.c.advance(selection, reviewed=proposal['approval'], authorized=True, transport=self.http)
+        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(self.c.worker(child['request']['id']), child)
+        self.assertEqual(self.c.worker(predecessor['request']['id']), predecessor)
+        self.assertEqual(self.c.memory.inspect()['checkpoint'], before['checkpoint'])
+        self.assertEqual(path.read_bytes(), raw)
+        self.assertEqual(self.http.effects, [])
+
     def test_both_cli_routes_bind_replan_and_stop_after_run(self):
         self.choices = replace(self.choices, github_ci=False)
         selection = replace(self.start(), operations=('RUN',), stop_after='RUN', accept_native=False)

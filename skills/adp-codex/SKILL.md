@@ -180,6 +180,8 @@ a new exact proposal selecting that latest settled request can replan it. No
 automatic retry, time/role refill, new Developer finding or acceptance follows.
 Delivered/uncertain requests, changed source, expired authority and accounting-
 expiry episodes keep their existing separate disposition.
+An allocated child's exact delivery or interrupted delivery slot also requires
+reconciliation before recovery or dispatch; native absence never overrides it.
 
 ## Explicit finite foreground lifecycle
 

@@ -125,7 +125,8 @@ canonical nonexecution settlement and current source/owner/checkpoint. After a
 fresh approval, the matching `advance` creates a distinct Code request whose
 existing context records that predecessor binding. The retired record, incomplete
 assignment and UNKNOWN Guard accounting are immutable. Native absence and delivery
-conflict checks run again before dispatch; contract, SHA, source/index and Git
+conflict checks cover both predecessor and allocated child, including the child's
+exact interrupted inbox slot, during recovery and again before dispatch. Contract, SHA, source/index and Git
 administration must still match. No new store, allowance, progress claim or
 automatic retry is introduced. Existing Code/Product role consumption, active
 reservations and Guard thresholds still fence allocation. Cold continuation uses

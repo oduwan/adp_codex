@@ -177,5 +177,8 @@
   "test_code_replan.CodeReplanTests.test_shared_code_product_role_capacity_is_not_refilled",
   "test_code_replan.CodeReplanTests.test_routine_resume_requires_explicit_code_replan",
   "test_code_replan.CodeReplanTests.test_source_contract_and_administration_drift_refuse",
-  "test_code_replan.FiniteCodeReplanTests.test_both_cli_routes_bind_replan_and_stop_after_run"
+  "test_code_replan.FiniteCodeReplanTests.test_both_cli_routes_bind_replan_and_stop_after_run",
+  "test_code_replan.CodeReplanTests.test_child_delivery_at_late_admission_blocks_dispatch",
+  "test_code_replan.CodeReplanTests.test_child_interrupted_delivery_at_late_admission_blocks_dispatch",
+  "test_code_replan.FiniteCodeReplanTests.test_conflicting_child_delivery_blocks_finite_recovery"
 ]
