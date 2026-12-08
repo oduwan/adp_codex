@@ -1,15 +1,73 @@
-# Current #110 R1/R2 correction under #107
+# Current #107 R1/R2 engineering handoff
 
-This revision implements the two residual boundaries reassessed at reviewed
-`6273b1542280c30aae161f7501581fc22a1b1001`. Starting local/remote Draft PR #62
-HEAD matched that pin, with a clean worktree and no intervening changes. The
-supplied production-owner probes reproduced both defects on Python 3.12.16;
-their original logs remain in `private-issue110-r12`. New/affected Python
-3.11/3.12 qualification and exact-source review are pending at this checkpoint.
-Earlier all-purpose/owner and #108/#109/#111/#112 source-applicable evidence is
-retained below; its previous no-unresolved-findings claim is superseded until
-the residual corrections and refreshed archive/operator handoff are approved.
-No installation, pilot/reset, live acceptance, merge/release or full #58 ran.
+The two residual #110 boundaries are implemented, focused-qualified and
+independently approved by review_a1 and review_a2 at exact code checkpoint
+`5df056317b9ca97bc108574bef1b827f76c9eda8`, root tree
+`3af5966f7984d5e7b01b1a7232bbf1e1d51d3859`, product tree
+`614dfac9f89e5c9caaeddf4dffe8d4df69848bd3`. No unresolved child finding remains.
+[Reviewed child handback](https://github.com/oduwan/adp_codex/issues/110#issuecomment-7515839858).
+Starting local and remote Draft PR #62 HEAD matched reviewed
+`6273b1542280c30aae161f7501581fc22a1b1001`, clean with no intervening changes.
+History continued forward, without reset. The final package is a later
+**documentation-only** descendant with identical production/Skill/installer
+bytes; SOURCE_MANIFEST.json and the final #107 handback bind its full commit,
+root tree, archive SHA256 and complete file maps. Earlier tests are not
+relabeled as packaging-HEAD executions.
+
+| Remaining boundary | Existing owner and corrected behavior | Exact focused proof |
+| --- | --- | --- |
+| R1: delivery conflicts with native NOT_STARTED | PersonalWorkers checks only the exact M1 assignment's immutable inbox destination and bounded interrupted slot under the existing canonical lock, before retirement intent/mutation or RETIRING recovery. Current RETIRED settlement rechecks the same evidence. Neither claimed outcome nor unrelated deliveries become authority. | Production Memory.deliver ingress retains bytes, pending assignment/Guard and precise WORKER_DELIVERY_RECONCILIATION_REQUIRED, zero target dispatch and no cancel bypass. RETIRING restart and retained RETIRED conflict refuse; unrelated valid delivery permits exact retirement. Existing storage recovery fence retains interrupted bytes; a direct read-only assertion separately verifies the new slot arm's precise refusal. |
+| R2: expired settled Candidate partial STAGE | The existing continuation reader authenticates accepted Developer output, original observed STAGE through the bound feature Git directory, current source/HEAD/ref/index/admin, exact retired Candidate request/canonical nonexecution, and its original enclosing commit reservation's subsequent canonical UNKNOWN abandonment. It supplies no Candidate result/admin result pair. | Same legitimately settled Candidate expires only its window; actual preview → exact explicit apply → reconnect → cancel reaches NOT_ACCEPTED, preserving original source/STAGE/results and cumulative charges/limits, zero replacements. Short source/index/missing STAGE/receipt/enclosing settlement negatives refuse. |
+| Existing affected gates | Original no-result settlement continues through existing advance/continuation; genuine terminal Guard keeps its refusal. All earlier consent, owner/CAS, runtime/provenance, accounting and independent-role gates remain. | Two directly affected regression controls run alongside the six new methods. Other applicable authority/resource controls are source-attributed reuse. |
+
+At the exact code checkpoint: **8 methods PASS per lane** (6 new + 2 affected),
+Python 3.11.18 in **312.360s**, Python 3.12.16 in **311.231s**; scaffold PASS
+on both. `private-issue110-r12/110-evidence.json` binds all 12 current artifact
+hashes and the finite proof map. Both supplied original probes reproduced the
+bad 6273b15 behavior on 3.12.16; those successful diagnostic assertions are not
+corrected acceptance. No 3.11 baseline replay is claimed. Development's earlier
+6 PASS/167.469s predates the final slot-arm assertion and bound observer and is
+not counted as final-source qualification. All raw outcomes remain retained.
+
+`reuse.json` verifies 20 unchanged owner ASTs and 57 prior #109/#110/#112 artifact
+entries. The retirement/settled ASTs differ only by the new scoped delivery
+fence; the prior continuation subject differs only by its narrow dirty-work
+alternative. M1/storage/Guard/accounting, actual runtime/result projections,
+Candidate/Product owners, source reconciliation and planner/registration/CLI
+mechanisms are unchanged. The earlier #108/#109/#111/#112 proofs and #110's
+five-purpose/four-owner qualification at a7340c4 retain their attribution and
+credit; no role-by-role or lifecycle campaign was repeated. Existing original
+expiry, foreign owner/CAS, submitted/uncertain/provenance and resource controls
+remain applicable, not newly executed. Child counts/logs are not summed.
+
+Current Skill SHA256:
+`97c06fcf5e841f5d46c6d9cd6b9149a1b216e5fdc963ab2b5fcac5cfd9a28305`.
+Installer SHA256 remains
+`7393e6ed5cc9f55aaa3ebddd65628eaf7f5192fbbd9d07b3558838f59a9a7567`.
+Updated contracts/Skill explain the conflicting-delivery fence and supported
+explicit partial-work continuation. An older generation/Skill handoff cannot
+certify changed bytes; actual supported installation/configuration/session and
+runtime observations remain later operator boundaries.
+
+The existing operator bundle structure is refreshed for the exact final source,
+with read-only native preparation at 2026-12-08 11:38:08 UTC: unchanged three
+original bodies/native chain and baseline main, absent proposed selector label,
+retained closed-unmerged PR4/refs. Rules/protection connector errors remain
+UNKNOWN, not evidence of absence/profile/authority. Nine prior actual/proposed
+namespaces are preserved, including the 6273b15 proposal; a fresh isolated root
+and supplier are proposed. Actual installation/generation/destination/pilot state
+is NOT_REOBSERVED. No old state is adopted, migrated, reset or discarded.
+
+This delta changes two existing production modules (+73/−3 lines); it adds no
+store, scheduler, runtime, generic framework or format. It establishes no global
+code shrink, live latency/token improvement or old incident diagnosis. Request
+retirement and explicit grants preserve all role/resource/accounting limits and
+uncertain-effect no-repeat. The original live admission/nested timeout remain
+cause-UNKNOWN. Final ENGINEERING_REASSESSMENT_READY is recorded in #107 only
+after independent exact archive/action/operator-handoff review. #18/#70 own later
+separately assigned genuine product use/final disposition. Installation/activation,
+pilot continuation/reset, live target writes/Workers, merge, acceptance/release
+and full #58 are NOTRUN/deferred. All earlier evidence below remains historical.
 
 # Retained #107 general-invariant engineering handoff at 6273b15
 
