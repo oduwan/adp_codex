@@ -167,6 +167,20 @@ partial work. Use its exact proposal and fresh consent for cancel/supersede;
 source/index drift, uncertain effects, a terminal Guard or exhausted allowances
 keep their real refusal. Renewal supplies time, no replacement Worker or refill.
 
+For `CODE_REPLAN_REQUIRED` on an ordinary local committed candidate, select the
+exact `SETTLED_NONEXECUTION` Code request with `advance-preview --replan-code
+REQUEST_ID` and explicitly include RUN in the existing finite selection. Show
+the retained request/digest/settlement, unchanged SHA and remaining cumulative
+allowances. After explicit approval, call `advance` once with the same flag and
+selection. This allocates a distinct request within the original shared Code/
+Product allowance; it never revives or removes the retired request. Native
+NOT_STARTED, no conflicting delivery, unchanged contract/source/index/owner and
+current Guard authority remain required. If this new request also retires, only
+a new exact proposal selecting that latest settled request can replan it. No
+automatic retry, time/role refill, new Developer finding or acceptance follows.
+Delivered/uncertain requests, changed source, expired authority and accounting-
+expiry episodes keep their existing separate disposition.
+
 ## Explicit finite foreground lifecycle
 
 For an explicitly requested personal lifecycle, require `advance-preview` and

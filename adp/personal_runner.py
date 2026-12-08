@@ -100,6 +100,7 @@ class AdvanceSelection:
     next_reviewed: str | None = None
     setup_approved: str | None = None
     reassess_review: str | None = None
+    replan_code: str | None = None
 
     def values(self):
         require(type(self.operations) is tuple and all(type(op) is str for op in self.operations)
@@ -117,6 +118,9 @@ class AdvanceSelection:
         require(self.reassess_review is None or (type(self.reassess_review) is str
                 and re.fullmatch(r"[0-9a-f]{64}", self.reassess_review) and "REVIEW" in self.operations),
                 "Select the exact unsuccessful Product request and explicitly delegate REVIEW")
+        require(self.replan_code is None or (type(self.replan_code) is str
+                and re.fullmatch(r"[0-9a-f]{64}", self.replan_code) and "RUN" in self.operations),
+                "Select the exact retired Code request and explicitly delegate RUN")
         choices = self.next_choices
         require(choices is None or type(choices) is PersonalChoices, "Use exact typed successor choices")
         plain = data(replace(self, next_choices=None))
@@ -610,6 +614,8 @@ class PersonalCoordinator:
         if purpose == "original" and self.track is not None:
             from .personal_track_preparation import semantic_bundle
             context["track_preparation"] = semantic_bundle(self.track, _plan=plan)
+        if purpose == "code" and _worker is not None and _worker["purpose"] == "code" and "code_replan" in _worker["context"]:
+            context["code_replan"] = deepcopy(_worker["context"]["code_replan"])
         if self.episode:
             from .personal_recovery import candidate_diff
             context["accounting_episode"] = {"policy": "ACCOUNTING_EXPIRY_CONTINUATION", "episode": self.personal.descriptor["episode"],
@@ -967,6 +973,11 @@ class PersonalCoordinator:
         # A new dispatch observes the selected operand once. Stopped-result
         # accounting never calls this current-contract gate.
         self.observe_work_contract(row)
+        if "code_replan" in row["context"]:
+            context = dict(row["context"])
+            replan = context.pop("code_replan")
+            require(row["purpose"] == "code" and replan == self.code_replan(replan["request"], context=context),
+                    "Exact retired Code predecessor changed before dispatch")
         entry = None
         if (row["purpose"] != "original" and
                 getattr(self.runtime.observe, "__func__", None) is CodexExecRuntime.observe):
@@ -1275,7 +1286,7 @@ class PersonalCoordinator:
         row["phase"] = "DEVELOP"
         self.save(row)
 
-    def _run(self, *, _work=None):
+    def _run(self, *, _work=None, replan_code=None):
         require(self.record() is None or "disposition" not in self.record(), "The owning attempt is explicitly cancelled/superseded; no new dispatch")
         self.workers.fence()
         for worker in self.workers.records():
@@ -1340,7 +1351,11 @@ class PersonalCoordinator:
                 self.commit_and_checks()
             row = self.record()
             if row["phase"] == "CODE":
-                self.workers.execute("code", self.context("code"), self.personal.feature)
+                context = self.context("code")
+                if replan_code is not None:
+                    context["code_replan"] = self.code_replan(replan_code, context=context)
+                self.workers.execute("code", context, self.personal.feature)
+                replan_code = None  # The exact replan never retargets a corrected SHA.
                 row = self.record()
                 if row["phase"] == "DEVELOP":
                     continue
@@ -1468,7 +1483,7 @@ class PersonalCoordinator:
         self.guard.require_approval(self.task_id, requirement)
 
     @historical_operation
-    def invocation(self, operation="run"):
+    def invocation(self, operation="run", *, replan_code=None):
         require(operation in ("run", "resume", "handoff", "cancel", "supersede"), "Unsupported personal invocation")
         if operation == "handoff":
             # Expiry revokes execution, not a safe explicit owner release.
@@ -1489,16 +1504,66 @@ class PersonalCoordinator:
                 "source_digest": source_seal(root), "admin_digest": admin_seal(root),
                 "clean": not bool(value(root, "status", "--porcelain", "--untracked-files=all"))},
             "expires_at": self.personal.plan["window"]["expires_at"]}
+        if replan_code is not None:
+            require(operation in ("run", "resume"), "Code replan only belongs to a local execution invocation")
+            view["replan_code"] = self.code_replan(replan_code)
         return view, "personal-run:" + digest(view)
 
+    def code_replan(self, request_id, *, context=None):
+        """Authenticate one explicitly selected nonexecution predecessor; no write."""
+        require(type(request_id) is str and re.fullmatch(r"[0-9a-f]{64}", request_id),
+                "Select one exact retired Code request")
+        require(not self.episode, "Code replan does not amend an accounting-expiry episode")
+        self.local()
+        row = self.record()
+        require(row is not None and row["phase"] == "CODE" and row["code_review"] is None
+                and row["developer"] is not None and row["candidate"] is not None
+                and row["coordination"] is None and "disposition" not in row,
+                "Code replan requires retained committed work awaiting exact-SHA review")
+        worker = self.worker(request_id)
+        require(worker["purpose"] == "code" and worker["phase"] == "RETIRED" and self.workers.settled(worker),
+                "Only settled, undelivered native Code nonexecution may be replanned")
+        current = self.context("code") if context is None else context
+        previous = dict(worker["context"])
+        previous.pop("code_replan", None)
+        require(previous == current and worker["request"]["workspace"] == str(self.personal.feature)
+                and worker["request"]["revision"] == row["revision"] == self.revision()
+                and worker["source"] == source_seal(self.personal.feature)
+                and worker["admin"] == admin_seal(self.personal.feature),
+                "Retired Code contract, source, index or administration changed")
+        binding = {"request": request_id, "worker": digest(worker), "settlement": worker["retirement"]["settlement"]}
+        records = self.workers.records()
+        children = [w for w in records if w["purpose"] == "code" and w["context"] == {**current, "code_replan": binding}]
+        require(len(children) <= 1, "Ambiguous replanned Code request")
+        if children and children[0]["phase"] in ("RETIRING", "RETIRED"):
+            raise PersonalBlocked("CODE_REPLAN_REQUIRED", "Select the latest settled retired Code request for a new exact proposal.")
+        from .personal_workers import ROLES
+        limit = ROLES["code"][1]
+        if not children and sum(ROLES[w["purpose"]][1] == limit for w in records) >= self.personal.plan["window"][limit]:
+            raise PersonalBlocked("PERSONAL_ROLE_BUDGET_EXHAUSTED", "The original shared Code/Product allowance is exhausted.",
+                subreason="ROLE_BUDGET_EXHAUSTED")
+        state, task, guard = self.guard._snapshot(self.task_id, worker["requirement"])
+        if guard["active"] is None:
+            self.allowed(worker["requirement"])
+        else:
+            require(len(children) == 1
+                    and guard["active"]["action"]["hypothesis"] == "worker:" + children[0]["request"]["id"]
+                    and ((children[0]["phase"] == "SEED" and children[0]["permit"] is None)
+                        or children[0]["permit"] is not None and guard["active"]["id"] == children[0]["permit"]["token"]),
+                    "Another active reservation fences Code replan")
+            self.guard._active(state, task, guard, guard["active"]["id"])
+            require(guard["mode"] in ("normal", "ready") and self.clock() < children[0]["request"]["deadline"]
+                    and self.clock() <= guard["active"]["deadline"], "Original Code reservation is expired or terminal")
+        return binding
+
     @historical_operation
-    def run(self, *, reviewed, authorized, operation="run", _lease=None, _work=None):
+    def run(self, *, reviewed, authorized, operation="run", _lease=None, _work=None, replan_code=None):
         try:
             require(authorized, "Separately approve the exact finite personal invocation")
-            _, initial_token = self.invocation(operation)
+            _, initial_token = self.invocation(operation, replan_code=replan_code)
             require(reviewed == initial_token, "Personal invocation changed; review it again without renewing the enrollment")
             with invocation_lock(self.memory.control, lease=_lease, memory=self.memory):
-                _, token = self.invocation(operation)
+                _, token = self.invocation(operation, replan_code=replan_code)
                 require(reviewed == token, "Personal invocation changed; review it again without renewing the enrollment")
                 try:
                     if operation in ("cancel", "supersede"):
@@ -1551,7 +1616,7 @@ class PersonalCoordinator:
                                 "Reconcile worker/operation intents before handoff")
                         self.memory.handoff()
                         return {"status": "HANDED_OFF", "execution": "STOPPED", "authority": "REVOKED"}
-                    return self._run(_work=_work)
+                    return self._run(_work=_work, replan_code=replan_code)
                 finally:
                     self.stop_workers()
 

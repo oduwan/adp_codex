@@ -118,6 +118,23 @@ SETTLED_NONEXECUTION, NOT_STARTED and no stopped/result claim. This same path
 applies to original, develop, candidate, code and product; delivered results
 retain ACCOUNTED. No result-only projector accepts RETIRED.
 
+An ordinary retained committed candidate may explicitly replan a never-launched
+Code review with `advance-preview --replan-code REQUEST_ID` and delegated RUN.
+The exact invocation and finite selection bind the original request record digest,
+canonical nonexecution settlement and current source/owner/checkpoint. After a
+fresh approval, the matching `advance` creates a distinct Code request whose
+existing context records that predecessor binding. The retired record, incomplete
+assignment and UNKNOWN Guard accounting are immutable. Native absence and delivery
+conflict checks run again before dispatch; contract, SHA, source/index and Git
+administration must still match. No new store, allowance, progress claim or
+automatic retry is introduced. Existing Code/Product role consumption, active
+reservations and Guard thresholds still fence allocation. Cold continuation uses
+the exact same replan selection to recover an allocated request, never a second
+request; once accepted review advances the phase, ordinary continuation retains
+that result without the replan flag. A subsequently retired child needs its own
+exact selection. Other purposes, delivered/uncertain results, source corrections
+and accounting-expiry episodes retain their existing protocols.
+
 Native absence does not override an immutable M1 delivery claim. Before intent,
 canonical retirement or interrupted retirement recovery, the same M1 lock checks
 this assignment's exact inbox destination and interrupted atomic-write slot.

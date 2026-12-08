@@ -726,6 +726,10 @@ class PersonalWorkers:
             require(len(matches) <= 1, "Ambiguous personal request")
             if matches:
                 row = matches[0]
+                if purpose == "code" and row["phase"] == "RETIRED":
+                    raise PersonalBlocked("CODE_REPLAN_REQUIRED",
+                        "Preview an explicit --replan-code " + row["request"]["id"]
+                        + " within the original remaining allowances; never redispatch this request.")
                 require(row["phase"] not in ("RETIRING", "RETIRED"), "Retired request cannot dispatch or deliver a judgment")
                 if execution is not None:
                     self.c.product.bind_review_execution(execution, row)

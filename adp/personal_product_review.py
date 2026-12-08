@@ -87,7 +87,7 @@ class ProductCoordinator(PersonalCoordinator):
             return self._advance_next_proposal(choices, transport)
         if "PR" in choices.operations:
             product_text(choices.title, choices.body)
-        invocation, _ = self.invocation()
+        invocation, _ = self.invocation(replan_code=choices.replan_code)
         p = self.personal.plan
         target, http, service = self._advance_native(transport)
         read = PersonalProjectRead(service)
@@ -352,18 +352,30 @@ class ProductCoordinator(PersonalCoordinator):
             for e in intents if actions.get(e["action"], {}).get("status") != "OBSERVED"]
         workers = self.workers.records()
         unsettled = [w["request"]["id"] for w in workers if not self.workers.settled(w, _observed=observed)]
+        recovering = None
+        if choices.replan_code is not None:
+            binding = view["invocation"]["replan_code"]
+            require(binding == self.code_replan(choices.replan_code), "Code replan predecessor changed")
+            children = [w for w in workers if w["purpose"] == "code" and w["context"].get("code_replan") == binding]
+            if len(children) == 1 and children[0]["phase"] in ("SEED", "PREPARED"):
+                recovering = children[0]
+                self.workers._not_started(recovering)  # Only this exact unsubmitted request may continue.
+                unsettled = [identifier for identifier in unsettled if identifier != recovering["request"]["id"]]
         if pending or retained or unsettled or (self.record() or {}).get("coordination"):
             return stop("RECONCILIATION_REQUIRED", {"actions": pending,
                 "executions": retained,
                 "requests": unsettled})
         for identifier, item in observed["state"]["progress_guard"]["requirements"].items():
             if key(self.task_id) in item["tasks"]:
+                if recovering is not None and identifier == recovering["requirement"] and item["active"] is not None:
+                    continue  # code_replan authenticated its live original permit; allocate no replacement.
                 self.allowed(identifier, _observed=observed)
         if self.record() is None or self.record()["phase"] != "LOCAL_DRAFT_CODE_REVIEWED":
             if not permitted("RUN"):
                 return stop("NOT_DELEGATED", "RUN")
-            _, run_token = self.invocation()
-            result = self.run(reviewed=run_token, authorized="RUN" in choices.operations, _lease=lease, _work=view["original"])
+            _, run_token = self.invocation(replan_code=choices.replan_code)
+            result = self.run(reviewed=run_token, authorized="RUN" in choices.operations, _lease=lease,
+                _work=view["original"], replan_code=choices.replan_code)
             reached_stage("RUN", result)
             if result["status"] != "LOCAL_DRAFT_CODE_REVIEWED":
                 return stop(result["status"], result)
