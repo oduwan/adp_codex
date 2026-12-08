@@ -61,7 +61,7 @@ floats are not integers for this contract.
 
 | JSON key | Minimum | Default | Maximum |
 | --- | ---: | ---: | ---: |
-| `request_timeout_seconds` | 3 | 10 | 30 |
+| `request_timeout_seconds` | 3 | 10 | 60 |
 | `operation_timeout_seconds` | 40 | 150 | 300 |
 | `request_limit` | 64 | 128 | 256 |
 
@@ -97,6 +97,13 @@ validation, not operation execution. Cancellation and unrelated product errors
 still propagate. Detailed diagnostics remain private, outside portable memory,
 Worker prompts and GitHub product reports.
 
+The operator-approved request ceiling is now 60 seconds; the default stays 10.
+Fresh explicitly selected profiles may use 60. Existing 10/30-second consent,
+reservations and absolute deadlines remain narrower, including after restart.
+Earlier engines reject 60 and fall back to 10; that historical observation is
+not a 60-second network attempt. No operator file is changed by this source
+update. The operation ceiling and request-count range are unchanged.
+
 The operator-approved default is now 150 seconds. A valid configured 120-second
 value remains 120. Previously issued consent, grants, permits and absolute
 deadlines keep their exact original caps; changing a default cannot renew them.
@@ -126,6 +133,10 @@ and multi-object uploads also establish one shared logical-operation scope.
 
 The request deadline includes authorization, credential and supervised I/O work;
 the existing bounded cancellation/stop-confirmation allowances remain unchanged.
+It also includes durable request-boundary persistence. The fixed diagnostic span
+`network.stop_boundary` measures that local work without restarting any clock.
+An exhausted local setup refuses transport before launch. A small positive
+remainder remains small; it is never rounded up to a fresh request allowance.
 The child imports only the central hard ceiling and uses the parent's already
 bounded allowance. It never loads external configuration.
 

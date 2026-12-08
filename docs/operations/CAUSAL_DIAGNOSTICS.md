@@ -3,6 +3,9 @@
 These are bounded observations on the existing runtime Budget, not execution
 rights, a journal, or a liveness controller. Original consent, 10/150/128 defaults,
 M1/M2 decisions, independent reviews, CI, CAS and uncertainty recovery are unchanged.
+The operator may select a fresh request ceiling through 60 seconds; retained
+consent still tightens that setting. `network.stop_boundary` now measures the
+existing local hazard-file durability work inside the original request deadline.
 The exact original causes of A2's earlier status refusal, A3 and Pilot B remain
 UNKNOWN; a prospective control cannot reconstruct them.
 

@@ -168,13 +168,19 @@ def main():
         stopping.append(number)
     signal.signal(signal.SIGTERM, cancelled)
     signal.signal(signal.SIGINT, cancelled)
+    # Network parents mask cancellation across Popen so an early deadline
+    # cannot kill Python before these handlers exist. Deliver any pending
+    # cancellation now, before launching the requested child.
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM, signal.SIGINT})
     end = time.monotonic() + args.seconds
     if args.deadline is not None:
         end = min(end, time.monotonic() + args.deadline - time.time())
     process, code, status = None, None, 'UNSUPPORTED_RUNTIME'
     diagnostics, receipt_failed, operation = [], False, 'child_start'
     try:
-        if supported:
+        if stopping:
+            status = 'CANCELLED'
+        elif supported:
             if end <= time.monotonic():
                 status = 'TIMEOUT'
             else:

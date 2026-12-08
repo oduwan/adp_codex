@@ -271,7 +271,7 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
             "report_preview", "report_observation", "report", "report_status"))
         names.update("product_forge." + n for n in ("pull", "reviews", "observe", "submit"))
         names.update("track." + n for n in ("registration", "register", "status", "completion_preview", "complete", "next_preview", "next"))
-        work = {"git.native", "memory.inspect", "configuration.load", "project.governance", "network.transport",
+        work = {"git.native", "memory.inspect", "configuration.load", "project.governance", "network.transport", "network.stop_boundary",
             "network.supervisor_probe", "network.supervised_execution", "recovery.engine_digest",
             "recovery.administration_snapshot", "publication.live", "publication.write_authorized",
             "publication.count_admission", "publication.provider", "publication.reauthorize", "product.live",

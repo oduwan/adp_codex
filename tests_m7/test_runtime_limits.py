@@ -59,7 +59,7 @@ class RuntimeLimitsTests(unittest.TestCase):
 
     def test_default150_keeps_configured120_and_original_bounds(self):
         self.assertEqual({name:(p.minimum,p.default,p.maximum) for name,p in PARAMETERS.items()},
-            {"request_timeout_seconds":(3,10,30), "operation_timeout_seconds":(40,150,300),
+            {"request_timeout_seconds":(3,10,60), "operation_timeout_seconds":(40,150,300),
              "request_limit":(64,128,256)})
         self.assertEqual(load_runtime_limits(self.path).limits.operation_timeout_seconds,150)
         retained = load_runtime_limits(self.write({"operation_timeout_seconds":120,"request_limit":256}))
@@ -70,9 +70,11 @@ class RuntimeLimitsTests(unittest.TestCase):
 
     def test_original120_consent_and_m2_permit_cannot_be_renewed_by_default150(self):
         from copy import deepcopy
-        from test_guard import GuardFixture
+        from test_guard import SyntheticAuthority
+        from adp.memory import Memory
+        from adp.guard import ProgressGuard
         from adp.execution_policy import ReservedSafety
-        from adp.guard_types import Action, ActionKind
+        from adp.guard_types import Action, ActionKind, Requirement
         from adp.policy_types import Task
         from adp.schema import key
         clock, client = Clock(), service()
@@ -90,17 +92,25 @@ class RuntimeLimitsTests(unittest.TestCase):
             clock.advance(119)
             with self.assertRaises(ADPError):client.request("GET","/not-launched")
         self.assertEqual(client.transport.calls,[])
-        fixture=GuardFixture(methodName="runTest");fixture.setUp();self.addCleanup(fixture.doCleanups)
-        fixture.now=1000
+        fixture=SimpleNamespace(now=1000)
+        fixture.memory=Memory(self.root / "guard-memory", "fixture:runtime-limit",
+            ref="refs/heads/adp/current", author=("Fixture", "fixture@example.org"))
+        fixture.memory.initialize(authorized=True)
+        fixture.memory.claim("runtime-limit-owner")
+        fixture.memory.add_task("task-A", "a" * 40)
+        authority=SyntheticAuthority()
+        fixture.guard=ProgressGuard(fixture.memory, authority=authority, clock=lambda: fixture.now)
+        spec=Requirement("contract:accepted-digest", "gate:stable",
+            ("criterion-A", "criterion-B"), ("dependency-A",))
+        subject=fixture.guard.admission_subject("task-A", spec)
+        fixture.identifier=fixture.guard.register("task-A", spec, authority.attest(subject, "admission"))
         permit=fixture.guard.begin("task-A",fixture.identifier,
             Action("original-author",ActionKind.CHECK,"original120","exact stop",seconds=120))
-        raw=fixture.memory.file.read_bytes()
+        raw=fixture.memory.inspect()
         observed=fixture.memory.inspect()
         state, task=observed["state"],observed["tasks"][key("task-A")]
-        claim=Task(fixture.memory.config.identity,"task-A","task-a",task["source_revision"],"refs/heads/work/task-a",
+        claim=Task(fixture.memory.repository_id,"task-A","task-a",task["source_revision"],"refs/heads/work/task-a",
             fixture.identifier,state["generation"],state["progress_guard"]["task_epochs"][key("task-A")],task["iteration"],("original-author",))
-        inspect=fixture.memory.inspect
-        fixture.memory.inspect=lambda:{**inspect(),"local_owner":True,"local_head":"d"*40}
         clock,client=Clock(),service()
         with self.assertRaises(ADPError),patch("time.monotonic",clock),client.bounded() as budget:
             ReservedSafety(fixture.guard,permit).observe(claim)
@@ -110,7 +120,7 @@ class RuntimeLimitsTests(unittest.TestCase):
             self.assertEqual(budget.end,1120)
             clock.advance(110);fixture.now=1120
             with self.assertRaises(ADPError):ReservedSafety(fixture.guard,permit).observe(claim)
-        self.assertEqual(fixture.memory.file.read_bytes(),raw)
+        self.assertEqual(fixture.memory.inspect(),raw)
         self.assertEqual(len(PARAMETERS), 3)
 
     def test_individual_invalid_values_fall_back_without_losing_valid_parameters(self):
@@ -204,7 +214,7 @@ class RuntimeLimitsTests(unittest.TestCase):
         self.assertIsNone(current_budget())
 
     def test_request_timeout_boundaries_reach_the_actual_transport(self):
-        for seconds in (3, 10, 30):
+        for seconds in (3, 10, 30, 60):
             settings = load_runtime_limits(self.write({"request_timeout_seconds":seconds}))
             client = service(settings)
             clock = Clock()
@@ -302,8 +312,8 @@ class RuntimeLimitsTests(unittest.TestCase):
         self.assertEqual(client.measurements.maxlen, 64)
 
     def test_derived_allowances_keep_the_hard_ceiling_without_applying_config_minimum(self):
-        for seconds in (.01, 3, 10, 30): self.assertEqual(request_allowance(seconds), seconds)
-        for seconds in (0, -1, 31, True, None, "10", float("nan"), float("inf")):
+        for seconds in (.01, 3, 10, 30, 60): self.assertEqual(request_allowance(seconds), seconds)
+        for seconds in (0, -1, 61, True, None, "10", float("nan"), float("inf")):
             with self.subTest(seconds=seconds), self.assertRaises(ValueError): request_allowance(seconds)
 
     def test_actual_personal_transport_does_not_restart_deadline_after_authorization(self):

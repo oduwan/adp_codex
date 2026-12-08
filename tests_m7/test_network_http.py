@@ -109,7 +109,7 @@ class NetworkHTTPTests(unittest.TestCase):
             with self.subTest(method=method, path=path), self.assertRaises(NetworkTransportError):
                 transport.request(method, path, body, seconds=1)
         self.assertEqual(authority.calls, before)
-        for seconds in (0, -1, 31, float("inf"), float("nan"), True):
+        for seconds in (0, -1, 61, float("inf"), float("nan"), True):
             with self.subTest(seconds=seconds), self.assertRaises(NetworkTransportError):
                 transport.request("POST", "/graphql", QUERY, seconds=seconds)
         self.assertEqual(authority.calls, before)
@@ -172,19 +172,51 @@ class NetworkHTTPTests(unittest.TestCase):
             self.assertNotIn(marker, public)
 
     def test_real_whole_request_deadline_reaps_detached_child(self):
-        with tempfile.TemporaryDirectory(prefix="adp-network-http-timeout-") as directory:
+        from adp.runtime_limits import BudgetRefusal
+        real_time, real_popen = time.monotonic, subprocess.Popen
+        for launch_cost in (0.25, 1):
+          with self.subTest(launch_cost=launch_cost), tempfile.TemporaryDirectory(prefix="adp-network-http-timeout-") as directory:
             path = Path(directory) / "pid"
             program = ("import os,time; p=os.fork(); "
                 "\nif p==0:\n os.setsid();open(" + repr(str(path)) + ", 'w').write(str(os.getpid()));time.sleep(60)"
                 "\nelse: time.sleep(60)\n")
             argv = (sys.executable, "-I", "-B", "-c", program)
-            start = time.monotonic()
-            with patch("adp.network_http._child_argv", return_value=argv), self.assertRaises(NetworkTransportError) as error:
+            parent_clock, normal_io = [1000.0], []
+            def started(*args, **kwargs):
+                process = real_popen(*args, **kwargs)
+                # Real detach/reap, deterministic parent-time consumption.
+                # This prerequisite does not increase the .5s request or the
+                # native supervisor's original one-second ceiling.
+                end = real_time() + 3
+                while not path.exists() and real_time() < end:
+                    time.sleep(0.01)
+                self.assertTrue(path.is_file(), "Detached fixture must actually have started")
+                parent_clock[0] += launch_cost
+                communicate = process.communicate
+                def observed(*a, **kw):
+                    if 'input' in kw:
+                        normal_io.append(kw['timeout'])
+                    return communicate(*a, **kw)
+                process.communicate = observed
+                return process
+            start = real_time()
+            expected = NetworkTransportError if launch_cost < .5 else BudgetRefusal
+            with patch("adp.network_http._child_argv", return_value=argv), \
+                    patch("adp.network_http._supported", return_value=True), \
+                    patch("adp.network_http.subprocess.Popen", side_effect=started), \
+                    patch("time.monotonic", side_effect=lambda: parent_clock[0]), \
+                    self.assertRaises(expected) as error:
                 make_transport().request("POST", "/graphql", QUERY, seconds=0.5)
-            self.assertIn("deadline", str(error.exception))
-            self.assertLess(time.monotonic() - start, 4)
+            self.assertEqual(error.exception.reason, 'REQUEST_DEADLINE_EXHAUSTED')
+            self.assertLess(real_time() - start, 4)
             self.assertTrue(path.is_file(), "Detached fixture must actually have started")
             with self.assertRaises(ProcessLookupError):os.kill(int(path.read_text()), 0)
+            if launch_cost < .5:
+                self.assertEqual(len(normal_io), 1)
+                self.assertAlmostEqual(normal_io[0], .25)
+            else:
+                self.assertEqual(normal_io, [])
+                self.assertTrue(error.exception.transport_stopped)
 
     def test_unsupported_capability_and_unconfirmed_receipt_never_create_success(self):
         authority = ScopeAuthority()

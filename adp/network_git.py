@@ -209,7 +209,8 @@ class GitHubCAS:
                     budget.check_request(deadline); budget.check()
                     raise
         left = budget.end - time.monotonic()
-        self._start_request()
+        with work_span("network.stop_boundary"):
+            self._start_request()
         transports = budget.transport_calls
         try:
             now = time.monotonic()

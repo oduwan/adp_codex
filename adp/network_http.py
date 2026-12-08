@@ -293,14 +293,22 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
     with supervised_validation(child_argv, max(1, math.ceil(seconds))) as (argv, stop_path, subject):
         remaining = request_remaining(deadline, no_transport=True)
         reached(role + ".supervision_requested")
+        process = None
         try:
-            process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, env=_environment() if environment is None else environment, start_new_session=True)
-        except OSError:
-            raise NetworkTransportError("UNSUPPORTED_ATOMIC_REF: HTTPS process unavailable", reason="TRANSPORT_LAUNCH_FAILED") from None
-        reached(role + ".supervisor_launched")
-        try:
+            # The supervisor must survive cancellation during interpreter
+            # startup, before it can install handlers and write its stop proof.
+            # The child inherits this thread's mask; the parent restores its
+            # exact mask immediately, without changing the request deadline.
+            previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
             try:
+                process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL, env=_environment() if environment is None else environment, start_new_session=True)
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+            reached(role + ".supervisor_launched")
+            try:
+                # Popen and interpreter startup spend the same allowance.
+                remaining = request_remaining(deadline)
                 output, _ = process.communicate(input=payload, timeout=remaining)
             except subprocess.TimeoutExpired:
                 _stop(process, stop_path, subject)
@@ -314,15 +322,30 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
                     and process.returncode == 0, "Trusted HTTP request did not return a confirmed result")
             require(len(output) <= MAX_OUTPUT_BYTES, "Trusted HTTP output exceeds bound")
             return output
+        except BudgetRefusal as error:
+            if process is not None:
+                try:
+                    _stop(process, stop_path, subject)
+                except UnconfirmedValidation:
+                    reached(role + ".stop_unconfirmed", reason="TRANSPORT_STOP_UNCONFIRMED")
+                    raise
+                reached(role + ".stop_confirmed")
+                error.transport_stopped = True  # This exact supervisor's authenticated stop only.
+            raise
         except UnconfirmedValidation:
             reached(role + ".stop_unconfirmed", reason="TRANSPORT_STOP_UNCONFIRMED")
             raise
         except NetworkTransportError:
             raise
         except (ADPError, ValueError, TypeError, OSError):
-            raise NetworkTransportError("UNKNOWN_NETWORK_OUTCOME: trusted HTTP response unavailable", reason="RESPONSE_UNVERIFIED") from None
+            if process is not None:
+                # Even a failed parent mask restoration cannot claim that a
+                # successfully launched supervisor never existed or stopped.
+                _stop(process, stop_path, subject)
+            raise NetworkTransportError("UNKNOWN_NETWORK_OUTCOME: trusted HTTP response unavailable",
+                reason="TRANSPORT_LAUNCH_FAILED" if process is None else "RESPONSE_UNVERIFIED") from None
         finally:
-            if process.poll() is None:
+            if process is not None and process.poll() is None:
                 try:
                     _stop(process, stop_path, subject)
                     reached(role + ".stop_confirmed")

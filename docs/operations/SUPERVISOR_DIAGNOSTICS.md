@@ -1,5 +1,40 @@
 # Supervisor cause retention — #88
 
+## Network cancellation during interpreter startup
+
+Network parents now block SIGTERM/SIGINT only in the launching thread across
+Popen and immediately restore that thread's exact prior signal mask. The new
+supervisor inherits the blocked signals, installs its handlers, then unblocks
+them before launching its requested child. A cancellation already pending at
+that boundary produces CANCELLED with no child launch, followed by the ordinary
+terminate/reap and subject/PID-bound stop receipt. Normal children inherit the
+unblocked mask. Request deadlines and the existing eight/one-second parent stop
+bounds are unchanged; missing/failed receipts remain unconfirmed.
+
+This repairs a demonstrated short-remainder race: an ordinary SIGTERM could
+otherwise terminate the Python supervisor before its handlers existed, leaving
+no stop receipt. Deterministic local controls delay bootstrap and expire the
+parent's 50ms allowance before those handlers, without a network or credential.
+The parent still reports REQUEST_DEADLINE_EXHAUSTED, never request success.
+
+After Popen, the parent rechecks the same absolute deadline before payload I/O.
+Launch time cannot become extra communicate time. If that original deadline is
+already exhausted, the exact supervisor must still supply its subject/PID-bound
+stop before the original typed refusal may carry transport_stopped=true. A failed
+stop wins as UnconfirmedValidation; a deadline exception itself is no stop proof.
+The detached-child regression uses an actual readiness marker and injected parent
+clock to distinguish a .25s remainder from a fully exhausted .5s request. Real
+detach/reap, the native one-second ceiling and four-second wall bound remain.
+
+The repair does not recreate a missing historical receipt or clear an existing
+network-stop marker. A retained marker without its original bound stop evidence
+still blocks another request, including with a fresh 60-second configuration.
+Process absence alone supplies no stop proof. Unsupported historical
+reconciliation stays blocked; no operator assent, upgrade or marker deletion is
+a substitute. Preserve that state for a separately reviewed disposition.
+
+## Existing cause retention
+
 The existing Linux subreaper captures the primary OSError before cleanup and
 retains bounded `supervisor_diagnostic` objects in its existing stop receipt.
 Failed-supervisor receipts have an optional `diagnostics` list (primary, then
