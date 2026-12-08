@@ -1,4 +1,17 @@
-# Current #107 general-invariant engineering handoff
+# Current #110 R1/R2 correction under #107
+
+This revision implements the two residual boundaries reassessed at reviewed
+`6273b1542280c30aae161f7501581fc22a1b1001`. Starting local/remote Draft PR #62
+HEAD matched that pin, with a clean worktree and no intervening changes. The
+supplied production-owner probes reproduced both defects on Python 3.12.16;
+their original logs remain in `private-issue110-r12`. New/affected Python
+3.11/3.12 qualification and exact-source review are pending at this checkpoint.
+Earlier all-purpose/owner and #108/#109/#111/#112 source-applicable evidence is
+retained below; its previous no-unresolved-findings claim is superseded until
+the residual corrections and refreshed archive/operator handoff are approved.
+No installation, pilot/reset, live acceptance, merge/release or full #58 ran.
+
+# Retained #107 general-invariant engineering handoff at 6273b15
 
 The reopened #109/#110/#112 scopes are implemented, focused-qualified and
 independently reviewed. #108/#111 remain completed with demonstrated source

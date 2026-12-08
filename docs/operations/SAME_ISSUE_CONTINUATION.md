@@ -51,6 +51,17 @@ native project restrictions and all narrower limits remain. A grant adds time
 only: role consumption, check observations, M2 thresholds and historical failures
 are cumulative. Actual pilot state and PR4 are never used as test fixtures.
 
+A positively unlaunched RETIRED Candidate may leave authentic staged partial work
+in an INTERRUPTED run. The existing read-only subject reader authenticates the
+Developer's accepted output, the original observed STAGE/current index, exact
+retired request source/admin and both canonical settlements. It does not invent
+a Candidate result or require the Developer's pre-STAGE administration seal to
+equal the post-STAGE index. Source/index drift, an exact conflicting delivery or
+interrupted slot, missing settlement, unsafe Guard and uncertain effects remain
+blockers. Only the exact explicit proposal/application supplies a prospective
+window for cancellation/supersession; original results/STAGE and all consumption
+remain unchanged. No request is revived and no Worker is dispatched by renewal.
+
 The [focused review and evidence ledger](SAME_ISSUE_CONTINUATION_REVIEW.md) records
 the exact execution sources and independent applicability review. Its historical
 handback qualified before Product Review and before MERGE and left after-MERGE

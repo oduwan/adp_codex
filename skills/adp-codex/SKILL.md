@@ -159,6 +159,13 @@ INTERRUPTED while preserving staged, committed or published partial work. Keep
 those facts; use the existing replan or explicit cancel/supersede proposal within
 actual remaining authority. A consumed Scope judgment requires its concrete
 delegation amendment; text reversion cannot revive the retired request.
+An exact immutable delivery or interrupted delivery slot conflicts with native
+NOT_STARTED: retain it and report reconciliation, without accepting its claimed
+outcome or treating cancellation as settled. After expiry, the existing explicit
+same-Issue continuation may authenticate a settled Candidate's retained staged
+partial work. Use its exact proposal and fresh consent for cancel/supersede;
+source/index drift, uncertain effects, a terminal Guard or exhausted allowances
+keep their real refusal. Renewal supplies time, no replacement Worker or refill.
 
 ## Explicit finite foreground lifecycle
 

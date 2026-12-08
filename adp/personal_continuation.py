@@ -74,6 +74,61 @@ def selection(personal):
             {"policy": digest(personal.admission_plan), "selected_at": personal.admission_plan["window"]["issued_at"]})
 
 
+def _staged_candidate(c, row, workers, subject, observed):
+    """Authenticate existing partial work, without renewing its old request."""
+    if row["phase"] != "INTERRUPTED" or row["developer"] is None or row["candidate"] is not None:
+        return False
+    from .config import Config
+    from .execution_ports import GitExecutionPort, index_digest
+    from .guard_types import Observation, Outcome, data
+    from .policy_types import Operation
+    from pathlib import Path
+    candidates = [w for w in workers if w["purpose"] == "candidate" and w["phase"] == "RETIRED"
+        and w["context"]["developer"] == row["developer"]]
+    if not candidates:
+        return False
+    require(len(candidates) == 1, "Ambiguous retained Candidate partial work")
+    worker = candidates[0]
+    origin = c.source_origin(historical=True)  # Authentic Developer and accepted M1 result.
+    root = c.personal.feature
+    stage = row["actions"].get("stage:" + origin["label"])
+    require(c.workers.settled(worker, _observed=observed)
+            and worker["request"]["workspace"] == str(root)
+            and worker["request"]["revision"] == subject["source"]
+            and worker["context"]["developer_local_result"] == c.worker(row["developer"])["observation"]["result"]
+            and origin["source"] == worker["source"] == subject["files"]
+            and worker["admin"] == subject["administration"]
+            and worker["context"]["index_digest"] == index_digest(root)
+            and stage is not None and stage["operation"] == Operation.STAGE and stage["status"] == "OBSERVED"
+            and stage["revision"] == subject["source"] and stage["source_ref"] == subject["ref"]
+            and row["feature_administration"] is not None
+            and "commit:" + origin["label"] not in row["actions"],
+            "Retained staged Candidate source/index/effect differs")
+    port = GitExecutionPort(Config.discover(root, remote=c.personal.plan["checkout"]["remote"],
+        repository_id=c.personal.repository_id),
+        bound_git_directory=Path(row["feature_administration"]["directory"]["path"]))
+    actual = port.observe(stage)
+    require(actual.status == "PRESENT" and data(actual) == stage["observation"],
+            "Original STAGE observation differs")
+    # The retirement checkpoint still contains the original enclosing commit
+    # reservation. Match its actual subsequent abandonment, not just a private
+    # phase or request seal. No transition is replayed at today's expired clock.
+    settled, _ = c.workers._retired_checkpoint(worker, worker["retirement"]["settlement"])
+    requirement = c.requirement("develop")
+    original = settled["progress_guard"]["requirements"][requirement]
+    active = original["active"]
+    current = observed["state"]["progress_guard"]["requirements"][requirement]
+    require(active is not None and active["action"]["hypothesis"] == "personal:commit:" + origin["label"]
+            and active["context"] == c.guard._context(observed["state"], observed["tasks"][key(c.task_id)])
+            and current["active"] is None and current["sequence"] == original["sequence"] + 1
+            and current["last"] is not None and current["last"]["action"] == active["action"]
+            and current["last"]["context"] == active["context"]
+            and current["last"]["observation"] == data(Observation(Outcome.UNKNOWN,
+                (c.workers._retirement_reference(worker),), tuple(original["unresolved"]))),
+            "Original Candidate commit coordination settlement differs")
+    return True
+
+
 def _subject(c):
     """Read-only admission of a quiescent original subject, including after expiry."""
     from .personal_storage import INTENT, read_private
@@ -146,7 +201,8 @@ def _subject(c):
     if dirty:
         matches = [w for w in workers if w["request"]["workspace"] == str(root)
             and w["result_source"] == subject["files"] and w["result_admin"] == subject["administration"]]
-        require(row["phase"] in ("STAGE", "CANDIDATE", "COMMIT") and matches,
+        require((row["phase"] in ("STAGE", "CANDIDATE", "COMMIT") and matches)
+                or _staged_candidate(c, row, workers, subject, observed),
                 "Uncommitted source/index must match an actual accounted retained Worker")
     return observed, subject
 

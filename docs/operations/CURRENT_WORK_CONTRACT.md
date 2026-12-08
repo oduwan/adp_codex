@@ -118,6 +118,14 @@ SETTLED_NONEXECUTION, NOT_STARTED and no stopped/result claim. This same path
 applies to original, develop, candidate, code and product; delivered results
 retain ACCOUNTED. No result-only projector accepts RETIRED.
 
+Native absence does not override an immutable M1 delivery claim. Before intent,
+canonical retirement or interrupted retirement recovery, the same M1 lock checks
+this assignment's exact inbox destination and interrupted atomic-write slot.
+Either preserves WORKER_DELIVERY_RECONCILIATION_REQUIRED, original bytes and the
+pending reservation; no claimed outcome is trusted, accepted or discarded.
+Retained settlement/status/cancellation recheck current contradictory evidence.
+Unrelated deliveries do not become a new global retirement gate.
+
 Direct RUN preserves prior result pointers and actual source/effects. Candidate
 also abandons its original enclosing commit reservation as UNKNOWN partial work
 and records INTERRUPTED in the run journal, preserving observed STAGE without
@@ -136,6 +144,16 @@ Changed work therefore exposes CONTRACT_JUDGMENT_BUDGET_EXHAUSTED when that
 allowance is consumed. Explicit cancellation/supersession can proceed only
 under its existing live authority, settled Guard and effect conditions.
 Retirement itself does not renew expired authority or clear a terminal Guard.
+After the window expires, the existing explicit same-Issue continuation can
+authenticate an INTERRUPTED Candidate's partial work: authentic accepted Developer
+output, original observed STAGE and exact current index/administration, retired
+Candidate request/canonical nonexecution, and the original enclosing commit
+reservation's canonical UNKNOWN abandonment. The Developer's pre-STAGE admin
+seal need not equal the staged index; Candidate still has no result/admin result
+pair. Changed source/index, missing STAGE or settlement, uncertain effects and a
+terminal Guard refuse. An exact explicitly approved prospective grant supplies
+time for the existing cancel/supersede route, without a replacement Worker,
+request resurrection, new role allowance or counter reset.
 SUBMITTED, uncertain/starting runtime evidence, foreign provenance, changed
 source, permit, owner or expected-old checkpoint retain their refusal fence;
 the old request can never redispatch even if its old contract appears again.

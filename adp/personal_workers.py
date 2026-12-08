@@ -11,6 +11,7 @@ from pathlib import Path
 import secrets
 
 from .codex_runtime import CodexExecRuntime
+from .config import safe_path
 from .discovery_schema import digest, typed
 from .errors import ADPError
 from .execution_containment import admin_seal, source_seal
@@ -20,8 +21,8 @@ from .execution_types import Role, RuntimeObservation, RuntimeStatus, WorkerRequ
 from .git import value
 from .guard_types import Action, ActionKind, DecisionKind, Observation, Outcome, Permit, Progress, ProgressKind, data
 from .personal_storage import LIMIT, PersonalBlocked, create_private, evidence_identity, read_private
-from .schema import decode, encode, fields, key, require
-from .storage import atomic
+from .schema import MAX_RESULT, decode, encode, fields, key, require
+from .storage import atomic, interrupted_slot, observing
 
 
 def protocol(context):
@@ -564,6 +565,17 @@ class PersonalWorkers:
         return "personal:not-started:" + digest({name: row[name]
             for name in ("request", "assignment", "requirement", "permit", "guard_context", "runtime_directory")})
 
+    def _undelivered(self, row):
+        # M1 ingress holds this same lock. A claim is contradictory evidence,
+        # never a verdict to accept or discard here; other assignments are not
+        # operands of this request's nonexecution settlement.
+        with observing(self.c.memory.control) as available:
+            require(available, "Canonical writer active; delivery observation unavailable")
+            path = safe_path(self.c.memory.inbox / (key(row["assignment"]["assignment_id"]) + ".json"))
+            if path.exists() or interrupted_slot(path, MAX_RESULT) is not None:
+                raise PersonalBlocked("WORKER_DELIVERY_RECONCILIATION_REQUIRED",
+                    "Reconcile the exact assignment delivery before nonexecution settlement.")
+
     def _retired_checkpoint(self, row, checkpoint):
         intent = row["retirement"]
         metadata = {}
@@ -596,6 +608,7 @@ class PersonalWorkers:
             return True  # Existing callers retain their stopped-result fence.
         if row["phase"] != "RETIRED":
             return False
+        self._undelivered(row)  # Current local evidence is not a historical fact.
         require(row["purpose"] in ROLES and row["observation"] is None
                 and row["result_source"] is None and row["result_admin"] is None,
                 "Nonexecution cannot contain a Worker result")
@@ -628,6 +641,7 @@ class PersonalWorkers:
                 and source_seal(Path(request.workspace)) == row["source"]
                 and admin_seal(Path(request.workspace)) == row["admin"], "Unlaunched source/admin differs")
         with self.c.memory.transaction():
+            self._undelivered(row)  # Before intent, canonical retirement or restart recovery.
             head, state, tasks = self.c.memory._start()
             task = self.c.memory._task(tasks, self.c.task_id)
             assignment = task["assignments"].get(row["assignment"]["assignment_id"])
