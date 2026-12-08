@@ -11,5 +11,6 @@
   "test_code_replan.FiniteCodeReplanTests.test_both_cli_routes_bind_replan_and_stop_after_run",
   "test_code_replan.CodeReplanTests.test_child_delivery_at_late_admission_blocks_dispatch",
   "test_code_replan.CodeReplanTests.test_child_interrupted_delivery_at_late_admission_blocks_dispatch",
-  "test_code_replan.FiniteCodeReplanTests.test_conflicting_child_delivery_blocks_finite_recovery"
+  "test_code_replan.FiniteCodeReplanTests.test_conflicting_child_delivery_blocks_finite_recovery",
+  "test_code_replan.FiniteCodeReplanTests.test_replanned_code_review_hands_off_to_exact_publication"
 ]

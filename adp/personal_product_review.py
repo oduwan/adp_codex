@@ -354,9 +354,9 @@ class ProductCoordinator(PersonalCoordinator):
         unsettled = [w["request"]["id"] for w in workers if not self.workers.settled(w, _observed=observed)]
         recovering = None
         if choices.replan_code is not None:
-            binding = view["invocation"]["replan_code"]
-            require(binding == self.code_replan(choices.replan_code), "Code replan predecessor changed")
-            children = [w for w in workers if w["purpose"] == "code" and w["context"].get("code_replan") == binding]
+            replan_binding = view["invocation"]["replan_code"]
+            require(replan_binding == self.code_replan(choices.replan_code), "Code replan predecessor changed")
+            children = [w for w in workers if w["purpose"] == "code" and w["context"].get("code_replan") == replan_binding]
             if len(children) == 1 and children[0]["phase"] in ("SEED", "PREPARED"):
                 recovering = children[0]
                 self.workers._not_started(recovering)  # Only this exact unsubmitted request may continue.

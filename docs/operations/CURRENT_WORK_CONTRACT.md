@@ -136,6 +136,12 @@ that result without the replan flag. A subsequently retired child needs its own
 exact selection. Other purposes, delivered/uncertain results, source corrections
 and accounting-expiry episodes retain their existing protocols.
 
+The finite runner keeps that Code predecessor/context binding distinct from its
+private credential binding. A successful replan can continue to its selected
+publication in the same invocation, with the original exact source, expected-old
+ref, credential, policy and consent checks intact. The combined RUN-to-PUSH
+control verifies one native CAS at the same reviewed SHA; it is not acceptance.
+
 Native absence does not override an immutable M1 delivery claim. Before intent,
 canonical retirement or interrupted retirement recovery, the same M1 lock checks
 this assignment's exact inbox destination and interrupted atomic-write slot.

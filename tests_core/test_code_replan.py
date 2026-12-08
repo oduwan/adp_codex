@@ -277,6 +277,33 @@ class CodeReplanTests(unittest.TestCase):
 
 
 class FiniteCodeReplanTests(finite.AdvanceFixture):
+    def test_replanned_code_review_hands_off_to_exact_publication(self):
+        self.choices = replace(self.choices, github_ci=False)
+        selection = replace(self.start(), operations=('RUN', 'PUSH'), stop_after='PUSH', accept_native=False)
+        patch.object(CodexExecRuntime, 'observe', NATIVE_OBSERVE).start()
+        unlaunched.GeneralUnlaunchedTests.native_results(self, self)
+        predecessor = retire_code(self, self, lambda: self.advance(selection))
+        source = self.c.revision()
+        selection = replace(selection, replan_code=predecessor['request']['id'])
+        result = self.advance(selection)
+        self.assertEqual(result['status'], 'PUBLISHED_UNACCEPTED')
+        self.assertEqual([stage['stage'] for stage in result['stages']], ['RUN', 'PUSH'])
+        self.assertEqual(self.c.revision(), source)
+        self.assertEqual(self.c.worker(predecessor['request']['id']), predecessor)
+        children = [w for w in self.c.workers.records() if 'code_replan' in w['context']]
+        self.assertEqual(len(children), 1)
+        self.assertEqual(children[0]['phase'], 'ACCOUNTED')
+        self.assertTrue(children[0]['observation']['result']['approved'])
+        self.assertEqual(len(self.requests), 4)
+        published = self.personal.state / 'publication.json'
+        import json
+        self.assertEqual(json.loads(published.read_text())['view']['revision'], source)
+        feature_ref = 'refs/heads/' + self.personal.plan['feature']['branch']
+        self.assertEqual(self.http.server.refs()[feature_ref], source)
+        updates = [row for kind, row in self.http.server.mutations if kind == 'ref']
+        self.assertEqual(len(updates), 1)
+        self.assertEqual(updates[0]['beforeOid'], '0' * 40)
+
     def test_conflicting_child_delivery_blocks_finite_recovery(self):
         self.choices = replace(self.choices, github_ci=False)
         selection = replace(self.start(), operations=('RUN',), stop_after='RUN', accept_native=False)
