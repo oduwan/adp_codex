@@ -996,7 +996,18 @@ class PersonalTrack:
                         "reason": "COMPETING_CURRENT_FACTS_UNAVAILABLE", "details": list(competitor.reasons)}
                     next_identity = None
                     break
-        return {"status": "ACTIVE_ORIGINAL" if active else "COMPLETE" if all(c.status == Status.DONE for c in planned.candidates if c.selected and c.executable) and any(c.selected and c.executable for c in planned.candidates)
+        terminal_complete = all(c.status == Status.DONE for c in planned.candidates if c.selected and c.executable) and any(
+            c.selected and c.executable for c in planned.candidates)
+        if not active and next_identity is None and next_blocker is None:
+            for candidate in planned.candidates:
+                if (candidate.selected and not candidate.executable and candidate.identity not in self.selection.context
+                        and candidate.identity not in decision_facts["excluded"]
+                        and (candidate.status == Status.UNKNOWN or candidate.identity in decision_facts["pending"])):
+                    terminal_complete = False
+                    next_blocker = {"issue": candidate.issue.number, "reason": "UNRESOLVED_EXECUTABLE_SCOPE",
+                        "details": list(candidate.reasons)}
+                    break
+        return {"status": "ACTIVE_ORIGINAL" if active else "COMPLETE" if terminal_complete
                 else "NEXT_SCOPE_REQUIRED" if next_identity else "NEEDS_CONTRACT_REASSESSMENT" if inapplicable else "BLOCKED", "issues": rows,
             "next_issue": current_issues[next_identity].number if next_identity else None,
             "next_blocker": next_blocker,

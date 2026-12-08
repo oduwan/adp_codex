@@ -183,7 +183,9 @@ overlays the display status. Failed context hydration preserves only known
 inventory milestone/labels/assignees not superseded by later observations;
 closing native-field drift still refuses selection, and required context stays
 UNKNOWN. This reuses the same selector proof as unhydrated future work.
-`next_blocker` identifies the decisive chosen/competing Issue and cause. This is
-call-local proof over existing planner facts, with no second planner, retained
+`next_blocker` identifies the decisive chosen/competing Issue and cause. The
+same sufficiency rule applies before terminal COMPLETE: a pending potentially executable parent
+cannot disappear merely because its incomplete assessment makes it contextual.
+Proof remains call-local over existing planner facts, with no second planner, retained
 format/store, extra fetch or enlarged network/role allowance. It grants no
 successor execution and never turns closure/cancellation into acceptance.

@@ -147,6 +147,16 @@ class NextUncertainClosureTests(TrackFixture):
         self.transport.api.responses[timeline]=Response(200,[event])
         self.assertEqual(self.current()['next_issue'],2)
         self.frozen=False
+        self.accepted_numbers.add(4)
+        original=self.transport.api.responses[self.prefix+'/issues/1'].body
+        original['milestone']={'number':2}  # Settled cancellation stays NOT_ACCEPTED, outside current selection.
+        self.assertEqual(self.current()['next_issue'],2)
+        self.frozen=True; self.transport.api.responses[timeline]=Response(502,None)
+        terminal=self.no_later_proposal()
+        self.assertEqual((terminal['status'],terminal['next_blocker']['reason']),('BLOCKED','UNRESOLVED_EXECUTABLE_SCOPE'))
+        self.transport.api.responses[timeline]=Response(200,[event])
+        self.assertEqual(self.current()['next_issue'],2)
+        self.frozen=False; self.accepted_numbers.remove(4); original['milestone']={'number':1}
         self.active_pulls[2]=(next(p.identity for p in self.track.current().snapshot.pulls if p.number==10),)
         self.deps(2,[self.three]); self.deps(3,status=502)
         view=self.current()
