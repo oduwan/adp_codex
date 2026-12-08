@@ -389,7 +389,7 @@ class GitHubDiscoveryAdapter:
                     continue
                 url = value.get("url", "")
                 if type(url) is str and re.fullmatch(re.escape(API) + r"/repos/[\w.-]+/[\w.-]+/issues/[1-9][0-9]*", url):
-                    if inventory or "title" in value or "body" in value:
+                    if inventory or any(field in value for field in ("title", "body", "user")):
                         self._observe_document(url.removeprefix(API), value)
                 # Timeline's native commented payload is a comment observation;
                 # arbitrary event text is never interpreted as an operand.

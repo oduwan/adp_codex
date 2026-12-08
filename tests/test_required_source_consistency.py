@@ -204,13 +204,16 @@ class RequiredSourceConsistencyTests(unittest.TestCase):
                 self.assertEqual('ABSENT' in bound.detail, not partial)
 
     def test_partial_semantic_native_payloads_invalidate_required_operands(self):
-        for endpoint in ('dependencies/blocked_by', 'sub_issues', 'timeline', 'commented'):
+        for endpoint in ('dependencies/blocked_by', 'sub_issues', 'timeline', 'author-only', 'commented'):
             with self.subTest(endpoint=endpoint):
                 rows = [issue(1, body='Architecture: https://github.com/alpha/product/issues/2'), issue(2)]
                 late = issue(2, body='Changed authoritative requirement'); late.pop('title')
                 path = endpoint
                 if endpoint == 'timeline':
                     payload = [{'event':'cross-referenced', 'source':{'issue':late}}]
+                elif endpoint == 'author-only':
+                    payload = [{k:v for k,v in late.items() if k in ('id', 'node_id', 'url', 'number', 'user')}]
+                    payload[0]['user'] = {'node_id':'U-changed'}; path = 'sub_issues'
                 elif endpoint == 'commented':
                     rows[0]['body'] = 'Decision: ' + self.reference
                     late = self.comment('Acceptance v2'); late.pop('user')
