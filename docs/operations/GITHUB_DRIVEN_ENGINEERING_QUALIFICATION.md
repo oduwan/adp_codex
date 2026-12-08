@@ -1,18 +1,43 @@
-# Current #107 general-invariant completion — in progress
+# Current #107 general-invariant engineering handoff
 
-The 2026-12-08 reassessment reopened #109/#110/#112 at `bcc700b`.
-Their current issue bodies govern completion; #108/#111 remain completed and
-source-applicable. The earlier readiness/no-unresolved-findings claim below is
-superseded. Preserve every earlier archive, passing/failed result and live
-cause-UNKNOWN. A refreshed exact candidate and invariant/path/owner proof map
-will be recorded after all reopened criteria and independent reviews pass.
-No installation, pilots/reset, live acceptance, merge/release or full #58 ran.
+The reopened #109/#110/#112 scopes are implemented, focused-qualified and
+independently reviewed. #108/#111 remain completed with demonstrated source
+applicability. The inspected local/remote starting HEAD was
+`bcc700b0dc1a7d188113c238d3978465f5cc8b12`, clean with no intervening changes.
+All work continued forward on `feature/57-historical-cutover` / Draft PR #62;
+no reset, merge or installation occurred. The earlier readiness claims below
+are historical and superseded by this round.
+
+The independently reviewed code checkpoint is
+`29c0edd9fd065091642b4be294d0c9aa41a824e9`, root tree
+`67ebf58da06c1b0b311a57c205d45623e9640115`, product tree
+`148292e9af3727bd11522c816238fde474c1ab6e`. This report is packaged in a
+later documentation-only descendant with identical production/Skill/installer
+bytes. The final clean archive's full commit/root/archive SHA256 and complete
+engine/plugin maps are in SOURCE_MANIFEST.json and the final #107 handback;
+no earlier qualification run is relabelled as that packaging-HEAD execution.
+
+Current Skill SHA256:
+`7b900cb100ae80fa599748ff2669599375af77518166e049acaae494ecbc2ad1`.
+Installer SHA256 remains
+`7393e6ed5cc9f55aaa3ebddd65628eaf7f5192fbbd9d07b3558838f59a9a7567`.
+The Skill now explains all-purpose nonexecution/partial work and decisive NEXT
+uncertainty. An older generation/Skill discovery handoff cannot certify this
+changed candidate; its exact supported generation/content/configuration/session
+lifetime must be established after later operator-approved installation.
+
+No unresolved child engineering finding remains. The final engineering
+disposition is recorded only after independent exact-source/archive/action
+review. It is not product acceptance or authority for a live operation. Every
+old archive, failed result and reported live cause-UNKNOWN is retained.
+Installation/activation, pilot continuation/reset, live target writes/Workers,
+merge, acceptance/release and full #58 remain NOTRUN/deferred.
 
 | Reopened invariant | Existing paths / focused proof | Current disposition |
 | --- | --- | --- |
 | #109 required-source consistency | `RequiredSourceConsistencyTests` covers own/preloaded/lazy/external/transitive Issue/comment reads, detail/closing/native relationship/cross-reference/commented payloads, identity-only and partial semantic rows, route conflicts, authenticated absence, equivalent/partial/refused bounded rows and no healing. `RequiredCommentAdmissionTests` exercises native targeted/current admission; retained required-PR/explicit-owner/readiness and governing controls cover affected integration. The finite acquisition table is in CURRENT_WORK_CONTRACT.md. | Independently approved `4929a3445bc3408d6903f43a5f4419039176b4c1`; 69 affected methods PASS on Python 3.11/3.12 and scaffold PASS. Original 3FAIL and all development/review-correction outcomes retained in `private-issue107-general/109-evidence.json`; overlapping runs are not summed. |
 | #110 all-purpose nonexecution and enclosing owners | Direct RUN original/develop/code; Candidate commit coordination with observed STAGE; bound Product REVIEW/reassessment; CORRECT enclosing an ordinary later role. Shared native-provenance/expiry/CAS/uncertain-submission evidence remains attributable to its source. | Independently approved `a7340c4be8c4dcc5e4ec51f6507ad1b847793e88`; 17 new/affected methods PASS on Python 3.11/3.12 and scaffold PASS. `110-evidence.json`/`110-reuse.json` retain original deadlocks, all diagnostics and source attribution. |
-| #112 necessary competing prerequisite closure | `NextUncertainClosureTests`: direct/transitive/shared DAG, later/outside-selector/contextual prerequisites, pending subject completion and chosen root, qualified native/assessment edges and cycles, stable closure versus drift, missing targets/duplicates, own IN_PROGRESS masked by propagation, independent sibling/cycle and expired-claim controls. Existing actual CLI, NUMBER/priority and planner controls qualify integration. | Final focused qualification/review in progress; no readiness claim. |
+| #112 necessary competing prerequisite closure | `NextUncertainClosureTests`: direct/transitive/shared DAG, later/outside-selector/contextual prerequisites, pending subject completion and chosen root, qualified native/assessment edges and cycles, stable closure versus drift, missing targets/duplicates, own IN_PROGRESS masked by propagation, independent sibling/cycle and expired-claim controls. Existing actual CLI, NUMBER/priority and planner controls qualify integration. | Independently approved `29c0edd9fd065091642b4be294d0c9aa41a824e9`; 77 distinct applicable methods per lane: 74 source-applicable `fa344b3` methods plus 3 exact final residual methods. Actual fa 77 PASS (163.149s/156.205s) and final 3 PASS (41.131s/39.693s) stay separately attributed; no final 77 execution or summed 80 claim. Scaffold PASS both. `112-evidence.json` binds all outcomes/applicability. |
 
 The current #110 finite owner proof uses `GeneralUnlaunchedTests`: a four-purpose
 direct RUN table plus Product completes all five purposes; the table includes
@@ -44,9 +69,60 @@ fields; the paired closing-milestone drift still refuses, and the affected #111
 required-governing registration control remains mandatory. This does not restore
 current/stability/decision coverage or silently qualify unavailable context.
 
+## Combined applicability and operator preparation
+
+`private-issue107-general/combined-reuse.json` matches #108's default reader
+factory AST and track CLI blob, and #111's registration/subject/attachment ASTs
+and test blob to their qualified sources. Current ordinary CLI required/off and
+causal-refusal controls, actual incidental-registration CLI in the cycle route,
+and required-governing registration refusal also ran in the attributed #112
+qualification. Unchanged #110 native/canonical/provenance/uncertain-submission
+mechanisms are mapped separately in `110-reuse.json`. Child counts overlap;
+they are not a summed new lifecycle campaign. The final source/archive reviewer
+checks the combined indices and every referenced artifact hash.
+
+The general correction delta `bcc700b..29c0edd` adds 582/removes 124 production
+lines across eight existing `adp/` files (net +458). It finishes consistency and
+owner/proof boundaries using existing Coverage, M1/M2, journals and planner.
+No store, scheduler, runtime, generic uncertainty framework, CLI provider loader
+or legacy migration programme was added. This is not a claim of global code-size,
+live latency or token reduction. All role, Guard, operation/effect and network
+limits remain; fixtures retaining fsync on host tmpfs establish no power-loss or
+real-model performance guarantee.
+
+Read-only target preparation at 2026-12-08 08:27:52 UTC observed the same three
+open pilot Issues and native 1→2→3 chain, main
+`030825fcafbe64d830fd8e273f0de7b2416b2558`, two historical feature refs and
+PR #4 closed/unmerged. The proposed selector label remains absent among ten native
+labels. Connector rule/protection reads were unavailable: this establishes no
+absence, private-plan profile or current-host permission. The native evidence is
+not atomic and is preparation only; actual boundaries require current reads.
+No target mutation or host inspection was performed.
+
+The refreshed existing #105/#95 bundle contains the exact archive/installer,
+SOURCE_MANIFEST.json, ACTION_MANIFEST.json, PLANNED_GITHUB_EDITS.json,
+NATIVE_READ_EVIDENCE.json, ENGINEERING_EVIDENCE.json, SHA256SUMS,
+PREPARE_OPERATOR.txt, PILOT_REQUEST.txt and launch-fresh.bash. It proposes a new
+isolated candidate-specific root/supplier/state/workspace, preserves both old
+pilots and every earlier proposed namespace, and requires no destructive reset.
+Full original bodies/graph, the exact pre-unused-Scope A→B clarification, one
+non-governing future comment, 12 bounded observations and reversible future-label
+scenario are concrete. There is no forced live admission race or extra live
+Issue. Genuine setup, finite execution, merge, acceptance, REPORT and NEXT keep
+their real separate authorities; shared technical checkpoints do not add routine
+operator prompts. A retired request has no result and no replenished allowance;
+actual remaining authority or the precise amendment/exhaustion/remaining blocker
+controls subsequent work.
+
+#18 owns later separately assigned fresh product use; #70 owns the single final
+product/integration disposition. #100 remains the architecture contract, #105's
+older bundle remains evidence, PR #62 remains Draft/unmerged, and full #58 stays
+deferred. The final handback sets ENGINEERING_REASSESSMENT_READY only after the
+concrete archive/manifests/proposals and combined independent review pass.
+
 ---
 
-# GitHub-driven engineering corrections — #107
+# Historical first #107 correction handback — superseded
 
 GitHub defines current desired work; ADP retains execution history and reconciles
 relevant changes through its existing Conductor. Architecture #100 remains the
