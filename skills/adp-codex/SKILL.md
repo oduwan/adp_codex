@@ -300,6 +300,10 @@ Use read-only `track-status` to show actual M4 readiness, native blockers,
 historical accepted evidence and the first current eligible Issue in declared order or its concrete blocker.
 Unreviewed scope remains NEEDS_SPEC. A next proposal must use the exact current
 native merged base already present in the owned clean default-branch source.
+Keep NEXT unproposed while a missing fact in the chosen or an earlier competing
+Issue's necessary prerequisite closure could change the choice, even for later
+or outside-selector prerequisites. Show its concrete `next_blocker`; a proven
+independent blocker still allows unrelated work.
 For `NEXT_BASE_UNAVAILABLE`, explain normal project-owned source synchronization
 and obtain a fresh proposal afterward; ADP does not fetch or substitute an equal
 tree. Ordinary native work needs no handwritten controller or CI infrastructure.

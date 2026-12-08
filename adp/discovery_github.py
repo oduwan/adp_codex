@@ -784,14 +784,22 @@ class GitHubDiscoveryAdapter:
                     row = self._one(prefix + "/issues/" + str(number), "required-issue:" + str(number))
                 if row is None:
                     continue  # The actual unresolved relation remains a blocker.
+                metadata = []
                 try:
                     old = issues.get(number)
                     if old is not None:
+                        metadata = [c for c in self._coverage_items if c.name.startswith("issue:" + key(old.identity) + ":metadata:")]
                         self._coverage_items = [c for c in self._coverage_items if not c.name.startswith("issue:" + key(old.identity) + ":")]
                     issues[number] = self._issue(row, repo)
                     pending.extend(r.target.number for r in issues[number].relations if r.kind == "BLOCKED_BY"
                         and r.confidence == "NATIVE" and r.target.repository.lower() == repo.name.lower())
                 except (ADPError, KeyError, TypeError, ValueError, AttributeError):
+                    # Failed context does not erase independently known native
+                    # inventory selector fields. Closing drift still checks them;
+                    # never restore task/source/current/stability coverage here.
+                    names = {c.name for c in self._coverage_items}
+                    self._coverage_items.extend(replace(c, detail="Native inventory field retained; required task context unavailable")
+                        for c in metadata if c.name not in names)
                     self._coverage("required-issue-invalid:" + str(number), prefix, "UNKNOWN", None, 0, "Required task context unavailable")
         linked_pulls = {r.target.number for i in issues.values() for r in i.relations if r.kind == "PULL_REQUEST"
                         and r.target.repository.lower() == repo.name.lower()}

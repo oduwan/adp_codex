@@ -164,3 +164,26 @@ not demand a new judgment. Contradicted witnesses never heal within that read.
 No new reference kind, fetch, persistent source cache or reconciliation service
 is introduced. Purpose-required PR coverage, historical unmerged classification,
 explicit repository ownership and network/role limits are unchanged.
+
+NEXT requires sufficient current evidence for the chosen Issue and every earlier
+potential competitor. Its necessary prerequisite closure includes later and
+outside-selector nodes. UNKNOWN and propagated BLOCKED_DEPENDENCY alone never
+prove exclusion. The existing planner supplies its classification before
+propagation and qualified proof edges to the same Track decision: positive
+native edges survive partial reads; assessment-derived edges need their current
+required operands. Fully observed cycles and independent own/sibling blockers
+still permit unrelated progress. Selection-derived CONTEXT cannot hide a pending
+completion. A timely authenticated judgment that can regain applicability after
+a missing necessary read remains unresolved; complete changed meaning or an
+expired/foreign/untrusted judgment needs a new review. Closed-state exclusion
+requires its own current stability; an unassessed hierarchical parent is not
+silently excluded when missing inputs could restore its executable scope.
+Qualified own dispositions are retained before a separate missing dependency
+overlays the display status. Failed context hydration preserves only known
+inventory milestone/labels/assignees not superseded by later observations;
+closing native-field drift still refuses selection, and required context stays
+UNKNOWN. This reuses the same selector proof as unhydrated future work.
+`next_blocker` identifies the decisive chosen/competing Issue and cause. This is
+call-local proof over existing planner facts, with no second planner, retained
+format/store, extra fetch or enlarged network/role allowance. It grants no
+successor execution and never turns closure/cancellation into acceptance.

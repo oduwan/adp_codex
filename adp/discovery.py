@@ -10,7 +10,7 @@ from .errors import ADPError
 from .schema import bundle, integer, require
 from .discovery_schema import (MAX_ITEMS, digest, json_value, key, validate_identity,
     validate_progress, validate_review, validate_snapshot, validate_track, validate_selection, work_contract, contract_authors,
-    pull_operands_complete)
+    pull_operands_complete, typed)
 from .discovery_types import (Candidate, Identity, MemoryBinding, ProgressRecord,
     ReadinessAuthority, ReadinessReview, Selection, Snapshot, Status, Track)
 
@@ -284,7 +284,7 @@ class DependencyPlanner:
         self.authority = authority
         self.clock = clock or (lambda: int(time.time()))
 
-    def _verified(self, snapshots, issue, review, now):
+    def _verified(self, snapshots, issue, review, now, *, _pending=None):
         validate_review(review)
         if review.identity != issue.identity or review.evidence is None or self.authority is None:
             return False
@@ -295,13 +295,31 @@ class DependencyPlanner:
                 return False
             subject = review_subject(snapshots, review)
         except ADPError:
-            return False  # Missing governed context is not a current judgment.
-        return review.evidence.subject == subject and self.authority.verify(
+            subject = None  # Missing governed context is not a current judgment.
+        verified = review.evidence.subject == subject and self.authority.verify(
             review.evidence, purpose="discovery/readiness", subject=subject) is True
+        if not verified and _pending is not None and self.authority.verify(
+                review.evidence, purpose="discovery/readiness", subject=review.evidence.subject) is True:
+            # Only unavailable necessary subject operands can restore this
+            # still-timely authenticated claim. Complete changed meaning needs
+            # a new judgment; expired/foreign/untrusted claims prove nothing.
+            try:
+                context = relevant_context(snapshots, issue.identity,
+                    extra=(*review.confirmed_dependencies, *((review.duplicate_of,) if review.duplicate_of else ())),
+                    work_policy={"governing_labels": review.governing_labels, "governing_assignees": review.governing_assignees})
+                identities = {typed(Identity, row["contract"]["identity"]) for row in context}
+                fields = (*(("labels",) if review.governing_labels else ()), *(("assignees",) if review.governing_assignees else ()))
+                unavailable = any(not any(i.identity == identity and complete_snapshot(s, (identity,), fields=fields, snapshots=snapshots)
+                    for s in snapshots for i in s.issues) for identity in identities)
+            except (ADPError, KeyError):
+                unavailable = True
+            if unavailable:
+                _pending[issue.identity] = review
+        return verified
 
     def plan(self, snapshots: tuple[Snapshot, ...], *, previous: Track | None = None,
              reviews: tuple[ReadinessReview, ...] = (), memory: tuple[MemoryProgressAdapter, ...] = (),
-             selection: Selection | None = None) -> Track:
+             selection: Selection | None = None, _decision_facts=None) -> Track:
         require(type(snapshots) is tuple and 0 < len(snapshots) <= 16, "Select bounded repository snapshots")
         now = self.clock()
         integer(now)
@@ -351,6 +369,8 @@ class DependencyPlanner:
                 require(record.identity not in live_progress, "Duplicate memory binding")
                 live_progress[record.identity] = record
         graph = {identity: set() for identity in observations}
+        native_edges = {identity: set() for identity in observations}
+        pending_assessments, own_exclusions, known_noncompletion = {}, set(), set()
         missing, tentative, heads, linked, assessments, diagnostics = {}, {}, {}, {}, {}, []
         for identity, issue in observations.items():
             missing[identity], tentative[identity], heads[identity], linked[identity] = [], [], [], []
@@ -359,7 +379,8 @@ class DependencyPlanner:
                 verified = [r for r in old[identity].reviews if self._verified(snapshots, issue, r, now)]
                 if len(verified) == 1:
                     review = verified[0]
-            assessments[identity] = review if review is not None and self._verified(snapshots, issue, review, now) else None
+            assessments[identity] = review if review is not None and self._verified(snapshots, issue, review, now,
+                _pending=pending_assessments if _decision_facts is not None else None) else None
             for relation in issue.relations:
                 target = numbers.get((relation.target.repository.lower(), relation.target.number))
                 if target is not None and relation.target.issue_id is not None and target.issue_id != relation.target.issue_id:
@@ -378,6 +399,7 @@ class DependencyPlanner:
                         missing[identity].append("Explicit prerequisite is missing: " + relation.target.repository + "#" + str(relation.target.number))
                     else:
                         graph[identity].add(target)
+                        native_edges[identity].add(target)
                 elif relation.kind in {"BLOCKED_BY", "DUPLICATE_OF", "SUPERSEDED_BY"}:
                     accepted = assessments[identity]
                     if accepted is None or (digest(relation) not in accepted.dismissed_inferences
@@ -394,24 +416,15 @@ class DependencyPlanner:
                         graph[identity].add(target)
         cycles = _cycles(graph)
         cyclic = {i for component in cycles for i in component}
-        statuses, reasons = {}, {}
+        statuses, reasons, own_complete, local_statuses = {}, {}, {}, {}
         for identity, issue in observations.items():
             previous_item, snapshot, review = old.get(identity), snapshot_map.get(identity), assessments[identity]
             why = []
             status = Status.READY
-            if snapshot is None:
-                status, why = Status.UNKNOWN, ["Issue absent from refresh; prior observation/evidence retained"]
-            elif not complete_snapshot(snapshot, (identity,), fields=(
-                    *(("labels",) if review is not None and review.governing_labels else ()),
-                    *(("assignees",) if review is not None and review.governing_assignees else ())), snapshots=snapshots):
-                status, why = Status.UNKNOWN, ["Required selected-Issue or inventory observation is incomplete"]
-            elif missing[identity]:
-                status, why = Status.BLOCKED_DEPENDENCY, missing[identity]
-            elif identity in cyclic:
-                status, why = Status.BLOCKED_DEPENDENCY, ["Dependency cycle retained; no edge was dropped"]
-            elif previous_item and previous_item.pull_heads != tuple(sorted(set(heads[identity]))):
-                status, why = Status.UNKNOWN, ["Linked PR HEADs/links changed; prior evidence is historical and requires reassessment"]
-            elif review is None:
+            own_complete[identity] = snapshot is not None and complete_snapshot(snapshot, (identity,), fields=(
+                *(("labels",) if review is not None and review.governing_labels else ()),
+                *(("assignees",) if review is not None and review.governing_assignees else ())), snapshots=snapshots)
+            if review is None:
                 status, why = Status.NEEDS_SPEC, ["Independent current scope/acceptance assessment is missing or unverified", *issue.notices]
             elif review.conflicts or review.specification != "KNOWN" or not review.scope.strip() or not review.acceptance or tentative[identity]:
                 status, why = Status.NEEDS_SPEC, list(review.conflicts) + tentative[identity] + ["Scope/acceptance or inferred relationships require clarification"]
@@ -423,14 +436,29 @@ class DependencyPlanner:
                 status, why = Status.CONTEXT, ["Independently assessed contextual scope; no implementation dispatch"]
             elif review.duplicate_of is not None:
                 status, why = Status.BLOCKED_DEPENDENCY, ["Confirmed duplicate/superseded task; canonical work is retained separately"]
+                if own_complete[identity]: own_exclusions.add(identity)
             elif issue.state == "closed":
                 status, why = Status.UNKNOWN, ["Closed issue has no verified accepted disposition"]
+                if own_complete[identity]: known_noncompletion.add(identity)
             elif review.active_prs:
                 current = {p.identity for p in linked[identity] if p.state == "open" and p.head_sha is not None}
                 if set(review.active_prs) <= current:
                     status, why = Status.IN_PROGRESS, ["Independently confirmed linked open PR at observed HEAD; no new task proposed"]
                 else:
                     status, why = Status.UNKNOWN, ["Assessed active PR is absent, closed or lacks its exact HEAD"]
+            local_statuses[identity] = status if own_complete[identity] else Status.UNKNOWN
+            if own_complete[identity] and status in (Status.BLOCKED_OPERATOR, Status.CONTEXT, Status.IN_PROGRESS):
+                own_exclusions.add(identity)
+            if snapshot is None:
+                status, why = Status.UNKNOWN, ["Issue absent from refresh; prior observation/evidence retained"]
+            elif not own_complete[identity]:
+                status, why = Status.UNKNOWN, ["Required selected-Issue or inventory observation is incomplete"]
+            elif missing[identity]:
+                status, why = Status.BLOCKED_DEPENDENCY, missing[identity]
+            elif identity in cyclic:
+                status, why = Status.BLOCKED_DEPENDENCY, ["Dependency cycle retained; no edge was dropped"]
+            elif previous_item and previous_item.pull_heads != tuple(sorted(set(heads[identity]))):
+                status, why = Status.UNKNOWN, ["Linked PR HEADs/links changed; prior evidence is historical and requires reassessment"]
             if identity in live_progress:
                 record = live_progress[identity]
                 task = json_value(record.task_json.encode(), 65536)
@@ -457,6 +485,18 @@ class DependencyPlanner:
             elif (member is False or context) and status in (Status.READY, Status.NEEDS_SPEC):
                 status, why = Status.CONTEXT, ["Context outside executable selection; no implementation dispatch"]
             statuses[identity], reasons[identity] = status, why
+        if _decision_facts is not None:
+            # Call-local facts for the existing NEXT owner, before dependency
+            # propagation hides the independent cause. No retained format/store.
+            native_status = {i: next((c.status for c in snapshot_map[i].coverage
+                if c.name == "issue:" + key(i) + ":blocked_by"), None) if i in snapshot_map else None for i in graph}
+            proof_edges = {i: set(graph[i]) if own_complete[i] else set(native_edges[i])
+                if native_status[i] in ("COMPLETE", "PARTIAL") else set() for i in graph}
+            proof_cycles = _cycles({i: proof_edges[i] if native_status[i] == "COMPLETE" else set() for i in graph})
+            _decision_facts.update(local=local_statuses, pending=pending_assessments,
+                edges=proof_edges, cyclic={i for cycle in proof_cycles for i in cycle},
+                noncompletion=known_noncompletion,
+                excluded=own_exclusions)
         # Resolve readiness to a fixed point. DONE is the only accepted
         # prerequisite disposition; no FAIL/SKIP/UNKNOWN or open PR is a PASS.
         for _ in range(len(graph)):

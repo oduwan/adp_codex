@@ -906,7 +906,9 @@ class PersonalTrack:
                 # Current authenticated adverse disposition must not disappear
                 # behind a historical/prepared positive. Its old fact remains.
                 merged[review.identity] = review
-        planned = planner.plan((snapshot,), reviews=tuple(merged.values()), selection=self.selection)
+        decision_facts = {}
+        planned = planner.plan((snapshot,), reviews=tuple(merged.values()), selection=self.selection,
+            _decision_facts=decision_facts)
         by_identity = {candidate.identity: candidate for candidate in planned.candidates}
         from .discovery import eligible as current_eligible
         ordered = current_eligible(planned, scope=True)
@@ -938,31 +940,66 @@ class PersonalTrack:
                 "applicability": inapplicable.get(identity, "CURRENT" if identity in completed else "NOT_ASSESSED")})
         eligible.sort(key=lambda i: next(n for n, c in enumerate(ordered) if c.identity == i))
         next_identity = eligible[0] if eligible else None
+        next_blocker = None
+        if next_identity in decision_facts["pending"]:
+            next_blocker = {"issue": current_issues[next_identity].number,
+                "reason": "REQUIRED_CURRENT_SUBJECT_UNAVAILABLE"}
+            next_identity = None  # Restoring its own subject can change this winner/disposition.
         if next_identity is not None:
             from .discovery import selection_key
             from .discovery_schema import key as issue_key
             coverage = {c.name: c.status for c in snapshot.coverage}
             known_graph = {c.identity for c in planned.candidates
                 if coverage.get("issue:" + issue_key(c.identity) + ":blocked_by") == "COMPLETE"}
-            cyclic = {i for cycle in planned.cycles if set(cycle) <= known_graph for i in cycle}
+            cyclic = decision_facts["cyclic"]
+            proof_edges = decision_facts["edges"]
+            blocked = set(cyclic) | decision_facts["noncompletion"]
+            for identity in by_identity:
+                local = decision_facts["local"][identity]
+                pending = decision_facts["pending"].get(identity)
+                if (identity in decision_facts["excluded"] or local in (Status.READY, Status.NEEDS_SPEC)) and not (
+                        pending is not None and pending.completed):
+                    blocked.add(identity)
+            # Reuse the planner's bounded fixed-point pattern: positive proof
+            # reaches each ancestor once; shared unresolved DAGs cannot recurse
+            # exponentially and an unsupported cycle supplies no proof base.
+            for _ in range(len(by_identity)):
+                expanded = blocked | {identity for identity, candidate in by_identity.items()
+                    if candidate.observed and any(d in blocked for d in proof_edges[identity])}
+                if expanded == blocked:
+                    break
+                blocked = expanded
             admitted = {typed(Identity, r["identity"]) for r in links} | set(completed)
             selected_key = selection_key(self.selection, current_issues[next_identity])
             for competitor in planned.candidates:
-                if (competitor.identity in admitted or not competitor.selected or not competitor.executable
-                        or not competitor.observed or competitor.issue.state != "open"
+                if (competitor.identity in admitted or not competitor.selected
+                        or competitor.identity in self.selection.context
                         or selection_key(self.selection, competitor.issue) >= selected_key):
                     continue
-                if competitor.identity in cyclic or (competitor.identity in known_graph
-                        and any(by_identity[d].status != Status.DONE for d in competitor.prerequisites)):
-                    continue  # A proven blocker excludes this earlier component.
-                if competitor.identity not in known_graph or competitor.status == Status.UNKNOWN:
+                prefix = "issue:" + issue_key(competitor.identity) + ":"
+                known_closed = competitor.issue.state != "open" and all(coverage.get(prefix + name) == "COMPLETE"
+                    for name in ("current", "stable"))
+                if (known_closed or competitor.status == Status.DONE or competitor.identity in cyclic
+                        or competitor.identity in decision_facts["excluded"]
+                        or any(d in blocked for d in proof_edges[competitor.identity])):
+                    continue  # A concrete exclusion holds despite an independent unknown branch.
+                if (not competitor.executable and competitor.status != Status.UNKNOWN
+                        and competitor.identity not in decision_facts["pending"]):
+                    continue  # Observed unassessed hierarchy is outside executable scope.
+                if (not competitor.observed or competitor.identity not in known_graph
+                        or competitor.status in (Status.UNKNOWN, Status.BLOCKED_DEPENDENCY)
+                        or competitor.identity in decision_facts["pending"]
+                        or any(by_identity[d].status != Status.DONE for d in competitor.prerequisites)):
                     # Missing earlier operands can change which task comes first;
                     # later unrelated uncertainty cannot change this decision.
+                    next_blocker = {"issue": competitor.issue.number,
+                        "reason": "COMPETING_CURRENT_FACTS_UNAVAILABLE", "details": list(competitor.reasons)}
                     next_identity = None
                     break
         return {"status": "ACTIVE_ORIGINAL" if active else "COMPLETE" if all(c.status == Status.DONE for c in planned.candidates if c.selected and c.executable) and any(c.selected and c.executable for c in planned.candidates)
                 else "NEXT_SCOPE_REQUIRED" if next_identity else "NEEDS_CONTRACT_REASSESSMENT" if inapplicable else "BLOCKED", "issues": rows,
             "next_issue": current_issues[next_identity].number if next_identity else None,
+            "next_blocker": next_blocker,
             "next_admission": "NOT_AUTHORIZED", "native_observed_at": snapshot.observed_at,
             "genuine_runtime_qualification": "NOTRUN"}, observation, completed
 

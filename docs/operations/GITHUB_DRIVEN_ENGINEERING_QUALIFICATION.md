@@ -11,8 +11,8 @@ No installation, pilots/reset, live acceptance, merge/release or full #58 ran.
 | Reopened invariant | Existing paths / focused proof | Current disposition |
 | --- | --- | --- |
 | #109 required-source consistency | `RequiredSourceConsistencyTests` covers own/preloaded/lazy/external/transitive Issue/comment reads, detail/closing/native relationship/cross-reference/commented payloads, identity-only and partial semantic rows, route conflicts, authenticated absence, equivalent/partial/refused bounded rows and no healing. `RequiredCommentAdmissionTests` exercises native targeted/current admission; retained required-PR/explicit-owner/readiness and governing controls cover affected integration. The finite acquisition table is in CURRENT_WORK_CONTRACT.md. | Independently approved `4929a3445bc3408d6903f43a5f4419039176b4c1`; 69 affected methods PASS on Python 3.11/3.12 and scaffold PASS. Original 3FAIL and all development/review-correction outcomes retained in `private-issue107-general/109-evidence.json`; overlapping runs are not summed. |
-| #110 all-purpose nonexecution and enclosing owners | Direct RUN original/develop/code; Candidate commit coordination with observed STAGE; bound Product REVIEW/reassessment; CORRECT enclosing an ordinary later role. Shared native-provenance/expiry/CAS/uncertain-submission evidence remains attributable to its source. | In progress; no readiness claim. |
-| #112 necessary competing prerequisite closure | Direct and transitive decisive uncertainty, independent proven blockers and irrelevant uncertainty; actual NEXT preview. | Pending #110; no readiness claim. |
+| #110 all-purpose nonexecution and enclosing owners | Direct RUN original/develop/code; Candidate commit coordination with observed STAGE; bound Product REVIEW/reassessment; CORRECT enclosing an ordinary later role. Shared native-provenance/expiry/CAS/uncertain-submission evidence remains attributable to its source. | Independently approved `a7340c4be8c4dcc5e4ec51f6507ad1b847793e88`; 17 new/affected methods PASS on Python 3.11/3.12 and scaffold PASS. `110-evidence.json`/`110-reuse.json` retain original deadlocks, all diagnostics and source attribution. |
+| #112 necessary competing prerequisite closure | `NextUncertainClosureTests`: direct/transitive/shared DAG, later/outside-selector/contextual prerequisites, pending subject completion and chosen root, qualified native/assessment edges and cycles, stable closure versus drift, missing targets/duplicates, own IN_PROGRESS masked by propagation, independent sibling/cycle and expired-claim controls. Existing actual CLI, NUMBER/priority and planner controls qualify integration. | Final focused qualification/review in progress; no readiness claim. |
 
 The current #110 finite owner proof uses `GeneralUnlaunchedTests`: a four-purpose
 direct RUN table plus Product completes all five purposes; the table includes
@@ -28,6 +28,21 @@ separate original attribution. Exact final results are recorded in the handback.
 The historical format-2 adopted/episode programme is not re-enabled or migrated.
 An attempted old prerequisite fixture failed at its removed legacy API; that
 ERROR remains diagnostic evidence, not a current-path PASS or a new campaign.
+
+#112 reuses the planner's existing verification, classifications and graph facts
+in one call-local handoff to Track. Positive exclusion proof propagates for at
+most the bounded candidate count; shared unresolved DAGs cannot recurse
+exponentially. Native partial positive edges remain facts; uncertain assessment
+edges/cycles are not proof. All new variants use real status and NEXT preview,
+zero successor Workers and unchanged canonical/retained state. The original
+standalone probe's successful assertions reproduce the bad NEXT=4 behavior;
+they are diagnostic evidence, not a passing corrected qualification. The
+selector-fixture and other developmental FAIL/ERROR results remain unchanged.
+The current own-disposition proof precedes missing-dependency overlays. Failed
+required-context hydration retains only its already known inventory selector
+fields; the paired closing-milestone drift still refuses, and the affected #111
+required-governing registration control remains mandatory. This does not restore
+current/stability/decision coverage or silently qualify unavailable context.
 
 ---
 
