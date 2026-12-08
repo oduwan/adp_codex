@@ -85,7 +85,7 @@ class RequiredSourceConsistencyTests(unittest.TestCase):
                     changed={self.route: (Response(200, [self.comment()]), response)})
                 earlier = next(i for i in current.issues if i.number == 2)
                 from adp.discovery_schema import key
-                bound = [c for c in current.coverage if c.name.startswith('issue:' + key(earlier.identity) + ':decision-comment:')]
+                bound = [c for c in current.coverage if c.name.startswith('issue:' + key(earlier.identity) + ':decision-comment:') and c.name.endswith(':contract')]
                 self.assertEqual(len(bound), 1)
                 self.assertEqual(bound[0].status, status)
                 self.assertIn(detail.lower(), bound[0].detail.lower())
@@ -242,6 +242,23 @@ class RequiredSourceConsistencyTests(unittest.TestCase):
                 bound = next(c for c in current.coverage if ':decision-issue:' in c.name and c.name.endswith(':contract'))
                 self.assertEqual(bound.status, 'CHANGED')
                 self.assertFalse(complete_snapshot(current, (current.issues[0].identity,)))
+
+    def test_identity_only_native_projections_cannot_contradict_bound_sources(self):
+        for kind in ('dependencies/blocked_by', 'sub_issues', 'timeline', 'commented'):
+            for changed in (False, True):
+                with self.subTest(kind=kind, changed=changed):
+                    rows = [issue(1, body='Architecture: https://github.com/alpha/product/issues/2'), issue(2)]
+                    row = self.comment() if kind == 'commented' else issue(2)
+                    row = {k:v for k,v in row.items() if k in ('id', 'node_id', 'url', 'number')}
+                    if changed: row['node_id'] = 'foreign-native-id'
+                    path = 'timeline' if kind in ('timeline', 'commented') else kind
+                    payload = [{'event':'cross-referenced', 'source':{'issue':row}}] if kind == 'timeline' else [row]
+                    if kind == 'commented':
+                        rows[0]['body'] = 'Decision: ' + self.reference
+                        payload = [{**row, 'event':'commented'}]
+                    current, _ = discover(rows, task=1, changed={self.route:Response(200, [self.comment()]),
+                        self.prefix + '/issues/1/' + path + '?per_page=100&page=1': Response(200, payload)})
+                    self.assertEqual(complete_snapshot(current, (current.issues[0].identity,)), not changed)
 
     def test_duplicate_required_comment_does_not_establish_a_current_witness(self):
         for rows in ([self.comment(), self.comment()], [self.comment(), self.comment('Acceptance v2')]):

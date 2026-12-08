@@ -147,20 +147,23 @@ def _issue_revision(item: dict) -> str:
         "author": _author(item)})
 
 
-def _document_contract(item):
+def _document_identity(item):
     target = _target(item)
+    return {"id": target.issue_id, "url": item["url"].lower(), "number": target.number}
+
+
+def _document_contract(item):
+    identity = _document_identity(item)
     require(type(item.get("title")) is str and "body" in item
             and (item["body"] is None or type(item["body"]) is str) and _author(item) != "UNKNOWN",
             "Required native document operands unavailable")
-    return {"id": target.issue_id, "url": item["url"].lower(), "number": target.number,
-        "body": item["title"] + "\n\n" + (item["body"] or ""), "author": _author(item)}
+    return {**identity, "body": item["title"] + "\n\n" + (item["body"] or ""), "author": _author(item)}
 
 
-def _comment_contract(path, identifier, item):
+def _comment_identity(path, identifier, item):
     match = re.fullmatch(r"/repos/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)/comments", path)
     require(match and type(item) is dict and type(item.get("id")) in (str, int)
-            and str(item["id"]) == identifier and type(item.get("body")) is str
-            and _author(item) != "UNKNOWN",
+            and str(item["id"]) == identifier,
             "Required native comment operands unavailable")
     base = "/repos/" + match[1] + "/issues/" + match[2]
     reference = "https://github.com/" + match[1] + "/issues/" + match[2] + "#issuecomment-" + identifier
@@ -168,8 +171,14 @@ def _comment_contract(path, identifier, item):
             ("url", API + "/repos/" + match[1] + "/issues/comments/" + identifier)):
         require(field not in item or type(item[field]) is str and item[field].lower() == expected.lower(),
                 "Required native comment identity/route differs")
-    return {"id": _id(item), "comment_id": identifier, "url": reference.lower(),
-        "body": item["body"] or "", "author": _author(item)}
+    return {"id": _id(item), "comment_id": identifier, "url": reference.lower()}
+
+
+def _comment_contract(path, identifier, item):
+    identity = _comment_identity(path, identifier, item)
+    require(type(item.get("body")) is str and _author(item) != "UNKNOWN",
+            "Required native comment operands unavailable")
+    return {**identity, "body": item["body"], "author": _author(item)}
 
 
 def _pull_contract(item):
@@ -343,7 +352,16 @@ class GitHubDiscoveryAdapter:
             changed.append(c)
         self._coverage_items = changed
 
-    def _observe_comments(self, path, rows, *, complete, identifier=None):
+    def _observe_identity(self, path, values):
+        names = {c.name for c in self._coverage_items if ":decision-" in c.name
+            and c.name.endswith(":identity") and c.source.lower() == (API + path).lower()}
+        self._check_bound_observation(path, values, names)
+        failed = {c.name.removesuffix(":identity") + ":contract": c.status
+            for c in self._coverage_items if c.name in names and c.status != "COMPLETE"}
+        self._coverage_items = [replace(c, status=failed[c.name], detail="Required native source identity changed or became unavailable")
+            if c.name in failed and c.status != "CHANGED" else c for c in self._coverage_items]
+
+    def _observe_comments(self, path, rows, *, complete, identifier=None, pointer=False):
         prefix = (API + path + "#issuecomment-").lower()
         bindings = {}
         for c in self._coverage_items:
@@ -357,6 +375,13 @@ class GitHubDiscoveryAdapter:
             matches = [r for r in rows if type(r) is dict and str(r.get("id")) == number]
             bound_path = path + "#issuecomment-" + number
             for row in matches:
+                try:
+                    identity = _comment_identity(path, number, row)
+                except (ADPError, KeyError, TypeError, ValueError, AttributeError):
+                    identity = None
+                self._observe_identity(bound_path, identity)
+                if pointer and not any(field in row for field in ("body", "user")):
+                    continue
                 try:
                     values = _comment_contract(path, number, row)
                 except (ADPError, KeyError, TypeError, ValueError, AttributeError):
@@ -389,18 +414,18 @@ class GitHubDiscoveryAdapter:
                     continue
                 url = value.get("url", "")
                 if type(url) is str and re.fullmatch(re.escape(API) + r"/repos/[\w.-]+/[\w.-]+/issues/[1-9][0-9]*", url):
-                    if inventory or any(field in value for field in ("title", "body", "user")):
-                        self._observe_document(url.removeprefix(API), value)
+                    self._observe_document(url.removeprefix(API), value, pointer=not inventory)
                 # Timeline's native commented payload is a comment observation;
                 # arbitrary event text is never interpreted as an operand.
-                if row.get("event") == "commented" and ("body" in row or "user" in row):
+                if row.get("event") == "commented":
                     match = re.fullmatch(re.escape(API) + r"/repos/([\w.-]+/[\w.-]+)/issues/comments/([0-9]+)", url) if type(url) is str else None
                     if match:
                         routes = {c.source.removeprefix(API).partition("#issuecomment-")[0]
                             for c in self._coverage_items if c.source.endswith("#issuecomment-" + match[2])
                             and c.source.lower().startswith((API + "/repos/" + match[1] + "/").lower())}
                         for route in routes:
-                            self._observe_comments(route, [row], complete=complete, identifier=match[2])
+                            self._observe_comments(route, [row], complete=complete, identifier=match[2], pointer=True)
+
     def _observe_inventory(self, initial, rows, *, complete):
         # Only known inventory members support an absence comparison. An
         # explicit governing document outside that work inventory remains an
@@ -425,7 +450,14 @@ class GitHubDiscoveryAdapter:
                     detail="Required document ABSENT from complete native inventory" if complete else
                         "Required document unavailable in incomplete native inventory")
 
-    def _observe_document(self, path, row):
+    def _observe_document(self, path, row, *, pointer=False):
+        try:
+            identity = _document_identity(row)
+        except (ADPError, KeyError, TypeError, ValueError, AttributeError):
+            identity = None
+        self._observe_identity(path, identity)
+        if pointer and not any(field in row for field in ("title", "body", "user")):
+            return
         names = {c.name for c in self._coverage_items if ":decision-issue:" in c.name
             and c.name.endswith(":contract") and c.source.lower() == (API + path).lower()}
         if names:
@@ -567,6 +599,8 @@ class GitHubDiscoveryAdapter:
                     self._coverage(label + ":decision-comment:" + digest(reference) + ":contract", source_path,
                         "COMPLETE" if complete else "UNKNOWN", contract, 1,
                         "" if complete else "Required comment read is incomplete")
+                    self._coverage(label + ":decision-comment:" + digest(reference) + ":identity", source_path,
+                        "COMPLETE" if complete else "UNKNOWN", _comment_identity(route + "/comments", comment_number, raw), 1)
                     found = Text(contract["id"], contract["body"], contract["author"], raw["updated_at"], reference)
                 else:
                     raw = self._one(route, label + ":decision-issue:" + digest(reference))
@@ -575,6 +609,7 @@ class GitHubDiscoveryAdapter:
                             and raw["url"].lower() == (API + route).lower(), "Required authoritative Issue identity differs")
                     document = _document_contract(raw)
                     self._coverage(label + ":decision-issue:" + digest(reference) + ":contract", route, "COMPLETE", document, 1)
+                    self._coverage(label + ":decision-issue:" + digest(reference) + ":identity", route, "COMPLETE", _document_identity(raw), 1)
                     found = Text(document["id"], document["body"], document["author"], raw["updated_at"], reference)
                 comments = tuple(c for c in comments if c.id != found.id and c.source != reference) + (found,)
                 pending.extend(governing_references(found.body))
