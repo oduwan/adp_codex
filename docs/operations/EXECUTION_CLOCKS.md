@@ -103,6 +103,10 @@ executor's own revalidation also park the same decision. An explicit unconfirmed
 transport control is retained in the existing `network-stop-*` fence namespace
 when its owner has not already written a marker; later preview/reentry cannot
 forget it. That marker grants no stop proof or automatic clearance.
+If the failed executor invalidates its M1 observation, a cold existing coordinator
+qualifies factual settlement under the same held invocation lease. The revoked
+cache is not revived; no unlocked gap can replace another foreground decision or
+expose an unrecorded unknown-stop control.
 
 The prospective path requires an already admitted Task/clock. Initial setup
 before that boundary and legacy `pc1` continuations keep their existing strict

@@ -508,6 +508,7 @@ def execute(c, *, reviewed, authorized, operation):
         choice = {"seconds": grant["expires_at"] - grant["issued_at"], "github_ci": grant["ci"], "operation": operation}
         decision = token.removeprefix("personal-run:")
         bound = _revalidate(c, decision, choice)
+        preparation = c.memory.observation()["tasks"][key(c.task_id)]["execution_clock"]["open"]["id"]
         try:
             _, subject = _subject(c, _fence=False)
             require({k:v for k,v in subject.items() if k != "checkpoint"} ==
@@ -540,12 +541,18 @@ def execute(c, *, reviewed, authorized, operation):
         try:
             return c.run(reviewed=machine_token, authorized=True, operation=operation, _lease=lease)
         except (ADPError, OSError) as error:
-            execution_error = error
-    # A failed nested invocation revokes its owning M1 view. Reopen under the
-    # existing lock and authenticate current facts; never revive that cache.
-    try:
-        with invocation_lock(c.memory.control, memory=c.memory):
-            _park_refusal(c, decision, choice, execution_error)
-    except (ADPError, OSError):
-        pass  # Preserve the original refusal when current quiescence is unproven.
-    raise execution_error
+            # A failed nested invocation revokes its M1 view. A cold existing
+            # coordinator qualifies current facts under the SAME held lease;
+            # there is no unlocked gap in which another question can advance.
+            from .personal_runner import PersonalCoordinator
+            try:
+                current = PersonalCoordinator(load_state(c.personal.directory), c.transport, c.ci_transport,
+                    runtime=c.runtime, clock=c.clock)
+                with invocation_lock(current.memory.control, memory=current.memory, lease=lease):
+                    clock = current.memory.observation()["tasks"][key(current.task_id)]["execution_clock"]
+                    require(clock["open"] is not None and clock["open"]["id"] == preparation,
+                            "Original execution preparation changed; retain its current disposition")
+                    _park_refusal(current, decision, choice, error)
+            except (ADPError, OSError):
+                pass  # Unknown facts cannot authorize parking or mask the original refusal.
+            raise

@@ -342,6 +342,76 @@ class PersonalClockWaitTests(unittest.TestCase):
         self.assertEqual(self.c.workers.records(), workers)
         self.assertEqual(self.clock()['charged_ms'], known + 2000)
 
+    def test_executor_refusal_settles_before_releasing_original_invocation(self):
+        from contextlib import contextmanager
+        import adp.execution_memory as memory
+        from adp.personal_continuation import execute
+        consent = self.propose()
+        proposed, _ = self.answer(consent)
+        execution = proposed['result']['execution_preview']['approval']
+        self.reopen()
+        original_lock = memory.invocation_lock
+        first, released = [True], {}
+        @contextmanager
+        def foreground_lock(directory, **kwargs):
+            outer = first[0] and kwargs.get('lease') is None
+            if outer:
+                first[0] = False
+            try:
+                with original_lock(directory, **kwargs) as lease:
+                    yield lease
+            finally:
+                if outer:
+                    released['parked'] = self.clock()['waiting']
+                    with patch.object(memory, 'invocation_lock', original_lock):
+                        next_question = preview(self.c, seconds=600)
+                    released['question'] = next_question['approval'][4:]
+                    released['checkpoint'] = self.c.memory.observation()['checkpoint']
+        error = ADPError('Controlled quiescent executor refusal')
+        with patch.object(memory, 'invocation_lock', foreground_lock), patch.object(self.c, 'run', side_effect=error):
+            with self.assertRaises(ADPError) as caught:
+                execute(self.c, reviewed=execution, authorized=True, operation='resume')
+        self.assertIs(caught.exception, error)
+        self.assertEqual(released['parked']['decision'], execution.removeprefix('personal-run:'))
+        self.assertEqual(self.clock()['waiting']['decision'], released['question'])
+        self.assertEqual(self.c.memory.observation()['checkpoint'], released['checkpoint'])
+
+    def test_executor_unknown_stop_is_retained_before_releasing_original_invocation(self):
+        from contextlib import contextmanager
+        import adp.execution_memory as memory
+        from adp.personal_continuation import execute
+        consent = self.propose()
+        proposed, _ = self.answer(consent)
+        execution = proposed['result']['execution_preview']['approval']
+        self.reopen()
+        original_lock = memory.invocation_lock
+        first, released = [True], {}
+        @contextmanager
+        def foreground_lock(directory, **kwargs):
+            outer = first[0] and kwargs.get('lease') is None
+            if outer:
+                first[0] = False
+            try:
+                with original_lock(directory, **kwargs) as lease:
+                    yield lease
+            finally:
+                if outer:
+                    released['markers'] = list(self.c.memory.control.glob('network-stop-*.json'))
+                    released['active'] = deepcopy(self.clock()['open'])
+                    with patch.object(memory, 'invocation_lock', original_lock):
+                        result, code = self.command('status', '--for-operation', 'resume')
+                        self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+        error = ADPError('Controlled executor unknown stop')
+        error.transport_stopped = False
+        with patch.object(memory, 'invocation_lock', foreground_lock), patch.object(self.c, 'run', side_effect=error):
+            with self.assertRaises(ADPError) as caught:
+                execute(self.c, reviewed=execution, authorized=True, operation='resume')
+        self.assertIs(caught.exception, error)
+        self.assertEqual(len(released['markers']), 1)
+        self.assertIsNotNone(released['active'])
+        self.assertEqual(self.clock()['open'], released['active'])
+        self.assertIsNone(self.clock()['waiting'])
+
     def test_utc_boundary_does_not_change_resolved_duration_or_decision(self):
         ticks = iter(range(1000, 1100))
         with patch.object(self.c, 'clock', side_effect=lambda: next(ticks)):
