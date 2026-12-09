@@ -82,6 +82,11 @@ class ExecutionClockTests(unittest.TestCase):
         self.step("charge", identity=self.interval, elapsed_ms=1500)
         checkpoint = self.memory.observation()["checkpoint"]
         self.step("wait", decision="f" * 64, checkpoint=checkpoint)
+        persisted = self.memory.observation()
+        self.step("wait", decision="f" * 64, checkpoint=checkpoint)
+        self.assertEqual(self.memory.observation(), persisted)
+        with self.assertRaisesRegex(ADPError, "stale checkpoint"):
+            self.step("wait", decision="e" * 64, checkpoint=checkpoint)
         self.memory = Memory(self.root / "memory", "fixture:clock",
             ref="refs/heads/adp/current", author=("Fixture", "fixture@example.org"))
         self.guard = ProgressGuard(self.memory, authority=self.authority)

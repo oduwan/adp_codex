@@ -101,7 +101,8 @@ class ProgressGuard:
                         # The proof authenticates private/runtime boundaries;
                         # these canonical facts must independently be quiescent.
                         self._clock_quiescent(state, task)
-                        require(operands["checkpoint"] == head, "Wait names a stale checkpoint")
+                        require(old["waiting"] == operands or operands["checkpoint"] == head,
+                                "Wait names a stale checkpoint")
                         updated = clock_wait(old, **operands)
                     else:
                         updated = clock_resume(old, **operands)
