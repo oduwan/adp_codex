@@ -82,6 +82,9 @@ class ProductWorkTests(PersonalFixture):
         observed, _ = self.observe()
         track = PersonalTrack.__new__(PersonalTrack)
         track.c, track.personal = self.c, self.personal
+        from adp.discovery_types import Selection
+        track.selection = Selection(self.rid)
+        track.index = {'schema_version': 2, 'repository': self.personal.plan['repository'], 'selection': data(track.selection)}
         track.originals = {i.identity: SimpleNamespace(issue=i) for i in observed.snapshot.issues}
         track.root = self.personal.state
         track.link = {"identity": original["identity"]}

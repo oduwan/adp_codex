@@ -339,6 +339,7 @@ _CURRENT = ContextVar("adp_runtime_operation", default=None)
 _CONSENT_CAPS = ContextVar("adp_runtime_consent_caps", default=())
 _MEASUREMENTS = ContextVar("adp_runtime_measurements", default=None)
 _REQUEST = ContextVar("adp_runtime_request_observation", default=None)
+_REQUEST_BOUNDARIES = ContextVar("adp_runtime_request_boundaries", default=())
 BUDGET_REFUSALS = frozenset({"OPERATION_AND_REQUEST_COUNT_EXHAUSTED", "OPERATION_TIME_EXHAUSTED",
     "REQUEST_COUNT_EXHAUSTED", "REQUEST_DEADLINE_EXHAUSTED", "CONSENT_EXPIRED",
     "LOCAL_TIME_EXHAUSTED", "WORKER_TIME_EXHAUSTED", "REQUEST_TIME_EXHAUSTED", "CLEANUP_TIME_EXHAUSTED", "TASK_TIME_EXHAUSTED",
@@ -354,6 +355,49 @@ REQUEST_STAGES = frozenset({"request.admitted", "request.refused", "transport.en
         ("supervision_requested", "supervisor_launched", "child_exit_observed", "stop_confirmed", "stop_unconfirmed", "response_validated")),
     "effect.dispatch_requested", "effect.acknowledged", "effect.response_retained", "effect.observed", "effect.accounted"})
 ROUTE_CATEGORIES = frozenset({"GRAPHQL", "ACCOUNT", "GIT_OBJECT", "COMMENT", "PULL", "ISSUE", "RULE", "REF", "CHECK", "REPOSITORY", "UNKNOWN"})
+AUTHORIZATION_INVARIANTS = frozenset({"INVOCATION", "HISTORY_IDENTITY", "PRIVATE_INTENT", "CANONICAL_OWNER", "CANONICAL_SUBJECT",
+    "SUBMITTED_CLAIM", "REQUEST_BOUNDARY", "RESOURCE_BINDING", "CREDENTIAL_BINDING", "CONSENT_VALIDITY", "CALLBACK_DENIED"})
+CAUSAL_PHASES = frozenset({"WRITE_AUTHORIZATION", "CREDENTIAL", "HTTP_LAUNCH", "REF_DISPATCH", "ACCOUNTING"})
+CAUSAL_CLOCKS = frozenset({"OPERATION_MONOTONIC", "TASK_ACTIVE", "ATTEMPT_MONOTONIC", "CONSENT_UTC", "NONE"})
+
+
+class AuthorizationPredicate(ADPError):
+    """One fixed synchronous predicate; the HTTP owner proves nonlaunch separately."""
+    def __init__(self, message, invariant, *, clock="NONE"):
+        require_label = invariant in AUTHORIZATION_INVARIANTS and clock in CAUSAL_CLOCKS
+        if not require_label:raise ValueError("Unsupported authorization classification")
+        super().__init__(message)
+        self.reason = "AUTHORIZATION_UNVERIFIED"
+        self.boundary = request_boundary()
+        self.causal = (("reason", self.reason), ("invariant", invariant), ("phase", "WRITE_AUTHORIZATION"), ("causal_clock", clock))
+
+
+def authorization_require(condition, message, invariant, *, clock="NONE"):
+    if not condition:raise AuthorizationPredicate(message, invariant, clock=clock)
+
+
+@contextmanager
+def authorization_phase(invariant, *, clock="NONE"):
+    """Annotate an actual failing helper without changing its execution facts."""
+    if invariant not in AUTHORIZATION_INVARIANTS or clock not in CAUSAL_CLOCKS:
+        raise ValueError("Unsupported authorization classification")
+    try:
+        yield
+    except (ADPError, OSError) as error:
+        details = causal_details(error) or {"reason": "AUTHORIZATION_UNVERIFIED"}
+        details.setdefault("invariant", invariant);details.setdefault("phase", "WRITE_AUTHORIZATION");details.setdefault("causal_clock", clock)
+        error.causal = tuple(details.items())
+        raise
+
+
+def request_boundary():
+    values = _REQUEST_BOUNDARIES.get()
+    return values[-1] if values else None
+
+
+def uncertain_request():
+    # Also latch parents: catching a nested exception cannot erase its fence.
+    for boundary in _REQUEST_BOUNDARIES.get():boundary["uncertain"] = True
 
 
 def causal_details(value):
@@ -369,7 +413,7 @@ def causal_details(value):
             raw = tuple((name, getattr(value, name, None)) for name in
                 ("reason", "request_ordinal", "last_reached_stage", "http_status"))
         keys = {"reason", "request_ordinal", "last_reached_stage", "http_status", "stop_disposition", "method", "route_category", "clock",
-            "deadline_seconds", "elapsed_seconds", "request_remaining_seconds", "operation_remaining_seconds"}
+            "deadline_seconds", "elapsed_seconds", "request_remaining_seconds", "operation_remaining_seconds", "invariant", "phase", "causal_clock"}
         if (type(raw) is not tuple or len(raw) > len(keys) or any(type(p) is not tuple or len(p) != 2 or type(p[0]) is not str for p in raw)
                 or len({p[0] for p in raw}) != len(raw) or any(p[0] not in keys for p in raw)):
             return None
@@ -381,7 +425,8 @@ def causal_details(value):
             last_reached_stage=stage if type(stage) is str and stage in REQUEST_STAGES else None,
             http_status=status if type(status) is int and 100 <= status <= 599 else None)
         for name, allowed in (("stop_disposition", ("CONFIRMED", "UNCONFIRMED")), ("method", ("GET", "POST", "PUT")),
-                ("route_category", ROUTE_CATEGORIES), ("clock", ("OPERATION_MONOTONIC",))):
+                ("route_category", ROUTE_CATEGORIES), ("clock", CAUSAL_CLOCKS),
+                ("invariant", AUTHORIZATION_INVARIANTS), ("phase", CAUSAL_PHASES), ("causal_clock", CAUSAL_CLOCKS)):
             if type(raw.get(name)) is str and raw[name] in allowed:
                 result[name] = raw[name]
         if result.get("clock") == "OPERATION_MONOTONIC":
@@ -556,6 +601,7 @@ def request_observation(method, path):
         "route_category": category, "clock": "OPERATION_MONOTONIC", "deadline_seconds": None, "events": [], "events_dropped": 0}
     budget.requests.append(row); budget.request_records += 1
     token = _REQUEST.set((budget, row))
+    boundary_token = _REQUEST_BOUNDARIES.set((*_REQUEST_BOUNDARIES.get(), {"uncertain": False}))
     try:
         yield
     except (ADPError, OSError) as error:
@@ -580,6 +626,7 @@ def request_observation(method, path):
         observe_refusal(error)
         raise
     finally:
+        _REQUEST_BOUNDARIES.reset(boundary_token)
         _REQUEST.reset(token)
 
 

@@ -31,7 +31,8 @@ from .policy import PolicyProvider
 from .policy_types import Authorization, Effect, Operation, Permission, Plan, Protection, Qualifications, RepositorySnapshot, Request, Rules, SourceClaim, SourceKind, Task
 from .schema import encode, fields, key, require
 from .storage import atomic
-from .runtime_limits import BudgetRefusal, bind_consent, consent_limits, measured, network_operation, reached
+from .runtime_limits import (BudgetRefusal, bind_consent, consent_limits, measured, network_operation, reached,
+    authorization_require, authorization_phase)
 from .github_rules import PLAN_ASSENT
 from .personal_rules import enrollment_rules
 
@@ -411,44 +412,50 @@ class PersonalPublication:
         from .personal_read_frame import _CURRENT, _identity
         from .personal_episode import same_observation
         basis = self._write_basis
-        require(self._dispatching and basis is not None
+        authorization_require(self._dispatching and basis is not None
                 and basis["service"] is self.service and basis["transport"] is self.transport
                 and self.service.target == self.target == basis["target"] and self.port.service is self.service,
-                "Exact invocation-local publication subject required")
+                "Exact invocation-local publication subject required", "INVOCATION")
         if self.c.episode:
-            require(_CURRENT.get() is not None and _CURRENT.get() is basis["invocation"]
-                    and _identity(self.c) == basis["identity"], "Historical invocation identity changed")
+            authorization_require(_CURRENT.get() is not None and _CURRENT.get() is basis["invocation"]
+                    and _identity(self.c) == basis["identity"], "Historical invocation identity changed", "HISTORY_IDENTITY")
         row = basis["consent"]
-        require(read_private(self.path) == row, "Current publication intent changed")
-        claim = read_private(self.port._claim_path(row["action_id"]))
-        binding = self.transport.credential_binding
+        with authorization_phase("PRIVATE_INTENT"):
+            authorization_require(read_private(self.path) == row, "Current publication intent changed", "PRIVATE_INTENT")
+        with authorization_phase("SUBMITTED_CLAIM"):
+            claim = read_private(self.port._claim_path(row["action_id"]))
+        with authorization_phase("CREDENTIAL_BINDING"):
+            binding = self.transport.credential_binding
         if self.c.episode:
-            self.c.episode_fence()
-        observed = self.c.memory.observation()  # One late actual canonical observation.
-        same_observation(basis["subject"], observed)
-        task = observed["tasks"][key(self.c.task_id)]
-        item = self.guard._get(observed["state"], task, row["requirement"])
-        permit = typed(Permit, row["reservation"]["permit"])
-        active = self.guard._active(observed["state"], task, item, permit.token)
-        action = observed["state"]["execution"]["actions"].get(row["action_id"])
-        require(action is not None and action["status"] == "SUBMITTED" and action["operation"] == Operation.PUSH
+            with authorization_phase("CONSENT_VALIDITY", clock="CONSENT_UTC"):
+                self.c.episode_fence()
+        with authorization_phase("CANONICAL_SUBJECT"):
+            observed = self.c.memory.observation()  # One late actual canonical observation.
+            same_observation(basis["subject"], observed, authorization=True)
+        with authorization_phase("SUBMITTED_CLAIM"):
+            task = observed["tasks"][key(self.c.task_id)]
+            item = self.guard._get(observed["state"], task, row["requirement"])
+            permit = typed(Permit, row["reservation"]["permit"])
+            active = self.guard._active(observed["state"], task, item, permit.token)
+            action = observed["state"]["execution"]["actions"].get(row["action_id"])
+        authorization_require(action is not None and action["status"] == "SUBMITTED" and action["operation"] == Operation.PUSH
                 and permit.decision.baseline.requirement_id == row["requirement"]
                 and active["context"] == row["reservation"]["context"] and active["action"] == row["reservation"]["action"]
                 and item["mode"] in ("normal", "running") and active["started"] <= self.guard._now() < active["deadline"]
                 and claim == self.port._claim(row["action_id"], action),
-                "Current submitted intent, claim or original M2 reservation changed")
+                "Current submitted intent, claim or original M2 reservation changed", "SUBMITTED_CLAIM", clock="CONSENT_UTC")
         # _request already owns this exact hazard; _check_stop here would
         # reject its own in-flight marker. Never remove or relabel it.
-        require(self.service._live_unknown is True and read_private(self.service._hazard_path()) ==
-                {"status": "IN_FLIGHT_OR_UNKNOWN", "repository": self.target.node_id}, "Current request stop boundary changed")
+        authorization_require(self.service._live_unknown is True and read_private(self.service._hazard_path()) ==
+                {"status": "IN_FLIGHT_OR_UNKNOWN", "repository": self.target.node_id}, "Current request stop boundary changed", "REQUEST_BOUNDARY")
         budget = self.service._budget.get()
-        require(budget is basis["budget"] and budget.end <= basis["caps"][0]
+        authorization_require(budget is basis["budget"] and budget.end <= basis["caps"][0]
                 and budget.request_seconds <= basis["caps"][1] and budget.maximum_calls <= basis["caps"][2],
-                "Original request/operation budget changed")
-        require(binding == row["credential_binding"], "Publication credential changed")
+                "Original request/operation budget changed", "RESOURCE_BINDING", clock="OPERATION_MONOTONIC")
+        authorization_require(binding == row["credential_binding"], "Publication credential changed", "CREDENTIAL_BINDING")
         now = self.guard._now()
-        require(active["started"] <= now < active["deadline"] and row["view"]["issued_at"] <= now < row["view"]["expires_at"],
-                "Publication consent or permit expired")
+        authorization_require(active["started"] <= now < active["deadline"] and row["view"]["issued_at"] <= now < row["view"]["expires_at"],
+                "Publication consent or permit expired", "CONSENT_VALIDITY", clock="CONSENT_UTC")
         budget.check()
         return True
 

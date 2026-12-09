@@ -49,6 +49,26 @@ class NetworkTransportError(ADPError):
         self.request_ordinal = (current_request() or {}).get("ordinal")
 
 
+class RequestNotLaunched(NetworkTransportError):
+    """Positive current HTTP nonlaunch, bound to its unchanged owning boundary.
+
+    This never settles an upload predecessor, consumed effect claim or task.
+    """
+    def __init__(self, predicate):
+        from .runtime_limits import AuthorizationPredicate, request_boundary, causal_details
+        require(type(predicate) is AuthorizationPredicate, "A completed typed authorization predicate is required")
+        boundary = request_boundary()
+        require(boundary is not None and predicate.boundary is boundary and boundary["uncertain"] is False,
+                "Nested uncertainty or another request prevents current-request nonlaunch settlement")
+        super().__init__("Current HTTP request was not launched", reason="AUTHORIZATION_UNVERIFIED")
+        self.boundary = boundary
+        self.causal = tuple(causal_details(predicate).items())
+
+    def current(self):
+        from .runtime_limits import request_boundary
+        return request_boundary() is self.boundary and self.boundary["uncertain"] is False
+
+
 SCOPE_PURPOSE = "github/installation-token-scope"
 REQUIRED_PERMISSIONS = (("contents", "write"), ("metadata", "read"))
 

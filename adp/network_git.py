@@ -23,7 +23,7 @@ from .execution_ports import GitExecutionPort, UnconfirmedValidation
 from .execution_types import ExternalObservation
 from .git import value
 from .guard_types import data
-from .network_http import HTTPTransport, NetworkTransportError, UPDATE_REFS_MUTATION
+from .network_http import HTTPTransport, NetworkTransportError, RequestNotLaunched, UPDATE_REFS_MUTATION
 from .network_objects import closure, oid
 from .policy import PolicyProvider
 from .policy_adapters import GitPolicyAdapter
@@ -32,7 +32,7 @@ from .policy_types import Effect, Operation, Ref
 from .schema import decode, encode, require, string
 from .runtime_limits import (Budget as _Budget, BudgetRefusal, current_budget, operation_scope,
                             measurements_for, network_operation, settings_for, work_span, reached,
-                            DIAGNOSTIC_REASONS, causal_details, current_request, request_observation)
+                            DIAGNOSTIC_REASONS, causal_details, current_request, request_observation, uncertain_request)
 
 ZERO = "0" * 40
 REF_QUERY = """query ADPRef($id: ID!, $ref: String!) {
@@ -136,6 +136,7 @@ class GitHubCAS:
 
     def _check_stop(self):
         if self.unconfirmed_contexts():
+            uncertain_request()
             error = ADPError("UNKNOWN: unconfirmed network transport stop requires operator reconciliation")
             error.reason = "TRANSPORT_STOP_UNCONFIRMED"
             error.causal = (("reason", error.reason), ("stop_disposition", "UNCONFIRMED"))
@@ -227,10 +228,17 @@ class GitHubCAS:
                 reached("transport.stop_unconfirmed")
             raise
         except UnconfirmedValidation as exc:
+            uncertain_request()
             reached("transport.stop_unconfirmed")
             error = ADPError("UNKNOWN: unconfirmed network transport stop requires operator reconciliation")
             error.reason, error.request_ordinal = "TRANSPORT_STOP_UNCONFIRMED", (current_request() or {}).get("ordinal")
             raise error from None
+        except RequestNotLaunched as error:
+            if error.current():
+                self._confirmed_stop()  # This exact current HTTP only; enclosing effects remain unaccounted.
+            else:
+                uncertain_request()
+            raise NetworkUncertain("Current HTTP authorization refused before launch", cause=error) from None
         except NetworkTransportError as error:
             # The qualified transport raises this only after confirmed stop or
             # before launch. UnconfirmedValidation has a separate durable path.
@@ -242,12 +250,15 @@ class GitHubCAS:
                 self._confirmed_stop()
                 raise
             reached("transport.stop_unconfirmed")
+            uncertain_request()
             raise NetworkUncertain("UNKNOWN: trusted network transport did not confirm a response",
                 reason=getattr(error, "reason", "UNKNOWN"), cause=error) from None
         except NetworkUncertain:
+            uncertain_request()
             reached("transport.stop_unconfirmed")
             raise  # A nested original cause is not a fresh outer UNKNOWN.
         except Exception:
+            uncertain_request()
             reached("transport.stop_unconfirmed")
             # An arbitrary transport exception does not prove a process stopped.
             raise NetworkUncertain("UNKNOWN: trusted network transport did not confirm a response") from None

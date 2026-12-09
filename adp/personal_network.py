@@ -20,12 +20,13 @@ from types import SimpleNamespace
 from .discovery_github import ENROLLMENT_PATH, PATH, Response as ReadResponse
 from .errors import ADPError
 from .network_git import GitHubTarget, NetworkUncertain, REF_QUERY, REFS_QUERY, UPDATE_REFS_MUTATION
-from .network_http import NetworkTransportError, Response, _supported, supervised_output
+from .network_http import NetworkTransportError, RequestNotLaunched, Response, _supported, supervised_output
 from .execution_ports import UnconfirmedValidation
 from .personal_network_child import context, validate_personal
 from .schema import decode, fields, require
 from .github_rules import checked, retained_error
-from .runtime_limits import BudgetRefusal, causal_details, reached, request_allowance, request_remaining, settings_for, http_request
+from .runtime_limits import (AuthorizationPredicate, BudgetRefusal, causal_details, reached, request_allowance,
+    request_remaining, settings_for, http_request, authorization_require)
 from .personal_storage import PersonalBlocked
 from .personal_rules import PERSONAL_REF_QUERY
 
@@ -132,13 +133,22 @@ class PersonalGitHubTransport:
                 require(callable(self.authorize_write), "Separate current publication/quiescence approval is required")
                 try:
                     authorized = self.authorize_write()
+                    authorization_require(authorized is True, "Separate current publication/quiescence approval is required", "CALLBACK_DENIED")
+                except AuthorizationPredicate as predicate:
+                    # The callback completed a known predicate before either
+                    # credential or HTTP launch. An arbitrary exception is not
+                    # this proof, and a nested unknown cannot be hidden here.
+                    try:
+                        nonlaunch = RequestNotLaunched(predicate)
+                    except ADPError:
+                        raise NetworkUncertain("Current authorization has unresolved request provenance", cause=predicate) from None
+                    raise nonlaunch from None
                 except (BudgetRefusal, PersonalBlocked, NetworkUncertain, UnconfirmedValidation):
                     raise
                 except (ADPError, OSError) as error:
                     # A nested operation can have unknown containment even
                     # though this HTTP command has not launched.
                     raise NetworkUncertain("Current authorization did not complete", reason=reason, cause=error) from None
-                require(authorized is True, "Separate current publication/quiescence approval is required")
                 reached("http.authorization_checked")
             reason = "TRANSPORT_UNSUPPORTED"
             require(_supported(), "Bounded Linux credential/HTTP supervision unavailable")

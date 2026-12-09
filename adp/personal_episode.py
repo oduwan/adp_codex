@@ -418,21 +418,27 @@ def episode_intent(root, descriptor, master, archive, *, _workers=None):
     return {"descriptor": digest(descriptor), "base": archive["result"], "state": state, "tasks": tasks}
 
 
-def same_observation(proven, current, *, recovery=False):
+def same_observation(proven, current, *, recovery=False, authorization=False):
     """Fresh final M1 read must match the exact subject just proved locally.
 
     Only a lock-held existing checkpoint fence may inspect its own pending
     transaction. Normal authority continues to require synchronized ownership.
     No positive decision or observation is reused across calls.
     """
-    require(proven["health"] == current["health"] and current["health"] in
+    from .runtime_limits import authorization_require
+    def check(condition, message, invariant):
+        if authorization:
+            authorization_require(condition, message, invariant)
+        else:
+            require(condition, message)
+    check(proven["health"] == current["health"] and current["health"] in
             (("SYNCED", "RECOVERY_REQUIRED") if recovery else ("SYNCED",))
             and proven["local_owner"] is True and current["local_owner"] is True,
-            "Canonical proof lost synchronized ownership")
+            "Canonical proof lost synchronized ownership", "CANONICAL_OWNER")
     names = ("checkpoint", "state", "tasks", "local_owner", "inbox_count")
     if recovery:
         names += ("recovery_slots", "recovery_journal")
-    require(all(proven[n] == current[n] for n in names), "Canonical subject advanced during archival proof; obtain a fresh proof")
+    check(all(proven[n] == current[n] for n in names), "Canonical subject advanced during archival proof; obtain a fresh proof", "CANONICAL_SUBJECT")
 
 
 def blueprint_ready(c, choices):

@@ -261,6 +261,28 @@ remains UNKNOWN while cleanup still attempts every independently tracked child.
 Terminal status labels alone do not release ownership. These stop fences do not
 yet establish the remaining general attempt/validation lifecycle integration.
 
+### E current-request classification boundary
+
+The personal HTTP owner now produces a typed `RequestNotLaunched` only after a
+completed false authorization callback or an explicit synchronous authorization
+predicate, before credential/HTTP launch. Its witness is bound to the current
+request boundary; replaying another request's predicate is refused. A nested
+unresolved request latches uncertainty in every enclosing request, even if its
+exception was caught by the callback. Arbitrary helper/authorization exceptions
+retain the original unknown-stop fence. This proof clears only the current
+request hazard; acknowledged earlier uploads, canonical SUBMITTED actions,
+consumed claims and original charges stay unchanged. It creates no successor or
+publication authority by itself.
+
+Actual failed write predicates expose closed `invariant`, `phase` and
+`causal_clock` classifications. The existing observational `clock` continues
+to describe measured operation time. Unknown labels are discarded; raw exception
+messages, credentials and private paths never enter this causal projection.
+Neither diagnostic labels nor missing launch events are execution evidence.
+The two historical incidents retain their original uncertainty. Remaining E
+work includes durable network charges/stop receipts, effect settlement and
+eligible publication successors; this classification slice is not that proof.
+
 The existing Guard now owns optional, explicitly admitted cumulative resource
 limits (`attempts`, `samples`, `payload_bytes`) and physical-attempt lineage on
 its original active reservation. Each new permit charges an attempt exactly
