@@ -64,6 +64,10 @@ settlement and successor admission. D/E supply authentic execution/effect facts,
 never an arbitrary user-controlled boolean. F composes existing setup, approval,
 CI, acceptance, historical-prerequisite, cancellation and NEXT owners.
 
+`clock_identity(clock, domain, at_ms)` binds interval identity to the current
+sequence, domain and original start. Reusing an old identity after an intervening
+interval refuses, without retaining an ever-growing second identity list.
+
 Concrete B data interface (all functions return a new validated record; no I/O
 or authority is embedded in a primitive):
 

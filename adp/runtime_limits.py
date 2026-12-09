@@ -35,6 +35,8 @@ def clock_record(value):
                 "Exact task interval and clock domain required")
         integer(row["started_ms"])
         integer(row["limit_ms"], 1)
+        require(row["id"] == clock_identity(value, row["domain"], row["started_ms"]),
+                "Task interval identity has a stale sequence")
         require(row["limit_ms"] <= value["allowance_ms"] - value["charged_ms"],
                 "Task interval exceeds cumulative allowance")
     if value["waiting"] is not None:
@@ -63,9 +65,15 @@ def _clock_copy(value):
     return deepcopy(value)
 
 
+def clock_identity(clock, domain, at_ms):
+    from .discovery_schema import digest
+    return digest({"sequence": clock["sequence"], "domain": domain, "started_ms": at_ms})
+
+
 def clock_start(clock, identity, domain, at_ms, limit_ms):
     from .schema import require
     value = _clock_copy(clock)
+    require(identity == clock_identity(value, domain, at_ms), "Task interval identity has a stale sequence")
     row = dict(id=identity, domain=domain, started_ms=at_ms, limit_ms=limit_ms)
     require(value["waiting"] is None, "Resume the pending material decision first")
     require(value["open"] in (None, row), "Unsettled task interval; no replacement or renewal")
@@ -172,6 +180,11 @@ class Watchdog:
         self._depth += 1
         try:
             yield
+        except BaseException:
+            raise  # Never replace unknown stop or an original causal exception.
+        else:
+            request.remaining()
+            self.remaining()  # Includes the absolute task fuse during exclusion.
         finally:
             self._depth -= 1
             if self._depth == 0:
