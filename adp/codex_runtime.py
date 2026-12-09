@@ -6,10 +6,12 @@ import json
 import os
 import platform
 import selectors
+import secrets
 import shutil
 import signal
 import sys
 import subprocess
+import stat
 import threading
 import tempfile
 import time
@@ -99,6 +101,7 @@ class CodexExecRuntime:
         self.executable = shutil.which(executable) or executable
         self.clock = clock or time.monotonic
         self._live = {}
+        self._prepared = {}
         self._mutex = threading.RLock()
         self.host = _host_identity()
         self._capabilities = None
@@ -137,10 +140,21 @@ class CodexExecRuntime:
     def _save(self, request_id, record):
         atomic(self._path(request_id), encode(record, 32768))
 
+    def _reap_launched(self, request_id, process):
+        """Bound cleanup from the actual Popen identity even if saving failed."""
+        try:os.kill(process.pid, signal.SIGTERM)
+        except ProcessLookupError:pass
+        try:process.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            raise ADPError("Worker supervisor stop is unconfirmed") from None
+        process.stdout.close()
+        with self._mutex:self._live.pop(request_id, None)
+
     def _observation(self, request_id, record):
         if record is None:
             return RuntimeObservation(request_id, self.host, RuntimeStatus.NOT_STARTED, None, None, "runtime:not-started", 0)
         require(record["host"] == self.host, "Runtime receipt belongs to another host")
+        if record["status"] == "PREPARED":record = {**record, "status": RuntimeStatus.NOT_STARTED, "stopped": True}
         result = typed(WorkerResult, record["result"]) if record["result"] is not None else None
         return RuntimeObservation(request_id, self.host, RuntimeStatus(record["status"]), record["context"], result,
                                   "runtime:" + request_id + ":" + digest(record), record["elapsed"], record["request_digest"],
@@ -154,14 +168,81 @@ class CodexExecRuntime:
             return None
         observed = load_json(path, 8192, protected=protected)
         from .schema import fields
-        fields(observed, "request_digest pid status stopped cli_exit" + (" diagnostics" if "diagnostics" in observed else ""))
+        fields(observed, "request_digest pid status stopped cli_exit" + (" diagnostics" if "diagnostics" in observed else "")
+            + (" capture" if "capture" in observed else ""))
         if "diagnostics" in observed:
             require(observed["status"] in ("UNKNOWN", "UNSUPPORTED_RUNTIME")
                     and type(observed["diagnostics"]) is list and 1 <= len(observed["diagnostics"]) <= 2
                     and all(type(row) is dict for row in observed["diagnostics"]), "Invalid supervisor diagnostics")
-        require(observed["request_digest"] == record["request_digest"] and observed["pid"] == record["pid"]
+        require(observed["request_digest"] == record["request_digest"] and (observed["pid"] == record["pid"]
+                or record["status"] == "STARTING" and record["pid"] is None and "launch_nonce" in record)
                 and type(observed["stopped"]) is bool, "Invalid supervisor stop binding")
+        require(observed["status"] in ("EXITED", "TIMEOUT", "CANCELLED", "UNSUPPORTED_RUNTIME", "OUTPUT_LIMIT", "UNKNOWN")
+                and (observed["cli_exit"] is None or type(observed["cli_exit"]) is int), "Invalid supervisor result facts")
+        if "capture" in observed:
+            capture = observed["capture"]
+            fields(capture, "sha256 bytes samples cli_started launch_nonce domain started_ms stopped_ms")
+            from .schema import integer
+            for name in ("sha256", "domain"):fingerprint(capture[name])
+            for name in ("bytes", "samples", "started_ms", "stopped_ms"):integer(capture[name])
+            require(type(capture["cli_started"]) is bool and type(observed["pid"]) is int and observed["pid"] > 0
+                    and "dispatch_clock" in record and "output_limits" in record
+                    and capture["launch_nonce"] == record["launch_nonce"]
+                    and capture["domain"] == record["dispatch_clock"]["domain"]
+                    and capture["stopped_ms"] >= capture["started_ms"] >= record["dispatch_clock"]["started_ms"]
+                    and capture["bytes"] <= record["output_limits"]["payload_bytes"] + 1,
+                    "Invalid supervisor output capture binding")
         return observed
+
+    @staticmethod
+    def _events(raw):
+        context, last_message, complete, runtime_error = None, None, False, False
+        for line in raw.splitlines():
+            try:event = json.loads(line)
+            except (ValueError, UnicodeError):continue
+            if type(event) is not dict:continue
+            if event.get("type") == "thread.started":
+                candidate = event.get("thread_id")
+                if type(candidate) is str and 0 < len(candidate) <= 128:context = candidate
+            if event.get("type") == "item.completed" and type(event.get("item")) is dict and event["item"].get("type") == "agent_message":
+                last_message = event["item"].get("text")
+            complete |= event.get("type") == "turn.completed"
+            runtime_error |= event.get("type") in {"error", "turn.failed"}
+        result = None
+        if context and complete and not runtime_error:
+            try:
+                result = typed(WorkerResult, decode(last_message.encode(), 16384))
+                worker_result(result)
+            except (ADPError, AttributeError, UnicodeError):pass
+        return context, result, complete, runtime_error
+
+    def _captured(self, request_id, record, stop):
+        """Recover original supervised output; no dispatch or canonical write."""
+        capture = stop["capture"]
+        path = safe_path(self.directory / (request_id + ".output"))
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            metadata = os.fstat(descriptor)
+            require(stat.S_ISREG(metadata.st_mode) and metadata.st_uid == os.getuid()
+                    and metadata.st_nlink == 1 and not metadata.st_mode & 0o077
+                    and metadata.st_size == capture["bytes"], "Invalid protected supervised output")
+            raw = os.read(descriptor, record["output_limits"]["payload_bytes"] + 2)
+        finally:os.close(descriptor)
+        require(hashlib.sha256(raw).hexdigest() == capture["sha256"] and len(raw) == capture["bytes"]
+                and raw.count(b"\n") == capture["samples"], "Supervised output differs from stopped receipt")
+        context, result, _, _ = self._events(raw)
+        status = RuntimeStatus.UNKNOWN
+        if stop["status"] == "EXITED" and stop["cli_exit"] == 0 and result is not None:
+            status = RuntimeStatus.COMPLETED
+        elif stop["status"] == "TIMEOUT":status = RuntimeStatus.TIMEOUT
+        elif stop["status"] == "CANCELLED":status = RuntimeStatus.CANCELLED
+        elif stop["status"] == "UNSUPPORTED_RUNTIME":status = RuntimeStatus.UNSUPPORTED_RUNTIME
+        elapsed_ms = capture["stopped_ms"] - record["dispatch_clock"]["started_ms"]
+        return {**record, "pid": stop["pid"], "status": status, "context": context,
+            "result": data(result) if status == RuntimeStatus.COMPLETED else None,
+            "elapsed": min(301, elapsed_ms // 1000), "elapsed_ms": elapsed_ms,
+            "samples": capture["samples"], "payload_bytes": capture["bytes"], "stopped": True,
+            "stop_clock": {"domain": capture["domain"], "observed_ms": capture["stopped_ms"]}}
 
     def observe(self, request_id, *, _capture=None):
         # Only the personal owning reader asks for immutable receipt operands.
@@ -170,11 +251,17 @@ class CodexExecRuntime:
         if _capture is not None:
             from .personal_storage import evidence_identity
             _capture.clear()
-            paths = (self._path(request_id), self.directory / (request_id + ".stop.json"))
+            paths = (self._path(request_id),)
+            if (self.directory / (request_id + ".stop.json")).exists():paths += (self.directory / (request_id + ".stop.json"),)
+            if (self.directory / (request_id + ".output")).exists():paths += (self.directory / (request_id + ".output"),)
             if all(path.exists() for path in paths):
                 identities = tuple(evidence_identity(path) for path in paths)
         record = self._read(request_id)
         stop = None
+        if record is not None and "launch_nonce" in record:
+            stop = self._stop_receipt(request_id, record)
+            if stop is not None and stop["stopped"] and "capture" in stop:
+                record = self._captured(request_id, record, stop)
         if record is not None and record["status"] == RuntimeStatus.RUNNING:
             if _start_time(record["pid"]) != record["start_time"]:
                 # A process exit without a durable terminal receipt proves no
@@ -189,23 +276,68 @@ class CodexExecRuntime:
             elif record["status"] != RuntimeStatus.RUNNING:
                 record = {**record, "status": RuntimeStatus.UNKNOWN, "stopped": False}
         observed = self._observation(request_id, record)
-        if _capture is not None and observed.status == RuntimeStatus.COMPLETED:
-            require(identities is not None and observed.stopped is True and stop is not None
-                    and stop["stopped"] is True and stop["status"] == "EXITED"
-                    and type(stop["cli_exit"]) is int and stop["cli_exit"] == 0
-                    and type(record["pid"]) is int and record["pid"] > 0 and type(stop["pid"]) is int,
-                    "Completed runtime has no matching successful supervisor stop")
+        if _capture is not None and observed.stopped is True:
+            if record["status"] in ("PREPARED", RuntimeStatus.NOT_STARTED) and record["pid"] is None:
+                require(identities is not None and paths == (self._path(request_id),), "Native nonlaunch files changed")
+                require(record["status"] == "PREPARED" or record.get("nonlaunch") in ("PRELAUNCH_REFUSAL", "NATIVE_EXEC_FAILED"),
+                        "Native nonlaunch fact is missing")
+            else:
+                require(identities is not None and stop is not None and stop["stopped"] is True
+                        and type(record["pid"]) is int and record["pid"] > 0 and type(stop["pid"]) is int,
+                        "Runtime has no matching supervisor stop")
+                require(self.directory / (request_id + ".stop.json") in paths
+                        and ("capture" not in stop or self.directory / (request_id + ".output") in paths),
+                        "Stopped runtime files changed during observation")
+            if observed.status == RuntimeStatus.COMPLETED:
+                require(stop["status"] == "EXITED" and type(stop["cli_exit"]) is int and stop["cli_exit"] == 0,
+                        "Completed runtime has no matching successful supervisor stop")
             require(identities == tuple(evidence_identity(path) for path in paths),
                     "Runtime receipt changed during observation")
-            _capture.update(paths=paths, identities=identities)
+            _capture.update(paths=paths, identities=identities, record=record, stop=stop)
         return observed
 
-    def dispatch(self, request: WorkerRequest):
+    def prepare_dispatch(self, request, dispatch_clock):
+        """Persist positive prelaunch state before the enclosing consumed claim.
+
+        Only this process receives the one-use transient launch capability. A
+        restarted reader can settle PREPARED as nonexecution, never relaunch it.
+        """
+        from .personal_read_frame import forbid_writes
+        from .runtime_limits import attempt_remaining
+        forbid_writes()
+        require(type(request) is WorkerRequest, "Original typed Worker request required")
+        attempt_remaining(dispatch_clock)
+        require(dispatch_clock["kind"] == "WORKER" and dispatch_clock["limit_ms"] <= request.seconds * 1000,
+                "Actual Worker dispatch exceeds its original request allowance")
+        with locked(self.directory):
+            old = self._read(request.id)
+            if old is not None:
+                require(old["request_digest"] == digest(request) and old.get("dispatch_clock") == dispatch_clock,
+                        "Prepared physical Worker identity differs")
+                return None
+            require(len(list(self.directory.glob("*.json"))) < 256, "Runtime receipt capacity exhausted")
+            record = {"host": self.host, "request_digest": digest(request), "status": "PREPARED", "pid": None,
+                "start_time": None, "context": None, "result": None, "elapsed": 0,
+                "dispatch_clock": dict(dispatch_clock), "launch_nonce": secrets.token_hex(32),
+                "output_limits": {"samples": request.samples, "payload_bytes": request.payload_bytes}}
+            self._save(request.id, record)
+            capability = object()
+            self._prepared[request.id] = capability
+            return capability
+
+    def dispatch(self, request: WorkerRequest, *, dispatch_clock=None, prepared=None):
         from .personal_read_frame import forbid_writes
         forbid_writes()
         require(type(request) is WorkerRequest and 1 <= request.seconds <= 300, "Invalid bounded worker request")
-        require(request.deadline is None or type(request.deadline) is int and request.deadline > time.time(),
-                "Worker reservation deadline is absent or expired")
+        if dispatch_clock is None:
+            require(request.deadline is None or type(request.deadline) is int and request.deadline > time.time(),
+                    "Worker reservation deadline is absent or expired")
+        else:
+            from .runtime_limits import attempt_remaining
+            from .guard_schema import attempt_clock
+            attempt_clock(dispatch_clock)
+            require(dispatch_clock["kind"] == "WORKER" and dispatch_clock["limit_ms"] <= request.seconds * 1000,
+                    "Actual Worker dispatch exceeds its original request allowance")
         require(request.role in (Role.RESEARCH, Role.DEVELOPER, Role.REVIEWER, Role.FORENSIC), "Coordination records are not worker contexts")
         require(type(request.samples) is int and 0 < request.samples <= 1000 and type(request.payload_bytes) is int
                 and 0 < request.payload_bytes <= 1048576, "Invalid worker IO containment")
@@ -214,20 +346,33 @@ class CodexExecRuntime:
         require(type(request.prompt) is str and len(request.prompt.encode()) <= 32768, "Worker input exceeds bounds")
         workspace = safe_path(Path(request.workspace))
         require(workspace.is_dir() and not self.directory.is_relative_to(workspace), "Runtime controls must be outside the worker root")
-        if not self.capabilities().independent_contexts:
-            return RuntimeObservation(request.id, self.host, RuntimeStatus.UNSUPPORTED_RUNTIME, None, None,
-                                      "runtime:unsupported", 0)
         with locked(self.directory):
+            record = None
             if self._path(request.id).exists():
                 existing = self._read(request.id)
                 require(existing["request_digest"] == digest(request), "Request ID reused with different input")
-                return self.observe(request.id)
+                require(dispatch_clock is None or existing.get("dispatch_clock") == dispatch_clock,
+                        "A physical Worker cannot replace its original dispatch clock")
+                if existing["status"] == "PREPARED" and prepared is not None:
+                    require(self._prepared.pop(request.id, None) is prepared, "Prepared dispatch capability is absent or consumed")
+                    record = existing
+                else:
+                    return self.observe(request.id)
+            if not self.capabilities().independent_contexts:
+                return RuntimeObservation(request.id, self.host, RuntimeStatus.UNSUPPORTED_RUNTIME, None, None,
+                                          "runtime:unsupported", 0)
+            if dispatch_clock is not None:attempt_remaining(dispatch_clock)
             require(len(list(self.directory.glob("*.json"))) < 256, "Runtime receipt capacity exhausted")
             schema_path = self.directory / "worker-schema.json"
             if not schema_path.exists():
                 atomic(schema_path, encode(output_schema(WorkerResult)))
-            record = {"host": self.host, "request_digest": digest(request), "status": "STARTING", "pid": None,
+            record = record or {"host": self.host, "request_digest": digest(request), "status": "PREPARED", "pid": None,
                 "start_time": None, "context": None, "result": None, "elapsed": 0}
+            if dispatch_clock is not None and "launch_nonce" not in record:
+                record["dispatch_clock"] = dict(dispatch_clock)
+                record["launch_nonce"] = secrets.token_hex(32)
+                record["output_limits"] = {"samples": request.samples, "payload_bytes": request.payload_bytes}
+            record["status"] = "STARTING"
             self._save(request.id, record)  # Durable before spawning anything.
             command = [self.executable, "exec", "--ignore-user-config", "--ephemeral", "--json",
                 "--sandbox", "workspace-write" if request.role == Role.DEVELOPER else "read-only",
@@ -238,34 +383,57 @@ class CodexExecRuntime:
                 "--output-schema", str(schema_path), "-C", str(workspace), "-"]
             wrapper = [sys.executable, str(self.supervisor), "--receipt", str(self.directory / (request.id + ".stop.json")),
                 "--request-digest", digest(request), "--seconds", str(request.seconds)]
-            if request.deadline is not None:
+            if dispatch_clock is not None:
+                wrapper += ["--monotonic-deadline", str((dispatch_clock["started_ms"] + dispatch_clock["limit_ms"]) / 1000)]
+                wrapper += ["--output", str(self.directory / (request.id + ".output")), "--output-bytes", str(request.payload_bytes),
+                    "--output-samples", str(request.samples), "--launch-nonce", record["launch_nonce"]]
+            elif request.deadline is not None:
                 wrapper += ["--deadline", str(request.deadline)]
+            process = None
+            launch_entered = False
             try:
                 # A regular bounded input file cannot block on an unread pipe.
                 with tempfile.TemporaryFile(dir=self.directory) as source:
                     source.write(request.prompt.encode())
                     source.seek(0)
-                    process = subprocess.Popen([*wrapper, "--", *command], stdin=source, stdout=subprocess.PIPE,
-                        stderr=subprocess.STDOUT, start_new_session=True, env=frontend_environment())
-            except OSError:
+                    if dispatch_clock is not None:attempt_remaining(dispatch_clock)
+                    started = time.monotonic() if dispatch_clock is not None else self.clock()
+                    from .execution_supervisor import launch_mask
+                    with launch_mask():
+                        launch_entered = True
+                        process = subprocess.Popen([*wrapper, "--", *command], stdin=source, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, start_new_session=True, env=frontend_environment())
+            except BaseException:
+                if process is not None:
+                    record.update(status=RuntimeStatus.RUNNING, pid=process.pid, start_time=_start_time(process.pid))
+                    with self._mutex:self._live[request.id] = (process, request, started)
+                    try:
+                        self._save(request.id, record)
+                    finally:
+                        self._reap_launched(request.id, process)
+                    raise
+                if dispatch_clock is not None and not launch_entered:
+                    record.update(status=RuntimeStatus.NOT_STARTED, stopped=True, nonlaunch="PRELAUNCH_REFUSAL")
+                    self._save(request.id, record)
+                    raise
+                if not isinstance(sys.exc_info()[1], OSError):raise
+                if dispatch_clock is not None:
+                    # Native Popen reports failure to exec and waits for that
+                    # child. This is narrower than an arbitrary launch callback.
+                    record.update(status=RuntimeStatus.NOT_STARTED, stopped=True, nonlaunch="NATIVE_EXEC_FAILED")
+                    self._save(request.id, record)
+                    return self._observation(request.id, record)
                 record["status"] = RuntimeStatus.UNSUPPORTED_RUNTIME
                 self._save(request.id, record)
                 return self._observation(request.id, record)
             record.update(status=RuntimeStatus.RUNNING, pid=process.pid, start_time=_start_time(process.pid))
             with self._mutex:
-                self._live[request.id] = (process, request, self.clock())
+                self._live[request.id] = (process, request, started)
             try:
                 self._save(request.id, record)
             except BaseException:
                 # A failed receipt write cannot leave an unobserved live child.
-                try:
-                    os.kill(process.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                process.wait(timeout=8)
-                process.stdout.close()
-                with self._mutex:
-                    self._live.pop(request.id, None)
+                self._reap_launched(request.id, process)
                 raise
             return self._observation(request.id, record)
 
@@ -276,13 +444,16 @@ class CodexExecRuntime:
             return self.observe(request_id)
         process, request, started = live
         record = self._read(request_id)
-        output, last_message, complete, runtime_error = bytearray(), None, False, False
+        dispatch_clock = record.get("dispatch_clock")
+        output, runtime_error = bytearray(), False
         timed_out = False
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
             while True:
-                remaining = request.seconds - (self.clock() - started)
-                if request.deadline is not None:
+                remaining = request.seconds - ((time.monotonic() if dispatch_clock is not None else self.clock()) - started)
+                if dispatch_clock is not None:
+                    remaining = min(remaining, (dispatch_clock["started_ms"] + dispatch_clock["limit_ms"]) / 1000 - time.monotonic())
+                elif request.deadline is not None:
                     remaining = min(remaining, request.deadline - time.time())
                 if remaining <= 0 or not selector.select(min(max(remaining, 0), 1)):
                     if remaining <= 0:
@@ -298,21 +469,9 @@ class CodexExecRuntime:
                     runtime_error = True
                     self.cancel(request_id)
                     break
-        for line in bytes(output).splitlines():
-            try:
-                event = json.loads(line)
-            except (ValueError, UnicodeError):
-                continue  # CLI diagnostics are not worker authority/evidence.
-            if type(event) is not dict:
-                continue
-            if event.get("type") == "thread.started":
-                context = event.get("thread_id")
-                if type(context) is str and 0 < len(context) <= 128:
-                    record["context"] = context
-            if event.get("type") == "item.completed" and event.get("item", {}).get("type") == "agent_message":
-                last_message = event["item"].get("text")
-            complete |= event.get("type") == "turn.completed"
-            runtime_error |= event.get("type") in {"error", "turn.failed"}
+        context, parsed_result, complete, event_error = self._events(bytes(output))
+        if context is not None:record["context"] = context
+        runtime_error |= event_error
         stopped = process.poll() is not None
         if not stopped:
             try:
@@ -325,23 +484,30 @@ class CodexExecRuntime:
             self.cancel(request_id)
             stop = self._stop_receipt(request_id, record)
         stopped = process.poll() is not None and stop is not None and stop["stopped"]
+        if dispatch_clock is not None and stopped and "capture" in stop:
+            record = self._captured(request_id, record, stop)
+            process.stdout.close()
+            self._save(request_id, record)
+            with self._mutex:self._live.pop(request_id, None)
+            return self._observation(request_id, record)
         result = None
         status = RuntimeStatus.TIMEOUT if timed_out and stopped else RuntimeStatus.UNKNOWN
         if stopped and process.returncode == 0 and complete and not runtime_error and record["context"]:
-            try:
-                result = typed(WorkerResult, decode(last_message.encode(), 16384))
-                worker_result(result)
-                status = RuntimeStatus.COMPLETED
-            except (ADPError, AttributeError, UnicodeError):
-                pass
+            result = parsed_result
+            if result is not None:status = RuntimeStatus.COMPLETED
         if stopped and stop["status"] == "TIMEOUT":
             status = RuntimeStatus.TIMEOUT
         elif stopped and stop["status"] == "UNSUPPORTED_RUNTIME":
             status = RuntimeStatus.UNSUPPORTED_RUNTIME
         elif stopped and not timed_out and (runtime_error and not complete or process.returncode != 0 and record["context"] is None):
             status = RuntimeStatus.UNSUPPORTED_RUNTIME
+        elapsed = max(0, (time.monotonic() if dispatch_clock is not None else self.clock()) - started)
         record.update(status=status, result=data(result) if result else None,
-                      elapsed=min(301, int(self.clock() - started)), samples=output.count(b"\n"), payload_bytes=len(output), stopped=stopped)
+                      elapsed=min(301, int(elapsed)), samples=output.count(b"\n"), payload_bytes=len(output), stopped=stopped)
+        if dispatch_clock is not None:
+            from .runtime_limits import clock_domain
+            record["elapsed_ms"] = int(elapsed * 1000)
+            record["stop_clock"] = {"domain": clock_domain(), "observed_ms": int(time.monotonic() * 1000)} if stopped else None
         process.stdout.close()
         self._save(request_id, record)
         with self._mutex:
@@ -355,6 +521,13 @@ class CodexExecRuntime:
         with self._mutex:
             live = self._live.get(request_id)
         stop = self._stop_receipt(request_id, record) if record["pid"] is not None else None
+        if stop and stop["stopped"] and "capture" in stop:
+            if live:
+                try:live[0].wait(timeout=2)
+                except subprocess.TimeoutExpired:return self._observation(request_id, {**record, "status": RuntimeStatus.UNKNOWN})
+                live[0].stdout.close()
+                with self._mutex:self._live.pop(request_id, None)
+            return self.observe(request_id)
         if record["status"] != RuntimeStatus.RUNNING and not (stop and stop["stopped"]):
             return self.observe(request_id)
         if stop is None or not stop["stopped"]:

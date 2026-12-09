@@ -4,6 +4,25 @@ Status: A integration/interface checkpoint. B–G implementation and composed pr
 remain required. This document does not claim installation, pilot acceptance,
 main-branch acceptance or release qualification.
 
+D runtime checkpoint: prospective `CodexExecRuntime` dispatch accepts the exact
+Guard-bound monotonic Worker clock without rewriting the retained request or its
+historical UTC metadata. The supervisor owns bounded output collection and seals
+the output, request digest, unique prelaunch nonce, actual CLI-start fact and
+monotonic stop observation after descendant reaping. A cold reader can recover
+the same authentic result or stopped infrastructure failure after parent exit;
+this grants no judgment acceptance or new dispatch permission. Missing or
+replaced stop/output evidence remains fenced. Legacy receipts keep their original
+meaning and acquire no inferred timestamp or nonlaunch fact.
+
+`prepare_dispatch` persists native PREPARED before the enclosing consumed claim.
+Only its fresh process receives a one-use transient launch capability. A cold
+PREPARED record proves nonexecution and cannot dispatch; it needs the original
+owner's factual settlement and a separately admitted successor. STARTING without
+a matching nonce-bound terminal receipt remains UNKNOWN. Post-Popen failures use
+the actual process identity for bounded reaping even if saving RUNNING fails.
+These are runtime primitives; D's Worker/local-stage consumers and E–G remain
+required before first-PR recovery can be claimed.
+
 ## Integrated source and evidence
 
 The integrated repair is `da77383d5b12b61b08b960eeb1c9c572560611bf`, tree

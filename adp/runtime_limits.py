@@ -138,6 +138,21 @@ def clock_elapsed(interval, domain, at_ms):
     return at_ms - interval["started_ms"]
 
 
+def attempt_remaining(bound):
+    """The one shared monotonic dispatch/cleanup predicate; no authority grant."""
+    from .guard_schema import attempt_clock
+    from .schema import require
+    attempt_clock(bound)
+    require(bound["domain"] == clock_domain(), "Reconcile the original attempt clock domain")
+    now = int(time.monotonic() * 1000)
+    require(now >= bound["started_ms"], "Monotonic clock moved backwards")
+    remaining = bound["started_ms"] + bound["limit_ms"] - now
+    if remaining <= 0:
+        code = "TASK_TIME_EXHAUSTED" if bound["limit_source"] == "TASK" else bound["kind"] + "_TIME_EXHAUSTED"
+        raise BudgetRefusal(code, "Original physical attempt watchdog exhausted")
+    return remaining
+
+
 class Watchdog:
     """One actual dispatched stage; local time excludes bounded network spans.
 

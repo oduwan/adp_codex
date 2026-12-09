@@ -299,12 +299,10 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
             # startup, before it can install handlers and write its stop proof.
             # The child inherits this thread's mask; the parent restores its
             # exact mask immediately, without changing the request deadline.
-            previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
-            try:
+            from .execution_supervisor import launch_mask
+            with launch_mask():
                 process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL, env=_environment() if environment is None else environment, start_new_session=True)
-            finally:
-                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
             reached(role + ".supervisor_launched")
             try:
                 # Popen and interpreter startup spend the same allowance.

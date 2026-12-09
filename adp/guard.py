@@ -477,15 +477,8 @@ class ProgressGuard:
 
     @staticmethod
     def _attempt_remaining(bound):
-        from .runtime_limits import clock_domain, BudgetRefusal
-        require(bound["domain"] == clock_domain(), "Reconcile the original attempt clock domain")
-        now = int(time.monotonic() * 1000)
-        require(now >= bound["started_ms"], "Monotonic clock moved backwards")
-        remaining = bound["started_ms"] + bound["limit_ms"] - now
-        if remaining <= 0:
-            code = "TASK_TIME_EXHAUSTED" if bound["limit_source"] == "TASK" else bound["kind"] + "_TIME_EXHAUSTED"
-            raise BudgetRefusal(code, "Original physical attempt watchdog exhausted")
-        return remaining
+        from .runtime_limits import attempt_remaining
+        return attempt_remaining(bound)
 
     @staticmethod
     def _task_remaining(task, *, require_active=False):

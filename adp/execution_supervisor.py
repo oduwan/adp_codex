@@ -8,12 +8,16 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
+from contextlib import contextmanager
 import ctypes
 import errno
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import signal
+import selectors
 import subprocess
 import sys
 import tempfile
@@ -23,6 +27,16 @@ import time
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from adp.execution_privacy import credential_shaped
+
+
+@contextmanager
+def launch_mask():
+    """Let the new supervisor install handlers before pending cancellation."""
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
 def diagnostic(error, operation, process):
@@ -157,8 +171,16 @@ def main():
     parser.add_argument('--request-digest')
     parser.add_argument('--seconds', type=int)
     parser.add_argument('--deadline', type=float)
+    parser.add_argument('--monotonic-deadline', type=float)
+    parser.add_argument('--output', type=Path)
+    parser.add_argument('--output-bytes', type=int)
+    parser.add_argument('--output-samples', type=int)
+    parser.add_argument('--launch-nonce')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.output is not None and not (type(args.output_bytes) is int and 0 < args.output_bytes <= 1048576
+            and type(args.output_samples) is int and 0 < args.output_samples <= 1000):
+        parser.error('A bounded output capture is required')
     supported = enable_subreaper()
     if args.probe:
         print('SUBREAPER_OK' if supported else 'UNSUPPORTED')
@@ -175,7 +197,25 @@ def main():
     end = time.monotonic() + args.seconds
     if args.deadline is not None:
         end = min(end, time.monotonic() + args.deadline - time.time())
+    if args.monotonic_deadline is not None:
+        if not math.isfinite(args.monotonic_deadline):
+            parser.error('A finite monotonic deadline is required')
+        end = min(end, args.monotonic_deadline)
     process, code, status = None, None, 'UNSUPPORTED_RUNTIME'
+    output, selector = bytearray(), None
+    started_ms = int(time.monotonic() * 1000)
+    def collect():
+        if selector is None:
+            return True
+        for event, _ in selector.select(0):
+            block = os.read(event.fileobj.fileno(), min(65536, args.output_bytes + 1 - len(output)))
+            if not block:
+                selector.unregister(event.fileobj)
+                continue
+            output.extend(block)
+            if len(output) > args.output_bytes or output.count(b'\n') > args.output_samples:
+                return False
+        return True
     diagnostics, receipt_failed, operation = [], False, 'child_start'
     try:
         if stopping:
@@ -185,16 +225,23 @@ def main():
                 status = 'TIMEOUT'
             else:
                 command = args.command[1:] if args.command[:1] == ['--'] else args.command
-                process = subprocess.Popen(command)  # Inherit bounded regular stdin and CLI stdout.
+                process = subprocess.Popen(command, **({"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
+                    if args.output is not None else {}))
+                if args.output is not None:
+                    selector = selectors.DefaultSelector()
+                    selector.register(process.stdout, selectors.EVENT_READ)
                 status = 'UNKNOWN'
                 while True:
                     operation = 'child_poll'
+                    if not collect():
+                        status = 'OUTPUT_LIMIT'
+                        break
                     code = process.poll()
                     if code is not None:
                         status = 'EXITED'
                         break
                     if stopping:
-                        status = 'CANCELLED'
+                        status = 'TIMEOUT' if time.monotonic() >= end else 'CANCELLED'
                         break
                     operation = 'descendant_observation'
                     if time.monotonic() >= end or len(descendants()) > 128:
@@ -218,6 +265,25 @@ def main():
         try:
             payload = {'request_digest':args.request_digest, 'pid':os.getpid(),
                 'status':status if stopped else 'UNKNOWN', 'stopped':stopped, 'cli_exit':code}
+            if args.output is not None:
+                # The adopted forest is stopped before draining the finite pipe.
+                # No reader or child can keep this bounded collection alive.
+                if stopped and status != 'OUTPUT_LIMIT':
+                    for _ in range(args.output_bytes // 65536 + 3):
+                        if selector is None or not selector.get_map():break
+                        if not collect():
+                            payload['status'] = 'OUTPUT_LIMIT'
+                            break
+                    if selector is not None and selector.get_map():payload['status'] = 'UNKNOWN'
+                if selector is not None:
+                    selector.close()
+                    process.stdout.close()
+                from adp.runtime_limits import clock_domain
+                from adp.storage import atomic
+                atomic(args.output, bytes(output))
+                payload['capture'] = {'sha256': hashlib.sha256(output).hexdigest(),
+                    'bytes': len(output), 'samples': output.count(b'\n'), 'cli_started': process is not None, 'launch_nonce': args.launch_nonce,
+                    'domain': clock_domain(), 'started_ms': started_ms, 'stopped_ms': int(time.monotonic() * 1000)}
             if diagnostics:
                 payload['diagnostics'] = diagnostics
             receipt(args.receipt, payload)
