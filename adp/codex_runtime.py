@@ -205,7 +205,7 @@ class CodexExecRuntime:
         context, last_message, complete, runtime_error = None, None, False, False
         for line in raw.splitlines():
             try:event = json.loads(line)
-            except (ValueError, UnicodeError):continue
+            except (ValueError, UnicodeError, RecursionError):continue
             if type(event) is not dict:continue
             if type(event.get("type")) is not str:continue
             if event.get("type") == "thread.started":

@@ -194,7 +194,7 @@ class RuntimeDispatchClockTests(unittest.TestCase):
         self.assertEqual(capture["record"]["stop_clock"]["observed_ms"], capture["stop"]["capture"]["stopped_ms"])
 
     def test_malformed_nested_event_is_no_judgment(self):
-        for raw in (b'{"type":"item.completed","item":null}\n', b'{"type":[]}\n', b'{"type":{}}\n'):
+        for raw in (b'{"type":"item.completed","item":null}\n', b'{"type":[]}\n', b'{"type":{}}\n', b'[' * 1200 + b'0' + b']' * 1200):
             _, result, _, _ = self.f.runtime._events(raw)
             self.assertIsNone(result)
 
