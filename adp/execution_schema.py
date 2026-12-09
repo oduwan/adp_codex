@@ -41,7 +41,10 @@ def validation_result(raw):
 
 
 def job_schema(job):
-    fields(job, "request_id role generation revision source_ref host context status permit result receipt checks validation_stop seconds deadline samples payload_bytes elapsed used_samples used_bytes started request_digest outside_digest admin_digest result_digest")
+    fields(job, "request_id role generation revision source_ref host context status permit result receipt checks validation_stop seconds deadline samples payload_bytes elapsed used_samples used_bytes started request_digest outside_digest admin_digest result_digest"
+        + (" dispatch_state" if "dispatch_state" in job else ""))
+    if "dispatch_state" in job:
+        require(job["dispatch_state"] in ("PREPARED", "SUBMITTED"), "Invalid durable Worker dispatch phase")
     fingerprint(job["request_id"])
     require(job["role"] in set(Role), "Invalid worker role")
     integer(job["generation"], 1)

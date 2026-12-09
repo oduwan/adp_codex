@@ -17,7 +17,7 @@ from .execution_containment import source_seal, admin_seal
 from .execution_privacy import credential_shaped, require_clean_execution
 from .execution_policy import M4ReadinessService, ReservedSafety, policy_task
 from .execution_schema import worker_result
-from .execution_types import Admission, ExternalObservation, GitEffectPort, Role, RuntimeStatus, WorkerRequest, WorkerResult
+from .execution_types import Admission, ExternalObservation, GitEffectPort, Role, RuntimeObservation, RuntimeStatus, WorkerRequest, WorkerResult
 from .git import git, value
 from .guard_types import (Action, ActionKind, Attestation, DecisionKind, Observation, Outcome,
     Permit, Progress, ProgressKind, data)
@@ -259,6 +259,7 @@ class Conductor:
 
     def _quiesce(self, admissions):
         unconfirmed, requests = set(self._validation_unknown), set(self._launched)
+        prepared = set()
         for identity, project in self.projects.items():
             try:
                 if hasattr(project.git_port, "unconfirmed_contexts"):
@@ -292,19 +293,23 @@ class Conductor:
                     self._validation_unknown.discard(reference)
                 if job["validation_stop"] in ("RUNNING", "UNKNOWN"):
                     unconfirmed.add("validation:" + job["request_id"])
-                if job["role"] == Role.COORDINATION or job["status"] in ("COMPLETE", "CANCELLED"):
+                if job["role"] == Role.COORDINATION:
                     continue
                 requests.add(job["request_id"])
+                if job.get("dispatch_state") == "PREPARED" and job["request_id"] not in self._launched:
+                    prepared.add(job["request_id"])
         for request_id in sorted(requests):
             try:
                 observed_runtime = self.runtime.observe(request_id)
+                require(type(observed_runtime) is RuntimeObservation, "Typed original runtime stop observation required")
                 if observed_runtime.status == RuntimeStatus.RUNNING:
                     observed_runtime = self.runtime.cancel(request_id)
+                    require(type(observed_runtime) is RuntimeObservation, "Typed original cancellation observation required")
             except Exception:
                 unconfirmed.add(request_id)
                 continue
-            if observed_runtime.stopped is not True and observed_runtime.status not in (RuntimeStatus.COMPLETED, RuntimeStatus.CANCELLED, RuntimeStatus.TIMEOUT,
-                                               RuntimeStatus.NOT_STARTED, RuntimeStatus.UNSUPPORTED_RUNTIME):
+            if (observed_runtime.request_id != request_id or observed_runtime.stopped is not True
+                    and not (request_id in prepared and observed_runtime.status == RuntimeStatus.NOT_STARTED)):
                 unconfirmed.add(request_id)
         return sorted(unconfirmed)
 
@@ -385,7 +390,7 @@ class Conductor:
             "seconds": seconds, "deadline": deadline, "samples": samples, "payload_bytes": payload_bytes,
             "elapsed": 0, "used_samples": 0, "used_bytes": 0, "started": self.clock(), "request_digest": digest(request),
             "outside_digest": source_seal(project.root, admission.allowed_paths if role == Role.DEVELOPER else ()),
-            "admin_digest": admin_seal(project.root), "result_digest": None}
+            "admin_digest": admin_seal(project.root), "result_digest": None, "dispatch_state": "PREPARED"}
         self.journal.change(lambda execution, state, tasks: execution["tasks"][key(admission.task_id)]["jobs"].update({assignment["assignment_id"]: job}))
         return assignment["assignment_id"], job
 
@@ -415,6 +420,12 @@ class Conductor:
         self._ownership(generation)
         project = self._project(admission)
         if job["result"] is not None:
+            actual = self.runtime.observe(job["request_id"])
+            require(type(actual) is RuntimeObservation and actual.request_id == job["request_id"] and actual.request_digest == job["request_digest"]
+                    and actual.host == job["host"] and actual.status == RuntimeStatus.COMPLETED and actual.stopped is True
+                    and actual.context_id == job["context"] and actual.result is not None
+                    and data(actual.result) == job["result"] and actual.receipt == job["receipt"],
+                    "Cached Worker has no matching authentic stopped result")
             self._public_worker_output(admission, job, job["result"], cached=True)
             head = value(project.root, "rev-parse", "HEAD")
             allowed_head = head == job["revision"]
@@ -438,10 +449,10 @@ class Conductor:
             self._prompt(admission, Role(job["role"]), job["revision"], forensic), job["seconds"], job["deadline"], job["samples"], job["payload_bytes"])
         require(digest(request) == job["request_digest"], "Resumed worker request changed")
         observed = self.runtime.observe(request.id)
-        from .execution_types import RuntimeObservation
         require(type(observed) is RuntimeObservation and observed.request_id == request.id, "Malformed or replayed runtime observation")
         require(observed.host == job["host"], "Another host cannot infer missing worker delivery")
         if observed.status == RuntimeStatus.NOT_STARTED:
+            require(job.get("dispatch_state") == "PREPARED", "Submitted or historical missing Worker telemetry cannot authorize redispatch")
             operation = (Request(Operation.EDIT if request.role == Role.DEVELOPER else Operation.INSPECT,
                          summary=request.id, paths=admission.allowed_paths) if request.role in (Role.DEVELOPER, Role.FORENSIC)
                          else Request(Operation.VALIDATE))
@@ -450,6 +461,8 @@ class Conductor:
                 if project.lifecycle is not None:
                     project.lifecycle.authorize_worker(admission, request)
                 self._grant("execution/dispatch", digest(request), context={"role": request.role, "host": job["host"], "request": data(request)})
+                self.journal.change(lambda execution, state, tasks: execution["tasks"][key(admission.task_id)]["jobs"][assignment_id].update(
+                    status="RUNNING", dispatch_state="SUBMITTED"))
                 self._launched.add(request.id)
                 observed = self.runtime.dispatch(request)
         if observed.status == RuntimeStatus.RUNNING:
@@ -458,6 +471,7 @@ class Conductor:
         self._ownership(generation)
         require(type(observed) is RuntimeObservation and observed.request_id == request.id
                 and observed.host == job["host"], "Runtime completion binding differs")
+        require(observed.stopped is True, "Original Worker stop is unconfirmed; a terminal status grants no completion")
         if observed.status == RuntimeStatus.UNSUPPORTED_RUNTIME:
             raise UnsupportedRuntime("UNSUPPORTED_RUNTIME: real independent Codex execution was unavailable")
         require(observed.request_digest == job["request_digest"], "Worker result/request binding differs")

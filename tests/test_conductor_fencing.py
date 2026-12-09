@@ -92,7 +92,7 @@ class FencingTests(ExecutionFixture):
         cancelled=[]
         def cancel(request_id):
             cancelled.append(request_id)
-            return RuntimeObservation(request_id,self.runtime.host,RuntimeStatus.CANCELLED,None,None,'fixture:stopped',0)
+            return RuntimeObservation(request_id,self.runtime.host,RuntimeStatus.CANCELLED,None,None,'fixture:stopped',0,stopped=True)
         self.runtime.cancel=cancel
         with patch.object(self.conductor,'_task',side_effect=ADPError('synthetic memory unavailable')):
             self.assertEqual(self.conductor._quiesce(self.admissions),[])
