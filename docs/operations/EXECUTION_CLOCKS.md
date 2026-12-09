@@ -94,19 +94,19 @@ approved operation's current bounded admission establishes its machine window.
 A transient revalidation refusal can park the same decision only after the
 existing authority authenticates native/inbox/effect/network quiescence. It
 charges that preparation; a later retry receives a new clock sequence, never a
-renewed watchdog in place. Explicit unknown-stop controls and retained hazards
+renewed watchdog in place. Authentic unknown-stop evidence and retained hazards
 prevent parking. A crash before dispatch reuses the already admitted current
 grant and original preparation bound; it cannot renew either by reconnecting.
 The original preparation bound is checked again on every executor-entry path,
 including cached grant adoption. Known-quiescent refusals from the existing
-executor's own revalidation also park the same decision. An explicit unconfirmed
-transport control is retained in the existing `network-stop-*` fence namespace
-when its owner has not already written a marker; later preview/reentry cannot
-forget it. That marker grants no stop proof or automatic clearance.
+executor's own revalidation also park the same decision. Ordinary continuation
+reads are synchronous. An existing transport's retained stop fence remains owned
+by that transport (for example GitHubCAS's repository-fingerprint marker), and
+blocks continuation. An exception attribute does not create another stop record;
+continuation neither clears retained hazards nor substitutes for native stop proof.
 If the failed executor invalidates its M1 observation, a cold existing coordinator
 qualifies factual settlement under the same held invocation lease. The revoked
-cache is not revived; no unlocked gap can replace another foreground decision or
-expose an unrecorded unknown-stop control.
+cache is not revived; no unlocked gap can replace another foreground decision.
 
 The prospective path requires an already admitted Task/clock. Initial setup
 before that boundary and legacy `pc1` continuations keep their existing strict

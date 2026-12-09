@@ -382,8 +382,8 @@ def _clock_apply(c, *, reviewed, seconds=None, github_ci=None, _lease=None):
             tasks[key(c.task_id)]["execution_clock"] = c.guard._clock_update(head, state, tasks[key(c.task_id)], "wait", operands, proof)
             state["execution"]["personal_grant"] = {**current_grant, "approval": reviewed}
             c.memory._checkpoint(head, state, tasks, _fence=lambda: attempt_remaining(bound))
-    except (ADPError, OSError) as error:
-        _park_refusal(c, reviewed[4:], choice, error)
+    except (ADPError, OSError):
+        _park_refusal(c, reviewed[4:], choice)
         raise
     return {"status": "CONTINUATION_AUTHORIZED", "expires_at": current_grant["expires_at"],
             "execution": "NOT_STARTED", "execution_preview": {"result": view, "approval": token},
@@ -430,30 +430,9 @@ def _park(c, decision, choice):
     return c.guard.task_clock(c.task_id, "wait", operands, c.authority.task_clock("wait", operands))
 
 
-def _park_refusal(c, decision, choice, error):
-    # Explicit unknown-stop controls cannot be turned into a pause. The clock
-    # authority must still authenticate all actual native/inbox/effect hazards;
-    # a failed quiescence proof never masks the original refusal.
-    cause, seen = error, set()
-    while cause is not None and id(cause) not in seen:
-        seen.add(id(cause))
-        if getattr(cause, "transport_stopped", None) is False:
-            # Retain this explicit uncertainty in the existing stop-fence
-            # namespace if its transport owner has not already done so. This
-            # records no launch/stop fact and supplies no clearance authority.
-            if not any(c.memory.control.glob("network-stop-*.json")):
-                from .schema import encode
-                from .storage import atomic
-                clock = c.memory.observation()["tasks"][key(c.task_id)]["execution_clock"]
-                interval = clock["open"] or clock["last"]
-                try:
-                    atomic(c.memory.control / ("network-stop-continuation-" + key(c.task_id) + ".json"),
-                        encode({"status": "IN_FLIGHT_OR_UNKNOWN", "repository": c.personal.plan["repository"]["node_id"],
-                                "preparation": interval["id"]}), replace=False)
-                except (ADPError, OSError) as failure:
-                    raise error from failure
-            return
-        cause = cause.__cause__
+def _park_refusal(c, decision, choice):
+    # Native/effect/transport owners retain their own stop evidence. Authenticate
+    # actual quiescence; never create a second hazard from an exception flag.
     try:
         _park(c, decision, choice)
     except (ADPError, OSError, ValueError, TypeError, KeyError):
@@ -474,8 +453,8 @@ def _revalidate(c, decision, choice):
         with operation_scope(settings_for(c.transport), name="personal.continuation_admission", seconds=remaining / 1000):
             c.fresh(_continuation=True)
         attempt_remaining(bound)
-    except (ADPError, OSError) as error:
-        _park_refusal(c, decision, choice, error)
+    except (ADPError, OSError):
+        _park_refusal(c, decision, choice)
         raise
     return bound
 
@@ -533,14 +512,14 @@ def execute(c, *, reviewed, authorized, operation):
             _, machine_token = c.invocation(operation)
             c.guard._task_remaining(c.memory.observation()["tasks"][key(c.task_id)], require_active=True)
             attempt_remaining(bound)  # Required also when adopting a cached grant after parent loss.
-        except (ADPError, OSError) as error:
-            _park_refusal(c, decision, choice, error)
+        except (ADPError, OSError):
+            _park_refusal(c, decision, choice)
             raise
         # Same lease, exact reviewed material and current machine authority.
         # The existing executor retains all M2/M3/Worker/effect gates.
         try:
             return c.run(reviewed=machine_token, authorized=True, operation=operation, _lease=lease)
-        except (ADPError, OSError) as error:
+        except (ADPError, OSError):
             # A failed nested invocation revokes its M1 view. A cold existing
             # coordinator qualifies current facts under the SAME held lease;
             # there is no unlocked gap in which another question can advance.
@@ -552,7 +531,7 @@ def execute(c, *, reviewed, authorized, operation):
                     clock = current.memory.observation()["tasks"][key(current.task_id)]["execution_clock"]
                     require(clock["open"] is not None and clock["open"]["id"] == preparation,
                             "Original execution preparation changed; retain its current disposition")
-                    _park_refusal(current, decision, choice, error)
+                    _park_refusal(current, decision, choice)
             except (ADPError, OSError):
                 pass  # Unknown facts cannot authorize parking or mask the original refusal.
             raise

@@ -208,30 +208,50 @@ class PersonalClockWaitTests(unittest.TestCase):
             'failed_preparation_ms': failed['elapsed_ms'], 'new_preparation_identity': self.clock()['open']['id'] != failed['id'],
             'allowance_ms': allowance, 'known_usage_ms': known, 'remaining_ms': allowance - known - 5000}, sort_keys=True), flush=True)
 
-    def test_unknown_revalidation_stop_stays_active_and_fenced_across_preview(self):
+    def test_owning_transport_unknown_stop_fences_continuation_without_another_marker(self):
+        from unittest.mock import Mock
+        from adp.execution_ports import UnconfirmedValidation
+        from adp.network_git import GitHubCAS, GitHubTarget
+        from adp.personal_continuation import execute
         consent = self.propose()
         proposed, _ = self.answer(consent)
         execution = proposed['result']['execution_preview']['approval']
-        def unknown(c, **kwargs):
-            error = ADPError('Controlled unconfirmed transport')
-            error.transport_stopped = False
-            raise error
-        with patch.object(PersonalCoordinator, 'fresh', unknown):
-            result, code = self.command('resume', '--reviewed', execution, '--authorize-execution')
-        self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+        self.reopen()
+        with patch.object(self.c, 'run', side_effect=RuntimeError('Controlled interrupted owner entry')):
+            with self.assertRaises(RuntimeError):
+                execute(self.c, reviewed=execution, authorized=True, operation='resume')
         active = deepcopy(self.clock()['open'])
-        self.assertIsNotNone(active)
-        self.assertIsNone(self.clock()['waiting'])
-        self.assertEqual(len(list(self.c.memory.control.glob('network-stop-*.json'))), 1)
-        result, code = self.command('status', '--for-operation', 'resume')
-        self.assertEqual((code, result['status']), (4, 'BLOCKED'))
-        self.assertEqual(self.clock()['open'], active)
-        self.assertEqual(self.c.workers.records(), [])
+        p = self.personal.plan
+        target = GitHubTarget(self.personal.repository_id, p['repository']['node_id'],
+            p['repository']['database_id'], *p['repository']['name'].split('/'), p['feature']['branch'])
+        transport = Mock(spec=('bind_repository', 'request'))
+        transport.request.side_effect = UnconfirmedValidation('validation:controlled', str(self.f.directory))
+        service = GitHubCAS(target, transport)
+        service.bind_control(self.c.memory.control)
+        with self.assertRaises(ADPError):
+            service.request('GET', target.api + '/git/commits/' + self.c.revision())
+        transport.request.assert_called_once()
+        marker = service._hazard_path()
+        retained = marker.read_bytes()
+        self.assertEqual(list(self.c.memory.control.glob('network-stop-*.json')), [marker])
+        restarted_transport = Mock(spec=('bind_repository', 'request'))
+        restarted = GitHubCAS(target, restarted_transport)
+        restarted.bind_control(self.c.memory.control)
+        self.assertEqual(restarted.unconfirmed_contexts(), service.unconfirmed_contexts())
+        with self.assertRaises(ADPError):
+            restarted.request('GET', target.api + '/git/commits/' + self.c.revision())
+        restarted_transport.request.assert_not_called()
         reads = len(self.f.transport.calls)
-        result, code = self.command('resume', '--reviewed', execution, '--authorize-execution')
-        self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+        for verb, operands in (('status', ('--for-operation', 'resume')),
+                ('resume', ('--reviewed', execution, '--authorize-execution'))):
+            result, code = self.command(verb, *operands)
+            self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+            self.assertEqual(self.clock()['open'], active)
+            self.assertIsNone(self.clock()['waiting'])
+            self.assertEqual(marker.read_bytes(), retained)
+            self.assertEqual(list(self.c.memory.control.glob('network-stop-*.json')), [marker])
         self.assertEqual(len(self.f.transport.calls), reads)
-        self.assertEqual(self.clock()['open'], active)
+        self.assertEqual(self.c.workers.records(), [])
 
     def test_changed_execution_operands_refuse_old_approval_without_overwriting_user_bytes(self):
         consent = self.propose()
@@ -375,42 +395,6 @@ class PersonalClockWaitTests(unittest.TestCase):
         self.assertEqual(released['parked']['decision'], execution.removeprefix('personal-run:'))
         self.assertEqual(self.clock()['waiting']['decision'], released['question'])
         self.assertEqual(self.c.memory.observation()['checkpoint'], released['checkpoint'])
-
-    def test_executor_unknown_stop_is_retained_before_releasing_original_invocation(self):
-        from contextlib import contextmanager
-        import adp.execution_memory as memory
-        from adp.personal_continuation import execute
-        consent = self.propose()
-        proposed, _ = self.answer(consent)
-        execution = proposed['result']['execution_preview']['approval']
-        self.reopen()
-        original_lock = memory.invocation_lock
-        first, released = [True], {}
-        @contextmanager
-        def foreground_lock(directory, **kwargs):
-            outer = first[0] and kwargs.get('lease') is None
-            if outer:
-                first[0] = False
-            try:
-                with original_lock(directory, **kwargs) as lease:
-                    yield lease
-            finally:
-                if outer:
-                    released['markers'] = list(self.c.memory.control.glob('network-stop-*.json'))
-                    released['active'] = deepcopy(self.clock()['open'])
-                    with patch.object(memory, 'invocation_lock', original_lock):
-                        result, code = self.command('status', '--for-operation', 'resume')
-                        self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
-        error = ADPError('Controlled executor unknown stop')
-        error.transport_stopped = False
-        with patch.object(memory, 'invocation_lock', foreground_lock), patch.object(self.c, 'run', side_effect=error):
-            with self.assertRaises(ADPError) as caught:
-                execute(self.c, reviewed=execution, authorized=True, operation='resume')
-        self.assertIs(caught.exception, error)
-        self.assertEqual(len(released['markers']), 1)
-        self.assertIsNotNone(released['active'])
-        self.assertEqual(self.clock()['open'], released['active'])
-        self.assertIsNone(self.clock()['waiting'])
 
     def test_utc_boundary_does_not_change_resolved_duration_or_decision(self):
         ticks = iter(range(1000, 1100))
