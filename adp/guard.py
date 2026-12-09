@@ -460,6 +460,21 @@ class ProgressGuard:
             active.update(resource_sequence=sequence, last_charge=charge)
         return self._change(task_id, identifier, transition)[1]
 
+    def reconciliation_subject(self, task_id, identifier, permit, sequence, *, samples=1, payload_bytes=0):
+        state, task, item = self._snapshot(task_id, identifier)
+        self._active(state, task, item, permit.token)
+        return digest({"permit": data(permit), "charge": dict(sequence=sequence, samples=samples, payload_bytes=payload_bytes),
+            "baseline": digest(item), "context": self._context(state, task)})
+
+    def charge_reconciliation(self, task_id, identifier, permit, sequence, evidence, *, samples=1, payload_bytes=0):
+        """Account bounded original-effect observation; grants no target dispatch.
+
+        The adapter must enforce its finite read/stop watchdog and exact original
+        operation. Replaying a charge never renews that watchdog or permission.
+        """
+        return self.charge_resources(task_id, identifier, permit, sequence,
+            samples=samples, payload_bytes=payload_bytes, _reconciliation=evidence)
+
     @staticmethod
     def _attempt_remaining(bound):
         from .runtime_limits import clock_domain, BudgetRefusal

@@ -219,6 +219,13 @@ interval; UTC proposal time is not its process timer. Actual adapters must
 recheck the returned remainder immediately before native launch. Historical
 cleanup/reconciliation uses separately authenticated, finite authority and
 persistent charges; neither a bound readback nor a charge replay grants dispatch.
+The public `reconciliation_subject/charge_reconciliation` pair accounts those
+bounded historical observations against the original persistent resources even
+after task/attempt expiry. It grants no transport capability; the existing
+adapter must still enforce exact read/stop-only scope, positive containment and
+its separately finite watchdog. Closing an aggregate active interval also
+requires canonical quiescence, so an unresolved child cannot become idle merely
+because a timer or foreground command ended.
 
 ### Clock and admission rules
 

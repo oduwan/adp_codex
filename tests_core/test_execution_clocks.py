@@ -98,7 +98,11 @@ class ExecutionClockTests(unittest.TestCase):
 
     def test_active_assignment_or_network_hazard_cannot_pause(self):
         self.step("admit", allowance_ms=10000)
+        self.start()
         atomic(self.memory.control / "network-stop-test.json", b'{}')
+        with self.assertRaisesRegex(ADPError, "Unconfirmed network"):
+            self.step("charge", identity=self.interval, elapsed_ms=1000)
+        self.assertIsNotNone(self.value()["open"])
         with self.assertRaisesRegex(ADPError, "Unconfirmed network"):
             self.step("wait", decision="f" * 64, checkpoint=self.memory.observation()["checkpoint"])
         # Separate namespace: do not clear a hazard to manufacture quiescence.

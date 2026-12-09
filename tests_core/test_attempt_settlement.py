@@ -327,6 +327,13 @@ class AttemptSettlementTests(unittest.TestCase):
             with self.assertRaises(BudgetRefusal) as refused:
                 other.guard.charge_resources("task", other.identifier, other.permit, 1, samples=1)
             self.assertEqual(refused.exception.reason, "TASK_TIME_EXHAUSTED")
+            # Separate factual recovery admission consumes the original request
+            # allowance and grants no mutation/Worker dispatch or new task time.
+            subject = other.guard.reconciliation_subject("task", other.identifier, other.permit, 1)
+            proof = other.authority.attest(subject, "reconciliation")
+            other.guard.charge_reconciliation("task", other.identifier, other.permit, 1, proof)
+            self.assertEqual(other.item()["resources"]["used"]["samples"], 1)
+            self.assertEqual(other.item()["active"]["dispatch_clock"], bound)
             other.f.now = 90
             facts = other.facts(dispatch="DISPATCHED", stop="STOPPED", outcome="TIMEOUT", elapsed_ms=2500,
                 evidence=["fixture:actual-task-limited-stop"], observed_at=90)
