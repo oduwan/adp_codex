@@ -47,7 +47,7 @@ class AttemptSettlementTests(unittest.TestCase):
         facts = dict(attempt=permit.token, logical_step=active["lineage"]["logical_step"], predecessor=active["lineage"]["predecessor"],
             dispatch="NOT_DISPATCHED", stop="NOT_STARTED", result=None, effect="NONE", verdict=None,
             outcome="NOTRUN", evidence=["fixture:positive-nonexecution"], observed_at=self.f.now,
-            stopped_at=None, elapsed_ms=0, risk=None)
+            stopped_at=None, stop_clock=None, elapsed_ms=0, risk=None)
         facts.update(changes)
         return facts
 
@@ -70,7 +70,8 @@ class AttemptSettlementTests(unittest.TestCase):
         checkpoint = self.memory.observation()["checkpoint"]
         historical = json.loads(git(self.memory.store, "show", checkpoint + ":state.json"))
         self.assertEqual(self.item()["resources"]["used"]["attempts"], 1)
-        self.assertTrue(self.item()["last"]["settlement"]["late"])
+        self.assertTrue(self.item()["last"]["settlement"]["accounting_after_reservation_utc"])
+        self.assertIsNone(self.item()["last"]["settlement"]["stop_observed_after_dispatch_limit"])
         self.assertIsNone(self.item()["approval"])
         self.settle(facts)
         self.assertEqual(self.memory.observation()["checkpoint"], checkpoint)
@@ -276,7 +277,7 @@ class AttemptSettlementTests(unittest.TestCase):
         facts = self.facts(dispatch="DISPATCHED", stop="STOPPED", outcome="TIMEOUT", elapsed_ms=6000,
             observed_at=self.f.now, evidence=["fixture:actual-relative-overrun"])
         self.settle(facts)
-        self.assertTrue(self.item()["last"]["settlement"]["late"])
+        self.assertTrue(self.item()["last"]["settlement"]["reported_duration_over_dispatch_limit"])
         self.assertIsNone(self.item()["last"]["settlement"]["facts"]["stopped_at"])
 
     def test_registered_alias_cannot_settle_refine_or_replay_another_task(self):
@@ -338,7 +339,40 @@ class AttemptSettlementTests(unittest.TestCase):
             facts = other.facts(dispatch="DISPATCHED", stop="STOPPED", outcome="TIMEOUT", elapsed_ms=2500,
                 evidence=["fixture:actual-task-limited-stop"], observed_at=90)
             other.settle(facts)
-            self.assertTrue(other.item()["last"]["settlement"]["late"])
+            self.assertTrue(other.item()["last"]["settlement"]["reported_duration_over_dispatch_limit"])
             self.assertIsNone(other.item()["last"]["settlement"]["facts"]["stopped_at"])
             with self.assertRaisesRegex(ADPError, "Cumulative task allowance is exhausted"):
                 other.successor()
+
+    def test_retained_operational_error_reference_is_retryable_but_pass_and_fail_are_not(self):
+        facts = self.facts(dispatch="DISPATCHED", stop="STOPPED", outcome="ERROR",
+            result="runtime:authenticated-operational-error", evidence=["fixture:operational-contract"], elapsed_ms=1000)
+        self.settle(facts)
+        self.assertEqual(self.item()["last"]["settlement"]["facts"]["result"], facts["result"])
+        self.assertEqual(set(self.item()["counters"].values()), {0})
+        self.successor()
+        for outcome in ("PASS", "FAIL"):
+            with self.subTest(outcome=outcome):
+                other = AttemptSettlementTests("runTest"); other.setUp(); self.addCleanup(other.doCleanups)
+                value = other.facts(dispatch="DISPATCHED", stop="STOPPED", outcome=outcome,
+                    result="runtime:retained-" + outcome.lower(), verdict="FAIL" if outcome == "FAIL" else None,
+                    evidence=["fixture:actual-result-contract"], elapsed_ms=1000)
+                other.settle(value)
+                with self.assertRaisesRegex(ADPError, "positively settled and eligible"):other.successor()
+
+    def test_slow_preparation_and_short_worker_do_not_become_operational_overrun(self):
+        self.settle(self.facts())
+        second = self.successor(bind=False)
+        prepared = self.item()["active"]["preparation_clock"]
+        at = prepared["started_ms"] / 1000 + 40
+        with patch("time.monotonic", return_value=at):bound = self.bind(second)
+        self.f.now = 141  # Past the old UTC reservation placeholder.
+        facts = self.facts(second, dispatch="DISPATCHED", stop="STOPPED", outcome="PASS", verdict="PASS",
+            result="runtime:authentic-short-result", evidence=["fixture:actual-short-stop"],
+            elapsed_ms=1000, stopped_at=141, stop_clock={"domain": bound["domain"], "observed_ms": bound["started_ms"] + 1000})
+        self.settle(facts, second)
+        settled = self.item()["last"]["settlement"]
+        self.assertTrue(settled["accounting_after_reservation_utc"])
+        self.assertFalse(settled["reported_duration_over_dispatch_limit"])
+        self.assertFalse(settled["stop_observed_after_dispatch_limit"])
+        self.assertIsNone(self.item()["approval"])

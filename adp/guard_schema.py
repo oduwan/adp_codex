@@ -165,7 +165,7 @@ def resource_record(value, repository_id=None):
 
 
 def attempt_facts(value):
-    fields(value, "attempt logical_step predecessor dispatch stop result effect verdict outcome evidence observed_at stopped_at elapsed_ms risk")
+    fields(value, "attempt logical_step predecessor dispatch stop result effect verdict outcome evidence observed_at stopped_at stop_clock elapsed_ms risk")
     for name in ("attempt", "logical_step"):
         require(type(value[name]) is str and KEY.fullmatch(value[name]), "Invalid exact attempt identity")
     require(value["predecessor"] is None or type(value["predecessor"]) is str and KEY.fullmatch(value["predecessor"]),
@@ -181,11 +181,16 @@ def attempt_facts(value):
     integer(value["observed_at"])
     integer(value["elapsed_ms"])
     if value["stopped_at"] is not None:integer(value["stopped_at"])
+    if value["stop_clock"] is not None:
+        fields(value["stop_clock"], "domain observed_ms")
+        require(value["stop"] == "STOPPED" and type(value["stop_clock"]["domain"]) is str
+                and KEY.fullmatch(value["stop_clock"]["domain"]), "Exact authentic stop clock required")
+        integer(value["stop_clock"]["observed_ms"])
     require(value["verdict"] is None or value["result"] is not None,
             "A product judgment needs its authentic retained result")
     if value["dispatch"] == "NOT_DISPATCHED":
         require(value["stop"] == "NOT_STARTED" and value["result"] is None and value["verdict"] is None
-                and value["effect"] in ("NONE", "ABSENT") and value["stopped_at"] is None,
+                and value["effect"] in ("NONE", "ABSENT") and value["stopped_at"] is None and value["stop_clock"] is None,
                 "Nonexecution cannot manufacture a result, effect or stop time")
     if value["stop"] == "NOT_STARTED":
         require(value["dispatch"] == "NOT_DISPATCHED", "Missing launch evidence is not nonexecution")
@@ -241,10 +246,12 @@ def record(value: dict, identifier: str, repository_id: str | None = None) -> No
                (" settlement" if "settlement" in value["last"] else ""))
         if "settlement" in value["last"]:
             settled = value["last"]["settlement"]
-            fields(settled, "facts accounted_at late accepted acceptance")
+            fields(settled, "facts accounted_at accounting_after_reservation_utc reported_duration_over_dispatch_limit stop_observed_after_dispatch_limit accepted acceptance")
             attempt_facts(settled["facts"])
             integer(settled["accounted_at"])
-            require(type(settled["late"]) is bool and type(settled["accepted"]) is bool, "Invalid settlement flags")
+            require(all(type(settled[n]) is bool for n in ("accounting_after_reservation_utc", "reported_duration_over_dispatch_limit", "accepted"))
+                    and (settled["stop_observed_after_dispatch_limit"] is None
+                         or type(settled["stop_observed_after_dispatch_limit"]) is bool), "Invalid settlement timing facts")
             if settled["acceptance"] is not None:
                 fields(settled["acceptance"], "subject evidence")
                 require(type(settled["acceptance"]["subject"]) is str and KEY.fullmatch(settled["acceptance"]["subject"]),

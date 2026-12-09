@@ -411,7 +411,7 @@ class ProgressGuard:
     def retryable(facts):
         return (facts["risk"] is None and facts["dispatch"] in ("NOT_DISPATCHED", "DISPATCHED")
             and facts["stop"] in ("NOT_STARTED", "STOPPED") and facts["effect"] in ("NONE", "ABSENT", "REJECTED")
-            and facts["verdict"] is None and facts["result"] is None)
+            and facts["verdict"] is None and facts["outcome"] in ("ERROR", "TIMEOUT", "NOTRUN", "UNKNOWN"))
 
     def resource_subject(self, task_id, identifier, limits):
         state, task, item = self._snapshot(task_id, identifier)
@@ -565,7 +565,7 @@ class ProgressGuard:
                 require(set(old["evidence"]) <= set(facts["evidence"]) and facts["elapsed_ms"] >= old["elapsed_ms"],
                         "Refinement cannot erase prior evidence or resource usage")
                 require(all(old[n] in ("UNKNOWN", None) or old[n] == facts[n]
-                    for n in ("dispatch", "stop", "result", "effect", "verdict", "outcome", "stopped_at", "risk")),
+                    for n in ("dispatch", "stop", "result", "effect", "verdict", "outcome", "stopped_at", "stop_clock", "risk")),
                     "Authentic earlier facts cannot be contradicted")
             if facts["stop"] == "UNKNOWN" or facts["effect"] in ("UNKNOWN", "CONFLICTING"):
                 active["facts"] = copy.deepcopy(facts)
@@ -576,13 +576,20 @@ class ProgressGuard:
                 risk=facts["risk"], elapsed_seconds=(facts["elapsed_ms"] + 999) // 1000))
             if facts["verdict"] is not None:
                 self._account(item, active["action"], {**measured, "outcome": facts["verdict"]}, False)
+            bound, stop_clock = active.get("dispatch_clock"), facts["stop_clock"]
+            stop_after = None
+            if bound is not None and stop_clock is not None and bound["domain"] == stop_clock["domain"]:
+                require(stop_clock["observed_ms"] >= bound["started_ms"], "Stop observation predates original dispatch clock")
+                stop_after = stop_clock["observed_ms"] > bound["started_ms"] + bound["limit_ms"]
+            elif bound is None and "lineage" not in active and facts["stopped_at"] is not None:
+                stop_after = facts["stopped_at"] > active["deadline"]  # Original legacy UTC meaning only.
             item["last_event"] = "attempt"
             item["last"] = {"context": active["context"], "action": active["action"], "observation": measured,
                 "counters": copy.deepcopy(item["counters"]), "settlement": {"facts": copy.deepcopy(facts),
-                    "accounted_at": self._now(), "late": self._now() > active["deadline"]
-                        or facts["elapsed_ms"] > (active.get("dispatch_clock") or
-                            {"limit_ms": active["action"]["seconds"] * 1000})["limit_ms"]
-                        or facts["stopped_at"] is not None and facts["stopped_at"] > active["deadline"],
+                    "accounted_at": self._now(), "accounting_after_reservation_utc": self._now() > active["deadline"],
+                    "reported_duration_over_dispatch_limit": facts["elapsed_ms"] >
+                        (bound or {"limit_ms": active["action"]["seconds"] * 1000})["limit_ms"],
+                    "stop_observed_after_dispatch_limit": stop_after,
                     "accepted": False, "acceptance": None}}
             item["active"] = None
             if facts["risk"] is not None:

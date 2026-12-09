@@ -110,6 +110,7 @@ facts = {
     "effect": "NONE|PRESENT|ABSENT|REJECTED|UNKNOWN|CONFLICTING",
     "verdict": None,  # or authentic PASS/FAIL/etc.; never inferred from transport
     "evidence": [str], "observed_at": int, "elapsed_ms": int,
+    # Implemented refinements: outcome, risk, optional stopped_at and stop_clock.
 }
 guard.settle(task_id, requirement_id, permit, facts, attestation) -> Decision
 guard.successor(task_id, requirement_id, predecessor, action, attestation) -> Permit
@@ -185,9 +186,23 @@ can create an approval. Its original settlement facts remain unchanged.
 
 Known operational outcomes cannot be rewritten during refinement; an original
 TIMEOUT may coexist with a later authentic PASS judgment. Proven relative
-duration overrun remains late even after wall-clock rollback; absent absolute
-stop timing remains absent. Another registered task alias cannot settle, refine
+duration overrun remains recorded even after wall-clock rollback; absent absolute
+stop timing remains absent. Settlement separately records the audit-only
+`accounting_after_reservation_utc`, authenticated reported-duration comparison
+`reported_duration_over_dispatch_limit`, and optional actual stop-observation
+comparison `stop_observed_after_dispatch_limit`. The latter uses an authenticated
+`stop_clock` domain/observed_ms; missing or mismatched timing yields null. It
+does not claim the exact physical stop time. Slow preparation and short timely
+execution are never mislabeled by comparing stop UTC to an old preparation
+reservation. Another registered task alias cannot settle, refine
 or replay the original task's permit.
+
+A positively stopped operational ERROR/TIMEOUT/NOTRUN/UNKNOWN can retain its
+authentic non-contributing receipt reference and still admit an eligible
+successor. PASS, FAIL and SKIP results are conservatively nonretryable through
+this infrastructure path. The runtime/owner must authenticate operational
+classification; unapproved/empty criteria alone do not prove absence of a real
+product judgment. Genuine FAIL and retained useful PASS retain their meaning.
 
 `successor_subject/successor` verify current authority and an exact eligible
 settled predecessor, then reuse `begin` for one new physical token. A consumed
