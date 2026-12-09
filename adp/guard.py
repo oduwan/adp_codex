@@ -381,6 +381,8 @@ class ProgressGuard:
                 return None
             require(task["source_revision"] is not None, "An attempt requires an exact source revision")
             resources = item.get("resources")
+            require(resources is not None or item['last'] is None or 'settlement' not in item['last'],
+                'Factual legacy settlement grants no execution; explicit finite resource admission is required')
             logical = logical_step or digest({"context": self._context(state, task), "requirement": identifier})
             predecessor = None
             if resources is not None:
@@ -656,6 +658,17 @@ class ProgressGuard:
             item["active"] = None
             if facts["risk"] is not None or usage_overrun:
                 self._terminal(item, "Authentic safety/authority/containment hazard", unsafe=True)
+            elif active['bounded']:
+                if facts['verdict'] is None:
+                    # Preserve the same independently admitted logical plan.
+                    # A successor still needs positive retryable facts, current
+                    # authority and remaining physical/role/resource allowance.
+                    item['mode'] = 'ready'
+                    item['reason'] = 'Original bounded execution fact settled; current successor authority or applicable judgment required'
+                else:
+                    item['mode'] = 'forensic'
+                    item['request'] = item['plan'] = None
+                    item['reason'] = 'Bounded judgment retained; current independent progress or remaining reassessment is required'
             else:
                 self._threshold(item)
                 if item["mode"] == "normal":item["reason"] = "Original attempt factually settled; future authority is separate"

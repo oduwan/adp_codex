@@ -252,6 +252,14 @@ Ordinary observation, internal-stage observation and abandonment refuse to clear
 that slot, including after its old UTC deadline. No caller-only observation can
 erase authentic uncertainty and restore dispatch authority.
 
+A factually settled legacy attempt with no original resource admission cannot
+open another execution implicitly. Prospective bounded forensic/correction
+attempts close safely after a stopped operational failure, retain the same
+independent logical plan, and require an authenticated successor with remaining
+physical, role and resource allowance. Genuine failed judgments require their
+remaining reassessment; retained successful judgments still need fresh current
+independent progress. Unknown stops and genuine hazards keep their fences.
+
 The general Conductor durably distinguishes its newly prepared request from a
 submitted request with missing runtime telemetry. Cleanup and handoff authenticate
 positive stop against the original request ID, host and request digest. A new

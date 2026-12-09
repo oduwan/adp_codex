@@ -461,6 +461,10 @@ class AttemptSettlementTests(unittest.TestCase):
         with self.assertRaisesRegex(ADPError, "Unresolved original attempt cannot dispatch"):
             ReservedSafety(self.guard, permit).observe(claim)
         self.assert_legacy_transitions_cannot_clear_facts("legacy", identifier, permit, facts)
+        before = self.memory.observation()
+        with self.assertRaisesRegex(ADPError, 'explicit finite resource admission is required'):
+            self.guard.begin('legacy', identifier, self.action)
+        self.assertEqual(self.memory.observation(), before)
 
     def assert_legacy_transitions_cannot_clear_facts(self, task_id, identifier, permit, facts):
         original_time = self.f.now
@@ -488,3 +492,79 @@ class AttemptSettlementTests(unittest.TestCase):
             evidence=["fixture:authentic-original-uncertainty"])
         self.settle(facts)
         self.assert_legacy_transitions_cannot_clear_facts("task", self.identifier, self.permit, facts)
+
+    def bounded_attempt(self, *, attempts=8):
+        other = AttemptSettlementTests('runTest');other.setUp(attempts=attempts);self.addCleanup(other.doCleanups)
+        for index in range(3):
+            other.settle(other.facts(dispatch='DISPATCHED', stop='STOPPED', effect='NONE', outcome='FAIL', verdict='FAIL',
+                result='fixture:retained-failed-result-' + str(index), evidence=['fixture:genuine-evaluation-' + str(index)]))
+            if index < 2:other.permit = self.new_semantic_attempt(other, index)
+        request = other.guard.request_forensic('task', other.identifier)
+        plan = ForensicPlan('one bounded logical proof', 'accepted assertion verified', 'actual failure persists',
+            'uncertainty retained', ('safety', 'deadline'), seconds=5, samples=4, payload_bytes=100)
+        report = ForensicReport(request['id'], Classification.UNCLASSIFIED, ('fixture:independent-finite-review',), 'Fixture bounded review', plan)
+        proof = other.authority.attest(other.guard.forensic_subject('task', other.identifier, report), 'forensic')
+        other.guard.accept_forensic('task', other.identifier, report, proof)
+        other.action = Action('fixture:coordinator', ActionKind.DIAGNOSTIC, plan.action, plan.pass_means, seconds=5, samples=4, payload_bytes=100)
+        logical = digest({'bounded-logical-proof': request['id']})
+        proof = other.authority.attest(other.guard.logical_stage_subject('task', other.identifier, logical, other.action), 'logical-stage')
+        other.permit = other.guard.begin('task', other.identifier, other.action, logical_step=logical, stage_evidence=proof)
+        other.bind(other.permit)
+        return other
+
+    @staticmethod
+    def new_semantic_attempt(other, index):
+        logical = digest({'next-authenticated-evaluation': index})
+        proof = other.authority.attest(other.guard.logical_stage_subject('task', other.identifier, logical, other.action), 'logical-stage')
+        permit = other.guard.begin('task', other.identifier, other.action, logical_step=logical, stage_evidence=proof)
+        other.bind(permit)
+        return permit
+
+    def test_bounded_operational_failure_closes_and_keeps_same_plan_for_one_current_successor(self):
+        other = self.bounded_attempt()
+        before = other.item()
+        original = other.permit
+        other.settle(other.facts(dispatch='DISPATCHED', stop='STOPPED', effect='NONE', outcome='ERROR', elapsed_ms=1000))
+        settled = other.item()
+        self.assertEqual(settled['mode'], 'ready')
+        self.assertIsNone(settled['active'])
+        self.assertEqual(settled['plan'], before['plan'])
+        self.assertEqual(settled['counters'], before['counters'])
+        successor = other.successor()
+        self.assertNotEqual(successor.token, original.token)
+        self.assertTrue(other.item()['active']['bounded'])
+        self.assertEqual(other.item()['active']['lineage']['predecessor'], original.token)
+        with self.assertRaises(GuardRefusal):other.successor(original.token)
+
+    def test_bounded_genuine_fail_is_retained_and_not_infrastructure_retryable(self):
+        other = self.bounded_attempt()
+        other.settle(other.facts(dispatch='DISPATCHED', stop='STOPPED', effect='NONE', outcome='FAIL', verdict='FAIL',
+            result='fixture:retained-bounded-failed-result'))
+        self.assertIsNone(other.item()['active'])
+        self.assertEqual(other.item()['mode'], 'forensic')
+        self.assertEqual(other.item()['counters']['failures'], 4)
+        self.assertFalse(other.guard.retryable(other.item()['last']['settlement']['facts']))
+
+    def test_bounded_pass_is_factual_until_fresh_independent_current_progress(self):
+        other = self.bounded_attempt()
+        facts = other.facts(dispatch='DISPATCHED', stop='STOPPED', effect='NONE', outcome='PASS', verdict='PASS',
+            result='fixture:authentic-bounded-judgment')
+        other.settle(facts)
+        self.assertEqual(other.item()['mode'], 'forensic')
+        self.assertIsNone(other.item()['approval'])
+        measured = Observation(Outcome.PASS, tuple(facts['evidence']), ('done',),
+            progress=Progress(ProgressKind.CORRECTION_APPROVED, 'bounded-exact-source-reviewed', tuple(facts['evidence'])))
+        proof = other.authority.attest(other.guard.progress_subject('task', other.identifier, other.permit, measured), 'progress')
+        other.guard.accept_settled('task', other.identifier, other.permit, measured, evidence=proof)
+        self.assertTrue(other.item()['last']['settlement']['accepted'])
+        self.assertEqual(other.item()['mode'], 'normal')
+        self.assertIsNotNone(other.item()['approval'])
+
+    def test_bounded_operational_successor_keeps_original_physical_exhaustion_fence(self):
+        other = self.bounded_attempt(attempts=4)
+        other.settle(other.facts(dispatch='DISPATCHED', stop='STOPPED', effect='NONE', outcome='TIMEOUT', elapsed_ms=5000))
+        before = other.memory.observation()
+        with self.assertRaises(BudgetRefusal) as exhausted:other.successor()
+        self.assertEqual(exhausted.exception.reason, 'ATTEMPT_LIMIT_EXHAUSTED')
+        self.assertEqual(other.memory.observation(), before)
+        self.assertEqual(other.item()['resources']['used']['attempts'], 4)
