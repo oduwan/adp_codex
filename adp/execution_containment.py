@@ -6,6 +6,11 @@ import os
 import stat
 from pathlib import Path
 
+if __package__ in (None, ''):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    __package__ = 'adp'
+
 from .discovery_schema import digest
 from .git import git, value
 from .schema import require
@@ -37,3 +42,13 @@ def admin_seal(root: Path):
     return hashlib.sha256(config + git(root, 'ls-files', '--stage', '-z')
         + git(root, 'for-each-ref', '--format=%(refname) %(objectname)')
         + git(root, 'symbolic-ref', 'HEAD')).hexdigest()
+
+
+if __name__ == '__main__':
+    import json
+    import sys
+    root = Path(sys.argv[1])
+    # Executed only by the existing subreaper, with its separate finite cleanup
+    # watchdog. This prints digests/identity, never product bytes or credentials.
+    print(json.dumps({"source": source_seal(root), "administration": admin_seal(root),
+        "revision": value(root, 'rev-parse', 'HEAD')}))

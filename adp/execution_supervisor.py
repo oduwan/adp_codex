@@ -164,6 +164,25 @@ def receipt(path, payload):
             os.unlink(temporary)
 
 
+def workspace_snapshot(root):
+    """Existing owned output, observed after stop under bounded cleanup."""
+    process = subprocess.Popen([sys.executable, str(Path(__file__).with_name('execution_containment.py')), str(root)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        raw, _ = process.communicate(timeout=3)
+        if process.returncode == 0 and len(raw) <= 4096:
+            value = json.loads(raw)
+            if type(value) is dict and set(value) == {'source', 'administration', 'revision'}:
+                return value
+    except (subprocess.TimeoutExpired, ValueError):
+        pass
+    finally:
+        if not terminate_and_reap():
+            raise OSError('Workspace cleanup stop unconfirmed')
+        process.stdout.close()
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--probe', action='store_true')
@@ -176,6 +195,7 @@ def main():
     parser.add_argument('--output-bytes', type=int)
     parser.add_argument('--output-samples', type=int)
     parser.add_argument('--launch-nonce')
+    parser.add_argument('--workspace', type=Path)
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.output is not None and not (type(args.output_bytes) is int and 0 < args.output_bytes <= 1048576
@@ -284,6 +304,8 @@ def main():
                 payload['capture'] = {'sha256': hashlib.sha256(output).hexdigest(),
                     'bytes': len(output), 'samples': output.count(b'\n'), 'cli_started': process is not None, 'launch_nonce': args.launch_nonce,
                     'domain': clock_domain(), 'started_ms': started_ms, 'stopped_ms': int(time.monotonic() * 1000)}
+                if stopped and args.workspace is not None:
+                    payload['capture']['workspace'] = workspace_snapshot(args.workspace)
             if diagnostics:
                 payload['diagnostics'] = diagnostics
             receipt(args.receipt, payload)

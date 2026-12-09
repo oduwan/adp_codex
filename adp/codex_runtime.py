@@ -181,7 +181,13 @@ class CodexExecRuntime:
                 and (observed["cli_exit"] is None or type(observed["cli_exit"]) is int), "Invalid supervisor result facts")
         if "capture" in observed:
             capture = observed["capture"]
-            fields(capture, "sha256 bytes samples cli_started launch_nonce domain started_ms stopped_ms")
+            fields(capture, "sha256 bytes samples cli_started launch_nonce domain started_ms stopped_ms"
+                + (" workspace" if "workspace" in capture else ""))
+            if capture.get("workspace") is not None:
+                fields(capture["workspace"], "source administration revision")
+                for name in ("source", "administration"):fingerprint(capture["workspace"][name])
+                from .policy_schema import sha
+                sha(capture["workspace"]["revision"])
             from .schema import integer
             for name in ("sha256", "domain"):fingerprint(capture[name])
             for name in ("bytes", "samples", "started_ms", "stopped_ms"):integer(capture[name])
@@ -201,6 +207,7 @@ class CodexExecRuntime:
             try:event = json.loads(line)
             except (ValueError, UnicodeError):continue
             if type(event) is not dict:continue
+            if type(event.get("type")) is not str:continue
             if event.get("type") == "thread.started":
                 candidate = event.get("thread_id")
                 if type(candidate) is str and 0 < len(candidate) <= 128:context = candidate
@@ -240,7 +247,7 @@ class CodexExecRuntime:
         elapsed_ms = capture["stopped_ms"] - record["dispatch_clock"]["started_ms"]
         return {**record, "pid": stop["pid"], "status": status, "context": context,
             "result": data(result) if status == RuntimeStatus.COMPLETED else None,
-            "elapsed": min(301, elapsed_ms // 1000), "elapsed_ms": elapsed_ms,
+            "elapsed": elapsed_ms // 1000, "elapsed_ms": elapsed_ms,
             "samples": capture["samples"], "payload_bytes": capture["bytes"], "stopped": True,
             "stop_clock": {"domain": capture["domain"], "observed_ms": capture["stopped_ms"]}}
 
@@ -354,6 +361,8 @@ class CodexExecRuntime:
                 require(dispatch_clock is None or existing.get("dispatch_clock") == dispatch_clock,
                         "A physical Worker cannot replace its original dispatch clock")
                 if existing["status"] == "PREPARED" and prepared is not None:
+                    require(dispatch_clock == existing.get("dispatch_clock") and dispatch_clock is not None,
+                            "Prepared dispatch requires its original actual clock")
                     require(self._prepared.pop(request.id, None) is prepared, "Prepared dispatch capability is absent or consumed")
                     record = existing
                 else:
@@ -386,7 +395,7 @@ class CodexExecRuntime:
             if dispatch_clock is not None:
                 wrapper += ["--monotonic-deadline", str((dispatch_clock["started_ms"] + dispatch_clock["limit_ms"]) / 1000)]
                 wrapper += ["--output", str(self.directory / (request.id + ".output")), "--output-bytes", str(request.payload_bytes),
-                    "--output-samples", str(request.samples), "--launch-nonce", record["launch_nonce"]]
+                    "--output-samples", str(request.samples), "--launch-nonce", record["launch_nonce"], "--workspace", str(workspace)]
             elif request.deadline is not None:
                 wrapper += ["--deadline", str(request.deadline)]
             process = None

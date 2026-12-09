@@ -194,8 +194,36 @@ class RuntimeDispatchClockTests(unittest.TestCase):
         self.assertEqual(capture["record"]["stop_clock"]["observed_ms"], capture["stop"]["capture"]["stopped_ms"])
 
     def test_malformed_nested_event_is_no_judgment(self):
-        _, result, _, _ = self.f.runtime._events(b'{"type":"item.completed","item":null}\n')
-        self.assertIsNone(result)
+        for raw in (b'{"type":"item.completed","item":null}\n', b'{"type":[]}\n', b'{"type":{}}\n'):
+            _, result, _, _ = self.f.runtime._events(raw)
+            self.assertIsNone(result)
+
+    def test_prepared_dispatch_cannot_drop_its_original_bound(self):
+        request, bound = self.f.request(), self.bound()
+        capability = self.f.runtime.prepare_dispatch(request, bound)
+        with patch("adp.codex_runtime.subprocess.Popen", side_effect=AssertionError("No unbound launch")):
+            with self.assertRaisesRegex(ADPError, "original actual clock"):
+                self.f.runtime.dispatch(request, prepared=capability)
+        self.assertEqual(self.f.runtime.observe(request.id).status, RuntimeStatus.NOT_STARTED)
+
+    def test_supervisor_seals_disposable_owned_git_output_after_stop(self):
+        from adp.execution_containment import source_seal, admin_seal
+        from adp.git import value
+        for args in (("init", "-b", "work"), ("add", "product"),
+                ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.org", "commit", "-m", "initial")):
+            if args[0] == "add":(self.f.root / "product").write_text("original\n")
+            subprocess.run(["git", "-C", str(self.f.root), *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        (self.f.root / "product").write_text("retained partial output\n")
+        request = self.f.request()
+        self.f.runtime.dispatch(request, dispatch_clock=self.bound())
+        observed = self.f.runtime.wait(request.id)
+        self.assertEqual(observed.status, RuntimeStatus.COMPLETED)
+        stop = self.f.runtime._stop_receipt(request.id, self.f.runtime._read(request.id))
+        snapshot = stop["capture"]["workspace"]
+        self.assertEqual(snapshot, {"source": source_seal(self.f.root), "administration": admin_seal(self.f.root),
+            "revision": value(self.f.root, "rev-parse", "HEAD")})
+        (self.f.root / "product").write_text("subsequent user edit\n")
+        self.assertNotEqual(snapshot["source"], source_seal(self.f.root))
 
     def test_expired_actual_bound_refuses_before_native_launch(self):
         bound = self.bound(1000)

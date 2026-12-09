@@ -23,6 +23,14 @@ the actual process identity for bounded reaping even if saving RUNNING fails.
 These are runtime primitives; D's Worker/local-stage consumers and E–G remain
 required before first-PR recovery can be claimed.
 
+After positive process stop, the same subreaper can capture a bounded owned Git
+workspace snapshot (source, administration and HEAD) using a three-second cleanup
+watchdog and its existing separately bounded descendant reaping. Snapshot absence
+remains absence. It cannot authorize restoring bytes or overwriting subsequent
+user edits. Stop timing precedes this snapshot and is not reconstructed from the
+parent's later observation. Prepared launch requires its original bound; omitting
+that argument cannot fall back to legacy execution.
+
 ## Integrated source and evidence
 
 The integrated repair is `da77383d5b12b61b08b960eeb1c9c572560611bf`, tree
