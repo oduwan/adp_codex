@@ -146,6 +146,49 @@ transitions; D/E wire actual execution/effect boundaries; F wires the personal
 approval/setup/lifecycle consumers. This foundation alone is not a claim that
 ordinary personal entry points already use the prospective clocks.
 
+### C implementation boundary
+
+The existing Guard now owns optional, explicitly admitted cumulative resource
+limits (`attempts`, `samples`, `payload_bytes`) and physical-attempt lineage on
+its original active reservation. Each new permit charges an attempt exactly
+once; an exact resource-admission readback never refills it. Ordered request
+charges persist before I/O, survive restart and reject conflicting/skipped
+replay. A repeated charge records no new dispatch permission. Semantic Guard
+counters stay separate and are not reset by infrastructure health.
+
+`settlement_subject/settle` authenticate a closed facts record on the original
+permit: logical/predecessor identity, dispatch, stop, effect, result reference,
+separate actual outcome/verdict, evidence, observed UTC, optional authentic stop
+UTC, elapsed usage and actual risk. NOT_STARTED is permitted only with positively
+NOT_DISPATCHED evidence. No-launch cannot manufacture a stop timestamp. UNKNOWN
+stop/effect stays on the active reservation and fences successors. Refinement
+requires positive authentication, retains earlier evidence/usage and cannot
+contradict established facts. Genuine risks remain terminal.
+
+Confirmed factual settlement remains available after expiry and is exactly
+replayable. It records lateness, original outcome and charges, without changing
+old timestamps or minting approval. A stopped timeout without judgment charges
+resource use and preserves TIMEOUT; it does not invent product FAIL or unsafe
+containment. A genuine product verdict still receives ordinary semantic Guard
+accounting. A retained successful judgment needs separate `accept_settled`
+validation of actual independent progress and current exact context before it
+can create an approval. Its original settlement facts remain unchanged.
+
+`successor_subject/successor` verify current authority and an exact eligible
+settled predecessor, then reuse `begin` for one new physical token. A consumed
+logical step cannot simply reenter ordinary admission. Source changes, actual
+FAIL/result, UNKNOWN stop/effect, safety hazards, waiting/exhausted task time and
+exhausted persistent resources retain their distinct fences. At most one active
+immediate successor can exist; later sequential successors remain possible
+within the original limits. Prior attempts remain in immutable M1 checkpoints
+and their owning execution/Worker records; no second attempt ledger is created.
+
+The D/E adapters still authenticate runtime/provider facts and apply owner
+projection, including crash boundaries between shared settlement and projection.
+The F lifecycle readers must retain safe failed predecessors separately from
+selected contributing judgments. This shared foundation does not claim that
+those ordinary production consumers are already converted.
+
 ### Clock and admission rules
 
 Count the union of admitted active task intervals once. Nested Worker/network

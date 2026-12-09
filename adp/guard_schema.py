@@ -135,8 +135,55 @@ def context(value: dict, repository_id: str | None = None) -> None:
     integer(value["task_epoch"], 1)
 
 
+def lineage(value):
+    fields(value, "logical_step predecessor ordinal")
+    require(type(value["logical_step"]) is str and KEY.fullmatch(value["logical_step"]), "Exact logical step required")
+    require(value["predecessor"] is None or type(value["predecessor"]) is str and KEY.fullmatch(value["predecessor"]),
+            "Invalid predecessor identity")
+    integer(value["ordinal"], 1)
+
+
+def resource_record(value):
+    fields(value, "limits used")
+    for name in ("limits", "used"):
+        fields(value[name], "attempts samples payload_bytes")
+        for amount in value[name].values():integer(amount, 1 if name == "limits" else 0)
+    require(all(value["used"][name] <= limit for name, limit in value["limits"].items()),
+            "Cumulative attempt resources exceeded")
+
+
+def attempt_facts(value):
+    fields(value, "attempt logical_step predecessor dispatch stop result effect verdict outcome evidence observed_at stopped_at elapsed_ms risk")
+    for name in ("attempt", "logical_step"):
+        require(type(value[name]) is str and KEY.fullmatch(value[name]), "Invalid exact attempt identity")
+    require(value["predecessor"] is None or type(value["predecessor"]) is str and KEY.fullmatch(value["predecessor"]),
+            "Invalid settled predecessor")
+    choice(value["dispatch"], {"NOT_DISPATCHED", "DISPATCHED", "UNKNOWN"})
+    choice(value["stop"], {"NOT_STARTED", "STOPPED", "UNKNOWN"})
+    choice(value["effect"], {"NONE", "PRESENT", "ABSENT", "REJECTED", "UNKNOWN", "CONFLICTING"})
+    choice(value["outcome"], set(Outcome))
+    if value["verdict"] is not None:choice(value["verdict"], set(Outcome))
+    if value["result"] is not None:string(value["result"], 512)
+    if value["risk"] is not None:choice(value["risk"], {"safety", "authority", "contamination", "containment"})
+    strings(value["evidence"], 8, 512, nonempty=True)
+    integer(value["observed_at"])
+    integer(value["elapsed_ms"])
+    if value["stopped_at"] is not None:integer(value["stopped_at"])
+    require(value["verdict"] is None or value["result"] is not None and value["verdict"] == value["outcome"],
+            "A product judgment needs its authentic retained result")
+    if value["dispatch"] == "NOT_DISPATCHED":
+        require(value["stop"] == "NOT_STARTED" and value["result"] is None and value["verdict"] is None
+                and value["effect"] in ("NONE", "ABSENT") and value["stopped_at"] is None,
+                "Nonexecution cannot manufacture a result, effect or stop time")
+    if value["stop"] == "NOT_STARTED":
+        require(value["dispatch"] == "NOT_DISPATCHED", "Missing launch evidence is not nonexecution")
+
+
 def record(value: dict, identifier: str, repository_id: str | None = None) -> None:
-    fields(value, "contract gate acceptance dependencies limits tasks sequence mode counters authors seen_facts cause unresolved pending_dependencies last last_event active forensic_round request plan approval campaign campaign_runs reason")
+    fields(value, "contract gate acceptance dependencies limits tasks sequence mode counters authors seen_facts cause unresolved pending_dependencies last last_event active forensic_round request plan approval campaign campaign_runs reason" +
+           (" resources" if "resources" in value else ""))
+    if "resources" in value:
+        resource_record(value["resources"])
     require(requirement_id(value["contract"], value["gate"]) == identifier, "Guard requirement identity mismatch")
     strings(value["acceptance"], MAX_ACCEPTANCE, 128, nonempty=True)
     strings(value["dependencies"], MAX_ACCEPTANCE, 128)
@@ -169,7 +216,22 @@ def record(value: dict, identifier: str, repository_id: str | None = None) -> No
     if value["last_event"] is not None:
         choice(value["last_event"], {"attempt", "campaign"})
     if value["last"] is not None:
-        fields(value["last"], "context action observation counters")
+        fields(value["last"], "context action observation counters" +
+               (" settlement" if "settlement" in value["last"] else ""))
+        if "settlement" in value["last"]:
+            settled = value["last"]["settlement"]
+            fields(settled, "facts accounted_at late accepted acceptance")
+            attempt_facts(settled["facts"])
+            integer(settled["accounted_at"])
+            require(type(settled["late"]) is bool and type(settled["accepted"]) is bool, "Invalid settlement flags")
+            if settled["acceptance"] is not None:
+                fields(settled["acceptance"], "subject evidence")
+                require(type(settled["acceptance"]["subject"]) is str and KEY.fullmatch(settled["acceptance"]["subject"]),
+                        "Exact current acceptance subject required")
+                from .guard_types import Attestation
+                from .discovery_schema import typed
+                typed(Attestation, settled["acceptance"]["evidence"])
+            require(settled["accepted"] == (settled["acceptance"] is not None), "Settlement acceptance provenance missing")
         context(value["last"]["context"], repository_id)
         action(value["last"]["action"])
         observation(value["last"]["observation"])
@@ -178,7 +240,20 @@ def record(value: dict, identifier: str, repository_id: str | None = None) -> No
             integer(counter)
     if value["active"] is not None:
         active = value["active"]
-        fields(active, "id context action bounded started deadline")
+        fields(active, "id context action bounded started deadline" +
+               (" lineage resource_sequence last_charge" if "lineage" in active else "") +
+               (" facts" if "facts" in active else ""))
+        if "facts" in active:
+            attempt_facts(active["facts"])
+            require(active["facts"]["attempt"] == active["id"], "Attempt facts name another reservation")
+        if "lineage" in active:
+            lineage(active["lineage"])
+            integer(active["resource_sequence"])
+            if active["last_charge"] is not None:
+                fields(active["last_charge"], "sequence samples payload_bytes")
+                require(active["last_charge"]["sequence"] == active["resource_sequence"], "Charge identity changed")
+                integer(active["last_charge"]["samples"])
+                integer(active["last_charge"]["payload_bytes"])
         string(active["id"], 64)
         context(active["context"], repository_id)
         action(active["action"])

@@ -1,0 +1,225 @@
+"""Shared Guard facts/limits in actual M1; controlled evidence authority only."""
+from copy import deepcopy
+import json
+import unittest
+from unittest.mock import patch
+
+from adp.errors import ADPError
+from adp.git import git
+from adp.guard import GuardRefusal, ProgressGuard
+from adp.guard_types import Action, ActionKind, DecisionKind, Observation, Outcome, Progress, ProgressKind, Requirement
+from adp.runtime_limits import BudgetRefusal
+from adp.schema import key
+import test_execution_clocks as clock_fixtures
+
+
+class AttemptSettlementTests(unittest.TestCase):
+    def setUp(self):
+        self.f = clock_fixtures.ExecutionClockTests("runTest")
+        self.f.setUp(); self.addCleanup(self.f.doCleanups)
+        self.memory, self.guard, self.authority = self.f.memory, self.f.guard, self.f.authority
+        self.f.step("admit", allowance_ms=100000)
+        self.spec = Requirement("contract:attempt-settlement", "gate:shared", ("done",))
+        subject = self.guard.admission_subject("task", self.spec)
+        self.identifier = self.guard.register("task", self.spec, self.authority.attest(subject, "admission"))
+        self.limits = dict(attempts=3, samples=4, payload_bytes=100)
+        proof = self.authority.attest(self.guard.resource_subject("task", self.identifier, self.limits), "resources")
+        self.guard.configure_resources("task", self.identifier, self.limits, proof)
+        self.action = Action("fixture:coordinator", ActionKind.CHECK, "one bounded logical step", seconds=5)
+        self.permit = self.guard.begin("task", self.identifier, self.action, logical_step="f" * 64)
+
+    def item(self):
+        return self.memory.observation()["state"]["progress_guard"]["requirements"][self.identifier]
+
+    def facts(self, permit=None, **changes):
+        permit = permit or self.permit
+        active = self.item()["active"]
+        facts = dict(attempt=permit.token, logical_step="f" * 64, predecessor=active["lineage"]["predecessor"],
+            dispatch="NOT_DISPATCHED", stop="NOT_STARTED", result=None, effect="NONE", verdict=None,
+            outcome="NOTRUN", evidence=["fixture:positive-nonexecution"], observed_at=self.f.now,
+            stopped_at=None, elapsed_ms=0, risk=None)
+        facts.update(changes)
+        return facts
+
+    def settle(self, facts, permit=None):
+        permit = permit or self.permit
+        proof = self.authority.attest(self.guard.settlement_subject("task", self.identifier, permit, facts), "settlement")
+        return self.guard.settle("task", self.identifier, permit, facts, proof)
+
+    def successor(self, predecessor=None):
+        predecessor = predecessor or self.permit.token
+        proof = self.authority.attest(self.guard.successor_subject("task", self.identifier, predecessor, self.action), "successor")
+        return self.guard.successor("task", self.identifier, predecessor, self.action, proof)
+
+    def test_late_nonexecution_is_charged_and_one_successor_survives_restart(self):
+        self.f.now = 10000
+        facts = self.facts(observed_at=self.f.now)
+        self.assertEqual(self.settle(facts).kind, DecisionKind.ALLOW)
+        checkpoint = self.memory.observation()["checkpoint"]
+        historical = json.loads(git(self.memory.store, "show", checkpoint + ":state.json"))
+        self.assertEqual(self.item()["resources"]["used"]["attempts"], 1)
+        self.assertTrue(self.item()["last"]["settlement"]["late"])
+        self.assertIsNone(self.item()["approval"])
+        self.settle(facts)
+        self.assertEqual(self.memory.observation()["checkpoint"], checkpoint)
+        self.guard = ProgressGuard(self.memory, authority=self.authority, clock=lambda: self.f.now)
+        successor = self.successor()
+        self.assertNotEqual(successor.token, self.permit.token)
+        self.assertEqual(self.item()["active"]["lineage"]["predecessor"], self.permit.token)
+        self.assertEqual(self.item()["resources"]["used"]["attempts"], 2)
+        with self.assertRaises(GuardRefusal):self.successor()
+        self.assertEqual(json.loads(git(self.memory.store, "show", checkpoint + ":state.json")), historical)
+
+    def test_stopped_timeout_has_no_product_failure_or_containment(self):
+        self.f.now += 20
+        facts = self.facts(dispatch="DISPATCHED", stop="STOPPED", outcome="TIMEOUT", elapsed_ms=5000,
+            evidence=["fixture:bound-stop"], observed_at=self.f.now, stopped_at=105)
+        self.assertEqual(self.settle(facts).kind, DecisionKind.ALLOW)
+        item = self.item()
+        self.assertEqual(item["last"]["observation"]["outcome"], "TIMEOUT")
+        self.assertIsNone(item["last"]["settlement"]["facts"]["verdict"])
+        self.assertEqual(set(item["counters"].values()), {0})
+        self.assertNotEqual(self.successor().token, self.permit.token)
+
+    def test_unknown_stop_or_effect_is_retained_and_never_admits_successor(self):
+        cases = (("UNKNOWN", "NONE"), ("STOPPED", "UNKNOWN"), ("STOPPED", "CONFLICTING"))
+        for stop, effect in cases:
+            with self.subTest(stop=stop, effect=effect):
+                facts = self.facts(dispatch="DISPATCHED", stop=stop, effect=effect, outcome="UNKNOWN",
+                    evidence=["fixture:unresolved"], elapsed_ms=1000)
+                # Each scenario refines the same still-active uncertainty; use
+                # fresh fixtures for mutually conflicting effect observations.
+                if stop != "UNKNOWN":
+                    other = AttemptSettlementTests("runTest"); other.setUp(); self.addCleanup(other.doCleanups)
+                    facts = other.facts(dispatch="DISPATCHED", stop=stop, effect=effect, outcome="UNKNOWN",
+                        evidence=["fixture:unresolved"], elapsed_ms=1000)
+                    target = other
+                else:target = self
+                target.settle(facts)
+                self.assertEqual(target.item()["active"]["facts"], facts)
+                with self.assertRaisesRegex(ADPError, "bounded settled predecessor"):target.successor()
+
+    def test_real_fail_stays_fail_and_cannot_be_an_infrastructure_successor(self):
+        facts = self.facts(dispatch="DISPATCHED", stop="STOPPED", result="runtime:actual-fail", verdict="FAIL",
+            outcome="FAIL", evidence=["fixture:authenticated-judgment"], elapsed_ms=1000, stopped_at=101)
+        self.settle(facts)
+        self.assertEqual(self.item()["counters"]["failures"], 1)
+        self.assertEqual(self.item()["last"]["observation"]["outcome"], "FAIL")
+        with self.assertRaisesRegex(ADPError, "positively settled and eligible"):self.successor()
+
+    def test_authentic_late_result_is_retained_without_approval_or_timely_stop_invention(self):
+        self.f.now += 1000
+        facts = self.facts(dispatch="DISPATCHED", stop="STOPPED", result="runtime:exact-pass", verdict="PASS",
+            outcome="PASS", evidence=["fixture:late-result"], elapsed_ms=5000, observed_at=self.f.now)
+        self.settle(facts)
+        self.assertEqual(self.item()["last"]["settlement"]["facts"]["result"], "runtime:exact-pass")
+        self.assertIsNone(self.item()["last"]["settlement"]["facts"]["stopped_at"])
+        self.assertFalse(self.item()["last"]["settlement"]["accepted"])
+        self.assertIsNone(self.item()["approval"])
+        with self.assertRaisesRegex(ADPError, "positively settled and eligible"):self.successor()
+
+    def test_request_charges_replay_once_and_exhaustion_survives_successor(self):
+        for seq in range(1, 5):self.guard.charge_resources("task", self.identifier, self.permit, seq, samples=1)
+        checkpoint = self.memory.observation()["checkpoint"]
+        self.guard.charge_resources("task", self.identifier, self.permit, 4, samples=1)
+        self.assertEqual(self.memory.observation()["checkpoint"], checkpoint)
+        with self.assertRaises(BudgetRefusal) as refused:
+            self.guard.charge_resources("task", self.identifier, self.permit, 5, samples=1)
+        self.assertEqual(refused.exception.reason, "RESOURCE_LIMIT_EXHAUSTED")
+        self.settle(self.facts())
+        successor = self.successor()
+        with self.assertRaises(BudgetRefusal):
+            self.guard.charge_resources("task", self.identifier, successor, 1, samples=1)
+        used = deepcopy(self.item()["resources"]["used"])
+        self.guard.configure_resources("task", self.identifier, self.limits, None)
+        self.assertEqual(self.item()["resources"]["used"], used)
+
+    def test_further_sequential_attempts_are_possible_without_branching_or_refill(self):
+        self.settle(self.facts())
+        second = self.successor()
+        self.settle(self.facts(second), second)
+        third = self.successor(second.token)
+        self.settle(self.facts(third), third)
+        with self.assertRaises(BudgetRefusal) as refused:self.successor(third.token)
+        self.assertEqual(refused.exception.reason, "ATTEMPT_LIMIT_EXHAUSTED")
+        self.assertEqual(self.item()["resources"]["used"]["attempts"], 3)
+        with self.assertRaisesRegex(ADPError, "positively settled and eligible"):self.successor(self.permit.token)
+
+    def test_crash_after_canonical_settlement_replays_without_double_charge(self):
+        facts = self.facts()
+        checkpoint = self.memory._checkpoint
+        def interrupted(*args, **kwargs):
+            checkpoint(*args, **kwargs)
+            raise RuntimeError("fixture parent interrupted after durable save")
+        with patch.object(self.memory, "_checkpoint", side_effect=interrupted), self.assertRaises(RuntimeError):
+            self.settle(facts)
+        before = self.memory.observation()
+        self.settle(facts)
+        self.assertEqual(self.memory.observation(), before)
+        self.assertEqual(self.item()["resources"]["used"]["attempts"], 1)
+
+    def test_unverified_facts_and_changed_source_or_task_budget_refuse(self):
+        facts = self.facts()
+        with self.assertRaisesRegex(ADPError, "verified evidence"):
+            self.guard.settle("task", self.identifier, self.permit, facts, None)
+        self.settle(facts)
+        self.memory.set_revision("task", "b" * 40)
+        with self.assertRaisesRegex(ADPError, "positively settled and eligible"):self.successor()
+
+    def test_retained_late_pass_needs_independent_current_acceptance_and_replays_once(self):
+        self.f.now += 1000
+        facts = self.facts(dispatch="DISPATCHED", stop="STOPPED", result="runtime:late-pass", verdict="PASS",
+            outcome="PASS", evidence=["fixture:actual-result"], elapsed_ms=5000, observed_at=self.f.now)
+        self.settle(facts)
+        measured = Observation(Outcome.PASS, tuple(facts["evidence"]), ("done",),
+            progress=Progress(ProgressKind.CORRECTION_APPROVED, "exact-current-source", ("fixture:independent-review",)))
+        subject = self.guard.progress_subject("task", self.identifier, self.permit, measured)
+        proof = self.authority.attest(subject, "progress")
+        self.guard.accept_settled("task", self.identifier, self.permit, measured, evidence=proof)
+        before = self.memory.observation()
+        self.guard.accept_settled("task", self.identifier, self.permit, measured, evidence=proof)
+        self.assertEqual(self.memory.observation(), before)
+        self.assertEqual(self.item()["last"]["settlement"]["facts"], facts)
+        self.assertTrue(self.item()["last"]["settlement"]["accepted"])
+        self.assertIsNotNone(self.item()["approval"])
+
+    def test_charge_crash_and_late_admission_do_not_renew_a_physical_attempt(self):
+        checkpoint = self.memory._checkpoint
+        def interrupted(*args, **kwargs):
+            checkpoint(*args, **kwargs)
+            raise RuntimeError("fixture charge response lost")
+        with patch.object(self.memory, "_checkpoint", side_effect=interrupted), self.assertRaises(RuntimeError):
+            self.guard.charge_resources("task", self.identifier, self.permit, 1, samples=1)
+        self.guard.charge_resources("task", self.identifier, self.permit, 1, samples=1)
+        self.assertEqual(self.item()["resources"]["used"]["samples"], 1)
+        self.f.now += 1000
+        with self.assertRaisesRegex(ADPError, "Expired or unresolved"):
+            self.guard.charge_resources("task", self.identifier, self.permit, 2, samples=1)
+        self.assertEqual(self.item()["resources"]["used"]["samples"], 1)
+
+    def test_unknown_fact_refinement_requires_positive_evidence_and_keeps_old_usage(self):
+        facts = self.facts(dispatch="DISPATCHED", stop="UNKNOWN", effect="UNKNOWN", outcome="UNKNOWN",
+            evidence=["fixture:original-uncertainty"], elapsed_ms=1200)
+        self.settle(facts)
+        refined = {**facts, "stop": "STOPPED", "effect": "ABSENT",
+            "evidence": [*facts["evidence"], "fixture:authenticated-stop-and-effect"], "elapsed_ms": 1500}
+        self.settle(refined)
+        self.assertEqual(self.item()["last"]["settlement"]["facts"], refined)
+        self.assertEqual(self.item()["resources"]["used"]["attempts"], 1)
+        self.successor()
+
+    def test_missing_telemetry_cannot_be_submitted_as_positive_nonlaunch(self):
+        facts = self.facts(dispatch="UNKNOWN")
+        with self.assertRaisesRegex(ADPError, "Missing launch evidence"):
+            self.settle(facts)
+        self.assertIsNotNone(self.item()["active"])
+
+    def test_crash_before_successor_commit_retains_the_original_charge(self):
+        self.settle(self.facts())
+        before = self.memory.observation()
+        with patch.object(self.memory, "_checkpoint", side_effect=RuntimeError("fixture before durable admission")), self.assertRaises(RuntimeError):
+            self.successor()
+        self.assertEqual(self.memory.observation(), before)
+        second = self.successor()
+        self.assertNotEqual(second.token, self.permit.token)
+        self.assertEqual(self.item()["resources"]["used"]["attempts"], 2)

@@ -313,7 +313,7 @@ class ProgressGuard:
                 item["reason"] = f"{name} threshold reached without independently established progress"
                 return
 
-    def begin(self, task_id: str, identifier: str, proposal: Action) -> Permit:
+    def begin(self, task_id: str, identifier: str, proposal: Action, *, logical_step=None, _successor=None) -> Permit:
         proposed = data(proposal)
         action(proposed)
         def transition(state: dict, task: dict, item: dict) -> str | None:
@@ -321,6 +321,36 @@ class ProgressGuard:
             if decision.kind != DecisionKind.ALLOW:
                 return None
             require(task["source_revision"] is not None, "An attempt requires an exact source revision")
+            resources = item.get("resources")
+            logical = logical_step or digest({"context": self._context(state, task), "requirement": identifier})
+            predecessor = None
+            if resources is not None:
+                from .guard_schema import lineage
+                lineage({"logical_step": logical, "predecessor": None, "ordinal": 1})
+                last = item["last"]
+                if _successor is not None:
+                    predecessor, proof = _successor
+                    settled = last.get("settlement") if last is not None else None
+                    require(settled is not None and settled["facts"]["attempt"] == predecessor
+                            and settled["facts"]["logical_step"] == logical
+                            and last["context"] == self._context(state, task)
+                            and self.retryable(settled["facts"]), "Predecessor is not positively settled and eligible")
+                    self._verify(proof, "successor", self._successor_subject(state, task, identifier, item, predecessor, proposed))
+                elif last is not None and last.get("settlement") is not None:
+                    require(last["settlement"]["facts"]["logical_step"] != logical,
+                            "Use an authenticated successor; a consumed logical step cannot restart")
+                if resources["used"]["attempts"] >= resources["limits"]["attempts"]:
+                    from .runtime_limits import BudgetRefusal
+                    raise BudgetRefusal("ATTEMPT_LIMIT_EXHAUSTED", "Cumulative physical attempt allowance exhausted")
+                clock = task.get("execution_clock")
+                require(clock is not None and clock["waiting"] is None
+                        and clock["charged_ms"] < clock["allowance_ms"], "Cumulative task allowance is exhausted or waiting")
+                if clock["open"] is not None:
+                    from .runtime_limits import clock_domain, clock_elapsed
+                    domain = clock_domain()
+                    require(clock["open"]["domain"] == domain, "Reconcile the original clock domain before admission")
+                    require(clock["charged_ms"] + clock_elapsed(clock["open"], domain, int(time.monotonic() * 1000))
+                            < clock["allowance_ms"], "Cumulative task allowance is exhausted")
             bounded = item["mode"] == "ready"
             if bounded:
                 if item["request"]["context"] != self._context(state, task):
@@ -345,6 +375,10 @@ class ProgressGuard:
             token = digest({"baseline": asdict(self._baseline(identifier, state, task, item)), "action": proposed})
             item["active"] = {"id": token, "context": self._context(state, task), "action": proposed,
                               "bounded": bounded, "started": now, "deadline": now + proposal.seconds}
+            if resources is not None:
+                resources["used"]["attempts"] += 1
+                item["active"].update(lineage={"logical_step": logical, "predecessor": predecessor,
+                    "ordinal": resources["used"]["attempts"]}, resource_sequence=0, last_charge=None)
             if bounded:
                 item["mode"] = "running"
             return token
@@ -353,6 +387,155 @@ class ProgressGuard:
             raise GuardRefusal(decision)
         return Permit(token, Decision(DecisionKind.ALLOW, "One exact bounded reservation; no execution authority granted",
                                       decision.baseline))
+
+    @staticmethod
+    def retryable(facts):
+        return (facts["risk"] is None and facts["dispatch"] in ("NOT_DISPATCHED", "DISPATCHED")
+            and facts["stop"] in ("NOT_STARTED", "STOPPED") and facts["effect"] in ("NONE", "ABSENT", "REJECTED")
+            and facts["verdict"] is None and facts["result"] is None)
+
+    def resource_subject(self, task_id, identifier, limits):
+        state, task, item = self._snapshot(task_id, identifier)
+        return digest({"context": self._context(state, task), "requirement": identifier,
+            "baseline": digest(item), "limits": limits})
+
+    def configure_resources(self, task_id, identifier, limits, evidence):
+        """One original finite resource admission; never reset existing usage."""
+        from .guard_schema import resource_record
+        resources = {"limits": copy.deepcopy(limits), "used": dict(attempts=0, samples=0, payload_bytes=0)}
+        resource_record(resources)
+        def transition(state, task, item):
+            if "resources" in item:
+                require(item["resources"]["limits"] == limits, "Existing resources cannot be replaced")
+                return  # Readback of the same original admission, never refill.
+            require(item["last"] is None and item["active"] is None, "Existing attempts/resources cannot be reinitialized")
+            self._verify(evidence, "resources", digest({"context": self._context(state, task),
+                "requirement": identifier, "baseline": digest(item), "limits": limits}))
+            item["resources"] = resources
+        return self._change(task_id, identifier, transition)[1]
+
+    def charge_resources(self, task_id, identifier, permit, sequence, *, samples=0, payload_bytes=0, _reconciliation=None):
+        """Charge one original admission under its existing token, before I/O."""
+        from .schema import integer
+        integer(sequence, 1); integer(samples); integer(payload_bytes)
+        charge = dict(sequence=sequence, samples=samples, payload_bytes=payload_bytes)
+        def transition(state, task, item):
+            active = self._active(state, task, item, permit.token)
+            require("lineage" in active and "resources" in item, "Original resource admission required")
+            if charge == active["last_charge"]:
+                return  # Lost response replays the charge, never dispatch permission.
+            require(sequence == active["resource_sequence"] + 1, "Resource charge is stale, skipped or conflicting")
+            if _reconciliation is None:
+                require(active["started"] <= self._now() < active["deadline"] and "facts" not in active,
+                        "Expired or unresolved attempt cannot admit new execution")
+            else:
+                self._verify(_reconciliation, "reconciliation", digest({"permit": data(permit),
+                    "charge": charge, "baseline": digest(item), "context": self._context(state, task)}))
+            resources = item["resources"]
+            if any(resources["used"][n] + charge[n] > resources["limits"][n] for n in ("samples", "payload_bytes")):
+                from .runtime_limits import BudgetRefusal
+                raise BudgetRefusal("RESOURCE_LIMIT_EXHAUSTED", "Cumulative request/resource allowance exhausted")
+            for name in ("samples", "payload_bytes"):resources["used"][name] += charge[name]
+            active.update(resource_sequence=sequence, last_charge=charge)
+        return self._change(task_id, identifier, transition)[1]
+
+    @staticmethod
+    def settlement_subject(task_id, identifier, permit, facts):
+        return digest({"task": task_id, "requirement": identifier, "permit": data(permit), "facts": facts})
+
+    def settle(self, task_id, identifier, permit, facts, attestation):
+        """Record authentic original facts after expiry, without new execution."""
+        from .guard_schema import attempt_facts
+        attempt_facts(facts)
+        require(facts["attempt"] == permit.token and permit.decision.baseline.requirement_id == identifier,
+                "Settlement names another original permit")
+        def transition(state, task, item):
+            self._verify(attestation, "settlement", self.settlement_subject(task_id, identifier, permit, facts))
+            active, last = item["active"], item["last"]
+            if active is None:
+                require(last is not None and last.get("settlement", {}).get("facts") == facts,
+                        "Factual settlement conflicts with the original result")
+                return
+            require(active["id"] == permit.token, "Settlement names another active attempt")
+            baseline = permit.decision.baseline
+            require(active["context"] == {"repository_id": baseline.repository_id, "task_key": baseline.task_key,
+                "revision": baseline.revision, "iteration": baseline.iteration, "generation": baseline.generation,
+                "task_epoch": baseline.task_epoch}, "Settlement changed the original permit context")
+            if "lineage" in active:
+                require(all(facts[n] == active["lineage"][n] for n in ("logical_step", "predecessor")),
+                        "Settlement changed the original attempt lineage")
+            if "facts" in active:
+                old = active["facts"]
+                require(set(old["evidence"]) <= set(facts["evidence"]) and facts["elapsed_ms"] >= old["elapsed_ms"],
+                        "Refinement cannot erase prior evidence or resource usage")
+                require(all(old[n] in ("UNKNOWN", None) or old[n] == facts[n]
+                    for n in ("dispatch", "stop", "result", "effect", "verdict", "stopped_at", "risk")),
+                    "Authentic earlier facts cannot be contradicted")
+            if facts["stop"] == "UNKNOWN" or facts["effect"] in ("UNKNOWN", "CONFLICTING"):
+                active["facts"] = copy.deepcopy(facts)
+                item["reason"] = "Original stop/effect fact remains unresolved; no successor dispatch"
+                if facts["risk"] is not None:self._terminal(item, "Authentic safety/authority/containment hazard", unsafe=True)
+                return
+            measured = data(Observation(Outcome(facts["outcome"]), tuple(facts["evidence"]), tuple(item["unresolved"]),
+                risk=facts["risk"], elapsed_seconds=(facts["elapsed_ms"] + 999) // 1000))
+            if facts["verdict"] is not None:
+                self._account(item, active["action"], measured, False)
+            item["last_event"] = "attempt"
+            item["last"] = {"context": active["context"], "action": active["action"], "observation": measured,
+                "counters": copy.deepcopy(item["counters"]), "settlement": {"facts": copy.deepcopy(facts),
+                    "accounted_at": self._now(), "late": self._now() > active["deadline"]
+                        or facts["stopped_at"] is not None and facts["stopped_at"] > active["deadline"],
+                    "accepted": False, "acceptance": None}}
+            item["active"] = None
+            if facts["risk"] is not None:
+                self._terminal(item, "Authentic safety/authority/containment hazard", unsafe=True)
+            else:
+                self._threshold(item)
+                if item["mode"] == "normal":item["reason"] = "Original attempt factually settled; future authority is separate"
+        return self._change(task_id, identifier, transition)[1]
+
+    def _successor_subject(self, state, task, identifier, item, predecessor, action):
+        return digest({"baseline": asdict(self._baseline(identifier, state, task, item)),
+            "predecessor": predecessor, "action": action})
+
+    def successor_subject(self, task_id, identifier, predecessor, action):
+        state, task, item = self._snapshot(task_id, identifier)
+        return self._successor_subject(state, task, identifier, item, predecessor, data(action))
+
+    def successor(self, task_id, identifier, predecessor, action, attestation):
+        state, task, item = self._snapshot(task_id, identifier)
+        require("resources" in item and item["last"] is not None and "settlement" in item["last"],
+                "A bounded settled predecessor is required")
+        logical = item["last"]["settlement"]["facts"]["logical_step"]
+        return self.begin(task_id, identifier, action, logical_step=logical, _successor=(predecessor, attestation))
+
+    def accept_settled(self, task_id, identifier, permit, measured, *, evidence):
+        """Separately validate a retained judgment against the current context."""
+        supplied = data(measured)
+        observation(supplied)
+        def transition(state, task, item):
+            last = item["last"]
+            require(item["active"] is None and last is not None and "settlement" in last,
+                    "Original factual settlement is required before current acceptance")
+            settled, facts = last["settlement"], last["settlement"]["facts"]
+            require(facts["attempt"] == permit.token and facts["verdict"] is not None
+                    and facts["stop"] == "STOPPED" and facts["risk"] is None
+                    and measured.outcome == facts["verdict"] and measured.risk is None
+                    and measured.progress is not None and last["context"] == self._context(state, task),
+                    "Retained judgment is not applicable current independent progress")
+            if settled["accepted"]:
+                require(last["observation"] == supplied and settled["acceptance"]["evidence"] == data(evidence),
+                        "Current acceptance conflicts with the original selected judgment")
+                self._verify(evidence, "progress", settled["acceptance"]["subject"], authors=item["authors"])
+                return
+            require(item["mode"] not in ("unsafe", "operator"), "Actual terminal hazards cannot be accepted away")
+            subject = digest({"baseline": asdict(self._baseline(identifier, state, task, item)),
+                "permit": permit.token, "observation": supplied})
+            require(self._progress(state, task, item, supplied, evidence, subject), "Actual independently verified progress required")
+            self._account(item, last["action"], supplied, True)
+            last["observation"], last["counters"] = supplied, copy.deepcopy(item["counters"])
+            settled.update(accepted=True, acceptance={"subject": subject, "evidence": data(evidence)})
+        return self._change(task_id, identifier, transition)[1]
 
     @staticmethod
     def _active(state: dict, task: dict, item: dict, token: str) -> dict:
@@ -365,7 +548,11 @@ class ProgressGuard:
 
     def progress_subject(self, task_id: str, identifier: str, permit: Permit, measured: Observation) -> str:
         state, task, item = self._snapshot(task_id, identifier)
-        self._active(state, task, item, permit.token)
+        if item["active"] is None and item["last"] is not None and "settlement" in item["last"]:
+            require(item["last"]["settlement"]["facts"]["attempt"] == permit.token
+                    and item["last"]["context"] == self._context(state, task), "Selected settled result changed context")
+        else:
+            self._active(state, task, item, permit.token)
         observation(data(measured))
         return digest({"baseline": asdict(self._baseline(identifier, state, task, item)),
                        "permit": permit.token, "observation": data(measured)})
