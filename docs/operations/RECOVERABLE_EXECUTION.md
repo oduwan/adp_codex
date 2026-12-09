@@ -7,7 +7,7 @@ main-branch acceptance or release qualification.
 ## Integrated source and evidence
 
 The integrated repair is `da77383d5b12b61b08b960eeb1c9c572560611bf`, tree
-`a245d8d55f6b8ccb1645364ef2edd87aca9ea00b`. Its four parents after the reviewed
+`a245d8d55f6b8ccb1645364ef2edd87aca9ea00b`. Its four commits after the reviewed
 PR #62 head `4c39065f3d486daca0eb913d42bdd9538f6d7fc4` are b7065e2, b54809f,
 ec6c613 and da77383, in that order. The cumulative `git format-patch --stdout
 4c39065..da77383` digest is
@@ -63,6 +63,63 @@ B implements data-only start/charge/wait/resume clock primitives in
 settlement and successor admission. D/E supply authentic execution/effect facts,
 never an arbitrary user-controlled boolean. F composes existing setup, approval,
 CI, acceptance, historical-prerequisite, cancellation and NEXT owners.
+
+Concrete B data interface (all functions return a new validated record; no I/O
+or authority is embedded in a primitive):
+
+```python
+# Optional new canonical task field; absence means original historical semantics.
+execution_clock = {
+    "schema_version": 1, "allowance_ms": int, "charged_ms": int,
+    "sequence": int,
+    "open": None,  # or {"id": digest, "domain": digest,
+                   #     "started_ms": int, "limit_ms": int}
+    "waiting": None,  # or {"decision": digest, "checkpoint": oid}
+}
+clock_start(clock, identity, domain, at_ms, limit_ms) -> dict
+clock_charge(clock, identity, elapsed_ms) -> dict
+clock_wait(clock, decision, checkpoint) -> dict
+clock_resume(clock, decision, checkpoint) -> dict
+```
+
+`open` and `waiting` are mutually exclusive. Both null means IDLE; nonnull
+`open` means ACTIVE; nonnull `waiting` means WAITING. `clock_start` refuses an
+unresolved different interval or a wait. Exact repeated start is idempotent and
+never moves its start or limit. `clock_charge` closes the exact interval, adds
+actual/conservatively established elapsed usage and advances sequence; canonical
+transaction identity makes recovery replay charge once. `clock_wait` requires
+no open interval and authenticated quiescence at its owning caller. `clock_resume`
+requires the exact pending decision/checkpoint after current material validation;
+it clears waiting without changing charged usage. Neither function creates
+dispatch authority. An unchanged answer can resume the same wait after arbitrary
+wall-clock delay; a changed material decision cannot use that answer.
+
+Concrete C adapter input is a closed factual tuple, bound to its original token
+and source/owner context:
+
+```python
+facts = {
+    "attempt": digest, "logical_step": digest, "predecessor": None,  # or digest
+    "dispatch": "NOT_DISPATCHED|DISPATCHED|UNKNOWN",
+    "stop": "STOPPED|UNKNOWN", "result": None,  # or immutable receipt reference
+    "effect": "NONE|PRESENT|ABSENT|REJECTED|UNKNOWN|CONFLICTING",
+    "verdict": None,  # or authentic PASS/FAIL/etc.; never inferred from transport
+    "evidence": [str], "observed_at": int, "elapsed_ms": int,
+}
+guard.settle(task_id, requirement_id, permit, facts, attestation) -> Decision
+guard.successor(task_id, requirement_id, predecessor, action, attestation) -> Permit
+```
+
+The strings separated by `|` above denote allowed alternatives, not literal
+values. C validates the closed shape and authenticates the exact facts digest
+through the existing EvidenceAuthority/adapter receipt path. A caller-supplied
+stopped flag is not an attestation. Settlement records factual lateness separately
+from verdict applicability. Unknown stop/effect records observations but cannot
+settle as retryable. `successor` also authenticates current authority, source and
+remaining task/role/resource limits, then atomically links one new physical token
+to the settled predecessor. Dispatch still belongs to the existing owner and
+one-use claim. Exact settled replay returns the retained decision; conflicting
+replay refuses. Historical reservation charges remain intact.
 
 ### Clock and admission rules
 
