@@ -507,6 +507,9 @@ or authorize another execution. Existing result, inbox and source fences still
 apply. C supplies this representative shared consumer; it does not automatically
 admit a clock for the general runner, implement all-role/native D adapters or
 configure a Personal Forensic backend.
+This consumer ends at FORENSIC_REVIEWED. The following general non-Forensic
+bounded action still needs D's logical-step adapter; C does not claim that
+the complete general execution loop is repaired.
 
 The D/E adapters still authenticate runtime/provider facts and apply owner
 projection, including crash boundaries between shared settlement and projection.
@@ -524,16 +527,15 @@ dispatch start/domain/cap in that same reservation. A repeat returns the exact
 original bound and cannot move its start or extend it. The cap starts after
 preparation and is narrowed only by the actual remaining task fuse. Its fixed
 limit source distinguishes task exhaustion from attempt exhaustion. Every new
-execution resource admission checks this monotonic bound and the active task
+physical admission checks this monotonic bound and the active task
 interval; UTC proposal time is not its process timer. Actual adapters must
 recheck the returned remainder immediately before native launch. Historical
-cleanup/reconciliation uses separately authenticated, finite authority and
-persistent charges; neither a bound readback nor a charge replay grants dispatch.
-The public `reconciliation_subject/charge_reconciliation` pair accounts those
-bounded historical observations against the original factual subject even
-after task/attempt expiry. It grants no transport capability; the existing
-adapter must still enforce exact read/stop-only scope, positive containment and
-its separately finite watchdog. Closing an aggregate active interval also
+cleanup/reconciliation retains the existing owner's finite readback intent and
+watchdog even after task/attempt expiry. It grants no transport capability or
+new physical attempt. The removed cumulative reconciliation charge API has no
+prospective caller; literal historical charges keep their original meaning.
+The existing adapter still enforces exact read/stop-only scope and positive
+containment. Closing an aggregate active interval also
 requires canonical quiescence, so an unresolved child cannot become idle merely
 because a timer or foreground command ended.
 

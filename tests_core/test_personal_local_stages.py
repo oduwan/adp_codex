@@ -8,6 +8,7 @@ from adp.errors import ADPError
 from adp.git import git, value
 from adp.policy_types import Operation
 from adp.schema import key
+from adp.storage import atomic
 import test_personal_attempt_recovery as fixtures
 
 
@@ -173,7 +174,7 @@ class PersonalLocalStageTests(unittest.TestCase):
         item = self.c.guard._snapshot(self.c.task_id, coordination['requirement'])[2]
         self.assertEqual(item['active']['id'], coordination['permit']['token'])
         self.assertNotIn('readbacks', coordination)
-        lost[0][0].write_bytes(lost[0][1])
+        atomic(lost[0][0], lost[0][1])  # Restore the original protected receipt, independent of umask.
         self.assertEqual(self.f.run_personal()['status'], 'LOCAL_DRAFT_CODE_REVIEWED')
         self.assertEqual(len([a for a in self.c.record()['actions'].values() if a['operation'] == 'STAGE']), 1)
 
@@ -258,7 +259,7 @@ class PersonalLocalStageTests(unittest.TestCase):
             with self.assertRaisesRegex(ADPError, 'stop receipt is missing or unconfirmed'):self.f.run_personal()
         self.assertEqual(self.c.workers.records(), before)
         self.assertEqual(self.c.record()['coordination']['readbacks'], original_readbacks)
-        lost[0][0].write_bytes(lost[0][1])
+        atomic(lost[0][0], lost[0][1])  # Restore the original protected receipt, independent of umask.
         with patch.object(GitExecutionPort, 'submit', parent_loss):
             self.assertEqual(self.f.run_personal()['status'], 'LOCAL_DRAFT_CODE_REVIEWED')
         self.assertEqual(len([a for a in self.c.record()['actions'].values() if a['operation'] == 'STAGE']), 1)

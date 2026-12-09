@@ -494,14 +494,9 @@ class Conductor:
         return (result is not None and result.outcome == Outcome.PASS and result.approved is False
             and result.forensic is not None and result.forensic.request_id == request_id)
 
-    def _settle_forensic(self, admission, assignment_id, job, observed, *, risk=None):
+    def _settle_forensic(self, admission, assignment_id, job, *, risk=None):
         """Factual closure only; report acceptance and future dispatch stay separate."""
         from .codex_runtime import CodexExecRuntime
-        capture = {}
-        if type(self.runtime) is CodexExecRuntime:
-            observed = self.runtime.observe(job['request_id'], _capture=capture)
-        require(observed.request_id == job['request_id'] and observed.host == job['host']
-            and observed.request_digest in (None, job['request_digest']), 'Original Forensic runtime binding differs')
         permit = typed(Permit, job['permit'])
         _, _, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
         active = item['active']
@@ -512,6 +507,20 @@ class Conductor:
             active.get('facts') if active is not None and active['id'] == permit.token else
             (item['last'] or {}).get('settlement', {}).get('facts'))
         require(prior is None or prior['attempt'] == permit.token, 'Another canonical settlement cannot be adopted')
+        if prior is not None and job.get('facts_checkpoint') is None:
+            # Project already-authenticated canonical facts before any new
+            # native read. Unavailable evidence cannot undo this settlement;
+            # its result/report still needs the actual runtime validation.
+            checkpoint = self.memory.observation()['checkpoint']
+            self.journal.change(lambda execution, state, tasks:
+                execution['tasks'][key(admission.task_id)]['jobs'][assignment_id].update(facts_checkpoint=checkpoint))
+        capture = {}
+        if type(self.runtime) is CodexExecRuntime:
+            observed = self.runtime.observe(job['request_id'], _capture=capture)
+        else:
+            observed = self.runtime.observe(job['request_id'])
+        require(observed.request_id == job['request_id'] and observed.host == job['host']
+            and observed.request_digest in (None, job['request_digest']), 'Original Forensic runtime binding differs')
         # PREPARED is the original canonical no-dispatch intent, not an inference
         # from absent runtime telemetry. SUBMITTED without a native binding is UNKNOWN.
         native_stop = capture.get('stop')
@@ -717,7 +726,7 @@ class Conductor:
             if 'forensic_request' in job.get('seed', {}):
                 assignment_id = next(aid for aid, current in self._task(admission)['jobs'].items()
                     if current['request_id'] == job['request_id'])
-                self._settle_forensic(admission, assignment_id, job, self.runtime.observe(job['request_id']), risk=risk)
+                self._settle_forensic(admission, assignment_id, job, risk=risk)
                 return
             _, _, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
             if item["active"] is not None:
@@ -1186,7 +1195,7 @@ class Conductor:
         except (ADPError, OSError):
             if physical:
                 job = self._task(admission)['jobs'][assignment_id]
-                self._settle_forensic(admission, assignment_id, job, self.runtime.observe(job['request_id']))
+                self._settle_forensic(admission, assignment_id, job)
                 job = self._task(admission)['jobs'][assignment_id]
                 if not self._forensic_report(request['id'], typed(WorkerResult, job['result']) if job['result'] is not None else None):
                     self._finish_forensic_failure(admission, assignment_id, job)
@@ -1194,7 +1203,7 @@ class Conductor:
                     self._account_forensic_result(admission, assignment_id, job)
             raise
         if physical:
-            self._settle_forensic(admission, assignment_id, job, self.runtime.observe(job['request_id']))
+            self._settle_forensic(admission, assignment_id, job)
             job = self._task(admission)['jobs'][assignment_id]
             decision = self.guard.inspect(admission.task_id, self._requirement(admission))
             if (not self._forensic_report(request['id'], result)

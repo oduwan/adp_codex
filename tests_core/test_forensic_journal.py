@@ -323,3 +323,25 @@ class ForensicJournalTests(ExecutionFixture):
         self.assertLess(recovered['charged_ms'], recovered['allowance_ms'])
         self.assertEqual(len(f.jobs()), 1)
         self.assertEqual(f.item()['forensic_round'], 1)
+
+    def test_unavailable_runtime_reader_cannot_strand_canonical_fact_projection(self):
+        change = self.conductor.journal.change
+        def interrupted(callback):
+            if callback.__name__ == 'project_fact':raise OSError('Controlled lost projection')
+            return change(callback)
+        with patch.object(self.conductor.journal, 'change', side_effect=interrupted):self.drive()
+        original = deepcopy(self.item()['last']['settlement'])
+        self.assertIsNone(next(iter(self.jobs().values()))['facts_checkpoint'])
+        with patch.object(self.runtime, 'observe', side_effect=OSError('Controlled native reader unavailable')):
+            second = self.drive()
+        self.assertEqual(second['status'], 'UNKNOWN', second)
+        job = next(iter(self.jobs().values()))
+        self.assertIsNotNone(job['facts_checkpoint'])
+        self.assertEqual(self.conductor._forensic_facts(self.admission, job), original['facts'])
+        self.assertEqual(self.item()['last']['settlement'], original)
+        self.assertIsNone(self.item()['plan'])
+        self.assertEqual(self.runtime.dispatch_count, 1)
+        third = self.drive()  # Original evidence becomes readable; no new execution.
+        self.assertEqual(third['tasks'][self.admission.task_id]['status'], 'FORENSIC_REVIEWED', third)
+        self.assertEqual(self.item()['last']['settlement'], original)
+        self.assertEqual(self.runtime.dispatch_count, 1)
