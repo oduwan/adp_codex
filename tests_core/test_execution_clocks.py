@@ -209,9 +209,6 @@ class ExecutionClockTests(unittest.TestCase):
         spec = Requirement('clock:known-native-stop', 'clock:gate', ('done',))
         proof = self.authority.attest(self.guard.admission_subject('task', spec), 'admission')
         identifier = self.guard.register('task', spec, proof)
-        limits = dict(attempts=2, samples=10, payload_bytes=100)
-        proof = self.authority.attest(self.guard.resource_subject('task', identifier, limits), 'resources')
-        self.guard.configure_resources('task', identifier, limits, proof)
         with patch('adp.runtime_limits.clock_domain', return_value=domain), patch('time.monotonic', return_value=1):
             permit = self.guard.begin('task', identifier, Action('fixture:owner', ActionKind.CHECK,
                 'bounded native step', seconds=5), logical_step='f' * 64, preparation_seconds=2)

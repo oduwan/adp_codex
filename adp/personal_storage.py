@@ -274,10 +274,12 @@ def validate_plan(plan, directory):
     if "execution_semantics" in plan:
         semantics = plan["execution_semantics"]
         require(plan["schema_version"] == 3 and type(semantics) is dict and type(semantics.get('version')) is int
-            and semantics['version'] in (1, 2), "Unsupported prospective execution contract")
+            and semantics['version'] in (1, 2, 3), "Unsupported prospective execution contract")
         expected = {"version": semantics['version'], "task_ms": (window["expires_at"] - window["issued_at"]) * 1000,
             "attempts": 128, "samples": 128000, "payload_bytes": 134217728}
-        if semantics['version'] == 2:
+        if semantics['version'] == 3:
+            for name in ('attempts', 'samples', 'payload_bytes'):del expected[name]
+        if semantics['version'] in (2, 3):
             from .runtime_limits import consent_limits
             profile = consent_limits({'runtime_limits': semantics.get('runtime_limits')})
             expected.update(runtime_limits=profile.values(), reconciliations=128)

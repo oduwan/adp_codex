@@ -28,6 +28,11 @@ class ReservedSafety:
     def __init__(self, guard, permit=None, *, forensic_request=None):
         self.guard, self.permit, self.forensic_request = guard, permit, forensic_request
 
+    def operation(self, operation):
+        if self.forensic_request is not None:
+            from .policy_types import Operation
+            require(operation == Operation.INSPECT, 'A Forensic reservation permits only read-only inspection')
+
     def observe(self, task: Task):
         state, memory_task, item = self.guard._snapshot(task.task_id, task.requirement_id)
         require(self.guard._qualified_accounting(state, memory_task), "The exact accounting episode is not qualified for execution")
@@ -36,6 +41,16 @@ class ReservedSafety:
             require(item["mode"] == "forensic" and item["request"] is not None
                     and item["request"]["id"] == self.forensic_request
                     and item["request"]["context"] == self.guard._context(state, memory_task), "Stale forensic-only admission")
+            if 'resources' in item or 'execution_clock' in memory_task:
+                require(self.permit is not None, 'Physical Forensic admission needs its original permit')
+                active = self.guard._active(state, memory_task, item, self.permit.token)
+                require(active.get('forensic_request') == self.forensic_request and 'facts' not in active,
+                    'Original physical Forensic reservation is absent or unsettled')
+                remaining = min(self.guard._attempt_remaining(active['dispatch_clock'] or active['preparation_clock']),
+                    self.guard._task_remaining(memory_task, require_active=True)) / 1000
+                from .runtime_limits import current_budget
+                budget = current_budget()
+                if budget is not None:budget.tighten(seconds=remaining)
         else:
             require(self.permit is not None, "An exact M2 reservation is required")
             active = self.guard._active(state, memory_task, item, self.permit.token)

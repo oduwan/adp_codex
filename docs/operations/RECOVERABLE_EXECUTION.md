@@ -1,7 +1,8 @@
 # Recoverable execution — shared engineering contract (#115)
 
-Status: A completed; B/C have reviewed shared foundations; D adapters are in
-progress. Integrated B–G consumers and composed proof remain required.
+Status: A and B have operator scoped acceptance. C (#118) is an engineering
+candidate for independent operator review. D–G adapter/lifecycle integration
+and composed first-PR recovery remain separately assigned work.
 This document does not claim installation, pilot acceptance,
 main-branch acceptance or release qualification.
 
@@ -35,7 +36,7 @@ that argument cannot fall back to legacy execution.
 ## Prospective personal Worker adapter
 
 The explicit `recoverable_execution` plan selection binds the cumulative task
-allowance and finite physical-attempt/IO limits into the original approval. Its
+allowance and existing per-operation/per-process IO limits into the original approval. Its
 current engineering default is false; lifecycle/default integration remains F
 work. Older plans, grants and Worker receipts are not upgraded or rewritten.
 
@@ -44,7 +45,7 @@ private record, with one optional closed `attempt` subrecord: stable logical
 step, predecessor request, original dispatch clock, authentic facts and factual
 checkpoint. SETTLED is a non-judgment completion, distinct from ACCOUNTED
 contributing results. The canonical Guard stores the corresponding original
-permit lineage, persistent resource allocation and settlement; ordinary Git
+permit lineage, consumed logical roots and factual settlement; ordinary Git
 checkpoint ancestry retains the predecessors. No parallel recovery ledger is
 introduced.
 
@@ -75,8 +76,10 @@ a completed result into CANCELLED.
 An unavailable owning reply first reobserves the original native receipt.
 Unconfirmed stop facts remain on the original active attempt and fence dispatch;
 later authentic evidence can refine them without charging observed usage twice.
-Canonical `resources.used` retains original allocations; `resources.observed`
-retains authentic cumulative samples/bytes, including an overrun. Exceeding an
+Each attempt retains authentic measured samples/bytes in its receipt and facts,
+including an overrun. New attempts have no cumulative output reservation or
+output-charge checkpoint. Literal historical `resources.used`/`observed` records
+remain readable with their original meanings. Exceeding an
 original Worker IO allowance remains a real containment stop, without becoming
 product FAIL. A structured operational result requires ERROR/TIMEOUT/NOTRUN,
 unapproved, empty criteria and no forensic payload. Contradictory claims retain
@@ -367,34 +370,59 @@ The two historical incidents retain their original uncertainty. Remaining E
 work includes durable network charges/stop receipts, effect settlement and
 eligible publication successors; this classification slice is not that proof.
 
-The existing Guard now owns optional, explicitly admitted cumulative resource
-limits (`attempts`, `samples`, `payload_bytes`) and physical-attempt lineage on
-its original active reservation. Each new permit charges an attempt exactly
-once; an exact resource-admission readback never refills it. Ordered request
-charges persist before I/O, survive restart and reject conflicting/skipped
-replay. A repeated charge records no new dispatch permission. Semantic Guard
-counters stay separate and are not reset by infrastructure health.
+## Shared physical-attempt policy (#118)
 
-The canonical task may also explicitly admit `execution_resources` for network
-requests and separately bounded factual reconciliations across all its owners.
-`ProgressGuard.task_resource_subject/task_resource` authenticates admission and
-charges against the exact task/context/checkpoint. The compact bounded charge
-roster binds each existing immutable request/readback ID to its resource kind;
-exact replay after nested or intervening charges never charges twice. Conflicting
-replay, exhausted limits and a replacement admission refuse. No historical task
-is populated implicitly. This counter grants no I/O replay, dispatch authority,
-clock renewal or semantic judgment; adapters still own the finite actual request
-or read-only cleanup boundary. This shared meter foundation requires explicit
-prospective admission and ordinary D/E/F consumer integration.
+The fixed [operator policy in #118](https://github.com/oduwan/adp_codex/issues/118)
+is **three total admitted physical attempts per stable logical step**: initial
+plus at most two sequential successors. Every admission, including positively
+proven nonlaunch, consumes that step's allowance. Reconciliation of an existing
+attempt does not consume another attempt. There is no configuration or automatic
+extension. Exhaustion preserves completed results and counters and returns
+OPERATOR_DECISION_REQUIRED with an actionable reason; no reset, re-enrollment,
+new semantic Forensic round or automatic escalation is authorized.
 
-The same bounded resource record retains consumed logical-root digests within
-its already bounded attempt capacity, plus the current root's exact task/context.
+The existing active `lineage.ordinal` is now per-step (1–3), and factual closure
+retains that same lineage on `last.settlement`. There is no additional retry
+counter or attempt map. Prospective `resources.schema_version=2` contains only
+`root` and `roots`: the existing consumed-root inventory and original task/context
+fence. Each admission is charged once by its immutable token/ordinal checkpoint.
+Source/ref/owner, current policy, genuine role limits and the cumulative task
+clock still gate every successor. Only actually launched Workers spend their
+existing role allowance; nonlaunch does not refund its physical ordinal.
+
+The canonical task's old Issue-wide HTTP meter and its admission/charge APIs
+are removed from prospective execution. Ordinary bounded GETs require neither
+individual Guard authority proofs nor canonical charge checkpoints. Existing
+bounded network operations, the active task fuse and logical-step policy remain.
+The baseline had no per-GET task-meter callers; this removes the unused common
+API and actual task-admission/local-readback coupling, without claiming a measured
+GET performance improvement. The actual local readback owner still retains its
+existing finite cleanup watchdog and readback intents; C does not redesign
+LocalGitExecution or its command granularity.
+
+New personal recoverable plans use `execution_semantics.version=3`: the original
+task allowance, existing runtime profile and existing bounded reconciliation
+allowance. Removed fields are global `attempts`, `samples` and `payload_bytes`
+products. New Guard admissions reserve no cumulative output budget; Action,
+WorkerRequest and native supervisor IO containment remain. Independently reviewed
+ForensicPlan limits still constrain its execution. The ordinary M1 assignment,
+record-size and consumed-root storage bounds remain structural, not retry quotas.
+General jobs now use the existing M1 assignment capacity rather than an overlapping
+eight-job limit that truncated retained semantic/physical chains.
+
+Literal old personal versions 1/2, Guard resource allocations/global ordinals,
+task meters, grants, facts and receipts are not migrated, reset or reinterpreted
+as the fixed-three policy. Authentic old factual settlement remains supported;
+legacy measured output delta accounting applies only to its old record. New
+physical retry authority cannot be inferred from a historical global ordinal or
+missing per-step origin. Such old incomplete work needs explicit operator
+disposition; this issue adds no migration or allowance-extension mechanism.
+
 Code and Product can be distinct legitimate stages at the same SHA under the
-shared requirement. A new stage needs a separately authenticated current
-`logical-stage` subject; a label alone grants nothing. Once consumed, a logical
-root cannot become another initial attempt even after an intervening stage or
-source change. These admission digests contain no duplicate attempt facts and
-never reset cumulative resources or semantic counters.
+shared requirement. A new stage needs an authenticated current `logical-stage`
+subject; a label alone grants nothing. Once consumed, a logical root cannot
+become another initial attempt after an intervening stage or source change.
+These existing digests contain no duplicate attempt facts or new ledger.
 
 `settlement_subject/settle` authenticate a closed facts record on the original
 permit: logical/predecessor identity, dispatch, stop, effect, result reference,
@@ -438,10 +466,47 @@ product judgment. Genuine FAIL and retained useful PASS retain their meaning.
 settled predecessor, then reuse `begin` for one new physical token. A consumed
 logical step cannot simply reenter ordinary admission. Source changes, actual
 FAIL/result, UNKNOWN stop/effect, safety hazards, waiting/exhausted task time and
-exhausted persistent resources retain their distinct fences. At most one active
+exhausted physical/role limits retain their distinct fences. At most one active
 immediate successor can exist; later sequential successors remain possible
-within the original limits. Prior attempts remain in immutable M1 checkpoints
+within the same fixed three-attempt policy. Prior attempts remain in immutable M1 checkpoints
 and their owning execution/Worker records; no second attempt ledger is created.
+
+## Representative Forensic journal consumer (#118)
+
+With an already approved task clock, the existing general Conductor binds its
+Forensic seed to the original semantic request and predecessor, reuses shared
+Guard `begin_forensic`/`settle`, and passes the existing Worker dispatch clock
+to the runtime. ReservedSafety/M3 admits INSPECT only. The existing job stores
+one optional `facts_checkpoint` pointing to canonical Guard facts, not a second
+facts ledger. The prompt's nested ordering is canonical across reconnect.
+
+A stopped operational failure completes the original assignment bookkeeping
+without product FAIL or a semantic investigation round. An eligible successor
+retains the same request, source and semantic counters. A report remains a
+separate current independent acceptance: a factual PASS result alone cannot
+install a plan. ERROR/TIMEOUT/NOTRUN envelopes cannot supply semantic success.
+Current grant refusal preserves a valid stopped report for later adoption.
+Unknown stop or uncertain SUBMITTED without native evidence stays fenced.
+Native receipts retain authentic elapsed/stop-clock/workspace observations;
+current source drift is an applicability conflict, not invented Worker
+contamination. Missing historical stop timing remains missing.
+
+The atomic M1 assignment/job seed precedes Guard admission. Lost admission replies
+adopt only the exact original action/context/request and immediately following
+sequence. A SYNCED, unchanged PREPARED seed with no permit/result/inbox and an
+unchanged Guard sequence can close its assignment as incomplete and job bookkeeping
+as COMPLETE: admission positively did not occur. This does not consume an ordinal
+or authorize runtime launch. Pending canonical recovery, a changed sequence,
+an admitted permit or interrupted delivery refuses that cancellation. No new
+cancellation marker or runtime-absence inference is used.
+
+Canonical factual settlement can be adopted after a lost owner projection
+without another charge or time rewrite. Missing current runtime evidence cannot
+erase a known canonical stop, but it cannot supply a missing authentic report
+or authorize another execution. Existing result, inbox and source fences still
+apply. C supplies this representative shared consumer; it does not automatically
+admit a clock for the general runner, implement all-role/native D adapters or
+configure a Personal Forensic backend.
 
 The D/E adapters still authenticate runtime/provider facts and apply owner
 projection, including crash boundaries between shared settlement and projection.
@@ -465,7 +530,7 @@ recheck the returned remainder immediately before native launch. Historical
 cleanup/reconciliation uses separately authenticated, finite authority and
 persistent charges; neither a bound readback nor a charge replay grants dispatch.
 The public `reconciliation_subject/charge_reconciliation` pair accounts those
-bounded historical observations against the original persistent resources even
+bounded historical observations against the original factual subject even
 after task/attempt expiry. It grants no transport capability; the existing
 adapter must still enforce exact read/stop-only scope, positive containment and
 its separately finite watchdog. Closing an aggregate active interval also

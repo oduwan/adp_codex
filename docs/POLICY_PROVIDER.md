@@ -47,3 +47,13 @@ decisions. No provider may silently execute its own commands in the policy-read 
 ## Acceptance expectations
 
 Test providers against two synthetic repositories with conflicting branch/commit/review/merge policies. Prove that those constraints are respected independently, including an unknown-policy denial, a changed-HEAD rejection and a manually approved merge. No product repository is used for provider unit tests.
+
+
+The #118 prospective physical Forensic reservation uses the same shared Guard
+permit and current Worker/task clocks. ReservedSafety and M3 accept only INSPECT
+under that reservation; EDIT, validation and external effects cannot reuse it.
+Factual operational settlement is separate from acceptance of the original
+independent semantic report. An infrastructure retry keeps that request/round
+and spends the fixed physical allowance, not another semantic investigation.
+No automatic Personal Forensic backend or general all-role adapter is supplied
+by this shared-interface change.

@@ -236,8 +236,8 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
     require(type(choices.recoverable_execution) is bool, "Explicit clock contract selection is required")
     if choices.recoverable_execution:
         proposed["execution_semantics"] = (_execution_contract if _execution_contract is not None else
-            {"version": 2, "task_ms": (expires - issued) * 1000, "attempts": 128, "samples": 128000,
-                "payload_bytes": 134217728, "runtime_limits": settings_for().limits.values(), "reconciliations": 128})
+            {"version": 3, "task_ms": (expires - issued) * 1000,
+                "runtime_limits": settings_for().limits.values(), "reconciliations": 128})
     assert_public(proposed)
     validate_plan(proposed, directory)
     # No worker receives an incomplete original, policy or governance context.

@@ -21,6 +21,7 @@ from .schema import encode, integer, key, require, string
 
 T = TypeVar("T")
 BAD_OUTCOMES = {Outcome.FAIL, Outcome.ERROR, Outcome.TIMEOUT}
+MAX_STEP_ATTEMPTS = 3  # Fixed operator-approved #118 policy; initial plus two successors.
 
 
 class GuardRefusal(Conflict):
@@ -163,58 +164,7 @@ class ProgressGuard:
         require(not any(self.memory.control.glob("network-stop-*.json")),
                 "Unconfirmed network context cannot be paused")
 
-    def task_resource_subject(self, task_id, operation, operands):
-        observed = self.memory.observation()
-        require(observed['health'] == 'SYNCED' and observed['local_owner'], 'Task resources require the actual synchronized owner')
-        task = self.memory._task(observed['tasks'], task_id)
-        return digest(dict(checkpoint=observed['checkpoint'], context=self._context(observed['state'], task),
-            resources=task.get('execution_resources'), operation=operation, operands=operands))
 
-    def task_resource(self, task_id, operation, operands, evidence):
-        """One original task allowance across owners, nesting and restarts.
-
-        Charge identity is an existing immutable request/readback intent. Exact
-        replay remains free after intervening charges; it grants no I/O replay.
-        Adapters separately enforce their current dispatch or factual read bound.
-        """
-        from .guard_schema import task_resources
-        from .schema import KEY, fields
-        require(operation in ('admit', 'charge'), 'Unsupported task resource transition')
-        with self.memory.transaction():
-            head, state, tasks = self.memory._start()
-            task = self.memory._task(tasks, task_id)
-            subject = digest(dict(checkpoint=head, context=self._context(state, task), resources=task.get('execution_resources'),
-                operation=operation, operands=operands))
-            self._verify(evidence, 'task-resources/' + operation, subject)
-            previous = task.get('execution_resources')
-            if operation == 'admit':
-                fields(operands, 'network_requests reconciliations')
-                if previous is not None:
-                    require(previous['limits'] == operands, 'Original task resources cannot be replaced or refilled')
-                    return copy.deepcopy(previous)
-                updated = dict(schema_version=1, limits=copy.deepcopy(operands),
-                    used=dict(network_requests=0, reconciliations=0), charges=[])
-            else:
-                fields(operands, 'id network_requests reconciliations')
-                require(previous is not None, 'Original task resource admission is missing')
-                require(type(operands['id']) is str and KEY.fullmatch(operands['id'])
-                    and all(type(operands[n]) is int and operands[n] in (0, 1) for n in ('network_requests', 'reconciliations'))
-                    and operands['network_requests'] + operands['reconciliations'] > 0, 'Invalid physical task resource charge')
-                code = operands['network_requests'] + 2 * operands['reconciliations']
-                matches = [r for r in previous['charges'] if r[0] == operands['id']]
-                if matches:
-                    require(matches == [[operands['id'], code]], 'Original request resource charge conflicts')
-                    return copy.deepcopy(previous)
-                updated = copy.deepcopy(previous)
-                if any(updated['used'][n] + operands[n] > updated['limits'][n] for n in ('network_requests', 'reconciliations')):
-                    from .runtime_limits import BudgetRefusal
-                    raise BudgetRefusal('RESOURCE_LIMIT_EXHAUSTED', 'Original task request/reconciliation allowance exhausted')
-                updated['charges'].append([operands['id'], code])
-                for n in ('network_requests', 'reconciliations'):updated['used'][n] += operands[n]
-            task_resources(updated)
-            task['execution_resources'] = updated
-            self.memory._checkpoint(head, state, tasks)
-            return copy.deepcopy(updated)
 
     @staticmethod
     def _context(state: dict, task: dict) -> dict:
@@ -257,6 +207,12 @@ class ProgressGuard:
                 and item['last'] is not None and 'settlement' in item['last']):
             kind = DecisionKind.OPERATOR_DECISION_REQUIRED
             reason = 'Original bounded plan execution binding is missing; no implicit dispatch'
+        settled = (item["last"] or {}).get("settlement")
+        if (item["active"] is None and item.get("resources", {}).get("schema_version") == 2
+                and settled is not None and settled.get("lineage", {}).get("ordinal") == MAX_STEP_ATTEMPTS
+                and self.retryable(settled["facts"])):
+            kind = DecisionKind.OPERATOR_DECISION_REQUIRED
+            reason = "Three physical attempts exhausted for this logical step; retain progress for an operator decision. No automatic reset or extension."
         campaign = item["campaign"]
         if campaign and campaign["stopped"] is None and None in campaign["results"]:
             kind = DecisionKind.FORENSIC_REQUIRED
@@ -411,7 +367,7 @@ class ProgressGuard:
                 return
 
     def begin(self, task_id: str, identifier: str, proposal: Action, *, logical_step=None, stage_evidence=None,
-              preparation_seconds=None, _successor=None) -> Permit:
+              preparation_seconds=None, _successor=None, _forensic=None) -> Permit:
         proposed = data(proposal)
         action(proposed)
         from .runtime_limits import settings_for, PARAMETERS
@@ -420,14 +376,36 @@ class ProgressGuard:
         require(preparation <= PARAMETERS["operation_timeout_seconds"].maximum, "Preparation exceeds configured safety ceiling")
         def transition(state: dict, task: dict, item: dict) -> str | None:
             decision = self._decision(identifier, state, task, item)
-            if decision.kind != DecisionKind.ALLOW:
+            if _forensic is not None:
+                request_id, proof = _forensic
+                request = item['request']
+                require(item['mode'] == 'forensic' and item['active'] is None and request is not None
+                    and request['id'] == request_id and request['context'] == self._context(state, task)
+                    and proposal.actor == 'conductor:independent-observation' and proposal.kind == ActionKind.REVIEW
+                    and proposal.hypothesis == 'forensic:' + request_id
+                    and proposal.exit_criteria == 'One authentic independent forensic report'
+                    and logical_step == digest(dict(forensic_request=request_id, task_key=task['key'], requirement=identifier)),
+                    'Physical Forensic admission must name its exact current read-only request')
+                campaign = item['campaign']
+                require(campaign is None or campaign['stopped'] is not None or None not in campaign['results'],
+                    'An active campaign cannot be bypassed by a Forensic Worker')
+                self._verify(proof, 'forensic-attempt', self._forensic_attempt_subject(state, task, identifier, item,
+                    request_id, proposed, _successor[0] if _successor is not None else None))
+            if decision.kind != DecisionKind.ALLOW and not (_forensic is not None and decision.kind == DecisionKind.FORENSIC_REQUIRED):
                 return None
             require(task.get("execution_clock", {}).get("waiting") is None,
                     "Resume the pending task decision before admitting new work")
             require(task["source_revision"] is not None, "An attempt requires an exact source revision")
             resources = item.get("resources")
+            if logical_step is not None:
+                if resources is None:
+                    require(item['last'] is None or 'settlement' not in item['last'],
+                        'Historical settlement has no approved per-step origin; operator disposition required')
+                    resources = item['resources'] = dict(schema_version=2, root=None, roots=[])
+                require(resources.get('schema_version') == 2,
+                    'Historical resource admission has no per-step retry policy; operator disposition required')
             require(resources is not None or item['last'] is None or 'settlement' not in item['last'],
-                'Factual legacy settlement grants no execution; explicit finite resource admission is required')
+                'Factual legacy settlement grants no execution or new attempt allowance')
             logical = logical_step or digest({"context": self._context(state, task), "requirement": identifier})
             last = item['last']
             if item['mode'] == 'ready':
@@ -437,8 +415,10 @@ class ProgressGuard:
                 step = plan.get('execution_step')
                 require(step is None or _successor is not None and logical == step,
                     'The executed bounded plan requires its original logical step and authenticated successor')
-            predecessor = None
+            predecessor, ordinal = None, 1
             if resources is not None:
+                require(resources.get('schema_version') == 2 and logical_step is not None,
+                    'New physical admission needs the fixed per-step contract and exact logical step')
                 from .guard_schema import lineage
                 from .runtime_limits import clock_domain
                 lineage({"logical_step": logical, "predecessor": None, "ordinal": 1})
@@ -448,7 +428,8 @@ class ProgressGuard:
                     require(root["context"]["task_key"] == task["key"], "A task alias cannot replace the original resource owner")
                     if _successor is None:
                         require(logical not in resources["roots"], "Use the consumed logical root and an authenticated successor")
-                        self._verify(stage_evidence, "logical-stage", self._logical_stage_subject(state, task, identifier, item, logical, proposed))
+                        if _forensic is None:
+                            self._verify(stage_evidence, "logical-stage", self._logical_stage_subject(state, task, identifier, item, logical, proposed))
                 if _successor is not None:
                     predecessor, proof = _successor
                     settled = last.get("settlement") if last is not None else None
@@ -456,25 +437,17 @@ class ProgressGuard:
                             and settled["facts"]["logical_step"] == logical
                             and last["context"] == self._context(state, task)
                             and self.retryable(settled["facts"]), "Predecessor is not positively settled and eligible")
-                    self._verify(proof, "successor", self._successor_subject(state, task, identifier, item, predecessor, proposed))
+                    if _forensic is None:
+                        self._verify(proof, "successor", self._successor_subject(state, task, identifier, item, predecessor, proposed))
+                    require('lineage' in settled, 'Original per-step ordinal is missing; no inferred retry allowance')
+                    ordinal = settled['lineage']['ordinal'] + 1
+                    if ordinal > MAX_STEP_ATTEMPTS:
+                        item.update(mode='operator', reason='Three physical attempts exhausted for this logical step; retain progress for an operator decision. No automatic reset or extension.')
+                        return None
                 elif last is not None and last.get("settlement") is not None:
                     require(last["settlement"]["facts"]["logical_step"] != logical,
                             "Use an authenticated successor; a consumed logical step cannot restart")
-                if resources["used"]["attempts"] >= resources["limits"]["attempts"]:
-                    from .runtime_limits import BudgetRefusal
-                    raise BudgetRefusal("ATTEMPT_LIMIT_EXHAUSTED", "Cumulative physical attempt allowance exhausted")
-                if any(amount > resources["limits"][name] for name, amount in resources.get("observed", {}).items()):
-                    from .runtime_limits import BudgetRefusal
-                    raise BudgetRefusal("RESOURCE_LIMIT_EXHAUSTED", "Cumulative observed resource allowance exhausted")
-                clock = task.get("execution_clock")
-                require(clock is not None and clock["waiting"] is None
-                        and clock["charged_ms"] < clock["allowance_ms"], "Cumulative task allowance is exhausted or waiting")
-                if clock["open"] is not None:
-                    from .runtime_limits import clock_domain, clock_elapsed
-                    domain = clock_domain()
-                    require(clock["open"]["domain"] == domain, "Reconcile the original clock domain before admission")
-                    require(clock["charged_ms"] + clock_elapsed(clock["open"], domain, int(time.monotonic() * 1000))
-                            < clock["allowance_ms"], "Cumulative task allowance is exhausted")
+                self._task_remaining(task, require_active=True)
             bounded = item["mode"] == "ready"
             if bounded:
                 if item["request"]["context"] != self._context(state, task):
@@ -500,13 +473,13 @@ class ProgressGuard:
             token = digest({"baseline": asdict(self._baseline(identifier, state, task, item)), "action": proposed})
             item["active"] = {"id": token, "context": self._context(state, task), "action": proposed,
                               "bounded": bounded, "started": now, "deadline": now + proposal.seconds}
+            if _forensic is not None:item['active']['forensic_request'] = _forensic[0]
             if resources is not None:
-                resources["used"]["attempts"] += 1
                 if _successor is None:
                     resources["roots"].append(logical)
                     resources["root"] = {"logical_step": logical, "context": self._context(state, task), "attempt": token}
                 item["active"].update(lineage={"logical_step": logical, "predecessor": predecessor,
-                    "ordinal": resources["used"]["attempts"]}, resource_sequence=0, last_charge=None,
+                    "ordinal": ordinal},
                     preparation_clock={"kind": "PREPARATION", "domain": clock_domain(),
                         "started_ms": int(time.monotonic() * 1000), "limit_ms": preparation * 1000,
                         "limit_source": "PREPARATION"}, dispatch_clock=None)
@@ -520,73 +493,33 @@ class ProgressGuard:
         return Permit(token, Decision(DecisionKind.ALLOW, "One exact bounded reservation; no execution authority granted",
                                       decision.baseline))
 
+    def _forensic_attempt_subject(self, state, task, identifier, item, request_id, action, predecessor):
+        return digest(dict(baseline=asdict(self._baseline(identifier, state, task, item)), request=item['request'],
+            request_id=request_id, action=action, predecessor=predecessor))
+
+
+    def forensic_attempt_subject(self, task_id, identifier, request_id, action, *, predecessor=None):
+        state, task, item = self._snapshot(task_id, identifier)
+        return self._forensic_attempt_subject(state, task, identifier, item, request_id, data(action), predecessor)
+
+
+    def begin_forensic(self, task_id, identifier, request_id, action, evidence, *, predecessor=None):
+        _, task, _ = self._snapshot(task_id, identifier)
+        logical = digest(dict(forensic_request=request_id, task_key=task['key'], requirement=identifier))
+        return self.begin(task_id, identifier, action, logical_step=logical,
+            _forensic=(request_id, evidence), _successor=(predecessor, evidence) if predecessor is not None else None)
+
+
     @staticmethod
     def retryable(facts):
         return (facts["risk"] is None and facts["dispatch"] in ("NOT_DISPATCHED", "DISPATCHED")
             and facts["stop"] in ("NOT_STARTED", "STOPPED") and facts["effect"] in ("NONE", "ABSENT", "REJECTED")
             and facts["verdict"] is None and facts["outcome"] in ("ERROR", "TIMEOUT", "NOTRUN", "UNKNOWN"))
 
-    def resource_subject(self, task_id, identifier, limits):
-        state, task, item = self._snapshot(task_id, identifier)
-        return digest({"context": self._context(state, task), "requirement": identifier,
-            "baseline": digest(item), "limits": limits})
 
-    def configure_resources(self, task_id, identifier, limits, evidence):
-        """One original finite resource admission; never reset existing usage."""
-        from .guard_schema import resource_record
-        resources = {"limits": copy.deepcopy(limits), "used": dict(attempts=0, samples=0, payload_bytes=0), "root": None, "roots": []}
-        resource_record(resources)
-        def transition(state, task, item):
-            if "resources" in item:
-                require(item["resources"]["limits"] == limits, "Existing resources cannot be replaced")
-                return  # Readback of the same original admission, never refill.
-            require(item["last"] is None and item["active"] is None, "Existing attempts/resources cannot be reinitialized")
-            self._verify(evidence, "resources", digest({"context": self._context(state, task),
-                "requirement": identifier, "baseline": digest(item), "limits": limits}))
-            item["resources"] = resources
-        return self._change(task_id, identifier, transition)[1]
 
-    def charge_resources(self, task_id, identifier, permit, sequence, *, samples=0, payload_bytes=0, _reconciliation=None):
-        """Charge one original admission under its existing token, before I/O."""
-        from .schema import integer
-        integer(sequence, 1); integer(samples); integer(payload_bytes)
-        charge = dict(sequence=sequence, samples=samples, payload_bytes=payload_bytes)
-        def transition(state, task, item):
-            active = self._active(state, task, item, permit.token)
-            require("lineage" in active and "resources" in item, "Original resource admission required")
-            if charge == active["last_charge"]:
-                return  # Lost response replays the charge, never dispatch permission.
-            require(sequence == active["resource_sequence"] + 1, "Resource charge is stale, skipped or conflicting")
-            if _reconciliation is None:
-                require("facts" not in active and active["dispatch_clock"] is not None,
-                        "Unbound or unresolved attempt cannot admit new execution")
-                self._attempt_remaining(active["dispatch_clock"])
-                self._task_remaining(task, require_active=True)
-            else:
-                self._verify(_reconciliation, "reconciliation", digest({"permit": data(permit),
-                    "charge": charge, "baseline": digest(item), "context": self._context(state, task)}))
-            resources = item["resources"]
-            if any(resources["used"][n] + charge[n] > resources["limits"][n] for n in ("samples", "payload_bytes")):
-                from .runtime_limits import BudgetRefusal
-                raise BudgetRefusal("RESOURCE_LIMIT_EXHAUSTED", "Cumulative request/resource allowance exhausted")
-            for name in ("samples", "payload_bytes"):resources["used"][name] += charge[name]
-            active.update(resource_sequence=sequence, last_charge=charge)
-        return self._change(task_id, identifier, transition)[1]
 
-    def reconciliation_subject(self, task_id, identifier, permit, sequence, *, samples=1, payload_bytes=0):
-        state, task, item = self._snapshot(task_id, identifier)
-        self._active(state, task, item, permit.token)
-        return digest({"permit": data(permit), "charge": dict(sequence=sequence, samples=samples, payload_bytes=payload_bytes),
-            "baseline": digest(item), "context": self._context(state, task)})
 
-    def charge_reconciliation(self, task_id, identifier, permit, sequence, evidence, *, samples=1, payload_bytes=0):
-        """Account bounded original-effect observation; grants no target dispatch.
-
-        The adapter must enforce its finite read/stop watchdog and exact original
-        operation. Replaying a charge never renews that watchdog or permission.
-        """
-        return self.charge_resources(task_id, identifier, permit, sequence,
-            samples=samples, payload_bytes=payload_bytes, _reconciliation=evidence)
 
     @staticmethod
     def _attempt_remaining(bound):
@@ -629,6 +562,7 @@ class ProgressGuard:
         def transition(state, task, item):
             active = self._active(state, task, item, permit.token)
             require("lineage" in active and "facts" not in active, "Original unsettled bounded attempt required")
+            require('forensic_request' not in active or kind == 'WORKER', 'Physical Forensic admission has only a Worker watchdog')
             require(seconds <= active["action"]["seconds"], "Dispatch watchdog exceeds original allowance")
             existing = active["dispatch_clock"]
             if existing is not None:
@@ -677,6 +611,9 @@ class ProgressGuard:
             if "lineage" in active:
                 require(all(facts[n] == active["lineage"][n] for n in ("logical_step", "predecessor")),
                         "Settlement changed the original attempt lineage")
+            if 'forensic_request' in active:
+                require(facts['verdict'] is None and facts['effect'] == 'NONE',
+                    'Physical Forensic facts cannot substitute for a product judgment or external effect')
             if "facts" in active:
                 old = active["facts"]
                 require(set(old["evidence"]) <= set(facts["evidence"]) and facts["elapsed_ms"] >= old["elapsed_ms"],
@@ -687,7 +624,9 @@ class ProgressGuard:
                 require(old.get("finding") is None or old["finding"] == facts.get("finding"), "Known finding cannot be erased")
                 require(all(facts.get("usage", {}).get(n, -1) >= amount for n, amount in old.get("usage", {}).items()),
                         "Measured original usage cannot be erased")
-            if "usage" in facts and "resources" in item:
+            if "usage" in facts and "resources" in item and item["resources"].get('schema_version') != 2:
+                # Preserve authentic accounting of an old admitted record; new
+                # attempts retain receipt usage without another cumulative meter.
                 previous = active.get("observed_usage", dict(samples=0, payload_bytes=0))
                 observed = item["resources"].setdefault("observed", dict(samples=0, payload_bytes=0))
                 for name, amount in facts["usage"].items():
@@ -721,6 +660,8 @@ class ProgressGuard:
                         (bound or {"limit_ms": active["action"]["seconds"] * 1000})["limit_ms"],
                     "stop_observed_after_dispatch_limit": stop_after,
                     "accepted": False, "acceptance": None}}
+            if item.get('resources', {}).get('schema_version') == 2:
+                item['last']['settlement']['lineage'] = copy.deepcopy(active['lineage'])
             item["active"] = None
             if "preparation_clock" in active:
                 from .runtime_limits import clock_domain
@@ -1050,6 +991,7 @@ class ProgressGuard:
             request = item["request"]
             require(item["mode"] == "forensic" and request is not None
                     and result.request_id == request["id"], "Forensic result is stale or unsolicited")
+            require(item['active'] is None, 'Original physical Forensic attempt must be factually settled before its report is accepted')
             require(request["context"] == self._context(state, task), "Forensic exact revision/generation changed")
             self._verify(evidence, "forensic", digest({"request": request, "report": result_data}),
                          authors=item["authors"])

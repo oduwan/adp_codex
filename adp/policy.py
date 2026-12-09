@@ -230,6 +230,8 @@ class PolicyProvider:
         validate_task(task)
         require(type(request) in (Request, CandidateValidationRequest, TicketEditRequest) and isinstance(request.operation, str)
                 and request.operation in set(Operation), "Unsupported policy operation")
+        from .execution_policy import ReservedSafety
+        if type(self.safety) is ReservedSafety:self.safety.operation(request.operation)
         candidate = type(request) is CandidateValidationRequest
         ticket = type(request) is TicketEditRequest
         require(not candidate or request.operation == Operation.VALIDATE and type(request.candidate) is CandidateSource,
@@ -517,6 +519,10 @@ class PolicyProvider:
         checkpoint or external boundary must supply a new actual plan.
         """
         require(type(plan) is Plan and type(current) is Plan, "Expected actual typed policy plans")
+        from .execution_policy import ReservedSafety
+        if type(self.safety) is ReservedSafety and self.safety.forensic_request is not None:
+            require(type(current.request) is Request, 'Forensic policy needs its typed inspection request')
+            self.safety.operation(current.request.operation)
         reasons, pending = [], []
         effect = current.policy_effect
         if current != plan:

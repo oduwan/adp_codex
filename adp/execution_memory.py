@@ -489,6 +489,32 @@ class ExecutionJournal:
             self.memory._checkpoint(head, state, tasks)
             return assignment['assignment_id']
 
+    def cancel_unadmitted_forensic(self, task_id, identifier, assignment_id, expected):
+        """Retire only an original seed proven never admitted by its Guard owner."""
+        from .guard import ProgressGuard
+        from .schema import key
+        from .storage import temporary_slot
+        with self.memory.transaction():
+            head, state, tasks = self.memory._start()
+            task = self.memory._task(tasks, task_id)
+            job = state['execution']['tasks'][key(task_id)]['jobs'][assignment_id]
+            item = ProgressGuard._get(state, task, identifier)
+            require(job == expected and 'forensic_request' in job.get('seed', {})
+                and job['permit'] is None and job['result'] is None and job['facts_checkpoint'] is None
+                and job['status'] == job['dispatch_state'] == 'PREPARED'
+                and job['generation'] == state['generation']
+                and job['seed']['context'] == ProgressGuard._context(state, task)
+                and item['active'] is None and item['sequence'] == job['seed']['guard_sequence'],
+                'Original Forensic seed admission is unresolved; reconcile before cancellation')
+            assignment = task['assignments'][assignment_id]
+            require(assignment['status'] == 'pending' and assignment['result'] is None
+                and not any(p.exists() for p in (self.memory.inbox / (key(assignment_id) + '.json'),
+                    temporary_slot(self.memory.inbox / (key(assignment_id) + '.json')))),
+                'Original Forensic delivery needs reconciliation')
+            job['status'] = 'COMPLETE'  # Bookkeeping closure only; no physical permit or result was created.
+            assignment['status'] = 'incomplete'
+            self.memory._checkpoint(head, state, tasks)
+
 
 
     def change(self, callback):

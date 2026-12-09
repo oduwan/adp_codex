@@ -144,6 +144,19 @@ def lineage(value):
 
 
 def resource_record(value, repository_id=None):
+    if value.get('schema_version') == 2:
+        fields(value, 'schema_version root roots')
+        require(type(value['schema_version']) is int, 'Invalid physical-attempt contract')
+        strings(value['roots'], 128, 64)
+        require(all(KEY.fullmatch(root) for root in value['roots'])
+                and (value['root'] is None) == (not value['roots']), 'Consumed logical root inventory differs')
+        if value['root'] is not None:
+            fields(value['root'], 'logical_step context attempt')
+            require(value['root']['logical_step'] in value['roots'] and type(value['root']['attempt']) is str
+                    and KEY.fullmatch(value['root']['attempt']),
+                    'Original physical root differs')
+            context(value['root']['context'], repository_id)
+        return
     fields(value, "limits used root roots" + (" observed" if "observed" in value else ""))
     if "observed" in value:
         fields(value["observed"], "samples payload_bytes")
@@ -214,7 +227,10 @@ def attempt_clock(value):
 
 
 def task_resources(value):
-    """Finite shared task request/reconciliation charges, never dispatch grants."""
+    """Validate retained historical task-meter records without refilling them.
+
+    New execution uses the task fuse and bounded operation/request owner instead.
+    """
     fields(value, 'schema_version limits used charges')
     require(type(value['schema_version']) is int and value['schema_version'] == 1, 'Unsupported task resource contract')
     for name in ('limits', 'used'):
@@ -274,7 +290,14 @@ def record(value: dict, identifier: str, repository_id: str | None = None) -> No
                (" settlement" if "settlement" in value["last"] else ""))
         if "settlement" in value["last"]:
             settled = value["last"]["settlement"]
-            fields(settled, "facts accounted_at accounting_after_reservation_utc reported_duration_over_dispatch_limit stop_observed_after_dispatch_limit accepted acceptance")
+            fields(settled, "facts accounted_at accounting_after_reservation_utc reported_duration_over_dispatch_limit stop_observed_after_dispatch_limit accepted acceptance" +
+                (' lineage' if 'lineage' in settled else ''))
+            if 'lineage' in settled:
+                lineage(settled['lineage'])
+                require(value.get('resources', {}).get('schema_version') == 2
+                    and 1 <= settled['lineage']['ordinal'] <= 3
+                    and all(settled['lineage'][n] == settled['facts'][n] for n in ('logical_step', 'predecessor')),
+                    'Original fixed-policy settlement lineage differs')
             attempt_facts(settled["facts"])
             integer(settled["accounted_at"])
             require(all(type(settled[n]) is bool for n in ("accounting_after_reservation_utc", "reported_duration_over_dispatch_limit", "accepted"))
@@ -297,9 +320,24 @@ def record(value: dict, identifier: str, repository_id: str | None = None) -> No
     if value["active"] is not None:
         active = value["active"]
         fields(active, "id context action bounded started deadline" +
-               (" lineage resource_sequence last_charge preparation_clock dispatch_clock" if "lineage" in active else "") +
+               (" lineage preparation_clock dispatch_clock" if "lineage" in active else "") +
+               (" resource_sequence last_charge" if "lineage" in active and value.get('resources', {}).get('schema_version') != 2 else "") +
                (" observed_usage" if "observed_usage" in active else "") +
+               (' forensic_request' if 'forensic_request' in active else '') +
                (" facts" if "facts" in active else ""))
+        if 'forensic_request' in active:
+            request = value['request']
+            require(value['mode'] in ('forensic', 'unsafe') and request is not None
+                and active['forensic_request'] == request['id'] and active['context'] == request['context']
+                and active['bounded'] is False and 'lineage' in active
+                and active['lineage']['logical_step'] == digest(dict(forensic_request=request['id'],
+                    task_key=active['context']['task_key'], requirement=identifier))
+                and active['action']['actor'] == 'conductor:independent-observation'
+                and active['action']['kind'] == 'REVIEW' and active['action']['hypothesis'] == 'forensic:' + request['id']
+                and active['action']['exit_criteria'] == 'One authentic independent forensic report',
+                'Physical Forensic reservation differs from its original independent request')
+            require(active['dispatch_clock'] is None or active['dispatch_clock']['kind'] == 'WORKER',
+                'Physical Forensic reservation has a non-Worker watchdog')
         if "observed_usage" in active:
             fields(active["observed_usage"], "samples payload_bytes")
             require("lineage" in active, "Measured usage belongs to the original bounded attempt")
@@ -307,6 +345,9 @@ def record(value: dict, identifier: str, repository_id: str | None = None) -> No
         if "facts" in active:
             attempt_facts(active["facts"])
             require(active["facts"]["attempt"] == active["id"], "Attempt facts name another reservation")
+            if 'forensic_request' in active:
+                require(active['facts']['verdict'] is None and active['facts']['effect'] == 'NONE',
+                    'Physical Forensic facts cannot substitute for a product judgment or external effect')
         if "lineage" in active:
             lineage(active["lineage"])
             attempt_clock(active["preparation_clock"])
@@ -315,12 +356,16 @@ def record(value: dict, identifier: str, repository_id: str | None = None) -> No
                 attempt_clock(active["dispatch_clock"])
                 require(active["dispatch_clock"]["limit_ms"] <= active["action"]["seconds"] * 1000,
                         "Dispatch clock exceeds original attempt allowance")
-            integer(active["resource_sequence"])
-            if active["last_charge"] is not None:
-                fields(active["last_charge"], "sequence samples payload_bytes")
-                require(active["last_charge"]["sequence"] == active["resource_sequence"], "Charge identity changed")
-                integer(active["last_charge"]["samples"])
-                integer(active["last_charge"]["payload_bytes"])
+            if value.get('resources', {}).get('schema_version') == 2:
+                require(1 <= active['lineage']['ordinal'] <= 3 and 'resource_sequence' not in active,
+                        'Fixed-policy physical admission has an invalid ordinal or redundant charge')
+            if 'resource_sequence' in active:
+                integer(active["resource_sequence"])
+                if active["last_charge"] is not None:
+                    fields(active["last_charge"], "sequence samples payload_bytes")
+                    require(active["last_charge"]["sequence"] == active["resource_sequence"], "Charge identity changed")
+                    integer(active["last_charge"]["samples"])
+                    integer(active["last_charge"]["payload_bytes"])
         string(active["id"], 64)
         context(active["context"], repository_id)
         action(active["action"])

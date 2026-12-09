@@ -23,7 +23,7 @@ from .guard_types import (Action, ActionKind, Attestation, DecisionKind, Observa
     Permit, Progress, ProgressKind, data)
 from .policy import PolicyProvider
 from .policy_types import Check, Effect, Operation, Qualifications, Request, Review
-from .schema import integer, key, require, string
+from .schema import decode, encode, integer, key, require, string
 from .storage import _MUTEX
 
 
@@ -349,7 +349,9 @@ class Conductor:
         from .guard_schema import requirement_id
         return requirement_id(admission.requirement.contract, admission.requirement.gate)
 
-    def _prompt(self, admission, role, revision, forensic=None):
+    def _prompt(self, admission, role, revision, forensic=None, *, physical=False):
+        if physical:
+            forensic = decode(encode(forensic))  # Stable nested order across canonical reconnect.
         lifecycle = self._project(admission).lifecycle
         if lifecycle is not None:
             return lifecycle.prompt(admission, role, revision, forensic)
@@ -365,7 +367,7 @@ class Conductor:
             + str(contract) + ("\nForensic request: " + str(forensic) if forensic else ""))
 
     def _job(self, admission, role, generation, *, forensic=None):
-        task = self._task(admission)
+        project, task = self._project(admission), self._task(admission)
         for assignment_id, job in sorted(task["jobs"].items(), key=lambda p: int(p[0].split("-")[1]), reverse=True):
             if job["status"] not in ("COMPLETE", "CANCELLED"):
                 require(job["role"] == role and job["generation"] == generation, "Unresolved prior worker must be reconciled before replacement")
@@ -380,6 +382,34 @@ class Conductor:
         if self._project(admission).lifecycle is not None:
             seconds = min(seconds, self._project(admission).lifecycle.seconds_left())
         state, mem_task, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
+        physical_forensic = forensic is not None and 'execution_clock' in mem_task
+        predecessor = None
+        if physical_forensic:
+            prior = [j for _, j in sorted(task['jobs'].items(), key=lambda pair: int(pair[0].split('-')[1]))
+                if j.get('seed', {}).get('forensic_request') == forensic['id'] and j['permit'] is not None]
+            if prior and prior[-1].get('result') is not None and prior[-1].get('facts_checkpoint') is not None:
+                previous = prior[-1]
+                facts = self._forensic_facts(admission, previous)
+                result = typed(WorkerResult, previous['result'])
+                if (facts['risk'] is None and facts['stop'] == 'STOPPED' and facts['outcome'] == Outcome.PASS
+                        and self._forensic_report(forensic['id'], result)):
+                    return next((aid, j) for aid, j in task['jobs'].items() if j == previous)
+            decision = self.guard.inspect(admission.task_id, self._requirement(admission))
+            require(decision.kind == DecisionKind.FORENSIC_REQUIRED, decision.reason)
+            self.guard._task_remaining(mem_task, require_active=True)
+            if prior:
+                previous = prior[-1]
+                require(previous['status'] == 'COMPLETE' and self.guard.retryable(self._forensic_facts(admission, previous)),
+                        'Original Forensic predecessor is not positively settled and eligible')
+                predecessor = previous['permit']['token']
+                require(value(project.root, 'rev-parse', 'HEAD') == previous['revision']
+                    and value(project.root, 'symbolic-ref', 'HEAD') == previous['source_ref']
+                    and source_seal(project.root) == previous['outside_digest']
+                    and admin_seal(project.root) == previous['admin_digest'],
+                    'Original Forensic source/admin subject changed before successor admission')
+            action = Action('conductor:independent-observation', ActionKind.REVIEW,
+                'forensic:' + forensic['id'], 'One authentic independent forensic report', seconds=seconds,
+                samples=samples, payload_bytes=payload_bytes)
         if forensic is None:
             hypothesis, exit_criteria = "worker:" + request_id, "One bounded worker result and observed validation"
             seconds = min(seconds, admission.seconds)
@@ -395,7 +425,7 @@ class Conductor:
             deadline = started + seconds  # Immutable legacy request bound; preparation cannot renew it.
         project = self._project(admission)
         request = WorkerRequest(request_id, admission.task_id, generation, role, task["revision"], str(project.root),
-            self._prompt(admission, role, task["revision"], forensic), seconds, deadline, samples, payload_bytes)
+            self._prompt(admission, role, task["revision"], forensic, physical=physical_forensic), seconds, deadline, samples, payload_bytes)
         job = {"request_id": request_id, "role": role, "generation": generation, "revision": task["revision"],
             "source_ref": task["source_ref"], "host": self.runtime.capabilities().host, "context": None, "status": "PREPARED",
             "permit": data(permit) if permit else None, "result": None, "receipt": "runtime:pending", "checks": [], "validation_stop": "NOT_STARTED",
@@ -405,6 +435,9 @@ class Conductor:
             "admin_digest": admin_seal(project.root), "result_digest": None, "dispatch_state": "PREPARED",
             'seed': dict(action=data(action) if action is not None else None,
                 context=self.guard._context(state, mem_task), guard_sequence=item['sequence'])}
+        if physical_forensic:
+            job['seed'].update(forensic_request=forensic['id'], predecessor=predecessor)
+            job['facts_checkpoint'] = None
         assignment_id = self.journal.seed_job(admission.task_id, digest(admission), job)
         return assignment_id, self._reserve_seed(admission, assignment_id, job)
 
@@ -419,16 +452,127 @@ class Conductor:
         if active is not None:
             require(item['sequence'] == seed['guard_sequence'] + 1 and active['context'] == seed['context']
                 and active['action'] == seed['action'], 'Another Guard admission cannot be adopted by this Worker seed')
+            require(active.get('forensic_request') == seed.get('forensic_request'), 'Original Forensic seed differs')
             permit = Permit(active['id'], self.guard.inspect(admission.task_id, self._requirement(admission)))
         else:
             require(item['sequence'] == seed['guard_sequence'], 'Original Worker seed Guard history changed')
-            permit = self.guard.begin(admission.task_id, self._requirement(admission), typed(Action, seed['action']))
+            action = typed(Action, seed['action'])
+            if 'forensic_request' in seed:
+                try:
+                    proof = self._grant('forensic-attempt', self.guard.forensic_attempt_subject(admission.task_id,
+                        self._requirement(admission), seed['forensic_request'], action, predecessor=seed['predecessor']))
+                    permit = self.guard.begin_forensic(admission.task_id, self._requirement(admission),
+                        seed['forensic_request'], action, proof, predecessor=seed['predecessor'])
+                except ADPError:
+                    self.journal.cancel_unadmitted_forensic(admission.task_id, self._requirement(admission), assignment_id, job)
+                    raise
+            else:
+                permit = self.guard.begin(admission.task_id, self._requirement(admission), action)
         def bind(execution, state, tasks):
             current = execution['tasks'][key(admission.task_id)]['jobs'][assignment_id]
             require(current == job and current['permit'] is None, 'Original Worker seed changed before permit binding')
             current['permit'] = data(permit)
         self.journal.change(bind)
         return self._task(admission)['jobs'][assignment_id]
+
+    def _forensic_facts(self, admission, job):
+        """Read the original shared Guard fact through the existing job pointer."""
+        require(job.get('facts_checkpoint') is not None, 'Original Forensic factual checkpoint is missing')
+        state, _ = self.memory._read_ref(job['facts_checkpoint'])
+        item = state['progress_guard']['requirements'][self._requirement(admission)]
+        active = item['active']
+        facts = (active.get('facts') if active is not None and active['id'] == job['permit']['token']
+                 else (item['last'] or {}).get('settlement', {}).get('facts'))
+        require(facts is not None and facts['attempt'] == job['permit']['token']
+            and facts['logical_step'] == digest(dict(forensic_request=job['seed']['forensic_request'],
+                task_key=key(admission.task_id), requirement=self._requirement(admission))),
+            'Original Forensic facts belong to another physical attempt')
+        return facts
+
+    @staticmethod
+    def _forensic_report(request_id, result):
+        return (result is not None and result.outcome == Outcome.PASS and result.approved is False
+            and result.forensic is not None and result.forensic.request_id == request_id)
+
+    def _settle_forensic(self, admission, assignment_id, job, observed, *, risk=None):
+        """Factual closure only; report acceptance and future dispatch stay separate."""
+        from .codex_runtime import CodexExecRuntime
+        capture = {}
+        if type(self.runtime) is CodexExecRuntime:
+            observed = self.runtime.observe(job['request_id'], _capture=capture)
+        require(observed.request_id == job['request_id'] and observed.host == job['host']
+            and observed.request_digest in (None, job['request_digest']), 'Original Forensic runtime binding differs')
+        permit = typed(Permit, job['permit'])
+        _, _, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
+        active = item['active']
+        lineage = (active['lineage'] if active is not None and active['id'] == permit.token else
+                   (item['last'] or {}).get('settlement', {}).get('lineage'))
+        require(lineage is not None, 'Original physical Forensic lineage is missing')
+        prior = (self._forensic_facts(admission, job) if job.get('facts_checkpoint') is not None else
+            active.get('facts') if active is not None and active['id'] == permit.token else
+            (item['last'] or {}).get('settlement', {}).get('facts'))
+        require(prior is None or prior['attempt'] == permit.token, 'Another canonical settlement cannot be adopted')
+        # PREPARED is the original canonical no-dispatch intent, not an inference
+        # from absent runtime telemetry. SUBMITTED without a native binding is UNKNOWN.
+        native_stop = capture.get('stop')
+        nonlaunch = (native_stop is not None and native_stop.get('capture', {}).get('cli_started') is False) or (observed.status == RuntimeStatus.NOT_STARTED and (
+            job['dispatch_state'] == 'PREPARED' or observed.request_digest == job['request_digest'] and observed.stopped is True)
+            )
+        stopped = observed.stopped is True and observed.request_digest == job['request_digest']
+        if type(self.runtime) is CodexExecRuntime and not capture and not nonlaunch:stopped = False
+        retained = stopped and observed.result is not None
+        applicable_report = retained and observed.status == RuntimeStatus.COMPLETED and self._forensic_report(job['seed']['forensic_request'], observed.result)
+        payload = data(observed.result) if retained else None
+        if payload is not None:
+            worker_result(observed.result)
+            if credential_shaped(payload):risk = 'contamination'
+        native_record = capture.get('record') or {}
+        workspace = (native_stop or {}).get('capture', {}).get('workspace')
+        if not nonlaunch and workspace is not None and 'outside' in workspace:
+            require(workspace['admitted'] == [], 'Forensic native capture has an unexpected editing scope')
+            if (workspace['outside'] != job['outside_digest'] or workspace['administration'] != job['admin_digest']
+                    or workspace['revision'] != job['revision']):risk = 'contamination'
+        facts = dict(attempt=permit.token, logical_step=lineage['logical_step'], predecessor=lineage['predecessor'],
+            dispatch='NOT_DISPATCHED' if nonlaunch else 'DISPATCHED' if stopped else 'UNKNOWN',
+            stop='NOT_STARTED' if nonlaunch else 'STOPPED' if stopped else 'UNKNOWN',
+            result=observed.receipt if retained else None, effect='NONE', verdict=None,
+            outcome=(observed.result.outcome if retained and (applicable_report or observed.result.outcome != Outcome.PASS)
+                else 'NOTRUN' if nonlaunch else 'TIMEOUT' if stopped and observed.status == RuntimeStatus.TIMEOUT
+                else 'ERROR' if stopped else 'UNKNOWN'),
+            evidence=[observed.receipt], observed_at=self.clock(), stopped_at=None, stop_clock=None,
+            elapsed_ms=native_record.get('elapsed_ms', observed.elapsed_seconds * 1000), risk=risk,
+            usage=dict(samples=observed.samples, payload_bytes=observed.payload_bytes))
+        if nonlaunch and job['dispatch_state'] == 'PREPARED' and prior is None:
+            facts['evidence'].append('m1:' + self.memory.observation()['checkpoint'] + ':prepared:' + assignment_id)
+        if stopped and not nonlaunch:facts['stop_clock'] = native_record.get('stop_clock')
+        if prior is not None:
+            facts['evidence'] = list(dict.fromkeys([*prior['evidence'], *facts['evidence']]))
+            if prior['risk'] is not None:facts['risk'] = prior['risk']
+            if prior['stop'] != 'UNKNOWN':
+                # Source drift after an authentic stop affects current adoption,
+                # never the immutable historical process/result disposition.
+                facts['risk'] = prior['risk']
+            if prior['stop'] != 'UNKNOWN' and not (nonlaunch or stopped):
+                facts = prior  # Missing current telemetry cannot erase an authenticated canonical stop.
+        if prior is not None and all(prior[n] == v for n, v in facts.items() if n != 'observed_at'):
+            facts = prior
+        else:
+            proof = self._grant('settlement', self.guard.settlement_subject(admission.task_id,
+                self._requirement(admission), permit, facts), context={'request_id': job['request_id'], 'facts': facts})
+            self.guard.settle(admission.task_id, self._requirement(admission), permit, facts, proof)
+        if prior != facts or job.get('facts_checkpoint') is None:
+            checkpoint = self.memory.observation()['checkpoint']
+            def project_fact(execution, state, tasks):
+                current = execution['tasks'][key(admission.task_id)]['jobs'][assignment_id]
+                current['facts_checkpoint'] = checkpoint
+                if nonlaunch or stopped:
+                    current.update(receipt=observed.receipt, elapsed=observed.elapsed_seconds,
+                        used_samples=observed.samples, used_bytes=observed.payload_bytes,
+                        context=observed.context_id if observed.context_id is not None else job['context'])
+                if payload is not None and facts['risk'] is None and observed.context_id is not None:
+                    current.update(result=payload, result_digest=job['outside_digest'], status='OBSERVED')
+            self.journal.change(project_fact)
+        return facts
 
     def _policy(self, admission, permit, *, forensic=None):
         project, task = self._project(admission), self._task(admission)
@@ -455,6 +599,7 @@ class Conductor:
         self._refresh_issue(admission)
         self._ownership(generation)
         project = self._project(admission)
+        physical_forensic = 'forensic_request' in job.get('seed', {})
         if job["result"] is not None:
             actual = self.runtime.observe(job["request_id"])
             require(type(actual) is RuntimeObservation and actual.request_id == job["request_id"] and actual.request_digest == job["request_digest"]
@@ -482,13 +627,17 @@ class Conductor:
         require(value(project.root, "rev-parse", "HEAD") == job["revision"], "Source SHA changed before worker execution")
         permit = typed(Permit, job["permit"]) if job["permit"] else None
         request = WorkerRequest(job["request_id"], admission.task_id, generation, Role(job["role"]), job["revision"], str(project.root),
-            self._prompt(admission, Role(job["role"]), job["revision"], forensic), job["seconds"], job["deadline"], job["samples"], job["payload_bytes"])
+            self._prompt(admission, Role(job["role"]), job["revision"], forensic, physical=physical_forensic), job["seconds"], job["deadline"], job["samples"], job["payload_bytes"])
         require(digest(request) == job["request_digest"], "Resumed worker request changed")
         observed = self.runtime.observe(request.id)
         require(type(observed) is RuntimeObservation and observed.request_id == request.id, "Malformed or replayed runtime observation")
         require(observed.host == job["host"], "Another host cannot infer missing worker delivery")
         if observed.status == RuntimeStatus.NOT_STARTED:
             require(job.get("dispatch_state") == "PREPARED", "Submitted or historical missing Worker telemetry cannot authorize redispatch")
+            if physical_forensic:
+                require(value(project.root, 'symbolic-ref', 'HEAD') == job['source_ref']
+                    and source_seal(project.root) == job['outside_digest'] and admin_seal(project.root) == job['admin_digest'],
+                    'Current Forensic source/admin subject differs; preserve the undispatched original')
             operation = (Request(Operation.EDIT if request.role == Role.DEVELOPER else Operation.INSPECT,
                          summary=request.id, paths=admission.allowed_paths) if request.role in (Role.DEVELOPER, Role.FORENSIC)
                          else Request(Operation.VALIDATE))
@@ -497,16 +646,27 @@ class Conductor:
                 if project.lifecycle is not None:
                     project.lifecycle.authorize_worker(admission, request)
                 self._grant("execution/dispatch", digest(request), context={"role": request.role, "host": job["host"], "request": data(request)})
+                bound = None
+                if physical_forensic:
+                    subject = self.guard.dispatch_clock_subject(admission.task_id, self._requirement(admission),
+                        permit, 'WORKER', request.seconds)
+                    proof = self._grant('dispatch-clock', subject, context={'request_id': request.id})
+                    bound = self.guard.bind_dispatch_clock(admission.task_id, self._requirement(admission),
+                        permit, 'WORKER', request.seconds, proof)
                 self.journal.change(lambda execution, state, tasks: execution["tasks"][key(admission.task_id)]["jobs"][assignment_id].update(
                     status="RUNNING", dispatch_state="SUBMITTED"))
                 self._launched.add(request.id)
-                observed = self.runtime.dispatch(request)
+                observed = (self.runtime.dispatch(request, dispatch_clock=bound)
+                    if physical_forensic else self.runtime.dispatch(request))
         if observed.status == RuntimeStatus.RUNNING:
             self._launched.add(request.id)
             observed = self.runtime.wait(request.id)
         self._ownership(generation)
         require(type(observed) is RuntimeObservation and observed.request_id == request.id
                 and observed.host == job["host"], "Runtime completion binding differs")
+        if physical_forensic and (observed.stopped is not True or observed.status != RuntimeStatus.COMPLETED
+                or observed.result is None or observed.context_id is None):
+            return None, job  # The shared Forensic owner records these facts once below.
         require(observed.stopped is True, "Original Worker stop is unconfirmed; a terminal status grants no completion")
         if observed.status == RuntimeStatus.UNSUPPORTED_RUNTIME:
             raise UnsupportedRuntime("UNSUPPORTED_RUNTIME: real independent Codex execution was unavailable")
@@ -523,8 +683,8 @@ class Conductor:
             and admin_seal(project.root) == job["admin_digest"]
             and source_seal(project.root, admission.allowed_paths if request.role == Role.DEVELOPER else ()) == job["outside_digest"])
         if not unchanged:
-            self._hazard(admission, job, "contamination", observed.receipt)
-            raise Conflict("Worker changed non-admitted source or Git administration; operator disposition required")
+            if not physical_forensic:self._hazard(admission, job, "contamination", observed.receipt)
+            raise Conflict("Current source or Git administration differs from the original Worker subject; retain its result for operator disposition")
         self.journal.change(lambda execution, state, tasks: execution["tasks"][key(admission.task_id)]["jobs"][assignment_id].update(
             status="OBSERVED", context=observed.context_id, result=data(observed.result), receipt=observed.receipt,
             elapsed=observed.elapsed_seconds, used_samples=observed.samples, used_bytes=observed.payload_bytes,
@@ -554,6 +714,11 @@ class Conductor:
 
     def _hazard(self, admission, job, risk, reference):
         if job["permit"] is not None:
+            if 'forensic_request' in job.get('seed', {}):
+                assignment_id = next(aid for aid, current in self._task(admission)['jobs'].items()
+                    if current['request_id'] == job['request_id'])
+                self._settle_forensic(admission, assignment_id, job, self.runtime.observe(job['request_id']), risk=risk)
+                return
             _, _, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
             if item["active"] is not None:
                 self.guard.observe(admission.task_id, self._requirement(admission), typed(Permit, job["permit"]),
@@ -709,6 +874,9 @@ class Conductor:
             lifecycle.bind(admission, generation)
             lifecycle.resolve_dependencies(admission, generation)
         stage = self._task(admission)["stage"]
+        if any('forensic_request' in j.get('seed', {}) and j['status'] not in ('COMPLETE', 'CANCELLED')
+                for j in self._task(admission)['jobs'].values()):
+            return self._forensic(admission, generation)
         decision = self.guard.inspect(admission.task_id, self._requirement(admission))
         if decision.kind in (DecisionKind.STOP_UNSAFE, DecisionKind.OPERATOR_DECISION_REQUIRED):
             return {"status": "BLOCKED", "reason": decision.reason}
@@ -1007,17 +1175,65 @@ class Conductor:
             milestone(self, admission.identity, "TICKET_COMPLETE")
 
     def _forensic(self, admission, generation):
-        request = self.guard.request_forensic(admission.task_id, self._requirement(admission))
+        _, _, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
+        request = (item['request'] if item['active'] is not None and item['active'].get('forensic_request') is not None else
+                   self.guard.request_forensic(admission.task_id, self._requirement(admission)))
+        require(request is not None, 'Original semantic Forensic request is missing')
         assignment_id, job = self._job(admission, Role.FORENSIC, generation, forensic=request)
-        result, job = self._worker(admission, assignment_id, job, generation, forensic=request)
+        physical = 'forensic_request' in job.get('seed', {})
+        try:
+            result, job = self._worker(admission, assignment_id, job, generation, forensic=request)
+        except (ADPError, OSError):
+            if physical:
+                job = self._task(admission)['jobs'][assignment_id]
+                self._settle_forensic(admission, assignment_id, job, self.runtime.observe(job['request_id']))
+                job = self._task(admission)['jobs'][assignment_id]
+                if not self._forensic_report(request['id'], typed(WorkerResult, job['result']) if job['result'] is not None else None):
+                    self._finish_forensic_failure(admission, assignment_id, job)
+                else:
+                    self._account_forensic_result(admission, assignment_id, job)
+            raise
+        if physical:
+            self._settle_forensic(admission, assignment_id, job, self.runtime.observe(job['request_id']))
+            job = self._task(admission)['jobs'][assignment_id]
+            decision = self.guard.inspect(admission.task_id, self._requirement(admission))
+            if (not self._forensic_report(request['id'], result)
+                    or decision.kind in (DecisionKind.STOP_UNSAFE, DecisionKind.OPERATOR_DECISION_REQUIRED)):
+                return self._finish_forensic_failure(admission, assignment_id, job)
+            # Native result/accounting completion is not acceptance of its
+            # independent semantic report. A refused current report grant can
+            # later reuse this exact completed job without another dispatch.
+            job = self._account_forensic_result(admission, assignment_id, job)
         require(result.forensic is not None and result.forensic.request_id == request["id"], "Forensic result does not bind the actual request")
         principal = "worker:" + job["request_id"]
         evidence = self._grant("forensic", self.guard.forensic_subject(admission.task_id, self._requirement(admission), result.forensic),
             context={"receipt": job["receipt"], "principal": principal}, principal=principal)
         self.guard.accept_forensic(admission.task_id, self._requirement(admission), result.forensic, evidence)
         self._deliver(admission, assignment_id, job, result.outcome)
-        self.journal.change(lambda execution, state, tasks: execution["tasks"][key(admission.task_id)]["jobs"][assignment_id].update(status="COMPLETE"))
+        if job['status'] != 'COMPLETE':
+            self.journal.change(lambda execution, state, tasks: execution["tasks"][key(admission.task_id)]["jobs"][assignment_id].update(status="COMPLETE"))
         return {"status": "FORENSIC_REVIEWED", "revision": self._task(admission)["revision"]}
+
+    def _finish_forensic_failure(self, admission, assignment_id, job):
+        facts = self._forensic_facts(admission, job)
+        if facts['stop'] == 'UNKNOWN' or facts['effect'] in ('UNKNOWN', 'CONFLICTING'):
+            return dict(status='UNKNOWN', reason='Original Forensic stop/effect remains unconfirmed; reconcile that attempt')
+        self._deliver(admission, assignment_id, job, Outcome.UNKNOWN,
+            summary='Original Forensic operational outcome retained; no semantic report accepted')
+        self.journal.change(lambda execution, state, tasks:
+            execution['tasks'][key(admission.task_id)]['jobs'][assignment_id].update(status='COMPLETE'))
+        decision = self.guard.inspect(admission.task_id, self._requirement(admission))
+        if not self.guard.retryable(facts) and decision.kind != DecisionKind.STOP_UNSAFE:
+            return dict(status='BLOCKED', reason='No successful independent Forensic report or retryable operational outcome; retain the original result for an operator decision')
+        return dict(status='BLOCKED' if decision.kind in (DecisionKind.STOP_UNSAFE, DecisionKind.OPERATOR_DECISION_REQUIRED)
+            else 'FORENSIC_INTERRUPTED', reason=decision.reason)
+
+    def _account_forensic_result(self, admission, assignment_id, job):
+        self._deliver(admission, assignment_id, job, job['result']['outcome'])
+        if job['status'] != 'COMPLETE':
+            self.journal.change(lambda execution, state, tasks:
+                execution['tasks'][key(admission.task_id)]['jobs'][assignment_id].update(status='COMPLETE'))
+        return self._task(admission)['jobs'][assignment_id]
 
     def handoff(self, *, authorized=False, lease=None):
         if not authorized:

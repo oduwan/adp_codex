@@ -21,7 +21,7 @@ from .execution_types import Role, RuntimeObservation, RuntimeStatus, WorkerRequ
 from .git import value
 from .guard_types import Action, ActionKind, DecisionKind, Observation, Outcome, Permit, Progress, ProgressKind, data
 from .personal_storage import LIMIT, PersonalBlocked, create_private, evidence_identity, read_private, runtime_identity
-from .schema import MAX_RESULT, decode, encode, fields, key, require
+from .schema import MAX_ASSIGNMENTS, MAX_RESULT, decode, encode, fields, key, require
 from .storage import atomic, interrupted_slot, observing
 
 
@@ -305,9 +305,9 @@ class PersonalWorkers:
             paths = sorted(self.directory.glob("*.json")) if self.directory.exists() else []
             signatures = {path.stem: evidence_identity(path) for path in paths} if scope is not None else None
             rows = {path.stem: self._read(path) for path in paths}
-            require(len(rows) <= (self.c.personal.plan["execution_semantics"]["attempts"] if "execution_semantics" in self.c.personal.plan else
+            require(len(rows) <= (MAX_ASSIGNMENTS if "execution_semantics" in self.c.personal.plan else
                     sum(self.c.personal.plan["window"][limit] for limit in {limit for _, limit in ROLES.values()})),
-                    "Personal role inventory exceeds the approved bound")
+                    "Personal Worker inventory exceeds its structural capacity")
             if scope is not None:
                 require(directory == (evidence_identity(self.directory) if self.directory.exists() else None)
                         and all(evidence_identity(path) == signatures[path.stem] for path in paths),
@@ -381,7 +381,7 @@ class PersonalWorkers:
 
     def validate_attempt_authority(self, purpose, subject, payload):
         """Closed native owner predicates for the shared Guard interface."""
-        fields(payload, "request_id" + (" limits" if purpose == "resources" else " action" if purpose in ("successor", "logical-stage") else ""))
+        fields(payload, "request_id" + (" action" if purpose in ("successor", "logical-stage") else ""))
         row = self.record(payload["request_id"])
         require("attempt" in row and row["phase"] in ("SEED", "PREPARED") and row["observation"] is None,
                 "Exact prospective unsubmitted Worker required")
@@ -391,12 +391,7 @@ class PersonalWorkers:
                 and source_seal(Path(request.workspace)) == row["source"] and admin_seal(Path(request.workspace)) == row["admin"],
                 "Current prospective Worker source/owner differs")
         g, task, identifier = self.c.guard, self.c.task_id, row["requirement"]
-        if purpose == "resources":
-            profile = self.c.personal.plan["execution_semantics"]
-            expected = {name: profile[name] for name in ("attempts", "samples", "payload_bytes")}
-            require(payload["limits"] == expected and subject == g.resource_subject(task, identifier, expected),
-                    "Worker resource admission differs from original finite consent")
-        elif purpose in ("successor", "logical-stage"):
+        if purpose in ("successor", "logical-stage"):
             action = typed(Action, payload["action"])
             require(action.hypothesis == "worker:" + request.id, "Attempt action names another Worker")
             if purpose == "successor":
@@ -1035,7 +1030,8 @@ class PersonalWorkers:
                     raise PersonalBlocked("UNSUPPORTED_RUNTIME", "Use the supported independent supervised Codex CLI.", status="UNSUPPORTED_RUNTIME")
                 recoverable = self.c.recoverable()
                 if recoverable:
-                    require(len(records) < self.c.personal.plan["execution_semantics"]["attempts"], "Cumulative physical Worker allowance exhausted")
+                    require(self.c.personal.plan["execution_semantics"]["version"] == 3,
+                        "Historical execution consent has no fixed per-step retry policy; retain work for operator disposition")
                 seconds = (self.c.personal.plan["window"]["worker_seconds"] if recoverable else
                     min(self.c.personal.plan["window"]["worker_seconds"], self.c.seconds_left(), (deadline - self.c.clock()) if deadline else 300))
                 require(seconds > 0, "The original containment deadline expired")
@@ -1045,6 +1041,8 @@ class PersonalWorkers:
                 requirement = self.c.guard._registered(state, self.c.memory._task(observed["tasks"], self.c.task_id), self.c.specification(purpose))
                 if requirement is None:
                     requirement = self.c.requirement(purpose, _admit=purpose in ("original", "candidate", "develop"))
+                if recoverable:
+                    self.c.allowed(requirement)  # Exhaustion cannot leave a fourth unadmitted Worker seed.
                 request = WorkerRequest(secrets.token_hex(32), self.c.task_id, state["generation"], role, revision,
                     str(workspace), message, seconds, self.c.clock() + seconds)
                 full_source = source_seal(workspace)
@@ -1089,12 +1087,6 @@ class PersonalWorkers:
                     action = configure(row, action)
                 if item["active"] is None:
                     if "attempt" in row:
-                        profile = self.c.personal.plan["execution_semantics"]
-                        limits = {name: profile[name] for name in ("attempts", "samples", "payload_bytes")}
-                        if "resources" not in item:
-                            proof = self.c.authority.worker_attempt("resources", self.c.guard.resource_subject(self.c.task_id, row["requirement"], limits),
-                                {"request_id": request.id, "limits": limits})
-                            self.c.guard.configure_resources(self.c.task_id, row["requirement"], limits, proof)
                         if row["attempt"]["predecessor"] is not None:
                             previous = self.record(row["attempt"]["predecessor"])
                             proof = self.c.authority.worker_attempt("successor", self.c.guard.successor_subject(self.c.task_id, row["requirement"], previous["permit"]["token"], action),
@@ -1137,14 +1129,14 @@ class PersonalWorkers:
                     raise
                 prepared = None
                 if "attempt" in row:
+                    require(self.c.personal.plan["execution_semantics"]["version"] == 3,
+                        "Historical Worker dispatch keeps its original contract; operator disposition required")
                     permit = typed(Permit, row["permit"])
                     subject = self.c.guard.dispatch_clock_subject(self.c.task_id, row["requirement"], permit, "WORKER", request.seconds)
                     proof = self.c.authority.worker_attempt("dispatch-clock", subject, {"request_id": request.id})
                     bound = self.c.guard.bind_dispatch_clock(self.c.task_id, row["requirement"], permit, "WORKER", request.seconds, proof)
                     row["attempt"]["dispatch_clock"] = bound
                     self.save(row)
-                    self.c.guard.charge_resources(self.c.task_id, row["requirement"], permit, 1,
-                        samples=request.samples, payload_bytes=request.payload_bytes)
                     owned_paths = tuple(self.c.personal.plan["paths"]) if purpose == "develop" else ()
                     prepared = self.c.runtime.prepare_dispatch(request, bound, owned_paths=owned_paths)
                     require(prepared is not None, "Original native preparation needs factual settlement")

@@ -73,9 +73,8 @@ class PersonalLocalStageTests(unittest.TestCase):
         self.assertEqual(sum(r['purpose'] == 'candidate' for r in after.values()), 1)
         self.assertEqual(candidate_count, 0 if operation == 'STAGE' else 1)
         self.assertEqual(sum(r['purpose'] == 'develop' for r in after.values()), 1)
-        resources = self.c.memory.observation()['tasks'][key(self.c.task_id)]['execution_resources']
-        self.assertEqual(resources['used']['reconciliations'], 0)  # Original observed facts require no new readback.
-        self.assertEqual(len(resources['charges']), 0)
+        self.assertNotIn('execution_resources', self.c.memory.observation()['tasks'][key(self.c.task_id)])
+        self.assertTrue(all(not a.get('readbacks') for a in self.c.record()['actions'].values()))
 
     def test_crash_after_observed_stage_reuses_exact_developer_and_original_local_effect(self):
         self.recovery_after_observed_git_effect('STAGE')
@@ -148,7 +147,8 @@ class PersonalLocalStageTests(unittest.TestCase):
         self.assertEqual(second['status'], 'OBSERVED')
         self.assertEqual(sum(r['purpose'] == 'develop' for r in after.values()), 1)
         resources = self.c.guard._snapshot(self.c.task_id, self.c.requirement('develop'))[2]['resources']
-        self.assertEqual(resources['used']['attempts'], 5)  # Developer, two STAGE attempts, COMMIT, Code.
+        self.assertEqual(resources['schema_version'], 2)
+        self.assertEqual(second['settlement']['facts']['logical_step'], first['settlement']['facts']['logical_step'])
 
     def test_missing_original_local_stop_blocks_readback_and_replacement_until_restored(self):
         effect, lost = self.c.effect, []
@@ -252,12 +252,12 @@ class PersonalLocalStageTests(unittest.TestCase):
             return result
         with patch.object(LocalGitExecution, 'run', unavailable):
             with self.assertRaisesRegex(OSError, 'Controlled original cleanup stop unavailable'):self.f.run_personal()
-        resources = self.c.memory.observation()['tasks'][key(self.c.task_id)]['execution_resources']
-        self.assertEqual(resources['used']['reconciliations'], 1)
+        original_readbacks = self.c.record()['coordination']['readbacks']
+        self.assertEqual(len(original_readbacks), 1)
         with patch.object(LocalGitExecution, 'run', side_effect=AssertionError('Unknown cleanup cannot overlap another child')):
             with self.assertRaisesRegex(ADPError, 'stop receipt is missing or unconfirmed'):self.f.run_personal()
         self.assertEqual(self.c.workers.records(), before)
-        self.assertEqual(self.c.memory.observation()['tasks'][key(self.c.task_id)]['execution_resources'], resources)
+        self.assertEqual(self.c.record()['coordination']['readbacks'], original_readbacks)
         lost[0][0].write_bytes(lost[0][1])
         with patch.object(GitExecutionPort, 'submit', parent_loss):
             self.assertEqual(self.f.run_personal()['status'], 'LOCAL_DRAFT_CODE_REVIEWED')
@@ -265,9 +265,7 @@ class PersonalLocalStageTests(unittest.TestCase):
         stage = next(a for a in self.c.record()['actions'].values() if a['operation'] == 'STAGE')
         self.assertEqual(len(stage['readbacks']), 1)
         self.assertEqual(len(self.c.local_readback_facts(stage)), 1)
-        resources = self.c.memory.observation()['tasks'][key(self.c.task_id)]['execution_resources']
-        self.assertEqual(resources['used']['reconciliations'], 1)
-        self.assertEqual(len(resources['charges']), 1)
+        self.assertNotIn('execution_resources', self.c.memory.observation()['tasks'][key(self.c.task_id)])
 
     def test_readback_capacity_refuses_before_charge_or_launch_and_preserves_original_facts(self):
         from adp.schema import encode

@@ -83,7 +83,7 @@ class PersonalAttemptRecoveryTests(unittest.TestCase):
         self.assertEqual((self.personal.feature / "product").read_text(), "retained partial output\n")
         item = self.c.guard._snapshot(self.c.task_id, row["requirement"])[2]
         self.assertEqual(set(item["counters"].values()), {0})
-        self.assertEqual(item["resources"]["used"]["attempts"], 1)
+        self.assertEqual(item["last"]["settlement"]["lineage"]["ordinal"], 1)
 
     def test_retained_partial_output_with_user_edit_refuses_replacement(self):
         self.participant(fail_developer=True)
@@ -115,9 +115,9 @@ class PersonalAttemptRecoveryTests(unittest.TestCase):
         self.assertEqual(children[0]["phase"], "ACCOUNTED")
         self.assertEqual(len([r for r in rows if r["purpose"] == "develop"]), 2)
         item = self.c.guard._snapshot(self.c.task_id, failed["requirement"])[2]
-        self.assertEqual(item["resources"]["used"]["attempts"], 5)  # Failure, successor, STAGE, COMMIT, Code.
-        self.assertEqual(item["resources"]["used"]["samples"], 5000)
-        self.assertEqual(item["resources"]["used"]["payload_bytes"], 5 * 1048576)
+        self.assertEqual(item["resources"]["schema_version"], 2)
+        self.assertEqual(item["last"]["settlement"]["lineage"]["ordinal"], 1)  # Code's distinct step.
+        self.assertEqual(children[0]["attempt"]["facts"]["logical_step"], failed["attempt"]["facts"]["logical_step"])
         self.assertEqual(sum(self.runtime._stop_receipt(r["request"]["id"], self.runtime._read(r["request"]["id"]))["capture"]["cli_started"] for r in rows), 5)
 
     def test_genuine_replacement_workers_exhaust_original_role_allowance(self):
@@ -203,7 +203,7 @@ class PersonalAttemptRecoveryTests(unittest.TestCase):
         self.assertEqual(item["counters"]["failures"], 2)
         self.assertEqual(item["counters"]["reviews"], 2)
         self.assertEqual(item["counters"]["corrections"], 1)
-        self.assertEqual(item["resources"]["used"]["attempts"], 2)
+        self.assertEqual(len(item["resources"]["roots"]), 2)  # Two semantic evaluations, one physical attempt each.
 
     def conflicting_failed_delivery(self, *, interrupted):
         self.participant(fail_developer=True)
@@ -255,9 +255,37 @@ class PersonalAttemptRecoveryTests(unittest.TestCase):
         child = next(r for r in scopes if r["phase"] == "ACCOUNTED")
         self.assertEqual(child["attempt"]["predecessor"], failed["request"]["id"])
         item = self.c.guard._snapshot(self.c.task_id, failed["requirement"])[2]
-        self.assertEqual(item["resources"]["used"]["attempts"], 2)
-        self.assertEqual(item["resources"]["used"]["samples"], 2000)
+        self.assertEqual(item["last"]["settlement"]["lineage"]["ordinal"], 2)
+        self.assertEqual(child["attempt"]["facts"]["predecessor"], failed["permit"]["token"])
         self.assertEqual(len(self.c.workers.records()), 5)
+
+    def test_three_native_nonlaunches_spend_physical_allowance_without_a_fourth_seed_or_role_charge(self):
+        native_prepare = self.runtime.prepare_dispatch
+        def interrupted(request, bound, **kwargs):
+            native_prepare(request, bound, **kwargs)
+            raise OSError('Controlled loss after native PREPARED')
+        for ordinal in range(1, 4):
+            with patch.object(self.runtime, 'prepare_dispatch', side_effect=interrupted), self.assertRaises(OSError):
+                self.run_personal()
+            with self.assertRaises(PersonalBlocked) as settled:self.run_personal()
+            self.assertEqual(settled.exception.reason, 'WORKER_NONLAUNCH_SETTLED')
+            rows = self.c.workers.records()
+            self.assertEqual(len(rows), ordinal)
+            row = max(rows, key=lambda r:r['assignment']['assignment_id'])
+            item = self.c.guard._snapshot(self.c.task_id, row['requirement'])[2]
+            self.assertEqual(item['last']['settlement']['lineage']['ordinal'], ordinal)
+            self.assertEqual(row['attempt']['facts']['dispatch'], 'NOT_DISPATCHED')
+            self.assertEqual(row['phase'], 'SETTLED')
+        before = self.c.workers.records()
+        with patch.object(self.runtime, 'dispatch', side_effect=AssertionError('No fourth dispatch')):
+            with self.assertRaises(ADPError):self.run_personal()
+        self.assertEqual(self.c.workers.records(), before)
+        self.assertEqual({r['purpose'] for r in before}, {'original'})
+        for r in before:
+            native = self.runtime._read(r['request']['id'])
+            self.assertEqual((native['status'], native['pid']), ('PREPARED', None))
+            self.assertIsNone(self.runtime._stop_receipt(r['request']['id'], native))
+        self.assertIn('Three physical attempts exhausted', self.c.guard.inspect(self.c.task_id, row['requirement']).reason)
 
     def test_unavailable_owning_reply_reobserves_original_native_result_without_unsafe_or_replacement(self):
         native_wait = self.runtime.wait
@@ -306,16 +334,11 @@ class PersonalAttemptRecoveryTests(unittest.TestCase):
         self.assertEqual(historical["progress_guard"]["requirements"][developer["requirement"]]["active"]["facts"]["stop"], "UNKNOWN")
         item = self.c.guard._snapshot(self.c.task_id, developer["requirement"])[2]
         from adp.config import load_json
-        from adp.execution_ports import LocalGitExecution
-        local_samples = 0
-        for action in self.c.record()['actions'].values():
-            if 'local_attempt' not in action:continue
-            directory = self.personal.state / 'local-actions' / action['local_attempt']
-            owner = load_json(directory / 'owner.json')
-            native = LocalGitExecution(directory, action['local_attempt'], owner['clock'], **owner['limits'])
-            local_samples += sum(r['stop']['capture']['samples'] for r in native.stopped())
-        self.assertEqual(item["resources"]["observed"]["samples"], local_samples +
-            sum(r["observation"]["samples"] for r in rows if r["requirement"] == developer["requirement"]))
+        for row in rows:
+            native = load_json(self.runtime.directory / (row['request']['id'] + '.stop.json'))
+            self.assertEqual(row['attempt']['facts']['usage']['samples'], native['capture']['samples'])
+            self.assertEqual(row['attempt']['facts']['usage']['payload_bytes'], native['capture']['bytes'])
+        self.assertNotIn('observed', item['resources'])
 
     def test_native_sample_overrun_retains_actual_usage_and_original_containment_fence(self):
         marker = "print(json.dumps({'type':'item.completed'"
@@ -327,7 +350,8 @@ class PersonalAttemptRecoveryTests(unittest.TestCase):
         self.assertGreater(code["attempt"]["facts"]["usage"]["samples"], code["request"]["samples"])
         item = self.c.guard._snapshot(self.c.task_id, code["requirement"])[2]
         self.assertEqual(item["mode"], "unsafe")
-        self.assertGreater(item["resources"]["observed"]["samples"], item["resources"]["used"]["samples"])
+        self.assertEqual(code["attempt"]["facts"]["usage"]["samples"], code["observation"]["samples"])
+        self.assertNotIn('used', item['resources'])
         self.assertEqual(set(item["counters"].values()), {0})
         with self.assertRaises(ADPError):self.run_personal()
         self.assertEqual(len(self.c.workers.records()), 4)

@@ -41,9 +41,21 @@ history refuses. The seed itself grants no dispatch; SUBMITTED and native stop
 fences remain independent. Historical assignments without a seed remain missing
 that evidence and cannot implicitly authorize another assignment.
 
-This checkpoint preserves existing request timing and Forensic semantics. It is
-not completion of the general clock, physical Forensic-attempt, local validation
-or effect adapters assigned to #119/#120.
+The #118 prospective Forensic consumer adds the optional seed operands
+`forensic_request` and `predecessor` plus one optional job `facts_checkpoint`
+pointing to the original canonical Guard settlement. General jobs reuse the
+existing global M1 assignment capacity instead of an overlapping eight-job cap.
+This is not completion of #119/#120 adapters.
+
+Prospective Guard `resources.schema_version=2` contains only the existing `root`
+and `roots` consumed-step fence. `active.lineage.ordinal` and the identical
+`last.settlement.lineage` track the fixed three admissions per step; no separate
+counter is added. Old resource/global-ordinal formats stay readable without
+migration or inferred new authority. The old optional task `execution_resources`
+meter remains a literal historical record, with no prospective writer or new
+GET admission API. Personal `execution_semantics.version=3` retains `task_ms`,
+`runtime_limits` and the existing `reconciliations` bound; versions 1/2 remain
+immutable. See [policy and compatibility](operations/RECOVERABLE_EXECUTION.md#shared-physical-attempt-policy-118).
 
 ## One namespace, one checkpoint
 

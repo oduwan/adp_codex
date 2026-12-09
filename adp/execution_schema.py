@@ -42,15 +42,25 @@ def validation_result(raw):
 
 def job_schema(job):
     fields(job, "request_id role generation revision source_ref host context status permit result receipt checks validation_stop seconds deadline samples payload_bytes elapsed used_samples used_bytes started request_digest outside_digest admin_digest result_digest"
-        + (" dispatch_state" if "dispatch_state" in job else "") + (' seed' if 'seed' in job else ''))
+        + (" dispatch_state" if "dispatch_state" in job else "") + (' seed' if 'seed' in job else '')
+        + (' facts_checkpoint' if 'facts_checkpoint' in job else ''))
     if 'seed' in job:
         from .guard_schema import action, context
-        fields(job['seed'], 'action context guard_sequence')
+        fields(job['seed'], 'action context guard_sequence' +
+            (' forensic_request predecessor' if 'forensic_request' in job['seed'] else ''))
         context(job['seed']['context']);integer(job['seed']['guard_sequence'])
         if job['seed']['action'] is not None:action(job['seed']['action'])
         require(job['seed']['context']['generation'] == job['generation']
             and job['seed']['context']['revision'] == job['revision'] and 'dispatch_state' in job,
             'Original Worker seed context differs')
+        if 'forensic_request' in job['seed']:
+            require(job['role'] == Role.FORENSIC and job['seed']['action'] is not None,
+                    'Physical Forensic seed needs its exact read-only action')
+            fingerprint(job['seed']['forensic_request'])
+            if job['seed']['predecessor'] is not None:fingerprint(job['seed']['predecessor'])
+    if 'facts_checkpoint' in job:
+        require('forensic_request' in job.get('seed', {}), 'Factual checkpoint needs its original Forensic seed')
+        if job['facts_checkpoint'] is not None:sha(job['facts_checkpoint'])
     if "dispatch_state" in job:
         require(job["dispatch_state"] in ("PREPARED", "SUBMITTED"), "Invalid durable Worker dispatch phase")
     fingerprint(job["request_id"])
@@ -122,7 +132,10 @@ def execution_schema(value, repository_id):
         integer(task["product_iteration"], 1)
         require(task["kind"] in {"PRODUCT", "INTERNAL"}, "Unknown iteration purpose")
         require(task["stage"] in {"DEVELOP", "REVIEW", "PUBLISH", "COMPLETE", "BLOCKED", "CANCELLED"}, "Invalid Conductor phase")
-        require(type(task["jobs"]) is dict and len(task["jobs"]) <= 8, "Worker evidence capacity exhausted")
+        # M1 already bounds all assignments. A second eight-job ceiling would
+        # truncate legitimate fixed-policy Forensic successors and semantic rounds.
+        from .schema import MAX_ASSIGNMENTS
+        require(type(task["jobs"]) is dict and len(task["jobs"]) <= MAX_ASSIGNMENTS, "Worker evidence capacity exhausted")
         contexts = []
         for job_id, job in task["jobs"].items():
             require(type(job_id) is str and JOB.fullmatch(job_id), "Invalid M1 assignment ID")

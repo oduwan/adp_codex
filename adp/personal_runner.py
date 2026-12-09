@@ -214,7 +214,7 @@ class PersonalCoordinator:
         return not self.episode and "execution_semantics" in self.personal.plan
 
     def recoverable_local(self):
-        return self.recoverable() and self.personal.plan['execution_semantics']['version'] == 2
+        return self.recoverable() and self.personal.plan['execution_semantics']['version'] in (2, 3)
 
     def open_task_clock(self):
         """One original cumulative interval, reused across nested owners."""
@@ -236,12 +236,7 @@ class PersonalCoordinator:
             operands = {"identity": clock_identity(clock, domain, at), "domain": domain, "at_ms": at,
                 "limit_ms": clock["allowance_ms"] - clock["charged_ms"], "recovery_ms": self.preparation_ms(clock)}
             self.guard.task_clock(self.task_id, "start", operands, self.authority.task_clock("start", operands))
-        profile = self.personal.plan['execution_semantics']
-        if profile['version'] == 2:
-            limits = dict(network_requests=profile['runtime_limits']['request_limit'], reconciliations=profile['reconciliations'])
-            self.guard.task_resource(self.task_id, 'admit', limits, self.authority.task_resources('admit', limits))
-        else:
-            self.guard._task_remaining(self.memory.observation()["tasks"][key(self.task_id)], require_active=True)
+        self.guard._task_remaining(self.memory.observation()["tasks"][key(self.task_id)], require_active=True)
 
     def preparation_ms(self, clock):
         """Existing finite preparation profile, capped by the original task fuse."""
@@ -1330,7 +1325,7 @@ class PersonalCoordinator:
                 from .runtime_limits import settings_for
                 action = replace(action, seconds=min(action.seconds, settings_for().limits.operation_timeout_seconds))
                 profile = self.personal.plan['execution_semantics']
-                if profile['version'] == 2:
+                if profile['version'] in (2, 3):
                     action = replace(action, seconds=min(action.seconds, profile['runtime_limits']['operation_timeout_seconds']))
             if row["schema_version"] == 3 and label.startswith(("commit:", "stage:")) and row["developer"] is not None:
                 developer = self.worker(row["developer"])
@@ -1390,8 +1385,6 @@ class PersonalCoordinator:
         execution = LocalGitExecution(directory, permit.token, bound, create=prepared and not directory.exists(),
             samples=coordination["action"]["samples"], payload_bytes=coordination["action"]["payload_bytes"])
         if prepared:
-            self.guard.charge_resources(self.task_id, coordination["requirement"], permit, 1,
-                samples=coordination["action"]["samples"], payload_bytes=coordination["action"]["payload_bytes"])
             row = self.record();row["coordination"].update(local_execution=permit.token, dispatch_clock=bound)
             self.save(row)
         return execution
@@ -1406,7 +1399,7 @@ class PersonalCoordinator:
     def local_readback(self, permit):
         from .execution_ports import LocalGitExecution
         from .runtime_limits import clock_domain
-        require(self.personal.plan['execution_semantics']['version'] == 2,
+        require(self.personal.plan['execution_semantics']['version'] in (2, 3),
             'Original version-one local execution has no approved durable readback allowance; preserve it for explicit disposition')
         row = self.record();coordination = row['coordination']
         require(coordination is not None and coordination['permit']['token'] == permit.token,
@@ -1425,16 +1418,12 @@ class PersonalCoordinator:
                 require(previous['clock'] is not None, 'Readback owner exists before its original dispatch clock')
                 prepared = LocalGitExecution(directory, previous['id'], previous['clock'], samples=128, payload_bytes=65536)
                 require(not prepared.observations(), 'Unsubmitted readback has conflicting native execution')
-            operands = dict(id=previous['id'], network_requests=0, reconciliations=1)
-            self.guard.task_resource(self.task_id, 'charge', operands, self.authority.local_readback(coordination, previous))
         entry = dict(id=digest({'local-readback': permit.token, 'ordinal': len(rows)}), phase='PREPARED', clock=None)
         rows.append(entry)
         action_key = self.local_action(coordination['label'], attempt=permit.token)[0]
         row['actions'][action_key]['readbacks'] = deepcopy(rows)
-        self.save(row, _factual=True)  # Original readback intent precedes canonical charge and launch.
-        operands = dict(id=entry['id'], network_requests=0, reconciliations=1)
-        self.guard.task_resource(self.task_id, 'charge', operands, self.authority.local_readback(coordination, entry))
-        # Preparation and its canonical charge spend the cumulative task fuse.
+        self.save(row, _factual=True)  # Original readback intent precedes launch.
+        # Active preparation spends the cumulative task fuse.
         # The cleanup watchdog starts only when its native stage can dispatch.
         entry['clock'] = dict(kind='CLEANUP', domain=clock_domain(), started_ms=int(time.monotonic() * 1000),
             limit_ms=5000, limit_source='ATTEMPT')

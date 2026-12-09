@@ -16,7 +16,7 @@ import test_execution_clocks as clock_fixtures
 
 
 class AttemptSettlementTests(unittest.TestCase):
-    def setUp(self, *, task_ms=100000, attempts=3):
+    def setUp(self, *, task_ms=100000):
         self.f = clock_fixtures.ExecutionClockTests("runTest")
         self.f.setUp(); self.addCleanup(self.f.doCleanups)
         self.memory, self.guard, self.authority = self.f.memory, self.f.guard, self.f.authority
@@ -27,9 +27,6 @@ class AttemptSettlementTests(unittest.TestCase):
         self.spec = Requirement("contract:attempt-settlement", "gate:shared", ("done",))
         subject = self.guard.admission_subject("task", self.spec)
         self.identifier = self.guard.register("task", self.spec, self.authority.attest(subject, "admission"))
-        self.limits = dict(attempts=attempts, samples=4, payload_bytes=100)
-        proof = self.authority.attest(self.guard.resource_subject("task", self.identifier, self.limits), "resources")
-        self.guard.configure_resources("task", self.identifier, self.limits, proof)
         self.action = Action("fixture:coordinator", ActionKind.CHECK, "one bounded logical step", seconds=5)
         self.permit = self.guard.begin("task", self.identifier, self.action, logical_step="f" * 64)
         self.bind(self.permit)
@@ -41,6 +38,10 @@ class AttemptSettlementTests(unittest.TestCase):
 
     def item(self):
         return self.memory.observation()["state"]["progress_guard"]["requirements"][self.identifier]
+
+    def ordinal(self):
+        item = self.item()
+        return (item['active']['lineage'] if item['active'] is not None else item['last']['settlement']['lineage'])['ordinal']
 
     def facts(self, permit=None, **changes):
         permit = permit or self.permit
@@ -70,7 +71,7 @@ class AttemptSettlementTests(unittest.TestCase):
         self.assertEqual(self.settle(facts).kind, DecisionKind.ALLOW)
         checkpoint = self.memory.observation()["checkpoint"]
         historical = json.loads(git(self.memory.store, "show", checkpoint + ":state.json"))
-        self.assertEqual(self.item()["resources"]["used"]["attempts"], 1)
+        self.assertEqual(self.ordinal(), 1)
         self.assertTrue(self.item()["last"]["settlement"]["accounting_after_reservation_utc"])
         self.assertIsNone(self.item()["last"]["settlement"]["stop_observed_after_dispatch_limit"])
         self.assertIsNone(self.item()["approval"])
@@ -80,7 +81,7 @@ class AttemptSettlementTests(unittest.TestCase):
         successor = self.successor()
         self.assertNotEqual(successor.token, self.permit.token)
         self.assertEqual(self.item()["active"]["lineage"]["predecessor"], self.permit.token)
-        self.assertEqual(self.item()["resources"]["used"]["attempts"], 2)
+        self.assertEqual(self.ordinal(), 2)
         with self.assertRaises(GuardRefusal):self.successor()
         self.assertEqual(json.loads(git(self.memory.store, "show", checkpoint + ":state.json")), historical)
 
@@ -132,32 +133,77 @@ class AttemptSettlementTests(unittest.TestCase):
         self.assertIsNone(self.item()["approval"])
         with self.assertRaisesRegex(ADPError, "positively settled and eligible"):self.successor()
 
-    def test_request_charges_replay_once_and_exhaustion_survives_successor(self):
-        for seq in range(1, 5):self.guard.charge_resources("task", self.identifier, self.permit, seq, samples=1)
-        checkpoint = self.memory.observation()["checkpoint"]
-        self.guard.charge_resources("task", self.identifier, self.permit, 4, samples=1)
-        self.assertEqual(self.memory.observation()["checkpoint"], checkpoint)
-        with self.assertRaises(BudgetRefusal) as refused:
-            self.guard.charge_resources("task", self.identifier, self.permit, 5, samples=1)
-        self.assertEqual(refused.exception.reason, "RESOURCE_LIMIT_EXHAUSTED")
-        self.settle(self.facts())
-        successor = self.successor()
-        with self.assertRaises(BudgetRefusal):
-            self.guard.charge_resources("task", self.identifier, successor, 1, samples=1)
-        used = deepcopy(self.item()["resources"]["used"])
-        self.guard.configure_resources("task", self.identifier, self.limits, None)
-        self.assertEqual(self.item()["resources"]["used"], used)
+    def test_distinct_authenticated_steps_do_not_share_an_arbitrary_global_attempt_cap(self):
+        allowance = self.f.value()['allowance_ms']
+        for index in range(5):
+            self.settle(self.facts())
+            self.permit = self.new_semantic_attempt(self, index)
+            self.assertEqual(self.ordinal(), 1)
+        self.assertEqual(len(self.item()['resources']['roots']), 6)
+        self.assertEqual(self.f.value()['allowance_ms'], allowance)
+        self.assertEqual(self.item()['counters'], dict(failures=0, corrections=0, explorations=0, reviews=0, stalls=0))
 
-    def test_further_sequential_attempts_are_possible_without_branching_or_refill(self):
+    def test_fixed_three_total_attempts_exhaust_without_branching_reset_or_new_semantic_round(self):
         self.settle(self.facts())
         second = self.successor()
         self.settle(self.facts(second), second)
         third = self.successor(second.token)
         self.settle(self.facts(third), third)
-        with self.assertRaises(BudgetRefusal) as refused:self.successor(third.token)
-        self.assertEqual(refused.exception.reason, "ATTEMPT_LIMIT_EXHAUSTED")
-        self.assertEqual(self.item()["resources"]["used"]["attempts"], 3)
-        with self.assertRaisesRegex(ADPError, "positively settled and eligible"):self.successor(self.permit.token)
+        before = self.memory.observation()
+        self.assertEqual(self.ordinal(), 3)
+        self.assertEqual(self.guard.inspect('task', self.identifier).kind, DecisionKind.OPERATOR_DECISION_REQUIRED)
+        with self.assertRaises(GuardRefusal) as exhausted:self.successor(third.token)
+        self.assertEqual(exhausted.exception.decision.kind, DecisionKind.OPERATOR_DECISION_REQUIRED)
+        with self.assertRaises(GuardRefusal):self.successor(self.permit.token)
+        self.assertEqual(self.memory.observation(), before)
+        self.assertEqual(self.item()['forensic_round'], 0)
+        self.assertEqual(self.item()['counters'], dict(failures=0, corrections=0, explorations=0, reviews=0, stalls=0))
+
+    def test_literal_old_global_ordinal_settles_without_inferred_fixed_policy_or_refill(self):
+        # A literal old-format record exercises compatibility, not a prospective
+        # migration. Historical global ordinal 17 cannot mean per-step attempt 17.
+        with self.memory.transaction():
+            head, state, tasks = self.memory._start()
+            item = state['progress_guard']['requirements'][self.identifier]
+            roots = item['resources']
+            item['resources'] = dict(limits=dict(attempts=128, samples=128000, payload_bytes=134217728),
+                used=dict(attempts=17, samples=17000, payload_bytes=17 * 1048576),
+                root=roots['root'], roots=roots['roots'])
+            item['active']['lineage']['ordinal'] = 17
+            item['active'].update(resource_sequence=0, last_charge=None)
+            self.memory._checkpoint(head, state, tasks)
+        self.guard = ProgressGuard(self.memory, authority=self.authority, clock=lambda:self.f.now)
+        original = deepcopy(self.item()['resources'])
+        from adp.guard_schema import record
+        malformed = deepcopy(self.item())
+        del malformed['active']['resource_sequence']
+        del malformed['active']['last_charge']
+        with self.assertRaisesRegex(ADPError, 'fields'):
+            record(malformed, self.identifier, self.memory.repository_id)
+        facts = self.facts(usage=dict(samples=7, payload_bytes=100))
+        self.settle(facts)
+        item = self.item()
+        self.assertNotIn('lineage', item['last']['settlement'])
+        self.assertEqual(item['resources']['used'], original['used'])
+        self.assertEqual(item['resources']['observed'], dict(samples=7, payload_bytes=100))
+        before = self.memory.observation()
+        self.settle(facts)
+        self.assertEqual(self.memory.observation(), before)
+        with self.assertRaisesRegex(ADPError, 'Historical resource admission'):
+            self.successor(bind=False)
+        self.assertEqual(self.memory.observation(), before)
+
+    def test_known_remote_presence_and_rejection_keep_distinct_settled_facts(self):
+        for effect in ('PRESENT', 'REJECTED'):
+            other = AttemptSettlementTests('runTest');other.setUp();self.addCleanup(other.doCleanups)
+            facts = other.facts(dispatch='DISPATCHED', stop='STOPPED', effect=effect,
+                outcome='PASS' if effect == 'PRESENT' else 'ERROR', evidence=['fixture:provider:' + effect])
+            other.settle(facts)
+            self.assertEqual(other.item()['last']['settlement']['facts'], facts)
+            self.assertIsNone(other.item()['approval'])
+            if effect == 'PRESENT':
+                with self.assertRaisesRegex(ADPError, 'positively settled and eligible'):other.successor()
+            else:self.assertNotEqual(other.successor().token, other.permit.token)
 
     def test_crash_after_canonical_settlement_replays_without_double_charge(self):
         facts = self.facts()
@@ -170,7 +216,7 @@ class AttemptSettlementTests(unittest.TestCase):
         before = self.memory.observation()
         self.settle(facts)
         self.assertEqual(self.memory.observation(), before)
-        self.assertEqual(self.item()["resources"]["used"]["attempts"], 1)
+        self.assertEqual(self.ordinal(), 1)
 
     def test_unverified_facts_and_changed_source_or_task_budget_refuse(self):
         facts = self.facts()
@@ -197,21 +243,23 @@ class AttemptSettlementTests(unittest.TestCase):
         self.assertTrue(self.item()["last"]["settlement"]["accepted"])
         self.assertIsNotNone(self.item()["approval"])
 
-    def test_charge_crash_and_late_admission_do_not_renew_a_physical_attempt(self):
+    def test_dispatch_binding_reply_loss_and_late_reentry_do_not_renew_a_physical_attempt(self):
+        self.settle(self.facts())
+        second = self.successor(bind=False)
         checkpoint = self.memory._checkpoint
         def interrupted(*args, **kwargs):
             checkpoint(*args, **kwargs)
-            raise RuntimeError("fixture charge response lost")
-        with patch.object(self.memory, "_checkpoint", side_effect=interrupted), self.assertRaises(RuntimeError):
-            self.guard.charge_resources("task", self.identifier, self.permit, 1, samples=1)
-        self.guard.charge_resources("task", self.identifier, self.permit, 1, samples=1)
-        self.assertEqual(self.item()["resources"]["used"]["samples"], 1)
-        bound = self.item()["active"]["dispatch_clock"]
-        with patch("time.monotonic", return_value=(bound["started_ms"] + bound["limit_ms"] + 1) / 1000):
-            with self.assertRaises(BudgetRefusal) as refused:
-                self.guard.charge_resources("task", self.identifier, self.permit, 2, samples=1)
-        self.assertEqual(refused.exception.reason, "WORKER_TIME_EXHAUSTED")
-        self.assertEqual(self.item()["resources"]["used"]["samples"], 1)
+            raise RuntimeError('fixture dispatch-clock reply lost')
+        with patch.object(self.memory, '_checkpoint', side_effect=interrupted), self.assertRaises(RuntimeError):
+            self.bind(second)
+        bound = deepcopy(self.item()['active']['dispatch_clock'])
+        self.assertEqual(self.bind(second), bound)
+        self.assertEqual(self.ordinal(), 2)
+        with patch('time.monotonic', return_value=(bound['started_ms'] + bound['limit_ms'] + 1) / 1000):
+            self.assertEqual(self.bind(second), bound)
+            with self.assertRaises(BudgetRefusal) as refused:self.guard._attempt_remaining(bound)
+        self.assertEqual(refused.exception.reason, 'WORKER_TIME_EXHAUSTED')
+        self.assertEqual(self.ordinal(), 2)
 
     def test_unknown_fact_refinement_requires_positive_evidence_and_keeps_old_usage(self):
         facts = self.facts(dispatch="DISPATCHED", stop="UNKNOWN", effect="UNKNOWN", outcome="UNKNOWN",
@@ -221,7 +269,7 @@ class AttemptSettlementTests(unittest.TestCase):
             "evidence": [*facts["evidence"], "fixture:authenticated-stop-and-effect"], "elapsed_ms": 1500}
         self.settle(refined)
         self.assertEqual(self.item()["last"]["settlement"]["facts"], refined)
-        self.assertEqual(self.item()["resources"]["used"]["attempts"], 1)
+        self.assertEqual(self.ordinal(), 1)
         self.successor()
 
     def test_missing_telemetry_cannot_be_submitted_as_positive_nonlaunch(self):
@@ -254,7 +302,7 @@ class AttemptSettlementTests(unittest.TestCase):
         self.assertEqual(self.memory.observation(), before)
         second = self.successor()
         self.assertNotEqual(second.token, self.permit.token)
-        self.assertEqual(self.item()["resources"]["used"]["attempts"], 2)
+        self.assertEqual(self.ordinal(), 2)
 
     def test_interleaving_logical_labels_cannot_recreate_a_consumed_root(self):
         self.settle(self.facts())
@@ -271,7 +319,8 @@ class AttemptSettlementTests(unittest.TestCase):
         self.assertEqual(self.memory.observation(), before)
         third = self.successor(second.token)
         self.assertNotEqual(third.token, second.token)
-        self.assertEqual(self.item()["resources"]["used"]["attempts"], 3)
+        self.assertEqual(self.ordinal(), 2)
+        self.assertEqual(len(self.item()["resources"]["roots"]), 2)
 
     def test_authenticated_duration_overrun_remains_late_after_wall_rollback(self):
         self.f.now = 90
@@ -327,23 +376,17 @@ class AttemptSettlementTests(unittest.TestCase):
             self.assertEqual((bound["limit_ms"], bound["limit_source"]), (2000, "TASK"))
             now[0] += 2.5
             with self.assertRaises(BudgetRefusal) as refused:
-                other.guard.charge_resources("task", other.identifier, other.permit, 1, samples=1)
-            self.assertEqual(refused.exception.reason, "TASK_TIME_EXHAUSTED")
-            # Separate factual recovery admission consumes the original request
-            # allowance and grants no mutation/Worker dispatch or new task time.
-            subject = other.guard.reconciliation_subject("task", other.identifier, other.permit, 1)
-            proof = other.authority.attest(subject, "reconciliation")
-            other.guard.charge_reconciliation("task", other.identifier, other.permit, 1, proof)
-            self.assertEqual(other.item()["resources"]["used"]["samples"], 1)
-            self.assertEqual(other.item()["active"]["dispatch_clock"], bound)
+                other.guard._task_remaining({'execution_clock': other.f.value()}, require_active=True)
+            self.assertEqual(refused.exception.reason, 'TASK_TIME_EXHAUSTED')
+            self.assertEqual(other.item()['active']['dispatch_clock'], bound)
             other.f.now = 90
             facts = other.facts(dispatch="DISPATCHED", stop="STOPPED", outcome="TIMEOUT", elapsed_ms=2500,
                 evidence=["fixture:actual-task-limited-stop"], observed_at=90)
             other.settle(facts)
             self.assertTrue(other.item()["last"]["settlement"]["reported_duration_over_dispatch_limit"])
             self.assertIsNone(other.item()["last"]["settlement"]["facts"]["stopped_at"])
-            with self.assertRaisesRegex(ADPError, "Cumulative task allowance is exhausted"):
-                other.successor()
+            with self.assertRaises(BudgetRefusal) as refused:other.successor()
+            self.assertEqual(refused.exception.reason, 'TASK_TIME_EXHAUSTED')
 
     def test_retained_operational_error_reference_is_retryable_but_pass_and_fail_are_not(self):
         facts = self.facts(dispatch="DISPATCHED", stop="STOPPED", outcome="ERROR",
@@ -386,7 +429,7 @@ class AttemptSettlementTests(unittest.TestCase):
             other.settle(facts)
             self.assertEqual(other.item()["active"]["facts"], facts)
             self.assertEqual(other.guard.inspect("task", other.identifier).kind, DecisionKind.STOP_UNSAFE)
-            self.assertEqual(other.item()["resources"]["observed"], facts["usage"])
+            self.assertEqual((other.item()["active"]["facts"] if other.item()["active"] is not None else other.item()["last"]["settlement"]["facts"])["usage"], facts["usage"])
             checkpoint = other.memory.observation()["checkpoint"]
             other.settle(facts)
             self.assertEqual(other.memory.observation()["checkpoint"], checkpoint)
@@ -400,12 +443,12 @@ class AttemptSettlementTests(unittest.TestCase):
             other.settle(final)
             self.assertIsNone(other.item()["active"])
             self.assertEqual(other.item()["last"]["settlement"]["facts"], final)
-            self.assertEqual(other.item()["resources"]["observed"], facts["usage"])
+            self.assertEqual((other.item()["active"]["facts"] if other.item()["active"] is not None else other.item()["last"]["settlement"]["facts"])["usage"], facts["usage"])
             self.assertEqual(other.guard.inspect("task", other.identifier).kind, DecisionKind.STOP_UNSAFE)
             with self.assertRaises(ADPError):other.successor()
 
     def test_original_bounded_attempt_retains_uncertain_risk_without_becoming_dispatchable(self):
-        other = AttemptSettlementTests("runTest");other.setUp(attempts=8);self.addCleanup(other.doCleanups)
+        other = AttemptSettlementTests("runTest");other.setUp();self.addCleanup(other.doCleanups)
         permit = other.permit
         for index in range(3):
             if index:
@@ -462,7 +505,7 @@ class AttemptSettlementTests(unittest.TestCase):
             ReservedSafety(self.guard, permit).observe(claim)
         self.assert_legacy_transitions_cannot_clear_facts("legacy", identifier, permit, facts)
         before = self.memory.observation()
-        with self.assertRaisesRegex(ADPError, 'explicit finite resource admission is required'):
+        with self.assertRaisesRegex(ADPError, 'Factual legacy settlement grants no execution'):
             self.guard.begin('legacy', identifier, self.action)
         self.assertEqual(self.memory.observation(), before)
 
@@ -493,8 +536,8 @@ class AttemptSettlementTests(unittest.TestCase):
         self.settle(facts)
         self.assert_legacy_transitions_cannot_clear_facts("task", self.identifier, self.permit, facts)
 
-    def bounded_attempt(self, *, attempts=8):
-        other = AttemptSettlementTests('runTest');other.setUp(attempts=attempts);self.addCleanup(other.doCleanups)
+    def bounded_attempt(self):
+        other = AttemptSettlementTests('runTest');other.setUp();self.addCleanup(other.doCleanups)
         for index in range(3):
             other.settle(other.facts(dispatch='DISPATCHED', stop='STOPPED', effect='NONE', outcome='FAIL', verdict='FAIL',
                 result='fixture:retained-failed-result-' + str(index), evidence=['fixture:genuine-evaluation-' + str(index)]))
@@ -560,14 +603,19 @@ class AttemptSettlementTests(unittest.TestCase):
         self.assertEqual(other.item()['mode'], 'normal')
         self.assertIsNotNone(other.item()['approval'])
 
-    def test_bounded_operational_successor_keeps_original_physical_exhaustion_fence(self):
-        other = self.bounded_attempt(attempts=4)
-        other.settle(other.facts(dispatch='DISPATCHED', stop='STOPPED', effect='NONE', outcome='TIMEOUT', elapsed_ms=5000))
+    def test_bounded_operational_successors_exhaust_same_step_without_consuming_another_plan(self):
+        other = self.bounded_attempt()
+        plan = deepcopy(other.item()['plan'])
+        for ordinal in range(1, 4):
+            other.settle(other.facts(dispatch='DISPATCHED', stop='STOPPED', effect='NONE', outcome='TIMEOUT', elapsed_ms=5000))
+            self.assertEqual(other.ordinal(), ordinal)
+            if ordinal < 3:other.permit = other.successor()
         before = other.memory.observation()
-        with self.assertRaises(BudgetRefusal) as exhausted:other.successor()
-        self.assertEqual(exhausted.exception.reason, 'ATTEMPT_LIMIT_EXHAUSTED')
+        with self.assertRaises(GuardRefusal) as exhausted:other.successor()
+        self.assertEqual(exhausted.exception.decision.kind, DecisionKind.OPERATOR_DECISION_REQUIRED)
         self.assertEqual(other.memory.observation(), before)
-        self.assertEqual(other.item()['resources']['used']['attempts'], 4)
+        self.assertEqual(other.item()['plan'], plan)
+        self.assertEqual(other.item()['forensic_round'], 1)
 
     def test_executed_bounded_plan_cannot_restart_under_an_alternate_logical_label(self):
         other = self.bounded_attempt()
@@ -626,4 +674,4 @@ class AttemptSettlementTests(unittest.TestCase):
         other.guard.accept_settled('task', other.identifier, other.permit, measured, evidence=proof)
         self.assertEqual(other.guard.inspect('task', other.identifier).kind, DecisionKind.ALLOW)
         self.assertTrue(other.item()['last']['settlement']['accepted'])
-        self.assertEqual(other.item()['resources']['used']['attempts'], 5)
+        self.assertEqual(len(other.item()['resources']['roots']), 5)

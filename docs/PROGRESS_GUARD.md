@@ -1,7 +1,7 @@
 # Progress Guard — mandatory anti-loop contract
 
 The [#115 shared recovery contract](operations/RECOVERABLE_EXECUTION.md) assigns
-clock primitives to B and factual settlement/successor/resource transitions to C.
+clock primitives to B and factual settlement/successor transitions to C.
 The [#117 clock contract](operations/EXECUTION_CLOCKS.md) implements cumulative
 active time and a representative ordinary personal continuation boundary.
 Remaining adapter/lifecycle composition belongs to the separately assigned children.
@@ -23,8 +23,18 @@ Prospective factual reconciliation may retain an original active record under
 STOP_UNSAFE only when authenticated risk and unresolved stop/effect facts fence
 it. This is a nonactionable record: dispatch, successor admission and task pause
 remain refused. Later authentic stop/effect facts can close it without clearing
-the genuine risk. Resource allocations and measured usage remain separate,
-durable counters; authentic overrun is retained rather than capped or refunded.
+the genuine risk. Per-attempt measured usage and the existing process containment remain; authentic
+overrun is retained rather than capped or refunded. Prospective attempts have no
+cumulative output reservation or Issue-wide HTTP meter. Historical meter records
+keep their original meanings.
+
+The #118 fixed physical policy allows three total admissions for one stable
+logical step (initial plus two successors), using its existing lineage ordinal.
+Positive nonlaunch consumes an admission; only actual launch consumes a Worker
+role slot. Settlement/reconciliation does not consume another admission or a
+semantic Forensic round. Exhaustion preserves progress for an operator decision.
+There is no new configuration, extension mechanism or separate retry counter.
+See the [shared attempt and compatibility contract](operations/RECOVERABLE_EXECUTION.md#shared-physical-attempt-policy-118).
 
 **Status:** binding contract with the accepted M2 implementation described below (PR #8). Safety and honesty invariants remain mandatory; accepted M5 finite execution calls this boundary before work.
 
