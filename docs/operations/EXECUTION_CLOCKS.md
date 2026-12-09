@@ -1,0 +1,99 @@
+# Active time and durable operator waiting — #117
+
+This engineering change completes B's clock interface and a representative
+ordinary personal continuation consumer. Internal review is not operator
+acceptance, installation or main-branch/release acceptance. The other #115
+children retain their adapter, lifecycle and composed publication obligations.
+
+## Time meanings
+
+| Clock | Meaning and boundary |
+| --- | --- |
+| Task | One cumulative monotonic active interval in the existing M1 Task. Nested Workers and network spans count once, including preparation and cleanup. No retry or continuation refills the original allowance. |
+| Preparation | Finite inclusive admission/preparation watchdog. Network reads during preparation cannot consume a Worker that has not dispatched. |
+| Local | A dispatched local stage has its own bound. The existing LOCAL Watchdog excludes explicitly bounded request spans while retaining the absolute task fuse. |
+| Worker | Starts at actual dispatch through the existing Guard/native supervisor. Original UTC request metadata remains historical; it does not narrow the new dispatch clock. |
+| Network | An operation owns its finite Budget and each request its own watchdog. Current-request/uncertain-stop fences remain binding. Worker admission uses the operation/task clocks instead of its not-yet-started Worker deadline. |
+| Cleanup | Existing separately bounded termination/reaping and readback remain available after execution expires. Actual elapsed active time remains chargeable; cleanup never revives dispatch permission. |
+
+External provider/CI expiry, rate limits, credentials and policy validity keep
+their real meanings. This change adds no Issue-wide request cap, per-GET
+checkpoint, background scheduler, retry ledger or per-command protocol.
+
+## Ordinary foreground decision
+
+A new personal plan can explicitly select `--recoverable-execution`. The
+default and historical plans stay unchanged. Once that plan has an existing
+Task/clock, the ordinary `codex status --personal --for-operation resume`
+(or equivalent personal command) persists a continuation decision before
+returning it. Use the existing `--seconds` and optional CI choice arguments.
+
+The existing invocation lock and one M1 checkpoint atomically charge the active
+interval and save `waiting={decision,checkpoint}`. Repeated previews and cold
+reconnects preserve that decision and its remaining task allowance. Quiescent
+human delay does not run either the task or a future Worker clock.
+
+The returned `pc2` approval identifies the material scope, source/ref/files/
+administration, run and Worker evidence, original setup/profile, owner/generation,
+previous grant, requested machine-window duration and CI policy. Machine UTC,
+nonce, clock-only M1 checkpoints and CI-selection timestamps are excluded from
+this human identity. A changed material decision produces a new question; an
+old answer cannot approve it. A changed work contract/policy may require its
+existing explicit disposition, rather than a widened continuation.
+
+`codex resume --personal --reviewed <pc2 approval> --authorize-execution`
+admits the answer into bounded ACTIVE preparation. Its exact decision remains
+on the existing clock while current access/credential identity, source,
+requirements, prerequisites and project governance are read again through the
+ordinary production discovery/admission path. No execution grant is created
+until those checks pass. The current machine grant starts then, in the existing
+`personal_grant` field. It authorizes no product effect by itself: normal M2/M3,
+Worker, source and exact operation consent gates still apply.
+
+Crash before/after wait persistence uses ordinary M1 exact recovery. A response
+admission crash retains the same active preparation interval; reentry cannot
+restart its watchdog. A lost applied-grant response adopts that exact grant,
+including its original expiry, without another checkpoint. Expired replay does
+not renew it. `--seconds` selects a machine window and cannot extend task time.
+
+The prospective path requires an already admitted Task/clock. Initial setup
+before that boundary and legacy `pc1` continuations keep their existing strict
+expiry semantics; broader setup/lifecycle composition remains separately owned.
+Original enrollment, grants, receipts, budgets and outcomes are never rewritten.
+
+## Quiescence and clock domains
+
+The authority authenticates native stopped/nonexecution evidence and original
+canonical settlement/assignment ancestry, including incomplete unsuccessful
+predecessors. Accepted/incomplete status is not process-stop evidence. The Guard
+also refuses pending work, active reservations, unaccounted inbox deliveries,
+unsettled effects/validation and retained unknown network stops. A genuine
+judgment failure can remain unaccepted while factual time is paused. Unknown
+stops/effects retain their fences even after a reboot or namespace change.
+
+Within the same boot/time/PID-namespace domain, monotonic elapsed time is used
+without wall-clock arithmetic. At existing preparation, dispatch and settlement
+checkpoints, the clock records established usage and the next finite watchdog
+reservation. Native dispatch exposure includes the supervisor's existing
+separate reaping/snapshot bounds; authentic completion shrinks that exposure
+back to preparation. No additional Git checkpoint is made per HTTP request.
+
+When a different domain prevents subtraction, authentic quiescence is required
+before charging established usage plus that recorded interrupted reservation.
+`INTERRUPTED_BOUND` labels this conservative accounting; it asserts neither an
+elapsed duration nor process termination. Known usage is never capped/refunded.
+The remaining task allowance is preserved, rather than automatically charging
+the entire original open interval. An old interval without a recorded recovery
+bound refuses with that precise missing fact; missing historical timing stays
+missing. A new domain never renews an old physical Worker/request watchdog.
+
+The historical 60/300/128 profile and approximately 220.674-second publication
+entry remainder remain historical measurements. The deterministic narrowed-window
+control distinguishes local preparation, Worker dispatch, task, operation and
+request clocks. It does not identify the original live authorization invariant
+or prove that the later publication failed from time exhaustion.
+
+Focused proof lives in `tests_core/test_execution_clocks.py` and
+`tests_core/test_personal_clock_wait.py`, with source-attributed native dispatch
+and existing legacy-continuation regressions. All providers/participants are
+controlled and Git repositories disposable; no live pilot action is required.

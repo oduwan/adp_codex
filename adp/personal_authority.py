@@ -66,7 +66,7 @@ class PersonalAuthority:
         capture = _history_capture if _history_capture is not None else ({} if self.c.episode else None)
         observed = _observed
         if observed is None:
-            observed = self.c.factual() if kind in ("worker-settlement", "local-settlement", "local-readback") else (self.c.live(_history_capture=capture) if capture is not None else self.c.live())
+            observed = self.c.factual() if kind in ("worker-settlement", "local-settlement", "local-readback", "task-clock") else (self.c.live(_history_capture=capture) if capture is not None else self.c.live())
         body = {"schema_version": 1, "purpose": purpose, "subject": subject, "kind": kind,
             "payload": payload, "principal": principal, "approval": self.c.personal.intent["approval"],
             "generation": observed["state"]["generation"],
@@ -93,7 +93,7 @@ class PersonalAuthority:
     def verify(self, evidence, *, purpose, subject):
         try:
             capture = {} if self.c.episode else None
-            observed = self.c.factual() if purpose in ("settlement", "task-resources/charge") else (self.c.live(_history_capture=capture) if capture is not None else self.c.live())
+            observed = self.c.factual() if purpose in ("settlement", "task-resources/charge") or purpose.startswith("task-clock/") else (self.c.live(_history_capture=capture) if capture is not None else self.c.live())
             return self._verify(evidence, purpose=purpose, subject=subject,
                                 _observed=observed, _history_capture=capture)
         except BudgetRefusal:
@@ -128,7 +128,7 @@ class PersonalAuthority:
         The latter is not an old ALLOW: it must still be the canonical approval
         of this unchanged task context, with its actual original stopped Worker.
         """
-        if body["kind"] in ("worker-settlement", "local-settlement", "local-readback"):
+        if body["kind"] in ("worker-settlement", "local-settlement", "local-readback", "task-clock"):
             return self.c.recoverable() and observed == self.c.factual()
         if not self.c.episode:
             from .personal_continuation import identity
@@ -235,18 +235,36 @@ class PersonalAuthority:
         elif kind == "task-clock":
             fields(payload, "operation operands")
             operation, operands = payload["operation"], payload["operands"]
-            require(self.c.recoverable() and operation in ("admit", "start")
+            require(self.c.recoverable() and operation in ("admit", "start", "charge", "recover", "wait", "resume")
                     and purpose == "task-clock/" + operation and body["principal"] == "personal:operator"
                     and subject == self.c.guard.clock_subject(self.c.task_id, operation, operands),
                     "Current prospective clock admission differs")
             if operation == "admit":
+                self.c.live()
                 require(operands == {"allowance_ms": self.c.personal.plan["execution_semantics"]["task_ms"]},
                         "Task clock differs from approved original cumulative allowance")
-            else:
+            elif operation == "start":
                 from .runtime_limits import clock_domain
                 import time
+                # Starting a timer is not an execution grant. A delayed answer
+                # may start bounded read-only preparation under factual ownership.
                 require(operands["domain"] == clock_domain() and operands["at_ms"] <= int(time.monotonic() * 1000),
                         "Task interval cannot start in a different or future clock")
+                clock = (_observed or self.c.memory.observation())["tasks"][key(self.c.task_id)]["execution_clock"]
+                require(operands["recovery_ms"] == self.c.preparation_ms(clock), "Original preparation bound differs")
+            else:
+                from .personal_continuation import _subject
+                _subject(self.c, _fence=False, _clock=True)  # Actual native settled coverage, not status labels.
+                from .runtime_limits import clock_domain, clock_elapsed
+                import time
+                clock = (_observed or self.c.memory.observation())["tasks"][key(self.c.task_id)]["execution_clock"]
+                if operation == "recover":
+                    require(operands["domain"] == clock_domain(), "Recovery names another current domain")
+                elif operation == "charge":
+                    require(operands["elapsed_ms"] == clock_elapsed(clock["open"], clock_domain(), int(time.monotonic() * 1000)),
+                            "Charge must retain actual monotonic usage")
+                elif operation == "resume":
+                    require(operands["recovery_ms"] == self.c.preparation_ms(clock), "Original response preparation bound differs")
         elif kind == "local-stage":
             fields(payload, "label")
             coordination = self.c.record()["coordination"]

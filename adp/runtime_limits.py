@@ -30,26 +30,42 @@ def clock_record(value):
     require(value["open"] is None or value["waiting"] is None, "Active work cannot be waiting")
     if value["open"] is not None:
         row = value["open"]
-        fields(row, "id domain started_ms limit_ms")
+        fields(row, "id domain started_ms limit_ms" + (" observed_ms recovery_ms" if "recovery_ms" in row else "")
+               + (" decision" if "decision" in row else ""))
+        if "decision" in row:
+            _clock_decision(row["decision"])
         require(all(type(row[n]) is str and KEY.fullmatch(row[n]) for n in ("id", "domain")),
                 "Exact task interval and clock domain required")
         integer(row["started_ms"])
         integer(row["limit_ms"], 1)
+        if "recovery_ms" in row:
+            integer(row["observed_ms"])
+            integer(row["recovery_ms"], 1)
+            require(row["recovery_ms"] <= row["limit_ms"], "Recovery bound exceeds the original task interval")
         require(row["id"] == clock_identity(value, row["domain"], row["started_ms"]),
                 "Task interval identity has a stale sequence")
         require(row["limit_ms"] <= value["allowance_ms"] - value["charged_ms"],
                 "Task interval exceeds cumulative allowance")
     if value["waiting"] is not None:
         row = value["waiting"]
-        fields(row, "decision checkpoint")
-        require(type(row["decision"]) is str and KEY.fullmatch(row["decision"])
-                and type(row["checkpoint"]) is str and SHA.fullmatch(row["checkpoint"]),
-                "Exact pending decision/checkpoint required")
+        _clock_decision(row)
     if value["last"] is not None:
-        fields(value["last"], "id elapsed_ms")
+        fields(value["last"], "id elapsed_ms" + (" basis" if "basis" in value["last"] else "")
+               + (" decision" if "decision" in value["last"] else ""))
+        require(value["last"].get("basis", "MONOTONIC") in ("MONOTONIC", "INTERRUPTED_BOUND"), "Unknown clock charge basis")
+        if "decision" in value["last"]:
+            _clock_decision(value["last"]["decision"])
         require(type(value["last"]["id"]) is str and KEY.fullmatch(value["last"]["id"]),
                 "Exact closed task interval required")
         integer(value["last"]["elapsed_ms"])
+
+
+def _clock_decision(row):
+    from .schema import KEY, SHA, fields, require
+    fields(row, "decision checkpoint")
+    require(type(row["decision"]) is str and KEY.fullmatch(row["decision"])
+            and type(row["checkpoint"]) is str and SHA.fullmatch(row["checkpoint"]),
+            "Exact pending decision/checkpoint required")
 
 
 def clock_new(allowance_ms):
@@ -70,11 +86,13 @@ def clock_identity(clock, domain, at_ms):
     return digest({"sequence": clock["sequence"], "domain": domain, "started_ms": at_ms})
 
 
-def clock_start(clock, identity, domain, at_ms, limit_ms):
+def clock_start(clock, identity, domain, at_ms, limit_ms, recovery_ms=None):
     from .schema import require
     value = _clock_copy(clock)
     require(identity == clock_identity(value, domain, at_ms), "Task interval identity has a stale sequence")
     row = dict(id=identity, domain=domain, started_ms=at_ms, limit_ms=limit_ms)
+    if recovery_ms is not None:
+        row.update(observed_ms=0, recovery_ms=recovery_ms)
     require(value["waiting"] is None, "Resume the pending material decision first")
     require(value["open"] in (None, row), "Unsettled task interval; no replacement or renewal")
     require(value["last"] is None or value["last"]["id"] != identity,
@@ -90,9 +108,13 @@ def clock_charge(clock, identity, elapsed_ms):
     integer(elapsed_ms)
     closed = dict(id=identity, elapsed_ms=elapsed_ms)
     if value["open"] is None:
-        require(value["last"] == closed, "Task settlement conflicts with the original interval")
+        require(value["last"] is not None and all(value["last"][n] == v for n, v in closed.items()),
+                "Task settlement conflicts with the original interval")
         return value
     require(value["open"]["id"] == identity, "Task settlement names another interval")
+    require(elapsed_ms >= value["open"].get("observed_ms", 0), "Known task usage cannot be refunded")
+    if "decision" in value["open"]:
+        closed["decision"] = value["open"]["decision"]
     value["charged_ms"] += elapsed_ms  # Authentic overrun is retained, never capped/refunded.
     value.update(open=None, last=closed, sequence=value["sequence"] + 1)
     clock_record(value)
@@ -129,13 +151,52 @@ def clock_domain():
 
 
 def clock_elapsed(interval, domain, at_ms):
-    """Conservative crash charge; this mathematical fact is not stop evidence."""
+    """Actual elapsed time only within the original monotonic domain."""
     from .schema import integer, require
     integer(at_ms)
-    if interval["domain"] != domain:
-        return interval["limit_ms"]
+    require(interval["domain"] == domain, "Original clock domain is unavailable; reconcile its interrupted bound")
     require(at_ms >= interval["started_ms"], "Monotonic clock moved backwards")
     return at_ms - interval["started_ms"]
+
+
+def clock_sample(clock, domain, at_ms, recovery_ms):
+    """Checkpoint known usage at a logical boundary, with its finite watchdog.
+
+    This does not close, restart or renew the active interval. Network/Worker
+    nesting still counts the union once. It supplies no process-stop evidence.
+    """
+    from .schema import integer, require
+    value = _clock_copy(clock)
+    row = value["open"]
+    require(row is not None, "An active task interval is required")
+    elapsed = clock_elapsed(row, domain, at_ms)
+    integer(recovery_ms, 1)
+    require(elapsed >= row.get("observed_ms", 0), "Known task usage cannot decrease")
+    row.update(observed_ms=elapsed, recovery_ms=recovery_ms)
+    clock_record(value)
+    return value
+
+
+def clock_recover(clock, identity, domain):
+    """Charge established usage plus the interrupted watchdog reservation.
+
+    This is explicitly bounded accounting, not an elapsed-time or stop claim.
+    The owning Guard separately requires authentic quiescence. Old intervals
+    without a recorded recovery bound cannot acquire invented timing evidence.
+    """
+    from .schema import KEY, require
+    require(type(domain) is str and KEY.fullmatch(domain), "Current clock domain identity required")
+    value = _clock_copy(clock)
+    row = value["open"]
+    if row is None:
+        require(value["last"] is not None and value["last"]["id"] == identity
+                and value["last"].get("basis") == "INTERRUPTED_BOUND", "Different interrupted interval")
+        return value
+    require(row["id"] == identity and row["domain"] != domain, "Recovery requires the original interrupted clock domain")
+    require("recovery_ms" in row, "Original interval has no recorded interrupted watchdog bound")
+    value = clock_charge(value, identity, row["observed_ms"] + row["recovery_ms"])
+    value["last"]["basis"] = "INTERRUPTED_BOUND"
+    return value
 
 
 def attempt_remaining(bound):

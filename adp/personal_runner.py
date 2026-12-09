@@ -225,11 +225,16 @@ class PersonalCoordinator:
             self.guard.task_clock(self.task_id, "admit", operands, self.authority.task_clock("admit", operands))
         clock = self.memory.observation()["tasks"][key(self.task_id)]["execution_clock"]
         require(clock["waiting"] is None, "Resume the exact pending material decision before active work")
+        from .runtime_limits import clock_domain
+        if clock["open"] is not None and clock["open"]["domain"] != clock_domain():
+            operands = {"identity": clock["open"]["id"], "domain": clock_domain()}
+            self.guard.task_clock(self.task_id, "recover", operands, self.authority.task_clock("recover", operands))
+            clock = self.memory.observation()["tasks"][key(self.task_id)]["execution_clock"]
         if clock["open"] is None:
             from .runtime_limits import clock_domain, clock_identity
             domain, at = clock_domain(), int(time.monotonic() * 1000)
             operands = {"identity": clock_identity(clock, domain, at), "domain": domain, "at_ms": at,
-                "limit_ms": clock["allowance_ms"] - clock["charged_ms"]}
+                "limit_ms": clock["allowance_ms"] - clock["charged_ms"], "recovery_ms": self.preparation_ms(clock)}
             self.guard.task_clock(self.task_id, "start", operands, self.authority.task_clock("start", operands))
         profile = self.personal.plan['execution_semantics']
         if profile['version'] == 2:
@@ -237,6 +242,16 @@ class PersonalCoordinator:
             self.guard.task_resource(self.task_id, 'admit', limits, self.authority.task_resources('admit', limits))
         else:
             self.guard._task_remaining(self.memory.observation()["tasks"][key(self.task_id)], require_active=True)
+
+    def preparation_ms(self, clock):
+        """Existing finite preparation profile, capped by the original task fuse."""
+        from .runtime_limits import LEGACY, BudgetRefusal
+        remaining = clock["allowance_ms"] - clock["charged_ms"]
+        if remaining <= 0:
+            raise BudgetRefusal("TASK_TIME_EXHAUSTED", "Cumulative active task allowance exhausted")
+        profile = self.personal.plan["execution_semantics"]
+        seconds = profile.get("runtime_limits", LEGACY.values())["operation_timeout_seconds"]
+        return min(remaining, seconds * 1000)
 
     def episode_fence(self):
         """Final nonblocking consent/owner check after full evidence validation."""
@@ -475,9 +490,9 @@ class PersonalCoordinator:
         self.live()
 
     @historical_operation
-    def fresh(self, *, _history_capture=None, _reconcile=False):
+    def fresh(self, *, _history_capture=None, _reconcile=False, _continuation=False):
         """Complete remote admission; routine local transitions use local()."""
-        self.live()
+        self.factual() if _continuation else self.live()
         if self.track is not None and self.track.selection is None:
             raise PersonalBlocked("FRESH_ENROLLMENT_REQUIRED", "Retain the frozen track as historical evidence; prepare a new isolated current selector enrollment.")
         plan = self.personal.plan
@@ -536,7 +551,10 @@ class PersonalCoordinator:
             require(not plan["native_prerequisites"], "Native prerequisites need independent acceptance before this task can be READY")
         require(observation.facts["branch_rules"] == plan["branch_rules"],
                 "Branch requirements changed; preserve this enrollment and obtain an operator disposition")
-        self.live(_history_capture=_history_capture) if _history_capture is not None else self.live()
+        if _continuation:
+            self.factual()  # Read-only current admission, never an expired dispatch grant.
+        else:
+            self.live(_history_capture=_history_capture) if _history_capture is not None else self.live()
         return observation
 
     def original_matches(self, issue, *, allow_closed=False):
@@ -1004,8 +1022,10 @@ class PersonalCoordinator:
         from .runtime_limits import operation_scope, settings_for
         from .discovery_schema import contract_digest
         p = self.personal.plan
+        seconds = (self.guard._task_remaining(self.memory.observation()["tasks"][key(self.task_id)], require_active=True) / 1000
+            if "attempt" in worker else min(p["window"]["expires_at"], worker["request"]["deadline"]) - self.clock())
         with operation_scope(settings_for(self.transport), name="personal.worker_admission",
-                seconds=min(p["window"]["expires_at"], worker["request"]["deadline"]) - self.clock()):
+                seconds=seconds):
             observation = self.fresh()
         selected = next(i for i in observation.snapshot.issues if i.identity.issue_id == p["issue_id"])
         require(contract_digest(typed(Issue, worker["context"]["original"]), **p["contract_policy"]) == contract_digest(selected, **p["contract_policy"]),

@@ -4,6 +4,16 @@ See the [#115 minimum recovery fields and compatibility rules](operations/RECOVE
 for the assigned prospective clock/attempt/settlement change. The A checkpoint
 does not yet change the implemented canonical schema or old historical records.
 
+The optional existing task `execution_clock` now admits prospective
+`open.observed_ms` and `open.recovery_ms` fields: established same-domain usage
+and the finite watchdog reservation at the latest logical boundary. A response
+in preparation can retain its original `decision` on that interval (and its last
+charge) for crash recovery. `last.basis=INTERRUPTED_BOUND` distinguishes bounded
+cross-domain accounting from measured elapsed time. These are additions to the
+same clock, not a second journal. Historical intervals without these fields
+remain readable and acquire no inferred timing or stop evidence. See the
+[clock and continuation contract](operations/EXECUTION_CLOCKS.md).
+
 D2 implements the accepted [D1 specification](https://github.com/oduwan/adp_codex/issues/76#issuecomment-7280648094).
 This branch is under review. The previously accepted distributed implementations
 and qualification results remain historical at `2627d57`; they are not a second

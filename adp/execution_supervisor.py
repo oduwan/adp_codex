@@ -121,8 +121,12 @@ def descendants():
     return found - {os.getpid()}
 
 
+REAP_SECONDS = 5
+WORKSPACE_SECONDS = 3
+
+
 def terminate_and_reap():
-    end = time.monotonic() + 5
+    end = time.monotonic() + REAP_SECONDS
     while time.monotonic() < end:
         # Freeze the current forest before killing. The subreaper preserves
         # ancestry when a parent exits, so detached children remain observable.
@@ -169,7 +173,7 @@ def workspace_snapshot(root, admitted):
     process = subprocess.Popen([sys.executable, str(Path(__file__).with_name('execution_containment.py')), str(root), admitted],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
-        raw, _ = process.communicate(timeout=3)
+        raw, _ = process.communicate(timeout=WORKSPACE_SECONDS)
         if process.returncode == 0 and len(raw) <= 4096:
             value = json.loads(raw)
             if type(value) is dict and set(value) == {'source', 'administration', 'revision', 'outside', 'admitted'}:

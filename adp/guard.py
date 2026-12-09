@@ -71,8 +71,8 @@ class ProgressGuard:
         existing authority. No timer predicate establishes process containment.
         Legacy tasks are untouched until explicit clock admission.
         """
-        from .runtime_limits import clock_new, clock_start, clock_charge, clock_wait, clock_resume
-        require(operation in ("admit", "start", "charge", "wait", "resume"), "Unknown task clock operation")
+        from .runtime_limits import clock_new, clock_start, clock_charge, clock_wait, clock_resume, clock_recover
+        require(operation in ("admit", "start", "charge", "recover", "wait", "resume"), "Unknown task clock operation")
         with self.memory.transaction():
             head, state, tasks = self.memory._start()
             task = self.memory._task(tasks, task_id)
@@ -88,8 +88,13 @@ class ProgressGuard:
                 require(old is not None, "Explicit active-time admission is required")
                 if operation == "start":
                     from .schema import fields
-                    fields(operands, "identity domain at_ms limit_ms")
+                    fields(operands, "identity domain at_ms limit_ms" + (" recovery_ms" if "recovery_ms" in operands else ""))
                     updated = clock_start(old, **operands)
+                elif operation == "recover":
+                    from .schema import fields
+                    fields(operands, "identity domain")
+                    self._clock_quiescent(state, task)
+                    updated = clock_recover(old, **operands)
                 elif operation == "charge":
                     from .schema import fields
                     fields(operands, "identity elapsed_ms")
@@ -97,23 +102,49 @@ class ProgressGuard:
                     updated = clock_charge(old, **operands)
                 else:
                     from .schema import fields
-                    fields(operands, "decision checkpoint")
+                    fields(operands, "decision checkpoint" + (" settle" if "settle" in operands else "")
+                           + (" recovery_ms" if "recovery_ms" in operands else "")
+                           + (" previous" if "previous" in operands else ""))
+                    pending = {n: operands[n] for n in ("decision", "checkpoint")}
                     if operation == "wait":
                         # The proof authenticates private/runtime boundaries;
                         # these canonical facts must independently be quiescent.
                         self._clock_quiescent(state, task)
-                        require(old["waiting"] == operands or operands["checkpoint"] == head,
+                        require(old["waiting"] == pending or operands["checkpoint"] == head,
                                 "Wait names a stale checkpoint")
-                        updated = clock_wait(old, **operands)
+                        updated = old
+                        require("settle" not in operands or operands["settle"] is True, "Explicit atomic settlement required")
+                        if "previous" in operands:
+                            require(operands["checkpoint"] == head, "Replacement wait needs the current checkpoint")
+                            updated = clock_resume(old, **operands["previous"])
+                        if operands.get("settle") is True and old["open"] is not None:
+                            from .runtime_limits import clock_domain, clock_elapsed
+                            domain = clock_domain()
+                            interval = old["open"]
+                            updated = (clock_charge(updated, interval["id"], clock_elapsed(interval, domain, int(time.monotonic() * 1000)))
+                                if interval["domain"] == domain else clock_recover(updated, interval["id"], domain))
+                        require("recovery_ms" not in operands, "Wait cannot admit another interval")
+                        updated = clock_wait(updated, **pending)
                     else:
-                        updated = clock_resume(old, **operands)
+                        require("settle" not in operands, "Resume cannot settle another interval")
+                        require("previous" not in operands, "Resume cannot replace the decision")
+                        updated = clock_resume(old, **pending)
+                        if "recovery_ms" in operands:
+                            from .runtime_limits import clock_domain, clock_identity
+                            domain, at = clock_domain(), int(time.monotonic() * 1000)
+                            updated = clock_start(updated, clock_identity(updated, domain, at), domain, at,
+                                updated["allowance_ms"] - updated["charged_ms"], operands["recovery_ms"])
+                            updated["open"]["decision"] = pending
             if old != updated:
                 task["execution_clock"] = updated
                 self.memory._checkpoint(head, state, tasks)
             return copy.deepcopy(updated)
 
     def _clock_quiescent(self, state, task):
-        require(all(a["status"] == "accepted" for a in task["assignments"].values()),
+        # An incomplete assignment can be a positively settled failure or
+        # nonexecution. The authenticated clock proof must verify those native
+        # facts; neither incomplete nor accepted status alone proves a stop.
+        require(all(a["status"] in ("accepted", "incomplete") for a in task["assignments"].values()),
                 "Active or uncertain assignments cannot be paused")
         require(all(r["active"] is None for r in state["progress_guard"]["requirements"].values()
                     if task["key"] in r["tasks"]), "Active Guard work cannot be paused")
@@ -472,6 +503,7 @@ class ProgressGuard:
                     preparation_clock={"kind": "PREPARATION", "domain": clock_domain(),
                         "started_ms": int(time.monotonic() * 1000), "limit_ms": preparation * 1000,
                         "limit_source": "PREPARATION"}, dispatch_clock=None)
+                self._sample_task_clock(task, item["active"]["preparation_clock"])
             if bounded:
                 item["mode"] = "running"
             return token
@@ -555,6 +587,16 @@ class ProgressGuard:
         return attempt_remaining(bound)
 
     @staticmethod
+    def _sample_task_clock(task, bound):
+        clock = task.get("execution_clock")
+        if clock is not None and clock["open"] is not None and "recovery_ms" in clock["open"]:
+            from .runtime_limits import clock_sample
+            from .execution_supervisor import REAP_SECONDS, WORKSPACE_SECONDS
+            cleanup_ms = (2 * REAP_SECONDS + WORKSPACE_SECONDS) * 1000 if bound.get("kind") in ("WORKER", "LOCAL") else 0
+            task["execution_clock"] = clock_sample(clock, bound["domain"], bound["started_ms"],
+                min(bound["limit_ms"] + cleanup_ms, clock["open"]["limit_ms"]))
+
+    @staticmethod
     def _task_remaining(task, *, require_active=False):
         from .runtime_limits import clock_domain, clock_elapsed, BudgetRefusal
         clock = task.get("execution_clock")
@@ -596,6 +638,7 @@ class ProgressGuard:
                 "limit_ms": min(seconds * 1000, task_remaining),
                 "limit_source": "TASK" if task_remaining <= seconds * 1000 else "ATTEMPT"}
             active["dispatch_clock"] = bound
+            self._sample_task_clock(task, bound)
             return copy.deepcopy(bound)
         return self._change(task_id, identifier, transition)[0]
 
@@ -672,6 +715,11 @@ class ProgressGuard:
                     "stop_observed_after_dispatch_limit": stop_after,
                     "accepted": False, "acceptance": None}}
             item["active"] = None
+            if "preparation_clock" in active:
+                from .runtime_limits import clock_domain
+                interval = task.get("execution_clock", {}).get("open")
+                if interval is not None and interval["domain"] == clock_domain():
+                    self._sample_task_clock(task, {**active["preparation_clock"], "started_ms": int(time.monotonic() * 1000)})
             if facts["risk"] is not None or usage_overrun:
                 self._terminal(item, "Authentic safety/authority/containment hazard", unsafe=True)
             elif active['bounded']:

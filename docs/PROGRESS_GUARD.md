@@ -2,13 +2,22 @@
 
 The [#115 shared recovery contract](operations/RECOVERABLE_EXECUTION.md) assigns
 clock primitives to B and factual settlement/successor/resource transitions to C.
-At the A integration checkpoint these remain open implementation requirements;
-the existing late-expiry behavior below is not claimed repaired by fixture work.
+The [#117 clock contract](operations/EXECUTION_CLOCKS.md) implements cumulative
+active time and a representative ordinary personal continuation boundary.
+Remaining adapter/lifecycle composition belongs to the separately assigned children.
 The new explicit `settle` entry records authenticated factual outcomes after
 expiry, and `accept_settled` separately requires current independent progress.
 The legacy `observe`/`abandon` contract below remains unchanged for old callers
 until the assigned adapters consume the new shared interface; historical
 terminal records are never normalized or reset.
+
+Clock quiescence is independent of judgment acceptance. An `incomplete`
+assignment can be a safely stopped unsuccessful or positively nonexecuted
+predecessor. The clock authority must authenticate every assignment against its
+original native settled row and canonical ancestry; an incomplete status alone
+proves nothing. Pending assignments, active Guard work, unsettled external
+effects/validation, inbox deliveries and network-stop hazards still refuse a
+pause. Factual clock accounting grants no execution ALLOW or product acceptance.
 
 Prospective factual reconciliation may retain an original active record under
 STOP_UNSAFE only when authenticated risk and unresolved stop/effect facts fence

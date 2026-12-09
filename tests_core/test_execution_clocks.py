@@ -10,7 +10,7 @@ from adp.errors import ADPError
 from adp.guard import ProgressGuard
 from adp.memory import Memory
 from adp.runtime_limits import (BudgetRefusal, Watchdog, clock_charge, clock_domain,
-    clock_elapsed, clock_identity, clock_new, clock_resume, clock_start, clock_wait)
+    clock_elapsed, clock_identity, clock_new, clock_resume, clock_start, clock_wait, clock_sample, clock_recover)
 from adp.schema import key
 from adp.storage import atomic
 from test_guard import SyntheticAuthority
@@ -146,7 +146,10 @@ class ExecutionClockTests(unittest.TestCase):
         clock = clock_new(10000)
         clock = clock_start(clock, clock_identity(clock, "d" * 64, 1000), "d" * 64, 1000, 10000)
         self.assertEqual(clock_elapsed(clock["open"], "d" * 64, 1500), 500)
-        self.assertEqual(clock_elapsed(clock["open"], "e" * 64, 1), 10000)
+        with self.assertRaisesRegex(ADPError, "Original clock domain is unavailable"):
+            clock_elapsed(clock["open"], "e" * 64, 1)
+        with self.assertRaisesRegex(ADPError, "no recorded interrupted watchdog"):
+            clock_recover(clock, clock["open"]["id"], "e" * 64)
         with self.assertRaisesRegex(ADPError, "moved backwards"):
             clock_elapsed(clock["open"], "d" * 64, 999)
         original = clock_domain()
@@ -157,6 +160,33 @@ class ExecutionClockTests(unittest.TestCase):
         with patch("adp.runtime_limits.os.readlink", side_effect=lambda path:
                 "time:[another]" if path == "/proc/self/ns/time" else real_readlink(path)):
             self.assertNotEqual(clock_domain(), original)
+
+    def test_domain_recovery_preserves_known_usage_and_charges_only_interrupted_bound(self):
+        clock = clock_new(100000)
+        identity = clock_identity(clock, "d" * 64, 1000)
+        clock = clock_start(clock, identity, "d" * 64, 1000, 100000, recovery_ms=5000)
+        clock = clock_sample(clock, "d" * 64, 2500, 3000)
+        with self.assertRaisesRegex(ADPError, "cannot decrease"):
+            clock_sample(clock, "d" * 64, 2000, 3000)
+        with self.assertRaisesRegex(ADPError, "cannot be refunded"):
+            clock_charge(clock, identity, 1000)
+        closed = clock_recover(clock, identity, "e" * 64)
+        self.assertEqual(closed["charged_ms"], 4500)
+        self.assertEqual(closed["last"]["basis"], "INTERRUPTED_BOUND")
+        self.assertEqual(clock_recover(closed, identity, "e" * 64), closed)
+        self.assertEqual(closed["allowance_ms"], 100000)
+
+    def test_atomic_wait_charges_once_and_refuses_active_or_unknown_work(self):
+        self.step("admit", allowance_ms=10000)
+        self.start()
+        with patch("adp.runtime_limits.clock_domain", return_value="d" * 64), patch("time.monotonic", return_value=2.5):
+            checkpoint = self.memory.observation()["checkpoint"]
+            result = self.step("wait", decision="f" * 64, checkpoint=checkpoint, settle=True)
+        self.assertEqual((result["charged_ms"], result["open"]), (1500, None))
+        self.assertEqual(result["waiting"], dict(decision="f" * 64, checkpoint=checkpoint))
+        before = self.memory.observation()
+        self.step("wait", decision="f" * 64, checkpoint=checkpoint, settle=True)
+        self.assertEqual(self.memory.observation(), before)
 
     def test_unknown_validation_stop_cannot_be_waiting(self):
         task = self.memory.observation()["tasks"][key("task")]

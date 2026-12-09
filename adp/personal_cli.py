@@ -55,6 +55,7 @@ def choices(parser):
     parser.add_argument("--check", action="append", default=[], help="Existing project-prescribed native check name")
     parser.add_argument("--accept-native-job-records", action="store_true", help="Explicitly accept native job records as attempts, preserving unknown test counts")
     parser.add_argument("--seconds", type=int, default=None, help="Original or explicitly continued finite personal window, 60..3600 seconds")
+    parser.add_argument("--recoverable-execution", action="store_true", help="Select cumulative active task time and durable continuation decisions for a new plan")
     parser.add_argument("--use-redundant-copy", action="store_true", help="Best-effort portable backup after actual PR open/completion only")
     parser.add_argument("--backup-repository", help="Optional GitHub owner/repo; requires backup opt-in")
 
@@ -480,6 +481,7 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                         workspace=args.feature_workspace, commit_message=args.commit_message, commit_body=args.commit_body,
                         checks=tuple(args.check), accept_native_job_records=args.accept_native_job_records, seconds=args.seconds if args.seconds is not None else 1800,
                         github_ci=args.github_ci,
+                        recoverable_execution=getattr(args, "recoverable_execution", False),
                         use_redundant_copy=getattr(args, "use_redundant_copy", False), backup_repository=getattr(args, "backup_repository", None))
                     p, original, docs = plan_personal(observation, owner, selected,
                         approved=getattr(args, "approve", None), ci_transport=ci_transport, clock=clock)
@@ -501,7 +503,7 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
             else:
                 c = PersonalCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock)
             if action in ("run", "resume", "handoff", "cancel", "supersede"):
-                if action == "resume" and (args.reviewed or "").startswith("pc1."):
+                if action == "resume" and (args.reviewed or "").startswith(("pc1.", "pc2.")):
                     from .personal_continuation import apply
                     report["result"] = apply(c, reviewed=args.reviewed, authorized=args.authorize_execution,
                         seconds=args.seconds, github_ci=args.github_ci)
