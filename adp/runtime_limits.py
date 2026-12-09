@@ -61,11 +61,16 @@ def clock_record(value):
 
 
 def _clock_decision(row):
-    from .schema import KEY, SHA, fields, require
-    fields(row, "decision checkpoint")
+    from .schema import KEY, SHA, fields, integer, require
+    fields(row, "decision checkpoint" + (" choice" if "choice" in row else ""))
     require(type(row["decision"]) is str and KEY.fullmatch(row["decision"])
             and type(row["checkpoint"]) is str and SHA.fullmatch(row["checkpoint"]),
             "Exact pending decision/checkpoint required")
+    if "choice" in row:
+        fields(row["choice"], "seconds github_ci")
+        integer(row["choice"]["seconds"], 60)
+        require(row["choice"]["seconds"] <= 3600 and type(row["choice"]["github_ci"]) is bool,
+                "Invalid pending continuation choice")
 
 
 def clock_new(allowance_ms):
@@ -121,10 +126,12 @@ def clock_charge(clock, identity, elapsed_ms):
     return value
 
 
-def clock_wait(clock, decision, checkpoint):
+def clock_wait(clock, decision, checkpoint, choice=None):
     from .schema import require
     value = _clock_copy(clock)
     pending = dict(decision=decision, checkpoint=checkpoint)
+    if choice is not None:
+        pending["choice"] = dict(choice)
     require(value["open"] is None and value["waiting"] in (None, pending),
             "Active or different pending work cannot be paused")
     value["waiting"] = pending
@@ -132,10 +139,13 @@ def clock_wait(clock, decision, checkpoint):
     return value
 
 
-def clock_resume(clock, decision, checkpoint):
+def clock_resume(clock, decision, checkpoint, choice=None):
     from .schema import require
     value = _clock_copy(clock)
-    require(value["waiting"] == dict(decision=decision, checkpoint=checkpoint),
+    pending = dict(decision=decision, checkpoint=checkpoint)
+    if choice is not None:
+        pending["choice"] = dict(choice)
+    require(value["waiting"] == pending,
             "Material decision changed; the old answer cannot authorize it")
     value["waiting"] = None
     return value

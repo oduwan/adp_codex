@@ -155,7 +155,8 @@ def _subject(c, *, _fence=True, _clock=False):
     if c.track is not None:
         c.track.require_attachment()
         require(c.track.next_record() is None, "Retained successor transition must reconcile before continuation")
-    c.check_administration(c.record())
+    if not _clock:
+        c.check_administration(c.record())
     require(not observed["inbox_count"] and not list(c.memory.control.glob("network-stop-*.json")),
             "Reconcile deliveries and confirmed transport stops first")
     guards = observed["state"]["progress_guard"]["requirements"]
@@ -174,8 +175,9 @@ def _subject(c, *, _fence=True, _clock=False):
         c.workers.fence()
     workers = c.workers.records()
     task = observed["tasks"].get(key(c.task_id))
-    require(task is None or all(a["worker"] in {"worker:" + w["request"]["id"] for w in workers}
-        for a in task["assignments"].values()), "Unmapped M1 assignment cannot be paused")
+    require(task is None or all(any(w["assignment"] == {"assignment_id": identifier, "task_key": task["key"],
+        **{n: a[n] for n in ("generation", "worker", "source_revision")}} for w in workers)
+        for identifier, a in task["assignments"].items()), "Unmapped M1 assignment cannot be paused")
     require(all(c.workers.settled(w, _observed=observed) for w in workers), "Reconcile original Workers first")
     for worker in workers:
         if worker["phase"] == "ACCOUNTED":
@@ -208,13 +210,16 @@ def _subject(c, *, _fence=True, _clock=False):
         "source": value(root, "rev-parse", "HEAD"), "ref": value(root, "symbolic-ref", "HEAD"),
         "files": source_seal(root), "administration": admin_seal(root)}
     expected_ref = "refs/heads/" + p["feature"]["branch"] if root == c.personal.feature else p["checkout"]["ref"]
-    require(subject["source"] == row["revision"] and subject["ref"] == expected_ref,
-            "Current retained source/ref changed")
+    if not _clock:
+        require(subject["source"] == row["revision"] and subject["ref"] == expected_ref,
+                "Current retained source/ref changed")
     dirty = value(root, "status", "--porcelain", "--untracked-files=all")
     if dirty and not _clock:
         matches = [w for w in workers if w["request"]["workspace"] == str(root)
             and w["result_source"] == subject["files"] and w["result_admin"] == subject["administration"]]
         require((row["phase"] in ("STAGE", "CANDIDATE", "COMMIT") and matches)
+                or (c.recoverable() and row["phase"] == "DEVELOP" and any(w["purpose"] == "develop"
+                    and w["phase"] == "SETTLED" and c.guard.retryable(w["attempt"]["facts"]) for w in matches))
                 or _staged_candidate(c, row, workers, subject, observed),
                 "Uncommitted source/index must match an actual accounted retained Worker")
     return observed, subject
@@ -224,6 +229,12 @@ def preview(c, *, seconds=None, github_ci=None, approved=None):
     from .personal_ci import github_ci_required
     task = c.memory.observation()["tasks"].get(key(c.task_id))
     if c.recoverable() and task is not None and "execution_clock" in task:
+        current = c.personal.plan
+        if (c.personal.grant is not None and seconds is None
+                and (github_ci is None or github_ci is github_ci_required(current))
+                and current["window"]["issued_at"] <= c.clock() < current["window"]["expires_at"]
+                and task["execution_clock"]["waiting"] is None):
+            return None  # The accepted current decision reaches ordinary execution preview.
         from .execution_memory import invocation_lock
         with invocation_lock(c.memory.control, memory=c.memory):
             return _clock_preview(c, seconds=seconds, github_ci=github_ci, approved=approved)
@@ -298,15 +309,25 @@ def _clock_proposal(c, *, seconds, github_ci, for_clock=False):
     """The existing continuation operands, with a durable human decision."""
     from .personal_ci import github_ci_required
     observed, subject = _subject(c, _fence=False, _clock=for_clock)
+    clock = observed["tasks"][key(c.task_id)]["execution_clock"]
+    pending = clock["waiting"] or (clock["open"] or clock["last"] or {}).get("decision", {})
+    require(not pending or "choice" in pending or seconds is not None and github_ci is not None,
+            "Retained decision choices missing; supply the original seconds and CI selection")
+    chosen_before = pending.get("choice", {})
+    if seconds is None:
+        seconds = chosen_before.get("seconds")
+    if github_ci is None:
+        github_ci = chosen_before.get("github_ci")
     duration = 3600 if seconds is None else seconds
     require(type(duration) is int and 60 <= duration <= 3600, "Choose 60..3600 execution seconds")
     require(github_ci is None or type(github_ci) is bool, "CI policy must be boolean")
     ci = github_ci_required(c.personal.plan) if github_ci is None else github_ci
+    now = c.clock()
     chosen = selection(c.personal) if ci is github_ci_required(c.personal.plan) else {
-        "policy": digest({"setup": c.personal.intent["approval"], "github_ci": ci}), "selected_at": c.clock()}
+        "policy": digest({"setup": c.personal.intent["approval"], "github_ci": ci}), "selected_at": now}
     grant = {"task": c.task_id, "setup": c.personal.intent["approval"], "previous": identity(c.personal),
         "checkpoint": observed["checkpoint"], "generation": observed["state"]["generation"],
-        "issued_at": c.clock(), "expires_at": c.clock() + duration, "nonce": secrets.token_hex(16),
+        "issued_at": now, "expires_at": now + duration, "nonce": secrets.token_hex(16),
         "ci": ci, "selection": chosen, "subject": subject}
     return observed, grant
 
@@ -319,7 +340,8 @@ def _clock_preview(c, *, seconds=None, github_ci=None, approved=None):
     c.preparation_ms(clock)  # --seconds cannot extend an exhausted task allowance.
     pending = clock["waiting"]
     if pending is None or pending["decision"] != token[4:]:
-        operands = {"decision": token[4:], "checkpoint": observed["checkpoint"], "settle": True}
+        operands = {"decision": token[4:], "checkpoint": observed["checkpoint"], "settle": True,
+            "choice": {"seconds": grant["expires_at"] - grant["issued_at"], "github_ci": grant["ci"]}}
         if pending is not None:
             operands["previous"] = pending
         c.guard.task_clock(c.task_id, "wait", operands, c.authority.task_clock("wait", operands))
@@ -348,7 +370,8 @@ def _clock_apply(c, *, reviewed, seconds=None, github_ci=None):
         pending = interval.get("decision")
         require(pending is not None and pending["decision"] == reviewed[4:], "Original pending response is missing")
         if clock["open"] is None or clock["open"]["domain"] != clock_domain():
-            operands = {"decision": reviewed[4:], "checkpoint": observed["checkpoint"], "settle": True}
+            operands = {"decision": reviewed[4:], "checkpoint": observed["checkpoint"], "settle": True,
+                **({"choice": pending["choice"]} if "choice" in pending else {})}
             c.guard.task_clock(c.task_id, "wait", operands, c.authority.task_clock("wait", operands))
             clock = c.memory.observation()["tasks"][key(c.task_id)]["execution_clock"]
             pending = clock["waiting"]

@@ -188,6 +188,36 @@ class ExecutionClockTests(unittest.TestCase):
         self.step("wait", decision="f" * 64, checkpoint=checkpoint, settle=True)
         self.assertEqual(self.memory.observation(), before)
 
+    def test_authentic_old_domain_stop_overrun_remains_known_task_usage(self):
+        from adp.guard_types import Action, ActionKind, Requirement
+        self.step('admit', allowance_ms=1000000)
+        domain = 'd' * 64
+        self.step('start', identity=clock_identity(self.value(), domain, 0), domain=domain,
+            at_ms=0, limit_ms=1000000, recovery_ms=3000)
+        spec = Requirement('clock:known-native-stop', 'clock:gate', ('done',))
+        proof = self.authority.attest(self.guard.admission_subject('task', spec), 'admission')
+        identifier = self.guard.register('task', spec, proof)
+        limits = dict(attempts=2, samples=10, payload_bytes=100)
+        proof = self.authority.attest(self.guard.resource_subject('task', identifier, limits), 'resources')
+        self.guard.configure_resources('task', identifier, limits, proof)
+        with patch('adp.runtime_limits.clock_domain', return_value=domain), patch('time.monotonic', return_value=1):
+            permit = self.guard.begin('task', identifier, Action('fixture:owner', ActionKind.CHECK,
+                'bounded native step', seconds=5), logical_step='f' * 64, preparation_seconds=2)
+            proof = self.authority.attest(self.guard.dispatch_clock_subject('task', identifier, permit, 'WORKER', 5), 'dispatch-clock')
+            self.guard.bind_dispatch_clock('task', identifier, permit, 'WORKER', 5, proof)
+        facts = dict(attempt=permit.token, logical_step='f' * 64, predecessor=None, dispatch='DISPATCHED',
+            stop='STOPPED', effect='NONE', result=None, verdict=None, outcome='TIMEOUT', risk=None,
+            evidence=['fixture:authentic-old-domain-stop'], observed_at=100, stopped_at=None,
+            stop_clock={'domain':domain, 'observed_ms':80000}, elapsed_ms=79000)
+        proof = self.authority.attest(self.guard.settlement_subject('task', identifier, permit, facts), 'settlement')
+        with patch('adp.runtime_limits.clock_domain', return_value='e' * 64), patch('time.monotonic', return_value=1):
+            self.guard.settle('task', identifier, permit, facts, proof)
+            self.assertEqual(self.value()['open']['observed_ms'], 80000)
+            self.step('recover', identity=self.value()['open']['id'], domain='e' * 64)
+        self.assertGreaterEqual(self.value()['charged_ms'], 80000)
+        self.assertLess(self.value()['charged_ms'], 1000000)
+        self.assertEqual(self.value()['last']['basis'], 'INTERRUPTED_BOUND')
+
     def test_unknown_validation_stop_cannot_be_waiting(self):
         task = self.memory.observation()["tasks"][key("task")]
         state = {"progress_guard": {"requirements": {}}, "execution": {
@@ -222,6 +252,18 @@ class ExecutionClockTests(unittest.TestCase):
             worker = Watchdog("WORKER", 300)
             self.assertAlmostEqual(preparation.remaining(), 220.674)
             self.assertEqual(worker.remaining(), 300)
+            from adp.runtime_limits import RuntimeLimits, RuntimeSettings, operation_scope, authorization_require, causal_details
+            profile = RuntimeSettings(RuntimeLimits(60, 300, 128))
+            # Reproduce the reported narrowed entry shape without attributing
+            # its historically unknown refusal to any particular expired clock.
+            with operation_scope(profile, seconds=220.6742780432105) as operation:
+                self.assertAlmostEqual(operation.end - now[0], 220.6742780432105)
+                self.assertEqual(operation.request_deadline() - now[0], 60)
+                with self.assertRaises(ADPError) as denied:
+                    authorization_require(False, 'Controlled consent refusal', 'CONSENT_VALIDITY', clock='CONSENT_UTC')
+                self.assertEqual(causal_details(denied.exception)['reason'], 'AUTHORIZATION_UNVERIFIED')
+                self.assertEqual(causal_details(denied.exception)['causal_clock'], 'CONSENT_UTC')
+                operation.check()  # Positive operation/request allowance is not authorization.
             now[0] += 300
             with self.assertRaises(BudgetRefusal) as refused:worker.remaining()
             self.assertEqual(refused.exception.reason, "WORKER_TIME_EXHAUSTED")

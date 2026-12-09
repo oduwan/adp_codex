@@ -32,6 +32,12 @@ The existing invocation lock and one M1 checkpoint atomically charge the active
 interval and save `waiting={decision,checkpoint}`. Repeated previews and cold
 reconnects preserve that decision and its remaining task allowance. Quiescent
 human delay does not run either the task or a future Worker clock.
+The optional closed `choice={seconds,github_ci}` on that same decision retains
+the actual human operands, so a cold response need not repeat those flags.
+An already accepted live unchanged grant reaches the ordinary execution preview
+without another continuation question. Explicit changed choices require a new
+decision. A historical decision without retained choices needs its original
+explicit arguments; no values are invented for it.
 
 The returned `pc2` approval identifies the material scope, source/ref/files/
 administration, run and Worker evidence, original setup/profile, owner/generation,
@@ -86,6 +92,11 @@ The remaining task allowance is preserved, rather than automatically charging
 the entire original open interval. An old interval without a recorded recovery
 bound refuses with that precise missing fact; missing historical timing stays
 missing. A new domain never renews an old physical Worker/request watchdog.
+An authenticated original-domain native stop can advance known cumulative usage
+after a domain change, including an overrun. Its post-stop exposure then covers
+the existing separate cleanup and preparation bounds. A later user HEAD/ref or
+file change does not prevent factual pause once children/effects are settled;
+strict source/policy applicability still gates current execution authority.
 
 The historical 60/300/128 profile and approximately 220.674-second publication
 entry remainder remain historical measurements. The deterministic narrowed-window

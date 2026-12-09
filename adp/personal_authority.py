@@ -235,7 +235,7 @@ class PersonalAuthority:
         elif kind == "task-clock":
             fields(payload, "operation operands")
             operation, operands = payload["operation"], payload["operands"]
-            require(self.c.recoverable() and operation in ("admit", "start", "charge", "recover", "wait", "resume")
+            require(self.c.recoverable() and operation in ("admit", "start", "recover", "wait", "resume")
                     and purpose == "task-clock/" + operation and body["principal"] == "personal:operator"
                     and subject == self.c.guard.clock_subject(self.c.task_id, operation, operands),
                     "Current prospective clock admission differs")
@@ -255,14 +255,10 @@ class PersonalAuthority:
             else:
                 from .personal_continuation import _subject
                 _subject(self.c, _fence=False, _clock=True)  # Actual native settled coverage, not status labels.
-                from .runtime_limits import clock_domain, clock_elapsed
-                import time
+                from .runtime_limits import clock_domain
                 clock = (_observed or self.c.memory.observation())["tasks"][key(self.c.task_id)]["execution_clock"]
                 if operation == "recover":
                     require(operands["domain"] == clock_domain(), "Recovery names another current domain")
-                elif operation == "charge":
-                    require(operands["elapsed_ms"] == clock_elapsed(clock["open"], clock_domain(), int(time.monotonic() * 1000)),
-                            "Charge must retain actual monotonic usage")
                 elif operation == "resume":
                     require(operands["recovery_ms"] == self.c.preparation_ms(clock), "Original response preparation bound differs")
         elif kind == "local-stage":

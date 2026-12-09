@@ -13,6 +13,8 @@ cross-domain accounting from measured elapsed time. These are additions to the
 same clock, not a second journal. Historical intervals without these fields
 remain readable and acquire no inferred timing or stop evidence. See the
 [clock and continuation contract](operations/EXECUTION_CLOCKS.md).
+The optional pending decision's closed `choice={seconds,github_ci}` retains
+human operands for token-only reconnect/response; it creates no new allowance.
 
 D2 implements the accepted [D1 specification](https://github.com/oduwan/adp_codex/issues/76#issuecomment-7280648094).
 This branch is under review. The previously accepted distributed implementations

@@ -61,10 +61,11 @@ class PersonalClockWaitTests(unittest.TestCase):
         self.f.now += 10000  # Beyond former proposal AND original Issue windows.
         self.at += 20000
         self.reopen()  # A separate ordinary CLI invocation reads the persisted decision.
-        self.assertEqual(self.propose(), token)
+        again, code = self.command('status', '--for-operation', 'resume')
+        self.assertEqual((code, again['approval']), (0, token), again)
         self.assertEqual(self.c.memory.observation(), paused)
         calls = len(self.f.transport.calls)
-        result, code = self.answer(token)
+        result, code = self.command('resume', '--reviewed', token, '--authorize-execution')
         self.assertEqual((code, result['status']), (0, 'CONTINUATION_AUTHORIZED'), result)
         self.assertGreater(len(self.f.transport.calls), calls)
         self.assertIn('/user', self.f.transport.calls[calls:])
@@ -75,6 +76,10 @@ class PersonalClockWaitTests(unittest.TestCase):
         self.assertEqual(self.clock()['allowance_ms'], 600000)
         self.assertIsNone(self.clock()['waiting'])
         before = self.c.memory.observation()
+        ordinary, code = self.command('status', '--for-operation', 'resume')
+        self.assertEqual((code, ordinary['status']), (0, 'PREVIEW'), ordinary)
+        self.assertTrue(ordinary['approval'].startswith('personal-run:'))
+        self.assertEqual(self.c.memory.observation(), before)
         self.f.now += 1000
         result, code = self.answer(token)
         self.assertEqual((code, result['status']), (0, 'CONTINUATION_RETAINED'), result)
@@ -88,6 +93,15 @@ class PersonalClockWaitTests(unittest.TestCase):
         self.assertEqual((code, result['status']), (4, 'BLOCKED'))
         self.assertEqual(self.clock()['waiting']['decision'], new[4:])
         self.assertEqual(self.clock()['charged_ms'], 12000)
+
+    def test_utc_boundary_does_not_change_resolved_duration_or_decision(self):
+        ticks = iter(range(1000, 1100))
+        with patch.object(self.c, 'clock', side_effect=lambda: next(ticks)):
+            first = preview(self.c, seconds=3600, github_ci=True)
+            again = preview(self.c, seconds=3600, github_ci=True)
+        grant = first['result']['grant']
+        self.assertEqual(grant['expires_at'] - grant['issued_at'], 3600)
+        self.assertEqual(first['approval'], again['approval'])
 
     def test_current_requirement_policy_or_credentials_cannot_be_frozen_by_wait(self):
         token = self.propose()
@@ -126,12 +140,12 @@ class PersonalClockWaitTests(unittest.TestCase):
         self.f.now += 10000
         with patch.object(self.c, 'fresh', side_effect=RuntimeError('during current admission')):
             with self.assertRaisesRegex(RuntimeError, 'during current admission'):
-                apply(self.c, reviewed=token, authorized=True, seconds=300)
+                apply(self.c, reviewed=token, authorized=True)
         active = deepcopy(self.clock()['open'])
         self.assertEqual(active['decision']['decision'], token[4:])
         self.at += 5
         self.reopen()
-        result = apply(self.c, reviewed=token, authorized=True, seconds=300)
+        result = apply(self.c, reviewed=token, authorized=True)
         self.assertEqual(result['status'], 'CONTINUATION_AUTHORIZED')
         self.assertEqual(self.clock()['open'], active)  # Same physical preparation, no renewal.
 
@@ -175,6 +189,20 @@ class PersonalClockWaitTests(unittest.TestCase):
             preview(self.c, seconds=300)
         self.assertEqual(self.c.memory.observation(), before)
 
+    def test_user_head_and_ref_change_can_pause_but_cannot_admit_execution(self):
+        from adp.git import git, value
+        git(self.f.a, 'checkout', '-b', 'operator-disposition')
+        git(self.f.a, 'commit', '--allow-empty', '-m', 'Operator owned change')
+        revision = value(self.f.a, 'rev-parse', 'HEAD')
+        token = self.propose()
+        self.assertIsNone(self.clock()['open'])
+        self.assertEqual(self.clock()['charged_ms'], 12000)
+        result, code = self.answer(token)
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+        self.assertIsNone(self.c.memory.observation()['state']['execution'].get('personal_grant'))
+        self.assertEqual(value(self.f.a, 'rev-parse', 'HEAD'), revision)
+        self.assertEqual(value(self.f.a, 'symbolic-ref', 'HEAD'), 'refs/heads/operator-disposition')
+
     def test_task_exhaustion_cannot_become_fresh_allowance(self):
         self.at += 601
         with self.assertRaises(ADPError): preview(self.c, seconds=3600)
@@ -194,6 +222,7 @@ class NativeQuiescenceTests(unittest.TestCase):
         clock = self.c.memory.observation()['tasks'][key(self.c.task_id)]['execution_clock']
         self.assertEqual(clock['waiting']['decision'], proposed['approval'][4:])
         self.assertIsNone(clock['open'])
+        return proposed['approval']
 
     def test_native_stopped_failed_developer_with_owned_partial_output_can_pause(self):
         from adp.personal_storage import PersonalBlocked
@@ -206,11 +235,19 @@ class NativeQuiescenceTests(unittest.TestCase):
         task = self.c.memory.observation()['tasks'][key(self.c.task_id)]
         self.assertEqual(task['assignments'][failed['assignment']['assignment_id']]['status'], 'incomplete')
         before = deepcopy(rows)
-        self.waiting()
+        token = self.waiting()
         self.assertEqual(self.c.workers.records(), before)
         self.assertEqual((self.c.personal.feature / 'product').read_text(), 'retained partial output\n')
+        path = self.c.personal.feature / 'product'
+        path.write_text('Operator edit after waiting\n')
+        with self.assertRaises(ADPError): apply(self.c, reviewed=token, authorized=True)
+        self.assertEqual(path.read_text(), 'Operator edit after waiting\n')
+        path.write_text('retained partial output\n')  # Disposable fixture operator restores its exact bytes.
+        self.f.f.now = self.c.personal.plan['window']['expires_at'] + 1000
+        self.assertEqual(apply(self.c, reviewed=token, authorized=True)['status'], 'CONTINUATION_AUTHORIZED')
+        self.assertEqual(self.c.workers.records(), before)
 
-    def test_native_confirmed_scope_nonexecution_can_pause_without_accepting_assignment(self):
+    def scope_nonexecution(self):
         from adp.personal_storage import PersonalBlocked
         prepare = self.f.runtime.prepare_dispatch
         def interrupted(request, bound, **kwargs):
@@ -222,8 +259,24 @@ class NativeQuiescenceTests(unittest.TestCase):
         row = self.c.workers.records()[0]
         self.assertEqual(row['phase'], 'SETTLED')
         self.assertEqual(row['attempt']['facts']['stop'], 'NOT_STARTED')
+        return row
+
+    def test_native_confirmed_scope_nonexecution_can_pause_without_accepting_assignment(self):
+        row = self.scope_nonexecution()
         self.waiting()
         self.assertEqual(self.c.workers.records(), [row])
+
+    def test_extra_incomplete_assignment_cannot_borrow_a_settled_worker_identity(self):
+        row = self.scope_nonexecution()
+        alias = self.c.memory.assign(self.c.task_id, 'worker:' + row['request']['id'])
+        with self.c.memory.transaction():
+            head, state, tasks = self.c.memory._start()
+            tasks[key(self.c.task_id)]['assignments'][alias['assignment_id']]['status'] = 'incomplete'
+            self.c.memory._checkpoint(head, state, tasks)  # Negative canonical input, with no native assignment proof.
+        before = self.c.memory.observation()
+        with self.assertRaisesRegex(ADPError, 'Unmapped M1 assignment'):
+            preview(self.c, seconds=300)
+        self.assertEqual(self.c.memory.observation(), before)
 
     def test_missing_native_stop_cannot_pause_even_after_domain_change(self):
         from adp.personal_storage import PersonalBlocked

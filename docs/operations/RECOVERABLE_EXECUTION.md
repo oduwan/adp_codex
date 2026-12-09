@@ -277,23 +277,25 @@ replay refuses. Historical reservation charges remain intact.
 
 ### B implementation boundary
 
-`runtime_limits.clock_record/new/start/charge/wait/resume/elapsed/domain` now
-implement this data interface. `ProgressGuard.clock_subject/task_clock` binds
-each of the five fixed transitions to actual canonical checkpoint, source,
+`runtime_limits` implements this data interface; the scoped #117
+[clock/ordinary continuation contract](EXECUTION_CLOCKS.md) adds monotone known
+usage and explicit bounded domain recovery. `ProgressGuard.clock_subject/task_clock` binds
+each fixed transition to actual canonical checkpoint, source,
 generation, task epoch and verified authority, then commits through the existing
 M1 transaction. The optional task field is validated by the existing closed
 bundle schema; it is never auto-added to a historical record. `last` retains
-only exact close replay identity/elapsed usage, preventing duplicate charging.
+exact close replay identity/usage and the declared charge basis, preventing duplicate charging.
 It is not a second attempt log.
 
 The transient `Watchdog` separates local preparation, actual Worker dispatch,
 request and cleanup bounds. Only explicit bounded network spans suspend the
 local-only meter; an absolute task fuse still limits it and the cumulative
 canonical interval remains active. Existing historical Budget and UTC consent
-rules are unchanged at this foundation checkpoint. C owns factual attempt
-transitions; D/E wire actual execution/effect boundaries; F wires the personal
-approval/setup/lifecycle consumers. This foundation alone is not a claim that
-ordinary personal entry points already use the prospective clocks.
+rules stay unchanged for historical plans. The prospective ordinary personal
+continuation now durably pauses and admits a delayed unchanged answer through
+current bounded revalidation. C owns attempt outcomes; D/E own the remaining
+execution/effect adapters; F owns broader setup/lifecycle composition. This
+scoped B delivery does not claim their completion or G's composed proof.
 
 ### C implementation boundary
 

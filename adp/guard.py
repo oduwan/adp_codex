@@ -104,8 +104,9 @@ class ProgressGuard:
                     from .schema import fields
                     fields(operands, "decision checkpoint" + (" settle" if "settle" in operands else "")
                            + (" recovery_ms" if "recovery_ms" in operands else "")
+                           + (" choice" if "choice" in operands else "")
                            + (" previous" if "previous" in operands else ""))
-                    pending = {n: operands[n] for n in ("decision", "checkpoint")}
+                    pending = {n: operands[n] for n in ("decision", "checkpoint", "choice") if n in operands}
                     if operation == "wait":
                         # The proof authenticates private/runtime boundaries;
                         # these canonical facts must independently be quiescent.
@@ -720,6 +721,13 @@ class ProgressGuard:
                 interval = task.get("execution_clock", {}).get("open")
                 if interval is not None and interval["domain"] == clock_domain():
                     self._sample_task_clock(task, {**active["preparation_clock"], "started_ms": int(time.monotonic() * 1000)})
+                elif interval is not None and stop_clock is not None and interval["domain"] == stop_clock["domain"]:
+                    # Original-domain native timing remains a known aggregate
+                    # lower bound after reboot. Never cap an authentic overrun
+                    # at the earlier dispatch reservation. Snapshot/reaping and
+                    # subsequent preparation retain their separate finite bound.
+                    known = max(stop_clock["observed_ms"], interval["started_ms"] + interval.get("observed_ms", 0))
+                    self._sample_task_clock(task, {**active["preparation_clock"], "kind": "LOCAL", "started_ms": known})
             if facts["risk"] is not None or usage_overrun:
                 self._terminal(item, "Authentic safety/authority/containment hazard", unsafe=True)
             elif active['bounded']:
