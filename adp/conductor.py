@@ -369,16 +369,18 @@ class Conductor:
         for assignment_id, job in sorted(task["jobs"].items(), key=lambda p: int(p[0].split("-")[1]), reverse=True):
             if job["status"] not in ("COMPLETE", "CANCELLED"):
                 require(job["role"] == role and job["generation"] == generation, "Unresolved prior worker must be reconciled before replacement")
+                if 'seed' in job and job['permit'] is None:
+                    job = self._reserve_seed(admission, assignment_id, job)
                 return assignment_id, job
         request_id = digest({"nonce": uuid.uuid4().hex, "task": admission.task_id, "generation": generation})
         worker = "worker:" + request_id
-        assignment = self.memory.assign(admission.task_id, worker)
-        permit = None
+        permit, action = None, None
+        started = self.clock()
         seconds, deadline, samples, payload_bytes = admission.seconds, None, 1000, 1048576
         if self._project(admission).lifecycle is not None:
             seconds = min(seconds, self._project(admission).lifecycle.seconds_left())
+        state, mem_task, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
         if forensic is None:
-            state, mem_task, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
             hypothesis, exit_criteria = "worker:" + request_id, "One bounded worker result and observed validation"
             seconds = min(seconds, admission.seconds)
             if item["mode"] == "ready":
@@ -386,12 +388,11 @@ class Conductor:
                 hypothesis, exit_criteria = plan["action"], plan["pass_means"]
                 seconds = min(seconds, plan["seconds"])
                 samples, payload_bytes = min(samples, plan["samples"]), min(payload_bytes, plan["payload_bytes"])
-            permit = self.guard.begin(admission.task_id, self._requirement(admission), Action(
+            action = Action(
                 worker if role == Role.DEVELOPER else "conductor:independent-observation",
                 ActionKind.CORRECTION if role == Role.DEVELOPER else ActionKind.REVIEW, hypothesis, exit_criteria,
-                seconds=seconds, samples=samples, payload_bytes=payload_bytes))
-            _, _, reserved = self.guard._snapshot(admission.task_id, self._requirement(admission))
-            deadline = reserved["active"]["deadline"]
+                seconds=seconds, samples=samples, payload_bytes=payload_bytes)
+            deadline = started + seconds  # Immutable legacy request bound; preparation cannot renew it.
         project = self._project(admission)
         request = WorkerRequest(request_id, admission.task_id, generation, role, task["revision"], str(project.root),
             self._prompt(admission, role, task["revision"], forensic), seconds, deadline, samples, payload_bytes)
@@ -399,11 +400,35 @@ class Conductor:
             "source_ref": task["source_ref"], "host": self.runtime.capabilities().host, "context": None, "status": "PREPARED",
             "permit": data(permit) if permit else None, "result": None, "receipt": "runtime:pending", "checks": [], "validation_stop": "NOT_STARTED",
             "seconds": seconds, "deadline": deadline, "samples": samples, "payload_bytes": payload_bytes,
-            "elapsed": 0, "used_samples": 0, "used_bytes": 0, "started": self.clock(), "request_digest": digest(request),
+            "elapsed": 0, "used_samples": 0, "used_bytes": 0, "started": started, "request_digest": digest(request),
             "outside_digest": source_seal(project.root, admission.allowed_paths if role == Role.DEVELOPER else ()),
-            "admin_digest": admin_seal(project.root), "result_digest": None, "dispatch_state": "PREPARED"}
-        self.journal.change(lambda execution, state, tasks: execution["tasks"][key(admission.task_id)]["jobs"].update({assignment["assignment_id"]: job}))
-        return assignment["assignment_id"], job
+            "admin_digest": admin_seal(project.root), "result_digest": None, "dispatch_state": "PREPARED",
+            'seed': dict(action=data(action) if action is not None else None,
+                context=self.guard._context(state, mem_task), guard_sequence=item['sequence'])}
+        assignment_id = self.journal.seed_job(admission.task_id, digest(admission), job)
+        return assignment_id, self._reserve_seed(admission, assignment_id, job)
+
+    def _reserve_seed(self, admission, assignment_id, job):
+        """Bind only this seed's original Guard admission after an interrupted reply."""
+        seed = job['seed']
+        if seed['action'] is None:return job  # Original Forensic contract; physical admission is integrated separately.
+        state, task, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
+        require(state['generation'] == job['generation'] and self.guard._context(state, task) == seed['context'],
+            'Original Worker seed belongs to another source/owner context')
+        active = item['active']
+        if active is not None:
+            require(item['sequence'] == seed['guard_sequence'] + 1 and active['context'] == seed['context']
+                and active['action'] == seed['action'], 'Another Guard admission cannot be adopted by this Worker seed')
+            permit = Permit(active['id'], self.guard.inspect(admission.task_id, self._requirement(admission)))
+        else:
+            require(item['sequence'] == seed['guard_sequence'], 'Original Worker seed Guard history changed')
+            permit = self.guard.begin(admission.task_id, self._requirement(admission), typed(Action, seed['action']))
+        def bind(execution, state, tasks):
+            current = execution['tasks'][key(admission.task_id)]['jobs'][assignment_id]
+            require(current == job and current['permit'] is None, 'Original Worker seed changed before permit binding')
+            current['permit'] = data(permit)
+        self.journal.change(bind)
+        return self._task(admission)['jobs'][assignment_id]
 
     def _policy(self, admission, permit, *, forensic=None):
         project, task = self._project(admission), self._task(admission)

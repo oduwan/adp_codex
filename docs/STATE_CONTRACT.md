@@ -9,6 +9,25 @@ This branch is under review. The previously accepted distributed implementations
 and qualification results remain historical at `2627d57`; they are not a second
 supported backend. D3 integration and D4 product qualification are NOTRUN.
 
+## Recoverable Worker seed (#119 engineering checkpoint)
+
+New general Conductor jobs retain an optional closed `seed` containing the exact
+expected Guard action, original source/owner context and Guard sequence. The
+existing M1 assignment and this complete execution record are committed in one
+Memory checkpoint before Guard reservation. A failed checkpoint leaves neither;
+a lost reply retains both and cannot allocate another assignment.
+
+Only the unchanged seed may bind its original reservation. A crash after Guard
+commit but before job permit binding recovers the exact active token by context,
+action and the immediately following Guard sequence. Another action or advanced
+history refuses. The seed itself grants no dispatch; SUBMITTED and native stop
+fences remain independent. Historical assignments without a seed remain missing
+that evidence and cannot implicitly authorize another assignment.
+
+This checkpoint preserves existing request timing and Forensic semantics. It is
+not completion of the general clock, physical Forensic-attempt, local validation
+or effect adapters assigned to #119/#120.
+
 ## One namespace, one checkpoint
 
 ```text

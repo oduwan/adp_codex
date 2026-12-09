@@ -42,7 +42,15 @@ def validation_result(raw):
 
 def job_schema(job):
     fields(job, "request_id role generation revision source_ref host context status permit result receipt checks validation_stop seconds deadline samples payload_bytes elapsed used_samples used_bytes started request_digest outside_digest admin_digest result_digest"
-        + (" dispatch_state" if "dispatch_state" in job else ""))
+        + (" dispatch_state" if "dispatch_state" in job else "") + (' seed' if 'seed' in job else ''))
+    if 'seed' in job:
+        from .guard_schema import action, context
+        fields(job['seed'], 'action context guard_sequence')
+        context(job['seed']['context']);integer(job['seed']['guard_sequence'])
+        if job['seed']['action'] is not None:action(job['seed']['action'])
+        require(job['seed']['context']['generation'] == job['generation']
+            and job['seed']['context']['revision'] == job['revision'] and 'dispatch_state' in job,
+            'Original Worker seed context differs')
     if "dispatch_state" in job:
         require(job["dispatch_state"] in ("PREPARED", "SUBMITTED"), "Invalid durable Worker dispatch phase")
     fingerprint(job["request_id"])

@@ -464,6 +464,31 @@ class ExecutionJournal:
         require(observed["state"]["schema_version"] == 3, "Current execution schema is required")
         return observed
 
+    def seed_job(self, task_id, expected_admission, job):
+        """One original M1 assignment and complete execution seed checkpoint."""
+        from .guard import ProgressGuard
+        from .schema import key
+        from .execution_schema import job_schema
+        job_schema(job)
+        require(job.get('seed') is not None and job['permit'] is None
+            and job['status'] == 'PREPARED' and job['dispatch_state'] == 'PREPARED', 'An original undispatched Worker seed is required')
+        with self.memory.transaction():
+            head, state, tasks = self.memory._start()
+            require(state['schema_version'] == 3, 'Current execution schema is required')
+            task = self.memory._task(tasks, task_id)
+            execution = state['execution']['tasks'][key(task_id)]
+            require(execution['admission'] == expected_admission and execution['revision'] == job['revision']
+                and execution['source_ref'] == job['source_ref'] and state['generation'] == job['generation']
+                and ProgressGuard._context(state, task) == job['seed']['context'], 'Worker seed admission/source/owner changed')
+            require(all(j['status'] in ('COMPLETE', 'CANCELLED') for j in execution['jobs'].values())
+                and all(a['status'] != 'pending' for a in task['assignments'].values()),
+                'An unfinished original assignment or Worker needs reconciliation before another seed')
+            assignment = self.memory._assign(state, tasks, task_id, 'worker:' + job['request_id'])
+            execution['jobs'][assignment['assignment_id']] = copy.deepcopy(job)
+            execution_schema(state['execution'], self.memory.repository_id)
+            self.memory._checkpoint(head, state, tasks)
+            return assignment['assignment_id']
+
 
 
     def change(self, callback):
