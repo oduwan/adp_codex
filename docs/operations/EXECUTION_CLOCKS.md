@@ -97,6 +97,12 @@ charges that preparation; a later retry receives a new clock sequence, never a
 renewed watchdog in place. Explicit unknown-stop controls and retained hazards
 prevent parking. A crash before dispatch reuses the already admitted current
 grant and original preparation bound; it cannot renew either by reconnecting.
+The original preparation bound is checked again on every executor-entry path,
+including cached grant adoption. Known-quiescent refusals from the existing
+executor's own revalidation also park the same decision. An explicit unconfirmed
+transport control is retained in the existing `network-stop-*` fence namespace
+when its owner has not already written a marker; later preview/reentry cannot
+forget it. That marker grants no stop proof or automatic clearance.
 
 The prospective path requires an already admitted Task/clock. Initial setup
 before that boundary and legacy `pc1` continuations keep their existing strict

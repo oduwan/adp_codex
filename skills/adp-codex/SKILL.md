@@ -119,10 +119,16 @@ unsupported commit or transfer review to a new SHA merely to make upload pass.
 Treat “Continue the current Issue” as resuming the existing Conductor, with its
 retained work and cumulative allowances. Locate its original enrollment using
 normal reconnect/status; do not ask the operator for internal state paths or hashes.
+For a retained prospective `personal-run` execution decision, reuse its proposal
+or `status --for-operation resume` without selecting a new duration. That decision
+takes precedence over the old machine window's expiry. Obtain its actual
+execution assent once; an unchanged late answer is revalidated at admission.
+An unknown-stop fence still requires authentic reconciliation, not another grant.
 If its current window remains live and the requested policy is unchanged, use the
 ordinary advance preview/approval. Do not issue another grant merely to reconnect.
 
-If the window expired, or the operator explicitly changes prospective policy, use
+If there is no retained prospective operation decision and the window expired,
+or the operator explicitly changes prospective policy, use
 `status --for-operation resume --seconds SECONDS` with the original selectors.
 Use the requested duration, or 3600 seconds when the expired-window request gives
 none. Translate “GitHub CI is not required” to `--no-github-ci`; omission inherits

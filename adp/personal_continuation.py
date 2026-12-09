@@ -438,6 +438,20 @@ def _park_refusal(c, decision, choice, error):
     while cause is not None and id(cause) not in seen:
         seen.add(id(cause))
         if getattr(cause, "transport_stopped", None) is False:
+            # Retain this explicit uncertainty in the existing stop-fence
+            # namespace if its transport owner has not already done so. This
+            # records no launch/stop fact and supplies no clearance authority.
+            if not any(c.memory.control.glob("network-stop-*.json")):
+                from .schema import encode
+                from .storage import atomic
+                clock = c.memory.observation()["tasks"][key(c.task_id)]["execution_clock"]
+                interval = clock["open"] or clock["last"]
+                try:
+                    atomic(c.memory.control / ("network-stop-continuation-" + key(c.task_id) + ".json"),
+                        encode({"status": "IN_FLIGHT_OR_UNKNOWN", "repository": c.personal.plan["repository"]["node_id"],
+                                "preparation": interval["id"]}), replace=False)
+                except (ADPError, OSError) as failure:
+                    raise error from failure
             return
         cause = cause.__cause__
     try:
@@ -448,6 +462,9 @@ def _park_refusal(c, decision, choice, error):
 
 def _revalidate(c, decision, choice):
     from .runtime_limits import attempt_remaining, operation_scope, settings_for
+    current = c.memory.observation()["tasks"][key(c.task_id)]["execution_clock"]
+    if current["open"] is not None:
+        _subject(c, _fence=False, _clock=True)  # Cold active reentry cannot overlook an original unknown actor.
     clock = _resume_decision(c, decision)
     interval = clock["open"]
     bound = {"kind": "PREPARATION", "domain": interval["domain"], "started_ms": interval["started_ms"],
@@ -513,9 +530,22 @@ def execute(c, *, reviewed, authorized, operation):
                     c.memory._checkpoint(head, state, tasks, _fence=lambda: attempt_remaining(bound))
             c.personal = load_state(c.personal.directory)
             _, machine_token = c.invocation(operation)
+            c.guard._task_remaining(c.memory.observation()["tasks"][key(c.task_id)], require_active=True)
+            attempt_remaining(bound)  # Required also when adopting a cached grant after parent loss.
         except (ADPError, OSError) as error:
             _park_refusal(c, decision, choice, error)
             raise
         # Same lease, exact reviewed material and current machine authority.
         # The existing executor retains all M2/M3/Worker/effect gates.
-        return c.run(reviewed=machine_token, authorized=True, operation=operation, _lease=lease)
+        try:
+            return c.run(reviewed=machine_token, authorized=True, operation=operation, _lease=lease)
+        except (ADPError, OSError) as error:
+            execution_error = error
+    # A failed nested invocation revokes its owning M1 view. Reopen under the
+    # existing lock and authenticate current facts; never revive that cache.
+    try:
+        with invocation_lock(c.memory.control, memory=c.memory):
+            _park_refusal(c, decision, choice, execution_error)
+    except (ADPError, OSError):
+        pass  # Preserve the original refusal when current quiescence is unproven.
+    raise execution_error

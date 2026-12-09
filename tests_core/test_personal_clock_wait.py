@@ -209,13 +209,10 @@ class PersonalClockWaitTests(unittest.TestCase):
             'allowance_ms': allowance, 'known_usage_ms': known, 'remaining_ms': allowance - known - 5000}, sort_keys=True), flush=True)
 
     def test_unknown_revalidation_stop_stays_active_and_fenced_across_preview(self):
-        from adp.schema import encode
-        from adp.storage import atomic
         consent = self.propose()
         proposed, _ = self.answer(consent)
         execution = proposed['result']['execution_preview']['approval']
         def unknown(c, **kwargs):
-            atomic(c.memory.control / 'network-stop-controlled.json', encode({'stop': 'UNKNOWN'}))
             error = ADPError('Controlled unconfirmed transport')
             error.transport_stopped = False
             raise error
@@ -225,10 +222,16 @@ class PersonalClockWaitTests(unittest.TestCase):
         active = deepcopy(self.clock()['open'])
         self.assertIsNotNone(active)
         self.assertIsNone(self.clock()['waiting'])
+        self.assertEqual(len(list(self.c.memory.control.glob('network-stop-*.json'))), 1)
         result, code = self.command('status', '--for-operation', 'resume')
         self.assertEqual((code, result['status']), (4, 'BLOCKED'))
         self.assertEqual(self.clock()['open'], active)
         self.assertEqual(self.c.workers.records(), [])
+        reads = len(self.f.transport.calls)
+        result, code = self.command('resume', '--reviewed', execution, '--authorize-execution')
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+        self.assertEqual(len(self.f.transport.calls), reads)
+        self.assertEqual(self.clock()['open'], active)
 
     def test_changed_execution_operands_refuse_old_approval_without_overwriting_user_bytes(self):
         consent = self.propose()
@@ -279,6 +282,65 @@ class PersonalClockWaitTests(unittest.TestCase):
                 execute(self.c, reviewed=execution, authorized=True, operation='resume')
         self.assertEqual(self.c.memory.observation(), before)
         self.assertEqual(self.c.personal.grant, grant)
+
+    def test_cached_admission_cannot_enter_executor_after_original_preparation_expires(self):
+        from adp.personal_continuation import execute
+        import adp.personal_continuation as continuation
+        consent = self.propose()
+        proposed, _ = self.answer(consent)
+        execution = proposed['result']['execution_preview']['approval']
+        self.reopen()
+        with patch.object(self.c, 'run', side_effect=RuntimeError('Controlled parent loss')):
+            with self.assertRaisesRegex(RuntimeError, 'parent loss'):
+                execute(self.c, reviewed=execution, authorized=True, operation='resume')
+        original = deepcopy(self.clock()['open'])
+        subject = continuation._subject
+        delayed = []
+        def late(*args, **kwargs):
+            result = subject(*args, **kwargs)
+            if not kwargs.get('_clock') and not delayed:
+                self.at += original['recovery_ms'] / 1000 + 1
+                delayed.append(True)
+            return result
+        with patch.object(continuation, '_subject', side_effect=late), patch.object(self.c, 'run') as executor:
+            with self.assertRaises(ADPError):
+                execute(self.c, reviewed=execution, authorized=True, operation='resume')
+        executor.assert_not_called()
+        self.assertIsNone(self.clock()['open'])
+        self.assertEqual(self.clock()['last']['id'], original['id'])
+        self.assertGreater(self.clock()['last']['elapsed_ms'], original['recovery_ms'])
+
+    def test_executor_revalidation_refusal_parks_same_decision_for_supported_retry(self):
+        known = self.retained_work()
+        workers = deepcopy(self.c.workers.records())
+        consent = self.propose()
+        proposed, _ = self.answer(consent)
+        execution = proposed['result']['execution_preview']['approval']
+        fresh = PersonalCoordinator.fresh
+        def refused(c, **kwargs):
+            if kwargs.get('_reconcile'):
+                self.at += 2; self.f.now += 2
+                error = ADPError('Controlled executor-side read refusal')
+                error.transport_stopped = True
+                raise error
+            return fresh(c, **kwargs)
+        with patch.object(PersonalCoordinator, 'fresh', refused):
+            result, code = self.command('resume', '--reviewed', execution, '--authorize-execution')
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+        failed = deepcopy(self.clock()['last'])
+        self.assertIsNone(self.clock()['open'])
+        self.assertEqual(failed['elapsed_ms'], 2000)
+        self.assertEqual(self.clock()['charged_ms'], known + 2000)
+        self.assertEqual(self.clock()['waiting']['decision'], execution.removeprefix('personal-run:'))
+        self.at += 20000; self.f.now += 20000
+        with patch.object(self.runtime, 'dispatch', wraps=self.runtime.dispatch) as dispatch:
+            result, code = self.command('resume', '--reviewed', execution, '--authorize-execution')
+        self.assertEqual((code, result['status']), (0, 'LOCAL_DRAFT_CODE_REVIEWED'), result)
+        dispatch.assert_not_called()
+        self.reopen()
+        self.assertNotEqual(self.clock()['open']['id'], failed['id'])
+        self.assertEqual(self.c.workers.records(), workers)
+        self.assertEqual(self.clock()['charged_ms'], known + 2000)
 
     def test_utc_boundary_does_not_change_resolved_duration_or_decision(self):
         ticks = iter(range(1000, 1100))
