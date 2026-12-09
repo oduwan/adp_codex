@@ -304,3 +304,29 @@ class LocalGitReceiptTests(unittest.TestCase):
                 with self.assertRaisesRegex(ADPError, 'differs from stopped capture'):
                     git(self.root, 'rev-parse', '--git-dir', _execution=cold)
             self.assertEqual(cold._owner()['commands'], 1)
+
+    def test_fifo_capture_is_refused_without_blocking_or_new_dispatch(self):
+        import threading
+        captured, run = [], self.execution.run
+        def command(argv, env, input, limit):captured.append((argv, input));return run(argv, env, input, limit)
+        with patch.object(self.execution, 'run', side_effect=command):
+            git(self.root, 'rev-parse', '--git-dir', _execution=self.execution)
+        path = self.directory / 'output-000.bin'
+        path.unlink();os.mkfifo(path, 0o600)
+        def rescue_old_blocking_reader():
+            time.sleep(.25)
+            try:
+                descriptor = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+                try:os.write(descriptor, b'.git\n')
+                finally:os.close(descriptor)
+            except OSError:pass  # The corrected nonblocking reader already refused.
+        rescue = threading.Thread(target=rescue_old_blocking_reader);rescue.start()
+        try:
+            with self.assertRaisesRegex(ADPError, 'Invalid protected captured command output'):
+                self.execution.output(0, *captured[0])
+            self.assertTrue(self.execution.stopped()[0]['stop']['stopped'])
+            with patch('adp.execution_ports.subprocess.Popen', side_effect=AssertionError('Nonregular capture cannot authorize dispatch')):
+                with self.assertRaisesRegex(ADPError, 'Invalid protected captured command output'):
+                    git(self.root, 'rev-parse', '--git-dir', _execution=self.execution)
+        finally:rescue.join(timeout=1)
+        self.assertFalse(rescue.is_alive());self.assertEqual(self.execution._owner()['commands'], 1)

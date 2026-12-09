@@ -58,7 +58,7 @@ class LocalGitExecution:
 
     def _owner(self):
         try:
-            row = load_json(self.directory / 'owner.json')
+            row = load_json(self.directory / 'owner.json', protected=True)
         except OSError:
             raise ADPError('Original local execution owner is unavailable; stop remains unknown') from None
         fields(row, 'schema_version owner clock limits commands')
@@ -77,7 +77,7 @@ class LocalGitExecution:
         require(owner['commands'] <= len(paths) <= min(128, owner['commands'] + 1), 'Original submitted local command intent is missing')
         rows = []
         for index, path in enumerate(paths):
-            row = load_json(path, 8192)
+            row = load_json(path, 8192, protected=True)
             fields(row, 'ordinal owner subject nonce phase pid output_bytes output_samples' + (' nonlaunch_at_ms' if row.get('phase') == 'NOT_LAUNCHED' else ''))
             require(path.name == 'command-%03d.json' % index and type(row['ordinal']) is int and row['ordinal'] == index and row['owner'] == self.owner
                 and row['phase'] in ('STARTING', 'RUNNING', 'NOT_LAUNCHED') and type(row['nonce']) is str and len(row['nonce']) == 32,
@@ -94,7 +94,7 @@ class LocalGitExecution:
                 require(type(row['nonlaunch_at_ms']) is int and row['nonlaunch_at_ms'] >= self.bound['started_ms'],
                     'Original positively observed local nonlaunch timing differs')
             stop_path = self.directory / ('stop-%03d.json' % index)
-            stop = load_json(stop_path, 8192) if stop_path.exists() else None
+            stop = load_json(stop_path, 8192, protected=True) if stop_path.exists() else None
             prepared = index == owner['commands']
             if prepared:
                 require(row['phase'] == 'STARTING' and row['pid'] is None and stop is None,
@@ -132,9 +132,18 @@ class LocalGitExecution:
         """Result/usage integrity is separate from original process stop facts."""
         intent, stop = row['intent'], row['stop']
         require(stop is not None, 'Original captured result has no authentic stopped process')
+        import stat
         try:
-            with (self.directory / ('output-%03d.bin' % intent['ordinal'])).open('rb') as stream:
-                output = stream.read(intent['output_bytes'] + 2)
+            path = safe_path(self.directory / ('output-%03d.bin' % intent['ordinal']))
+            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                metadata = os.fstat(descriptor)
+                require(stat.S_ISREG(metadata.st_mode) and metadata.st_uid == os.getuid() and metadata.st_nlink == 1
+                    and not metadata.st_mode & 0o077 and metadata.st_size <= intent['output_bytes'] + 1,
+                    'Invalid protected captured command output')
+                require(metadata.st_size == stop['capture']['bytes'], 'Original completed command output differs from stopped capture')
+                output = os.read(descriptor, intent['output_bytes'] + 2)
+            finally:os.close(descriptor)
         except OSError:
             raise ADPError('Original captured command output is unavailable; stop grants no result or quota') from None
         capture = stop['capture']

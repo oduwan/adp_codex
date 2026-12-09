@@ -125,6 +125,8 @@ Retained result and quota use also require the actual bounded capture bytes,
 SHA256 and newline count to match their original receipt. Missing or corrupt
 result metadata cannot free quota or authorize another command. The separately
 authenticated process-stop fact remains observable without accepting that result.
+Capture reading uses the existing nonblocking, no-follow, owned protected regular
+file boundary; a special file cannot block factual or quota validation.
 
 Positive failure retains the original action and charge. Only the same logical
 step, positive stop/nonexecution and absent effect, current unchanged operands
