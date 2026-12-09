@@ -239,3 +239,23 @@ class AttemptSettlementTests(unittest.TestCase):
         second = self.successor()
         self.assertNotEqual(second.token, self.permit.token)
         self.assertEqual(self.item()["resources"]["used"]["attempts"], 2)
+
+    def test_registered_alias_cannot_settle_refine_or_replay_another_task(self):
+        self.memory.add_task("alias", "a" * 40)
+        subject = self.guard.admission_subject("alias", self.spec)
+        self.assertEqual(self.guard.register("alias", self.spec, self.authority.attest(subject, "admission")), self.identifier)
+        facts = self.facts(dispatch="DISPATCHED", stop="UNKNOWN", effect="UNKNOWN", outcome="UNKNOWN",
+            evidence=["fixture:actual-uncertainty"], elapsed_ms=1000)
+        def wrong_task(value):
+            proof = self.authority.attest(self.guard.settlement_subject("alias", self.identifier, self.permit, value), "settlement")
+            before = self.memory.observation()
+            with self.assertRaisesRegex(ADPError, "another original task or repository"):
+                self.guard.settle("alias", self.identifier, self.permit, value, proof)
+            self.assertEqual(self.memory.observation(), before)
+        wrong_task(facts)
+        self.settle(facts)
+        refined = {**facts, "stop": "STOPPED", "effect": "ABSENT",
+            "evidence": [*facts["evidence"], "fixture:positive-stop-and-absence"]}
+        wrong_task(refined)
+        self.settle(refined)
+        wrong_task(refined)

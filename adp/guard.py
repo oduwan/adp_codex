@@ -17,7 +17,7 @@ from .guard_types import (Action, ActionKind, Attestation, Baseline, Campaign, C
                           ForensicReport, ForensicRequest, Observation, Outcome, Permit, ProgressKind,
                           Requirement, data)
 from .memory import Memory
-from .schema import encode, integer, require, string
+from .schema import encode, integer, key, require, string
 
 T = TypeVar("T")
 BAD_OUTCOMES = {Outcome.FAIL, Outcome.ERROR, Outcome.TIMEOUT}
@@ -449,6 +449,9 @@ class ProgressGuard:
         attempt_facts(facts)
         require(facts["attempt"] == permit.token and permit.decision.baseline.requirement_id == identifier,
                 "Settlement names another original permit")
+        require(permit.decision.baseline.task_key == key(task_id)
+                and permit.decision.baseline.repository_id == self.memory.repository_id,
+                "Settlement names another original task or repository")
         def transition(state, task, item):
             self._verify(attestation, "settlement", self.settlement_subject(task_id, identifier, permit, facts))
             active, last = item["active"], item["last"]
