@@ -563,6 +563,8 @@ class CodexExecRuntime:
                 live[0].stdout.close()
                 with self._mutex:self._live.pop(request_id, None)
             return self.observe(request_id)
+        if stop and stop["stopped"] and record["status"] != RuntimeStatus.RUNNING:
+            return self.observe(request_id)  # Existing authentic terminal facts are immutable.
         if record["status"] != RuntimeStatus.RUNNING and not (stop and stop["stopped"]):
             return self.observe(request_id)
         if stop is None or not stop["stopped"]:

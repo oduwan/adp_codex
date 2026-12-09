@@ -64,6 +64,30 @@ remaining authority/resources; subsequent edits are preserved and block it.
 Missing ownership snapshots remain missing and cannot authorize replacement.
 Exact late inbox deliveries and interrupted delivery slots retain their fences.
 
+Successful output uses the same native snapshot boundary. Factual result delivery
+and settlement do not adopt bytes edited later by the user. Current adoption
+requires the original snapshot; if the user restores it, the same stopped result
+can finish projection without another Developer or review. New committed Code
+and Product reviews require clean source. Cancelling an already stopped legacy
+terminal runtime preserves its authentic record and receipt rather than changing
+a completed result into CANCELLED.
+
+An unavailable owning reply first reobserves the original native receipt.
+Unconfirmed stop facts remain on the original active attempt and fence dispatch;
+later authentic evidence can refine them without charging observed usage twice.
+Canonical `resources.used` retains original allocations; `resources.observed`
+retains authentic cumulative samples/bytes, including an overrun. Exceeding an
+original Worker IO allowance remains a real containment stop, without becoming
+product FAIL. A structured operational result requires ERROR/TIMEOUT/NOTRUN,
+unapproved, empty criteria and no forensic payload. Contradictory claims retain
+their raw result and an authority fence.
+
+Genuine risk with unknown stop/effect remains durably STOP_UNSAFE while retaining
+the original active record solely for factual reconciliation. This includes an
+originally bounded forensic attempt. Refinement cannot erase risk, evidence or
+observed usage; positive stop closure retains STOP_UNSAFE. The retained record
+cannot bind dispatch, reserve a successor, accept progress or pause the task.
+
 Physical reservations always remain charged. For this prospective contract,
 positively proven nonlaunch does not spend a genuine Worker role slot; its old
 transient launch capability is discarded without rewriting the native proof.

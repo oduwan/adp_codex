@@ -6,16 +6,17 @@ import unittest
 from unittest.mock import patch
 
 from adp.errors import ADPError
+from adp.discovery_schema import digest
 from adp.git import git
 from adp.guard import GuardRefusal, ProgressGuard
-from adp.guard_types import Action, ActionKind, DecisionKind, Observation, Outcome, Progress, ProgressKind, Requirement
+from adp.guard_types import Action, ActionKind, Classification, DecisionKind, ForensicPlan, ForensicReport, Observation, Outcome, Progress, ProgressKind, Requirement
 from adp.runtime_limits import BudgetRefusal, clock_domain, clock_identity
 from adp.schema import key
 import test_execution_clocks as clock_fixtures
 
 
 class AttemptSettlementTests(unittest.TestCase):
-    def setUp(self, *, task_ms=100000):
+    def setUp(self, *, task_ms=100000, attempts=3):
         self.f = clock_fixtures.ExecutionClockTests("runTest")
         self.f.setUp(); self.addCleanup(self.f.doCleanups)
         self.memory, self.guard, self.authority = self.f.memory, self.f.guard, self.f.authority
@@ -26,7 +27,7 @@ class AttemptSettlementTests(unittest.TestCase):
         self.spec = Requirement("contract:attempt-settlement", "gate:shared", ("done",))
         subject = self.guard.admission_subject("task", self.spec)
         self.identifier = self.guard.register("task", self.spec, self.authority.attest(subject, "admission"))
-        self.limits = dict(attempts=3, samples=4, payload_bytes=100)
+        self.limits = dict(attempts=attempts, samples=4, payload_bytes=100)
         proof = self.authority.attest(self.guard.resource_subject("task", self.identifier, self.limits), "resources")
         self.guard.configure_resources("task", self.identifier, self.limits, proof)
         self.action = Action("fixture:coordinator", ActionKind.CHECK, "one bounded logical step", seconds=5)
@@ -376,3 +377,86 @@ class AttemptSettlementTests(unittest.TestCase):
         self.assertFalse(settled["reported_duration_over_dispatch_limit"])
         self.assertFalse(settled["stop_observed_after_dispatch_limit"])
         self.assertIsNone(self.item()["approval"])
+
+    def test_unknown_genuine_risk_persists_and_refines_without_erasure_or_new_authority(self):
+        for risk in ("safety", "authority", "contamination", "containment"):
+            other = AttemptSettlementTests("runTest");other.setUp();self.addCleanup(other.doCleanups)
+            facts = other.facts(dispatch="UNKNOWN", stop="UNKNOWN", effect="UNKNOWN", outcome="UNKNOWN", risk=risk,
+                usage={"samples": 1, "payload_bytes": 25})
+            other.settle(facts)
+            self.assertEqual(other.item()["active"]["facts"], facts)
+            self.assertEqual(other.guard.inspect("task", other.identifier).kind, DecisionKind.STOP_UNSAFE)
+            self.assertEqual(other.item()["resources"]["observed"], facts["usage"])
+            checkpoint = other.memory.observation()["checkpoint"]
+            other.settle(facts)
+            self.assertEqual(other.memory.observation()["checkpoint"], checkpoint)
+            with self.assertRaisesRegex(ADPError, "cannot be contradicted"):other.settle(dict(facts, risk=None))
+            with self.assertRaises(ADPError):other.bind(other.permit)
+            with self.assertRaises(ADPError):other.guard.begin("task", other.identifier, other.action)
+            with self.assertRaisesRegex(ADPError, "Active Guard work cannot be paused"):
+                other.f.step("charge", identity=other.f.value()["open"]["id"], elapsed_ms=1000)
+            final = dict(facts, dispatch="DISPATCHED", stop="STOPPED", effect="NONE", outcome="ERROR",
+                evidence=[*facts["evidence"], "fixture:authentic-late-positive-stop"])
+            other.settle(final)
+            self.assertIsNone(other.item()["active"])
+            self.assertEqual(other.item()["last"]["settlement"]["facts"], final)
+            self.assertEqual(other.item()["resources"]["observed"], facts["usage"])
+            self.assertEqual(other.guard.inspect("task", other.identifier).kind, DecisionKind.STOP_UNSAFE)
+            with self.assertRaises(ADPError):other.successor()
+
+    def test_original_bounded_attempt_retains_uncertain_risk_without_becoming_dispatchable(self):
+        other = AttemptSettlementTests("runTest");other.setUp(attempts=8);self.addCleanup(other.doCleanups)
+        permit = other.permit
+        for index in range(3):
+            if index:
+                logical = digest({"genuine-evaluation": index})
+                proof = other.authority.attest(other.guard.logical_stage_subject("task", other.identifier, logical, other.action), "logical-stage")
+                permit = other.guard.begin("task", other.identifier, other.action, logical_step=logical, stage_evidence=proof)
+                other.bind(permit)
+            other.settle(other.facts(permit, dispatch="DISPATCHED", stop="STOPPED", outcome="FAIL", verdict="FAIL",
+                result="fixture:actual-failed-evaluation"), permit)
+        request = other.guard.request_forensic("task", other.identifier)
+        plan = ForensicPlan("fixture bounded proof", "fixture discriminating observation", "fixture failed observation",
+            "uncertainty retained", ("safety", "deadline"), seconds=5, samples=4, payload_bytes=100)
+        report = ForensicReport(request["id"], Classification.UNCLASSIFIED, ("fixture:independent-finite-review",), "Fixture bounded review", plan)
+        proof = other.authority.attest(other.guard.forensic_subject("task", other.identifier, report), "forensic")
+        other.guard.accept_forensic("task", other.identifier, report, proof)
+        action = Action("fixture:coordinator", ActionKind.DIAGNOSTIC, plan.action, plan.pass_means, seconds=5, samples=4, payload_bytes=100)
+        logical = digest({"bounded-proof": request["id"]})
+        proof = other.authority.attest(other.guard.logical_stage_subject("task", other.identifier, logical, action), "logical-stage")
+        permit = other.guard.begin("task", other.identifier, action, logical_step=logical, stage_evidence=proof)
+        other.bind(permit)
+        from adp.schema import bundle
+        original = other.memory.observation()
+        for mode in ("unsafe", "operator"):
+            state = deepcopy(original["state"])
+            state["progress_guard"]["requirements"][other.identifier]["mode"] = mode
+            with self.assertRaisesRegex(ADPError, "Bounded reservation has an inconsistent mode"):
+                bundle(state, original["tasks"], other.memory.repository_id)
+        facts = other.facts(permit, dispatch="UNKNOWN", stop="UNKNOWN", effect="UNKNOWN", outcome="UNKNOWN", risk="safety")
+        other.settle(facts, permit)
+        self.assertTrue(other.item()["active"]["bounded"])
+        self.assertEqual(other.guard.inspect("task", other.identifier).kind, DecisionKind.STOP_UNSAFE)
+        other.settle(dict(facts, dispatch="DISPATCHED", stop="STOPPED", effect="NONE", outcome="ERROR"), permit)
+        self.assertIsNone(other.item()["active"])
+        self.assertEqual(other.guard.inspect("task", other.identifier).kind, DecisionKind.STOP_UNSAFE)
+
+    def test_retained_uncertainty_never_supplies_reserved_safety_even_without_resource_lineage(self):
+        from adp.execution_policy import ReservedSafety
+        from adp.policy_types import Task
+        self.memory.add_task("legacy", "a" * 40)
+        spec = Requirement("contract:legacy-facts", "gate:legacy", ("legacy-check",))
+        proof = self.authority.attest(self.guard.admission_subject("legacy", spec), "admission")
+        identifier = self.guard.register("legacy", spec, proof)
+        permit = self.guard.begin("legacy", identifier, self.action)
+        facts = dict(attempt=permit.token, logical_step="a" * 64, predecessor=None, dispatch="UNKNOWN", stop="UNKNOWN",
+            result=None, effect="UNKNOWN", verdict=None, outcome="UNKNOWN", evidence=["fixture:unresolved-old-native"],
+            observed_at=self.f.now, stopped_at=None, stop_clock=None, elapsed_ms=0, risk=None)
+        proof = self.authority.attest(self.guard.settlement_subject("legacy", identifier, permit, facts), "settlement")
+        self.guard.settle("legacy", identifier, permit, facts, proof)
+        observed = self.memory.observation()
+        state, task = observed["state"], observed["tasks"][key("legacy")]
+        claim = Task(self.memory.repository_id, "legacy", "legacy", task["source_revision"], "refs/heads/work/legacy", identifier,
+            state["generation"], state["progress_guard"]["task_epochs"][key("legacy")], task["iteration"], ("fixture:coordinator",))
+        with self.assertRaisesRegex(ADPError, "Unresolved original attempt cannot dispatch"):
+            ReservedSafety(self.guard, permit).observe(claim)

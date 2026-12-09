@@ -10,6 +10,13 @@ The legacy `observe`/`abandon` contract below remains unchanged for old callers
 until the assigned adapters consume the new shared interface; historical
 terminal records are never normalized or reset.
 
+Prospective factual reconciliation may retain an original active record under
+STOP_UNSAFE only when authenticated risk and unresolved stop/effect facts fence
+it. This is a nonactionable record: dispatch, successor admission and task pause
+remain refused. Later authentic stop/effect facts can close it without clearing
+the genuine risk. Resource allocations and measured usage remain separate,
+durable counters; authentic overrun is retained rather than capped or refunded.
+
 **Status:** binding contract with the accepted M2 implementation described below (PR #8). Safety and honesty invariants remain mandatory; accepted M5 finite execution calls this boundary before work.
 
 ## Goal

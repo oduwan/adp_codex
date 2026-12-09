@@ -355,6 +355,9 @@ class ProgressGuard:
                 if resources["used"]["attempts"] >= resources["limits"]["attempts"]:
                     from .runtime_limits import BudgetRefusal
                     raise BudgetRefusal("ATTEMPT_LIMIT_EXHAUSTED", "Cumulative physical attempt allowance exhausted")
+                if any(amount > resources["limits"][name] for name, amount in resources.get("observed", {}).items()):
+                    from .runtime_limits import BudgetRefusal
+                    raise BudgetRefusal("RESOURCE_LIMIT_EXHAUSTED", "Cumulative observed resource allowance exhausted")
                 clock = task.get("execution_clock")
                 require(clock is not None and clock["waiting"] is None
                         and clock["charged_ms"] < clock["allowance_ms"], "Cumulative task allowance is exhausted or waiting")
@@ -563,10 +566,18 @@ class ProgressGuard:
                 require(old.get("finding") is None or old["finding"] == facts.get("finding"), "Known finding cannot be erased")
                 require(all(facts.get("usage", {}).get(n, -1) >= amount for n, amount in old.get("usage", {}).items()),
                         "Measured original usage cannot be erased")
+            if "usage" in facts and "resources" in item:
+                previous = active.get("observed_usage", dict(samples=0, payload_bytes=0))
+                observed = item["resources"].setdefault("observed", dict(samples=0, payload_bytes=0))
+                for name, amount in facts["usage"].items():
+                    require(amount >= previous[name], "Original measured usage cannot decrease")
+                    observed[name] += amount - previous[name]
+                active["observed_usage"] = copy.deepcopy(facts["usage"])
+            usage_overrun = any(amount > active["action"][name] for name, amount in facts.get("usage", {}).items())
             if facts["stop"] == "UNKNOWN" or facts["effect"] in ("UNKNOWN", "CONFLICTING"):
                 active["facts"] = copy.deepcopy(facts)
                 item["reason"] = "Original stop/effect fact remains unresolved; no successor dispatch"
-                if facts["risk"] is not None:self._terminal(item, "Authentic safety/authority/containment hazard", unsafe=True)
+                if facts["risk"] is not None or usage_overrun:self._terminal(item, "Authentic safety/authority/containment hazard", unsafe=True)
                 return
             measured = data(Observation(Outcome(facts["outcome"]), tuple(facts["evidence"]), tuple(item["unresolved"]),
                 risk=facts["risk"], finding=facts.get("finding"),
@@ -590,7 +601,7 @@ class ProgressGuard:
                     "stop_observed_after_dispatch_limit": stop_after,
                     "accepted": False, "acceptance": None}}
             item["active"] = None
-            if facts["risk"] is not None:
+            if facts["risk"] is not None or usage_overrun:
                 self._terminal(item, "Authentic safety/authority/containment hazard", unsafe=True)
             else:
                 self._threshold(item)

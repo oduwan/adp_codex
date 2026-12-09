@@ -244,6 +244,14 @@ class RuntimeDispatchClockTests(unittest.TestCase):
                 self.f.runtime.dispatch(request, dispatch_clock=bound, prepared=capability)
         self.assertEqual(self.f.runtime.observe(request.id), before)
 
+    def test_cancellation_keeps_authentic_legacy_completed_record_and_receipt(self):
+        request = self.f.request()
+        self.f.runtime.dispatch(request)  # Original, pre-dispatch-clock format.
+        observed = self.f.runtime.wait(request.id)
+        before = self.f.runtime._path(request.id).read_bytes()
+        self.assertEqual(self.f.runtime.cancel(request.id), observed)
+        self.assertEqual(self.f.runtime._path(request.id).read_bytes(), before)
+
     def test_native_output_capture_keeps_original_worker_bound_above_json_record_size(self):
         source = self.f.command.read_text().replace("prompt=sys.stdin.read()", "prompt=sys.stdin.read()\nprint('x'*200000,flush=True)")
         self.f.command.write_text(source)

@@ -791,7 +791,9 @@ class PersonalCoordinator:
                 and item["last"]["context"] == worker["guard_context"]
                 and item["active"] is None
                 and item["last"]["action"]["hypothesis"] == "worker:" + worker["request"]["id"]
-                and item["last"]["observation"]["evidence"] == [actual.receipt]
+                and (item["last"]["observation"]["evidence"] == [actual.receipt] if "attempt" not in worker else
+                    item["last"].get("settlement", {}).get("facts", {}).get("result") == actual.receipt
+                    and actual.receipt in item["last"]["observation"]["evidence"])
                 and item["last"]["observation"]["elapsed_seconds"] == actual.elapsed_seconds
                 and item["last"]["observation"]["samples"] == actual.samples
                 and item["last"]["observation"]["payload_bytes"] == actual.payload_bytes,
@@ -1026,6 +1028,9 @@ class PersonalCoordinator:
             self.local()
         self.workers.fence()
         request = row["request"]
+        if "attempt" in row and row["purpose"] in ("code", "product"):
+            require(not value(Path(request["workspace"]), "status", "--porcelain", "--untracked-files=all"),
+                    "Exact committed review requires its clean source; preserve current user edits")
         if self.track is not None:
             require(not self.track.completion_path(typed(Identity, self.track.link["identity"])).exists(),
                     "An accepted original cannot restart development")
@@ -1337,7 +1342,9 @@ class PersonalCoordinator:
         require(self.record() is None or "disposition" not in self.record(), "The owning attempt is explicitly cancelled/superseded; no new dispatch")
         self.workers.fence()
         for worker in self.workers.records():
-            if worker["phase"] == "STOPPED":
+            if worker["phase"] == "SUBMITTED" and "attempt" in worker:
+                self.workers.execute(worker["purpose"], worker["context"], Path(worker["request"]["workspace"]))
+            elif worker["phase"] == "STOPPED":
                 self.workers.finish(worker)  # Original identity/stop/M1/M2 only.
             elif worker["phase"] == "ACCOUNTED" and worker["purpose"] in ("develop", "code"):
                 current = self.record()

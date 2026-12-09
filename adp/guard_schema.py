@@ -144,7 +144,10 @@ def lineage(value):
 
 
 def resource_record(value, repository_id=None):
-    fields(value, "limits used root roots")
+    fields(value, "limits used root roots" + (" observed" if "observed" in value else ""))
+    if "observed" in value:
+        fields(value["observed"], "samples payload_bytes")
+        for amount in value["observed"].values():integer(amount)
     if value["root"] is not None:
         fields(value["root"], "logical_step context attempt")
         for name in ("logical_step", "attempt"):
@@ -275,7 +278,12 @@ def record(value: dict, identifier: str, repository_id: str | None = None) -> No
         active = value["active"]
         fields(active, "id context action bounded started deadline" +
                (" lineage resource_sequence last_charge preparation_clock dispatch_clock" if "lineage" in active else "") +
+               (" observed_usage" if "observed_usage" in active else "") +
                (" facts" if "facts" in active else ""))
+        if "observed_usage" in active:
+            fields(active["observed_usage"], "samples payload_bytes")
+            require("lineage" in active, "Measured usage belongs to the original bounded attempt")
+            for amount in active["observed_usage"].values():integer(amount)
         if "facts" in active:
             attempt_facts(active["facts"])
             require(active["facts"]["attempt"] == active["id"], "Attempt facts name another reservation")
@@ -375,10 +383,15 @@ def record(value: dict, identifier: str, repository_id: str | None = None) -> No
         require(value["active"] is None, "Ready guard already has an active attempt")
     if value["mode"] == "running":
         require(value["active"] is not None and value["active"]["bounded"], "Running guard requires its bounded reservation")
-    if value["active"] is not None and value["active"]["bounded"]:
-        require(value["mode"] == "running", "Bounded reservation has an inconsistent mode")
+    active = value["active"]
+    facts = active.get("facts") if active is not None else None
+    fenced = (value["mode"] == "unsafe" and facts is not None
+        and (facts["stop"] == "UNKNOWN" or facts["effect"] in ("UNKNOWN", "CONFLICTING"))
+        and (facts["risk"] is not None or any(amount > active["action"][name] for name, amount in facts.get("usage", {}).items())))
+    if active is not None and active["bounded"]:
+        require(value["mode"] == "running" or fenced, "Bounded reservation has an inconsistent mode")
     if value["mode"] in ("unsafe", "operator"):
-        require(value["active"] is None, "Terminal guard cannot retain an actionable reservation")
+        require(active is None or fenced, "Terminal guard cannot retain an actionable reservation")
         require(value["campaign"] is None or value["campaign"]["active_case"] is None,
                 "Terminal guard cannot retain an actionable campaign case")
     if value["mode"] == "normal":

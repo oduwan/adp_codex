@@ -258,3 +258,146 @@ class PersonalAttemptRecoveryTests(unittest.TestCase):
         self.assertEqual(item["resources"]["used"]["attempts"], 2)
         self.assertEqual(item["resources"]["used"]["samples"], 2000)
         self.assertEqual(len(self.c.workers.records()), 5)
+
+    def test_unavailable_owning_reply_reobserves_original_native_result_without_unsafe_or_replacement(self):
+        native_wait = self.runtime.wait
+        def unavailable(identifier):
+            observed = native_wait(identifier)
+            if self.c.worker(identifier)["purpose"] == "code":
+                return replace(observed, status=RuntimeStatus.UNKNOWN, result=None, stopped=None)
+            return observed
+        with patch.object(self.runtime, "wait", side_effect=unavailable):result = self.run_personal()
+        self.assertEqual(result["status"], "LOCAL_DRAFT_CODE_REVIEWED")
+        self.assertEqual(len(self.c.workers.records()), 4)
+        code = next(r for r in self.c.workers.records() if r["purpose"] == "code")
+        item = self.c.guard._snapshot(self.c.task_id, code["requirement"])[2]
+        self.assertEqual(item["mode"], "normal")
+        self.assertTrue(item["last"]["settlement"]["accepted"])
+
+    def test_missing_native_stop_stays_active_then_exact_developer_result_refines_without_repetition(self):
+        native_wait, held = self.runtime.wait, []
+        def missing_stop(identifier):
+            observed = native_wait(identifier)
+            if self.c.worker(identifier)["purpose"] == "develop":
+                original = self.runtime.directory / (identifier + ".stop.json")
+                retained = self.runtime.directory / (identifier + ".withheld-stop")
+                original.rename(retained)
+                held.append((original, retained))
+                return self.runtime.observe(identifier)
+            return observed
+        with patch.object(self.runtime, "wait", side_effect=missing_stop), self.assertRaises(PersonalBlocked):self.run_personal()
+        developer = next(r for r in self.c.workers.records() if r["purpose"] == "develop")
+        item = self.c.guard._snapshot(self.c.task_id, developer["requirement"])[2]
+        self.assertEqual(item["mode"], "normal")
+        self.assertEqual(item["active"]["facts"]["stop"], "UNKNOWN")
+        self.assertEqual(item["active"]["facts"]["dispatch"], "UNKNOWN")
+        self.assertIsNone(item["active"]["facts"]["risk"])
+        checkpoint = self.c.memory.observation()["checkpoint"]
+        self.assertEqual(len(held), 1)
+        original, retained = held[0];retained.rename(original)
+        self.runtime = CodexExecRuntime(self.personal.state / "runtime", executable=str(self.command))
+        self.c = PersonalCoordinator(self.personal, self.f.transport, None, runtime=self.runtime, clock=lambda:self.f.now)
+        result = self.run_personal()
+        self.assertEqual(result["status"], "LOCAL_DRAFT_CODE_REVIEWED")
+        rows = self.c.workers.records()
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(sum(r["purpose"] == "develop" for r in rows), 1)
+        historical, _ = self.c.memory._read_ref(checkpoint)
+        self.assertEqual(historical["progress_guard"]["requirements"][developer["requirement"]]["active"]["facts"]["stop"], "UNKNOWN")
+        item = self.c.guard._snapshot(self.c.task_id, developer["requirement"])[2]
+        self.assertEqual(item["resources"]["observed"]["samples"], sum(r["observation"]["samples"] for r in rows if r["requirement"] == developer["requirement"]))
+
+    def test_native_sample_overrun_retains_actual_usage_and_original_containment_fence(self):
+        marker = "print(json.dumps({'type':'item.completed'"
+        self.command.write_text(self.command.read_text().replace(marker, "if purpose=='code':sys.stdout.write('\\n'*5000);sys.stdout.flush()\n" + marker))
+        with self.assertRaises(PersonalBlocked) as blocked:self.run_personal()
+        self.assertEqual(blocked.exception.reason, "WORKER_RESOURCE_EXHAUSTED")
+        code = next(r for r in self.c.workers.records() if r["purpose"] == "code")
+        self.assertEqual(code["attempt"]["facts"]["risk"], "containment")
+        self.assertGreater(code["attempt"]["facts"]["usage"]["samples"], code["request"]["samples"])
+        item = self.c.guard._snapshot(self.c.task_id, code["requirement"])[2]
+        self.assertEqual(item["mode"], "unsafe")
+        self.assertGreater(item["resources"]["observed"]["samples"], item["resources"]["used"]["samples"])
+        self.assertEqual(set(item["counters"].values()), {0})
+        with self.assertRaises(ADPError):self.run_personal()
+        self.assertEqual(len(self.c.workers.records()), 4)
+
+    def test_criteria_bearing_operational_result_is_fenced_without_inventing_product_fail(self):
+        marker = "print(json.dumps({'type':'item.completed'"
+        self.command.write_text(self.command.read_text().replace(marker,
+            "if purpose=='code':result.update(outcome='ERROR',approved=False,criteria=['code'])\n" + marker))
+        with self.assertRaises(PersonalBlocked) as blocked:self.run_personal()
+        self.assertEqual(blocked.exception.reason, "WORKER_PROTOCOL_CONTRADICTION")
+        code = next(r for r in self.c.workers.records() if r["purpose"] == "code")
+        self.assertEqual(code["observation"]["result"]["criteria"], ["code"])
+        self.assertEqual(code["attempt"]["facts"]["risk"], "authority")
+        self.assertIsNone(code["attempt"]["facts"]["verdict"])
+        item = self.c.guard._snapshot(self.c.task_id, code["requirement"])[2]
+        self.assertEqual(item["mode"], "unsafe")
+        self.assertEqual(set(item["counters"].values()), {0})
+
+    def test_closed_operational_code_failure_gets_one_same_sha_successor_without_repeating_completed_roles(self):
+        marker = "print(json.dumps({'type':'item.completed'"
+        self.command.write_text(self.command.read_text().replace(marker,
+            "if purpose=='code':result.update(outcome='ERROR',approved=False,criteria=[])\n" + marker))
+        with self.assertRaises(PersonalBlocked) as blocked:self.run_personal()
+        self.assertEqual(blocked.exception.reason, "WORKER_INFRASTRUCTURE_SETTLED")
+        before = self.c.workers.records()
+        failed = next(r for r in before if r["purpose"] == "code")
+        self.assertIsNone(failed["attempt"]["facts"]["risk"])
+        self.participant()
+        result = self.run_personal()
+        self.assertEqual(result["status"], "LOCAL_DRAFT_CODE_REVIEWED")
+        rows = self.c.workers.records()
+        self.assertEqual(len(rows), 5)
+        for purpose in ("original", "develop", "candidate"):
+            self.assertEqual([r for r in rows if r["purpose"] == purpose], [r for r in before if r["purpose"] == purpose])
+        codes = [r for r in rows if r["purpose"] == "code"]
+        self.assertEqual(len(codes), 2)
+        self.assertEqual({r["request"]["revision"] for r in codes}, {result["revision"]})
+        successor = next(r for r in codes if r["phase"] == "ACCOUNTED")
+        self.assertEqual(successor["attempt"]["predecessor"], failed["request"]["id"])
+
+    def completed_output_with_later_user_edit(self, purpose):
+        native_wait = self.runtime.wait
+        def user_edit(identifier):
+            observed = native_wait(identifier)
+            if self.c.worker(identifier)["purpose"] == purpose:
+                (self.personal.feature / "product").write_text("subsequent user edit\n")
+            return observed
+        with patch.object(self.runtime, "wait", side_effect=user_edit), self.assertRaisesRegex(ADPError, "preserve user edits"):
+            self.run_personal()
+        worker = next(r for r in self.c.workers.records() if r["purpose"] == purpose)
+        self.assertEqual(worker["phase"], "STOPPED")
+        self.assertEqual(worker["observation"]["result"]["outcome"], "PASS")
+        item = self.c.guard._snapshot(self.c.task_id, worker["requirement"])[2]
+        self.assertEqual(item["last"]["settlement"]["facts"]["result"], worker["observation"]["receipt"])
+        self.assertFalse(item["last"]["settlement"]["accepted"])
+        self.assertIsNone(self.c.record()["developer" if purpose == "develop" else "code_review"])
+        self.assertEqual((self.personal.feature / "product").read_text(), "subsequent user edit\n")
+        # Controlled user restoration, not an engine restore/reset operation.
+        (self.personal.feature / "product").write_text("original ticket implemented\n")
+        result = self.run_personal()
+        self.assertEqual(result["status"], "LOCAL_DRAFT_CODE_REVIEWED")
+        rows = self.c.workers.records()
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(sum(r["purpose"] == purpose for r in rows), 1)
+        self.assertEqual(self.c.worker(worker["request"]["id"])["phase"], "ACCOUNTED")
+
+    def test_completed_developer_snapshot_never_adopts_later_user_bytes_or_repeats_worker(self):
+        self.completed_output_with_later_user_edit("develop")
+
+    def test_completed_code_snapshot_waits_for_current_adoption_without_repeating_review(self):
+        self.completed_output_with_later_user_edit("code")
+
+    def test_new_code_review_never_claims_committed_sha_while_user_worktree_is_dirty(self):
+        native_execute = self.c.workers.execute
+        def user_edit(purpose, context, workspace, **kwargs):
+            if purpose == "code":(workspace / "product").write_text("uncommitted user edit\n")
+            return native_execute(purpose, context, workspace, **kwargs)
+        with patch.object(self.c.workers, "execute", side_effect=user_edit), self.assertRaisesRegex(ADPError, "clean source"):
+            self.run_personal()
+        rows = self.c.workers.records()
+        self.assertEqual(len(rows), 3)
+        self.assertEqual({r["purpose"] for r in rows}, {"original", "develop", "candidate"})
+        self.assertEqual((self.personal.feature / "product").read_text(), "uncommitted user edit\n")

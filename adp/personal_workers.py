@@ -429,14 +429,18 @@ class PersonalWorkers:
         request = typed(WorkerRequest, row["request"])
         capture = {}
         observed = self.c.runtime.observe(request.id, _capture=capture)
-        native_absence = observed.status == RuntimeStatus.NOT_STARTED and observed.request_digest is None
+        native_absence = (observed.status == RuntimeStatus.NOT_STARTED and observed.request_digest is None
+            and (row["phase"] == "PREPARED" or row["phase"] == "SETTLED"
+                and row["attempt"]["facts"]["dispatch"] == "NOT_DISPATCHED"))
         if native_absence:
-            require(row["phase"] in ("PREPARED", "SETTLED"), "Submitted missing telemetry is not nonlaunch")
             self._not_started(row)
             capture = {"record": {}, "stop": None}
-        require(observed.host == row["host"] == self.c.runtime.host and (native_absence
-                or observed.request_digest == digest(request) and observed.stopped is True and capture),
-                "Original runtime stop/nonlaunch proof is unavailable")
+        require(observed.host == row["host"] == self.c.runtime.host, "Original runtime host differs")
+        record = capture.get("record") or self.c.runtime._read(request.id) or {}
+        require(not record or record["request_digest"] == digest(request) and record["host"] == row["host"],
+                "Original runtime request differs")
+        unresolved = not native_absence and (observed.stopped is not True or not capture)
+        require(native_absence or unresolved or observed.request_digest == digest(request), "Original runtime request differs")
         state = self.c.memory.observation()
         assignment = state["tasks"][key(self.c.task_id)]["assignments"].get(row["assignment"]["assignment_id"])
         require(assignment is not None and assignment["worker"] == "worker:" + request.id
@@ -444,38 +448,65 @@ class PersonalWorkers:
                 "Original Worker assignment differs")
         attempt = row["attempt"]
         predecessor = self.record(attempt["predecessor"])["permit"]["token"] if attempt["predecessor"] is not None else None
-        record, stop = capture["record"], capture["stop"]
-        not_started = observed.status == RuntimeStatus.NOT_STARTED or stop is not None and stop.get("capture", {}).get("cli_started") is False
-        require(not_started or stop is not None and "capture" in stop, "Prospective stopped capture is missing")
-        result = observed.result
-        verdict = result.outcome if result is not None and result.outcome not in (Outcome.ERROR, Outcome.TIMEOUT, Outcome.NOTRUN) else None
+        stop = capture.get("stop")
+        not_started = not unresolved and (native_absence or observed.status == RuntimeStatus.NOT_STARTED
+            or stop is not None and stop.get("capture", {}).get("cli_started") is False)
+        require(unresolved or not_started or stop is not None and "capture" in stop, "Prospective stopped capture is missing")
+        result = observed.result if not unresolved and observed.status == RuntimeStatus.COMPLETED else None
+        operational = result is not None and result.outcome in (Outcome.ERROR, Outcome.TIMEOUT, Outcome.NOTRUN)
+        verdict = result.outcome if result is not None and not operational else None
         if row["purpose"] == "develop" and verdict == Outcome.PASS:verdict = None  # Internal stage, never self-approval.
-        outcome = (result.outcome if result is not None else Outcome.NOTRUN if not_started else
+        outcome = (Outcome.UNKNOWN if unresolved else result.outcome if result is not None else Outcome.NOTRUN if not_started else
             Outcome.TIMEOUT if observed.status == RuntimeStatus.TIMEOUT else Outcome.ERROR)
         risk = None
-        if not not_started:
+        if not unresolved and not not_started:
             workspace = stop["capture"].get("workspace")
             if workspace is not None and "outside" in workspace:
                 expected_paths = self.c.personal.plan["paths"] if row["purpose"] == "develop" else []
                 require(workspace["admitted"] == expected_paths, "Original runtime owned scope differs")
                 if (workspace["outside"] != row["outside"] or workspace["administration"] != row["admin"]
                         or workspace["revision"] != request.revision):risk = "contamination"
-        return dict(attempt=row["permit"]["token"], logical_step=attempt["logical_step"], predecessor=predecessor,
-            dispatch="NOT_DISPATCHED" if not_started else "DISPATCHED", stop="NOT_STARTED" if not_started else "STOPPED",
+        if operational and (result.approved is not False or result.criteria or result.forensic is not None):risk = "authority"
+        if result is not None and result.forensic is not None:risk = "authority"
+        if result is not None and credential_shaped(data(result)):risk = "contamination"
+        if result is not None and row["purpose"] == "develop":
+            try:developer_validation(row["context"], result)
+            except ADPError:risk = "authority"
+        if observed.samples > request.samples or observed.payload_bytes > request.payload_bytes:risk = "containment"
+        if risk is not None:verdict = None
+        facts = dict(attempt=row["permit"]["token"], logical_step=attempt["logical_step"], predecessor=predecessor,
+            dispatch="UNKNOWN" if unresolved else "NOT_DISPATCHED" if not_started else "DISPATCHED",
+            stop="UNKNOWN" if unresolved else "NOT_STARTED" if not_started else "STOPPED",
             result=observed.receipt if result is not None else None, effect="NONE", verdict=verdict,
             outcome=outcome, evidence=[self._retirement_reference(row) if native_absence else observed.receipt], observed_at=observed_at, stopped_at=None,
-            stop_clock=None if not_started else record["stop_clock"], elapsed_ms=record.get("elapsed_ms", 0), risk=risk,
+            stop_clock=None if unresolved or not_started else record["stop_clock"], elapsed_ms=record.get("elapsed_ms", 0), risk=risk,
             finding="personal-finding:" + digest(result.summary) if verdict == Outcome.FAIL else None,
             usage={"samples": observed.samples, "payload_bytes": observed.payload_bytes})
+        previous = attempt["facts"]
+        if previous is not None:
+            facts["evidence"] = list(dict.fromkeys([*previous["evidence"], *facts["evidence"]]))
+            facts["elapsed_ms"] = max(previous["elapsed_ms"], facts["elapsed_ms"])
+            facts["usage"] = {name: max(previous["usage"][name], amount) for name, amount in facts["usage"].items()}
+        return facts
 
-    def settle_failure(self, row):
+    def retain_uncertainty(self, row):
+        facts = self.attempt_facts(row, observed_at=self.c.clock())
+        require(facts["stop"] == "UNKNOWN", "Unresolved original stop required")
+        row["attempt"]["facts"] = facts
+        self.save(row)
+        proof = self.c.authority.worker_settlement(row, facts)
+        self.c.guard.settle(self.c.task_id, row["requirement"], typed(Permit, row["permit"]), facts, proof)
+
+    def settle_failure(self, row, *, allow_unaccepted=False):
         """Retain unaccepted output and settle positively stopped non-judgment work."""
         require("attempt" in row and row["phase"] in ("PREPARED", "SUBMITTED", "SETTLED"), "Exact unfinished attempt required")
         if row["phase"] == "SETTLED":
             require(self.settled(row), "Original failed attempt differs")
             return row
-        facts = row["attempt"]["facts"] or self.attempt_facts(row, observed_at=self.c.clock())
-        require(facts["verdict"] is None and facts["outcome"] in (Outcome.ERROR, Outcome.TIMEOUT, Outcome.NOTRUN, Outcome.UNKNOWN),
+        facts = self.attempt_facts(row, observed_at=(row["attempt"]["facts"]["observed_at"] if row["attempt"]["facts"] is not None
+            and row["attempt"]["facts"]["stop"] != "UNKNOWN" else self.c.clock()))
+        require(allow_unaccepted or facts["risk"] is not None or facts["verdict"] is None
+                and facts["outcome"] in (Outcome.ERROR, Outcome.TIMEOUT, Outcome.NOTRUN, Outcome.UNKNOWN),
                 "A genuine judgment cannot become an infrastructure retry")
         capture = {}
         observed = self.c.runtime.observe(row["request"]["id"], _capture=capture)
@@ -505,7 +536,11 @@ class PersonalWorkers:
             row["phase"] = "SETTLED"
             self.save(row)
         if facts["risk"] is not None:
-            raise PersonalBlocked("WORKER_CONTAMINATION", "The stopped attempt's original source/admin/scope violation is retained. The safety fence remains effective.")
+            code, detail = {"contamination": ("WORKER_CONTAMINATION", "The original source/admin/scope violation remains fenced."),
+                "containment": ("WORKER_RESOURCE_EXHAUSTED", "Authentic output exceeded the original Worker IO allowance; the safety fence remains effective."),
+                "authority": ("WORKER_PROTOCOL_CONTRADICTION", "The operational result contradicts the required nonjudgment contract; no successor is authorized."),
+                "safety": ("WORKER_SAFETY_STOP", "The original safety violation remains fenced.")}[facts["risk"]]
+            raise PersonalBlocked(code, detail)
         return row
 
     def actual(self, row, *, approval=False, accounted=False, _historical=False):
@@ -531,6 +566,12 @@ class PersonalWorkers:
                     and assignment["generation"] == request.generation and assignment["source_revision"] == request.revision,
                     "Actual stopped worker/owner/request provenance differs")
             worker_result(observed.result)
+            if "attempt" in row:
+                witness = capture or (scope["runtime"].get(request.id, {}).get("capture") if scope is not None else None)
+                snapshot = witness.get("stop", {}).get("capture", {}).get("workspace") if witness else None
+                require(snapshot is not None and snapshot["source"] == row["result_source"]
+                        and snapshot["administration"] == row["result_admin"] and snapshot["revision"] == request.revision,
+                        "Original stopped Worker output snapshot differs")
             if row["purpose"] == "develop":
                 developer_validation(row["context"], observed.result)
             require(not credential_shaped(data(observed.result)), "Sensitive worker output cannot enter portable memory")
@@ -699,7 +740,8 @@ class PersonalWorkers:
     def account_attempt(self, row, observed):
         """Facts first; only independently applicable progress accepts a judgment."""
         permit, g = typed(Permit, row["permit"]), self.c.guard
-        facts = row["attempt"]["facts"] or self.attempt_facts(row, observed_at=self.c.clock())
+        facts = self.attempt_facts(row, observed_at=(row["attempt"]["facts"]["observed_at"] if row["attempt"]["facts"] is not None
+            and row["attempt"]["facts"]["stop"] != "UNKNOWN" else self.c.clock()))
         require(facts["result"] == observed.receipt, "Original result differs from settlement")
         row["attempt"]["facts"] = facts
         self.save(row)
@@ -707,6 +749,10 @@ class PersonalWorkers:
         g.settle(self.c.task_id, row["requirement"], permit, facts, evidence)
         _, _, item = g._snapshot(self.c.task_id, row["requirement"])
         require(item["last"]["settlement"]["facts"] == facts, "Original exact settlement is missing")
+        root = Path(row["request"]["workspace"])
+        require(value(root, "rev-parse", "HEAD") == row["request"]["revision"]
+                and source_seal(root) == row["result_source"] and admin_seal(root) == row["result_admin"],
+                "Stopped Worker output changed after capture; preserve user edits before current adoption")
         if item["last"]["settlement"]["accepted"]:return
         approved = (row["purpose"] != "develop" and observed.result.approved is True
             and observed.result.outcome == Outcome.PASS and observed.result.criteria == (row["purpose"],))
@@ -881,8 +927,9 @@ class PersonalWorkers:
         try:
             for row in self.records():
                 if (row["phase"] == "SUBMITTED" and row.get("attempt", {}).get("facts") is not None
-                        and row["attempt"]["facts"]["verdict"] is None):
-                    self.settle_failure(row)  # Original facts before current material admission.
+                        and row["attempt"]["facts"]["verdict"] is None
+                        and self.c.guard._snapshot(self.c.task_id, row["requirement"])[2]["active"] is None):
+                    self.settle_failure(row)  # Original settled facts before current material admission.
                 elif row["phase"] == "SETTLED":
                     require(self.settled(row), "Stopped failed Worker is unsettled")
                 elif row["phase"] == "RETIRING":
@@ -963,6 +1010,9 @@ class PersonalWorkers:
                     return self.finish(row)
             else:
                 require(protocol(context) == 2, "New personal work requires the prospective development contract")
+                if self.c.recoverable() and purpose in ("code", "product"):
+                    require(not value(workspace, "status", "--porcelain", "--untracked-files=all"),
+                            "Exact committed review requires its clean source; preserve current user edits")
                 self.fence()
                 role, limit = ROLES[purpose]
                 records = self.records()
@@ -1057,6 +1107,9 @@ class PersonalWorkers:
                 self.save(row)
             actual = self.c.runtime.observe(request.id)
             require(actual.host == row["host"] == self.c.runtime.host, "Runtime execution context changed")
+            if "attempt" in row and actual.status == RuntimeStatus.NOT_STARTED and row["phase"] == "SUBMITTED" and actual.request_digest is None:
+                self.retain_uncertainty(row)
+                raise PersonalBlocked("WORKER_STOP_OR_RESULT_UNKNOWN", "The submitted original runtime record is missing; nonlaunch is not proven.")
             if "attempt" in row and actual.status == RuntimeStatus.NOT_STARTED and actual.request_digest is not None:
                 self.settle_failure(row)
                 raise PersonalBlocked("WORKER_NONLAUNCH_SETTLED", "The original positive nonlaunch is settled. Resume with current authority and remaining allowances.")
@@ -1091,10 +1144,17 @@ class PersonalWorkers:
                     if "attempt" in row else self.c.runtime.dispatch(request))
             if actual.status == RuntimeStatus.RUNNING:
                 actual = self.c.runtime.wait(request.id)
+            if "attempt" in row and (actual.status != RuntimeStatus.COMPLETED or actual.stopped is not True):
+                # The owning call's unavailable reply is not a stop fact. Read
+                # the original native receipt before retaining uncertainty.
+                actual = self.c.runtime.observe(request.id)
             if actual.status != RuntimeStatus.COMPLETED or actual.stopped is not True:
                 if "attempt" in row and actual.stopped is True:
                     self.settle_failure(row)
                     raise PersonalBlocked("WORKER_INFRASTRUCTURE_SETTLED", "The original stopped infrastructure attempt and owned output are retained. Resume only within current authority and remaining role/resource allowances.")
+                if "attempt" in row:
+                    self.retain_uncertainty(row)
+                    raise PersonalBlocked("WORKER_STOP_OR_RESULT_UNKNOWN", "The original stopped fact is missing. Preserve this active attempt; no replacement can dispatch.")
                 self.hazard(row, actual, "containment")
                 raise PersonalBlocked("WORKER_STOP_OR_RESULT_UNKNOWN", "Retain the runtime receipt; do not start a replacement context.")
             try:
@@ -1104,6 +1164,25 @@ class PersonalWorkers:
                 raise
             require(actual.request_digest == digest(request) and actual.host == row["host"] and actual.result is not None,
                     "Worker completion/request binding differs")
+            if "attempt" in row:
+                capture = {}
+                current = self.c.runtime.observe(request.id, _capture=capture)
+                require(data(current) == data(actual), "Original stopped native result changed")
+                snapshot = capture.get("stop", {}).get("capture", {}).get("workspace")
+                facts = self.attempt_facts(row, observed_at=self.c.clock())
+                if snapshot is None or facts["risk"] is not None:
+                    row.update(observation=data(actual), phase="SUBMITTED")
+                    self.save(row)
+                    self.settle_failure(row, allow_unaccepted=True)
+                    raise PersonalBlocked("WORKER_OUTPUT_OWNERSHIP_UNVERIFIED", "The original stopped output snapshot is missing; the result is retained without current adoption.")
+                row.update(observation=data(actual), phase="STOPPED", result_source=snapshot["source"], result_admin=snapshot["administration"])
+                self.save(row)
+                if actual.result.outcome in (Outcome.ERROR, Outcome.TIMEOUT, Outcome.NOTRUN):
+                    row["phase"] = "SUBMITTED"
+                    self.save(row)
+                    self.settle_failure(row)
+                    raise PersonalBlocked("WORKER_INFRASTRUCTURE_SETTLED", "The authentic operational result is retained; no product failure or correction was invented.")
+                return self.finish(row)
             try:
                 worker_result(actual.result)
                 require(not credential_shaped(data(actual.result)), "Sensitive worker result refused")
@@ -1122,11 +1201,6 @@ class PersonalWorkers:
             row.update(observation=data(actual), phase="STOPPED",
                 result_source=source_seal(workspace) if request.role == Role.DEVELOPER else outside, result_admin=post_admin)
             self.save(row)
-            if "attempt" in row and actual.result.outcome in (Outcome.ERROR, Outcome.TIMEOUT, Outcome.NOTRUN):
-                row["phase"] = "SUBMITTED"
-                self.save(row)
-                self.settle_failure(row)
-                raise PersonalBlocked("WORKER_INFRASTRUCTURE_SETTLED", "The authentic operational result is retained; no product failure or correction was invented.")
             return self.finish(row)
         except BaseException:
             self._invalidate()

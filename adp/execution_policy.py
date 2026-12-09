@@ -40,8 +40,8 @@ class ReservedSafety:
             require(self.permit is not None, "An exact M2 reservation is required")
             active = self.guard._active(state, memory_task, item, self.permit.token)
             require(item["mode"] in ("normal", "running"), "Reserved attempt is stopped")
+            require("facts" not in active, "Unresolved original attempt cannot dispatch")
             if "lineage" in active:
-                require("facts" not in active, "Unresolved original attempt cannot dispatch")
                 remaining = min(self.guard._attempt_remaining(active["dispatch_clock"] or active["preparation_clock"]),
                     self.guard._task_remaining(memory_task, require_active=True)) / 1000
             else:
