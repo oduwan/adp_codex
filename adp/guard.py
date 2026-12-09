@@ -120,7 +120,7 @@ class ProgressGuard:
         require(all(a["status"] == "OBSERVED" for a in execution["actions"].values()
                     if a["task_key"] == task["key"]), "Unsettled external effect cannot be paused")
         current = execution["tasks"].get(task["key"])
-        require(current is None or all(j["status"] == "COMPLETE" and j["validation_stop"] != "RUNNING"
+        require(current is None or all(j["status"] == "COMPLETE" and j["validation_stop"] in ("CONFIRMED", "NOT_STARTED")
                     for j in current["jobs"].values()), "Unsettled execution/validation cannot be paused")
         require(not any(self.memory.control.glob("network-stop-*.json")),
                 "Unconfirmed network context cannot be paused")

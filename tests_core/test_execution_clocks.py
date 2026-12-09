@@ -1,6 +1,7 @@
 """Canonical clock boundaries in disposable Git; no Worker/provider execution."""
 from copy import deepcopy
 from pathlib import Path
+import os
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -134,9 +135,22 @@ class ExecutionClockTests(unittest.TestCase):
         self.assertEqual(clock_elapsed(clock["open"], "e" * 64, 1), 10000)
         with self.assertRaisesRegex(ADPError, "moved backwards"):
             clock_elapsed(clock["open"], "d" * 64, 999)
-        self.assertEqual(clock_domain(), clock_domain())
+        original = clock_domain()
+        self.assertEqual(original, clock_domain())
         with patch("adp.codex_runtime.os.readlink", return_value="pid:[another]"):
-            self.assertNotEqual(clock_domain(), "d" * 64)
+            self.assertNotEqual(clock_domain(), original)
+        real_readlink = os.readlink
+        with patch("adp.runtime_limits.os.readlink", side_effect=lambda path:
+                "time:[another]" if path == "/proc/self/ns/time" else real_readlink(path)):
+            self.assertNotEqual(clock_domain(), original)
+
+    def test_unknown_validation_stop_cannot_be_waiting(self):
+        task = self.memory.observation()["tasks"][key("task")]
+        state = {"progress_guard": {"requirements": {}}, "execution": {
+            "actions": {}, "tasks": {task["key"]: {"jobs": {
+                "1-1": {"status": "COMPLETE", "validation_stop": "UNKNOWN"}}}}}}
+        with self.assertRaisesRegex(ADPError, "Unsettled execution/validation"):
+            self.guard._clock_quiescent(state, task)
 
     def test_slow_network_uses_request_clock_and_aggregate_once(self):
         now = [0.0]

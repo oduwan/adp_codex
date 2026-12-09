@@ -116,7 +116,8 @@ def clock_domain():
     from .codex_runtime import _host_identity
     from .discovery_schema import digest
     return digest({"host": _host_identity(),
-        "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip()})
+        "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+        "time_namespace": os.readlink("/proc/self/ns/time")})
 
 
 def clock_elapsed(interval, domain, at_ms):
