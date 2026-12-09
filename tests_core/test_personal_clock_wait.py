@@ -1,6 +1,8 @@
 """Ordinary CLI continuation with real M1/Git and controlled provider reads."""
 from copy import deepcopy
 from dataclasses import replace
+import json
+import time
 import unittest
 from unittest.mock import patch
 
@@ -33,7 +35,7 @@ class PersonalClockWaitTests(unittest.TestCase):
 
     def reopen(self):
         self.personal = load_state(self.f.directory)
-        self.c = PersonalCoordinator(self.personal, self.f.transport, None, clock=lambda: self.f.now)
+        self.c = PersonalCoordinator(self.personal, self.f.transport, None, runtime=getattr(self, 'runtime', None), clock=lambda: self.f.now)
 
     def clock(self):
         return self.c.memory.observation()['tasks'][key(self.c.task_id)]['execution_clock']
@@ -41,7 +43,22 @@ class PersonalClockWaitTests(unittest.TestCase):
     def command(self, verb, *extra):
         args = parser().parse_args(['codex', verb, '--personal', '--repo', str(self.f.a),
             '--remote', 'forge', '--directory', str(self.f.directory), *extra])
-        return run(args, transport=self.f.transport, clock=lambda: self.f.now)
+        return run(args, transport=self.f.transport, runtime=getattr(self, 'runtime', None), clock=lambda: self.f.now)
+
+    def retained_work(self):
+        """Retain authentic production receipts before controlling logical time."""
+        import test_personal_attempt_recovery as native
+        self.timer.stop()
+        fixture = native.PersonalAttemptRecoveryTests('runTest')
+        fixture.setUp(); self.addCleanup(fixture.doCleanups)
+        result = fixture.run_personal()
+        self.assertEqual(result['status'], 'LOCAL_DRAFT_CODE_REVIEWED')
+        self.f, self.c, self.runtime, self.personal = fixture.f, fixture.c, fixture.runtime, fixture.personal
+        self.at = time.monotonic() + 1
+        self.timer = patch('time.monotonic', side_effect=lambda: self.at)
+        self.timer.start(); self.addCleanup(self.timer.stop)
+        clock = self.clock()
+        return clock['charged_ms'] + int(self.at * 1000) - clock['open']['started_ms']
 
     def propose(self, seconds=300):
         view, code = self.command('status', '--for-operation', 'resume', '--seconds', str(seconds))
@@ -54,38 +71,81 @@ class PersonalClockWaitTests(unittest.TestCase):
         return self.command('resume', '--reviewed', token, '--seconds', str(seconds), '--authorize-execution')
 
     def test_delayed_unchanged_cli_answer_pauses_durably_and_revalidates_current_access(self):
+        known = self.retained_work()
+        dispatch = self.enterContext(patch.object(self.runtime, 'dispatch', wraps=self.runtime.dispatch))
         original = deepcopy(self.personal.intent)
+        workers = deepcopy(self.c.workers.records())
+        self.assertEqual(len(workers), 4)
+        revision = self.c.revision()
+        allowance = self.clock()['allowance_ms']
         token = self.propose()
         paused = self.c.memory.observation()
-        self.assertEqual(self.clock()['charged_ms'], 12000)
+        self.assertEqual(self.clock()['charged_ms'], known)
         self.assertIsNone(self.clock()['open'])
+        requests = len(self.f.transport.calls)
         self.f.now += 10000  # Beyond former proposal AND original Issue windows.
         self.at += 20000
         self.reopen()  # A separate ordinary CLI invocation reads the persisted decision.
         again, code = self.command('status', '--for-operation', 'resume')
         self.assertEqual((code, again['approval']), (0, token), again)
         self.assertEqual(self.c.memory.observation(), paused)
+        self.assertEqual(len(self.f.transport.calls), requests)
+        dispatch.assert_not_called()
         calls = len(self.f.transport.calls)
-        result, code = self.command('resume', '--reviewed', token, '--authorize-execution')
+        read = self.f.transport.get
+        phase = {'seconds': 2, 'advanced': False}
+        def active_read(path):
+            if not phase['advanced']:
+                self.at += phase['seconds']; self.f.now += phase['seconds']; phase['advanced'] = True
+            return read(path)
+        with patch.object(self.f.transport, 'get', side_effect=active_read):
+            result, code = self.command('resume', '--reviewed', token, '--authorize-execution')
         self.assertEqual((code, result['status']), (0, 'CONTINUATION_AUTHORIZED'), result)
         self.assertGreater(len(self.f.transport.calls), calls)
         self.assertIn('/user', self.f.transport.calls[calls:])
         self.reopen(); self.c.live()
         self.assertEqual(self.personal.intent, original)
         self.assertEqual(self.personal.grant['issued_at'], self.f.now)
-        self.assertEqual(self.clock()['charged_ms'], 12000)
-        self.assertEqual(self.clock()['allowance_ms'], 600000)
-        self.assertIsNone(self.clock()['waiting'])
+        self.assertEqual(self.clock()['charged_ms'], known + 2000)
+        self.assertEqual(self.clock()['allowance_ms'], allowance)
+        self.assertIsNone(self.clock()['open'])
+        execution = result['result']['execution_preview']['approval']
+        self.assertEqual(self.clock()['waiting']['decision'], execution.removeprefix('personal-run:'))
         before = self.c.memory.observation()
         ordinary, code = self.command('status', '--for-operation', 'resume')
         self.assertEqual((code, ordinary['status']), (0, 'PREVIEW'), ordinary)
-        self.assertEqual(ordinary['mode'], 'READ_ONLY')
-        self.assertTrue(ordinary['approval'].startswith('personal-run:'))
+        self.assertEqual(ordinary['mode'], 'MUTATING')
+        self.assertEqual(ordinary['approval'], execution)
         self.assertEqual(self.c.memory.observation(), before)
-        self.f.now += 1000
+        requests = len(self.f.transport.calls)
+        self.f.now += 20000; self.at += 20000  # Beyond machine expiry AND remaining task time.
+        self.reopen()
+        again, code = self.command('status', '--for-operation', 'resume')
+        self.assertEqual((code, again['approval']), (0, execution), again)
+        self.assertEqual(self.c.memory.observation(), before)
+        self.assertEqual(len(self.f.transport.calls), requests)
+        dispatch.assert_not_called()
         result, code = self.answer(token)
         self.assertEqual((code, result['status']), (0, 'CONTINUATION_RETAINED'), result)
         self.assertEqual(self.c.memory.observation(), before)  # No renewed grant on replay.
+        phase.update(seconds=3, advanced=False)
+        with patch.object(self.f.transport, 'get', side_effect=active_read):
+            result, code = self.command('resume', '--reviewed', execution, '--authorize-execution')
+        self.assertEqual((code, result['status']), (0, 'LOCAL_DRAFT_CODE_REVIEWED'), result)
+        dispatch.assert_not_called()  # Completed development/reviews are reused.
+        self.reopen()
+        self.assertEqual(self.c.workers.records(), workers)
+        self.assertEqual(self.c.revision(), revision)
+        self.assertEqual(self.clock()['allowance_ms'], allowance)
+        self.assertEqual(self.clock()['charged_ms'], known + 2000)
+        self.assertEqual(self.c.guard._task_remaining({'execution_clock': self.clock()}), allowance - known - 5000)
+        self.assertEqual(self.personal.grant['approval'], token)
+        self.assertEqual(self.personal.grant['issued_at'], self.f.now)
+        print('R1_HANDOFF_PROOF', json.dumps({'reviewed_sha': revision, 'retained_workers': len(workers),
+            'worker_dispatches': dispatch.call_count, 'allowance_ms': allowance, 'known_usage_ms': known,
+            'charged_after_preparation_ms': self.clock()['charged_ms'], 'current_admission_ms': 3000,
+            'remaining_ms': allowance - known - 5000, 'first_wait_seconds': 20000,
+            'second_wait_seconds': 20000, 'machine_window_seconds': 300}, sort_keys=True), flush=True)
 
     def test_changed_decision_replaces_pending_question_without_resetting_allowance(self):
         old = self.propose()
@@ -95,6 +155,130 @@ class PersonalClockWaitTests(unittest.TestCase):
         self.assertEqual((code, result['status']), (4, 'BLOCKED'))
         self.assertEqual(self.clock()['waiting']['decision'], new[4:])
         self.assertEqual(self.clock()['charged_ms'], 12000)
+
+    def test_explicit_new_consent_question_is_not_bypassed_by_old_grant_or_default_preview(self):
+        old = self.propose()
+        self.assertEqual(self.answer(old)[0]['status'], 'CONTINUATION_AUTHORIZED')
+        self.reopen()
+        new = self.propose(seconds=600)
+        before = self.c.memory.observation()
+        current, code = self.command('status', '--for-operation', 'resume')
+        self.assertEqual((code, current['approval']), (0, new), current)
+        refused, code = self.answer(old)
+        self.assertEqual((code, refused['status']), (4, 'BLOCKED'))
+        self.assertEqual(self.c.memory.observation(), before)
+
+    def test_known_quiescent_transient_execution_revalidation_can_retry_same_decision(self):
+        known = self.retained_work()
+        workers = deepcopy(self.c.workers.records())
+        allowance = self.clock()['allowance_ms']
+        consent = self.propose()
+        result, code = self.answer(consent)
+        self.assertEqual((code, result['status']), (0, 'CONTINUATION_AUTHORIZED'), result)
+        execution = result['result']['execution_preview']['approval']
+        self.reopen()
+        account = self.f.transport.account
+        self.f.transport.account = fixtures.Response(503, None)  # Completed controlled read, no child/effect.
+        read = self.f.transport.get
+        phase = {'seconds': 2, 'advanced': False}
+        def active_read(path):
+            if not phase['advanced']:
+                self.at += phase['seconds']; self.f.now += phase['seconds']; phase['advanced'] = True
+            return read(path)
+        with patch.object(self.f.transport, 'get', side_effect=active_read):
+            refused, code = self.command('resume', '--reviewed', execution, '--authorize-execution')
+        self.assertEqual((code, refused['status']), (4, 'BLOCKED'), refused)
+        failed = deepcopy(self.clock()['last'])
+        self.assertEqual(failed['elapsed_ms'], 2000)
+        self.assertIsNone(self.clock()['open'])
+        self.assertEqual(self.clock()['waiting']['decision'], execution.removeprefix('personal-run:'))
+        self.assertEqual(self.clock()['charged_ms'], known + 2000)
+        self.f.transport.account = account
+        self.at += 20000; self.f.now += 20000
+        phase.update(seconds=3, advanced=False)
+        with patch.object(self.f.transport, 'get', side_effect=active_read), patch.object(self.runtime, 'dispatch', wraps=self.runtime.dispatch) as dispatch:
+            result, code = self.command('resume', '--reviewed', execution, '--authorize-execution')
+        self.assertEqual((code, result['status']), (0, 'LOCAL_DRAFT_CODE_REVIEWED'), result)
+        dispatch.assert_not_called()
+        self.reopen()
+        self.assertNotEqual(self.clock()['open']['id'], failed['id'])  # Fresh preparation, original charge retained.
+        self.assertEqual(self.c.workers.records(), workers)
+        self.assertEqual(self.c.guard._task_remaining({'execution_clock': self.clock()}), allowance - known - 5000)
+        print('R1_RETRY_PROOF', json.dumps({'retained_workers': len(workers), 'worker_dispatches': dispatch.call_count,
+            'failed_preparation_ms': failed['elapsed_ms'], 'new_preparation_identity': self.clock()['open']['id'] != failed['id'],
+            'allowance_ms': allowance, 'known_usage_ms': known, 'remaining_ms': allowance - known - 5000}, sort_keys=True), flush=True)
+
+    def test_unknown_revalidation_stop_stays_active_and_fenced_across_preview(self):
+        from adp.schema import encode
+        from adp.storage import atomic
+        consent = self.propose()
+        proposed, _ = self.answer(consent)
+        execution = proposed['result']['execution_preview']['approval']
+        def unknown(c, **kwargs):
+            atomic(c.memory.control / 'network-stop-controlled.json', encode({'stop': 'UNKNOWN'}))
+            error = ADPError('Controlled unconfirmed transport')
+            error.transport_stopped = False
+            raise error
+        with patch.object(PersonalCoordinator, 'fresh', unknown):
+            result, code = self.command('resume', '--reviewed', execution, '--authorize-execution')
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+        active = deepcopy(self.clock()['open'])
+        self.assertIsNotNone(active)
+        self.assertIsNone(self.clock()['waiting'])
+        result, code = self.command('status', '--for-operation', 'resume')
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+        self.assertEqual(self.clock()['open'], active)
+        self.assertEqual(self.c.workers.records(), [])
+
+    def test_changed_execution_operands_refuse_old_approval_without_overwriting_user_bytes(self):
+        consent = self.propose()
+        proposed, _ = self.answer(consent)
+        execution = proposed['result']['execution_preview']['approval']
+        path = self.f.a / 'user-owned'
+        path.write_text('Operator edit while waiting\n')
+        before = self.c.memory.observation()
+        result, code = self.command('resume', '--reviewed', execution, '--authorize-execution')
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+        self.assertEqual(self.c.memory.observation(), before)
+        self.assertEqual(path.read_text(), 'Operator edit while waiting\n')
+
+    def test_grant_and_execution_wait_recover_from_one_interrupted_checkpoint(self):
+        consent = self.propose()
+        finish = self.c.memory._finish
+        def interrupted(pending, *args, **kwargs):
+            state, _ = self.c.memory._read_ref(pending['candidate'])
+            if state['execution'].get('personal_grant') is not None:
+                raise RuntimeError('Interrupted atomic grant and execution wait')
+            return finish(pending, *args, **kwargs)
+        with patch.object(self.c.memory, '_finish', side_effect=interrupted):
+            with self.assertRaisesRegex(RuntimeError, 'atomic grant'):
+                apply(self.c, reviewed=consent, authorized=True)
+        self.assertEqual(self.c.memory.inspect()['health'], 'RECOVERY_REQUIRED')
+        self.c.memory.recover(); self.reopen()
+        self.assertIsNotNone(self.personal.grant)
+        self.assertIsNone(self.clock()['open'])
+        self.assertEqual(self.clock()['waiting']['choice']['operation'], 'resume')
+        before = self.c.memory.observation()
+        self.assertEqual(apply(self.c, reviewed=consent, authorized=True)['status'], 'CONTINUATION_RETAINED')
+        self.assertEqual(self.c.memory.observation(), before)
+
+    def test_lost_current_machine_admission_reuses_same_preparation_and_grant(self):
+        from adp.personal_continuation import execute
+        consent = self.propose()
+        proposed, _ = self.answer(consent)
+        execution = proposed['result']['execution_preview']['approval']
+        self.reopen()
+        with patch.object(self.c, 'run', side_effect=RuntimeError('Controlled parent loss before executor')):
+            with self.assertRaisesRegex(RuntimeError, 'parent loss'):
+                execute(self.c, reviewed=execution, authorized=True, operation='resume')
+        before = self.c.memory.observation()
+        grant = deepcopy(self.c.personal.grant)
+        self.at += 1
+        with patch.object(self.c, 'run', side_effect=RuntimeError('Controlled executor boundary')):
+            with self.assertRaisesRegex(RuntimeError, 'executor boundary'):
+                execute(self.c, reviewed=execution, authorized=True, operation='resume')
+        self.assertEqual(self.c.memory.observation(), before)
+        self.assertEqual(self.c.personal.grant, grant)
 
     def test_utc_boundary_does_not_change_resolved_duration_or_decision(self):
         ticks = iter(range(1000, 1100))
@@ -149,7 +333,9 @@ class PersonalClockWaitTests(unittest.TestCase):
         self.reopen()
         result = apply(self.c, reviewed=token, authorized=True)
         self.assertEqual(result['status'], 'CONTINUATION_AUTHORIZED')
-        self.assertEqual(self.clock()['open'], active)  # Same physical preparation, no renewal.
+        self.assertIsNone(self.clock()['open'])
+        self.assertEqual(self.clock()['last']['id'], active['id'])  # Original preparation charged, then parked.
+        self.assertEqual(self.clock()['last']['elapsed_ms'], 5000)
 
     def test_lost_applied_grant_response_adopts_original_without_another_checkpoint(self):
         token = self.propose()

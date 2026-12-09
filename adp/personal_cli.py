@@ -508,6 +508,9 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                     from .personal_continuation import apply
                     report["result"] = apply(c, reviewed=args.reviewed, authorized=args.authorize_execution,
                         seconds=args.seconds, github_ci=args.github_ci)
+                elif action in ("run", "resume") and c.recoverable() and c.personal.grant is not None and c.personal.grant["approval"].startswith("pc2."):
+                    from .personal_continuation import execute
+                    report["result"] = execute(c, reviewed=args.reviewed, authorized=args.authorize_execution, operation=action)
                 else:
                     report["result"] = c.run(reviewed=args.reviewed, authorized=args.authorize_execution, operation=action)
                 report["status"] = report["result"]["status"]
@@ -523,8 +526,14 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                         report.update(proposed)
                         assert_public(report)
                         return report, 0
-                    report["mode"] = "READ_ONLY"  # The accepted live grant needs only an execution preview.
-                view, token = c.invocation(getattr(args, "for_operation", None) or "run")
+                    report["mode"] = "READ_ONLY"
+                operation = getattr(args, "for_operation", None) or "run"
+                if operation in ("run", "resume") and c.recoverable() and c.personal.grant is not None and c.personal.grant["approval"].startswith("pc2."):
+                    from .personal_continuation import execution_preview
+                    report["mode"] = "MUTATING"  # Actual operation approval also waits durably.
+                    view, token = execution_preview(c, operation)
+                else:
+                    view, token = c.invocation(operation)
                 report.update(status="PREVIEW", result=view, approval=token)
             else:
                 if action in ("reconnect", "doctor") and c.clock() < personal.plan["window"]["expires_at"]:

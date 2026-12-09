@@ -15,6 +15,11 @@ remain readable and acquire no inferred timing or stop evidence. See the
 [clock and continuation contract](operations/EXECUTION_CLOCKS.md).
 The optional pending decision's closed `choice={seconds,github_ci}` retains
 human operands for token-only reconnect/response; it creates no new allowance.
+Its optional `operation` is `run` or `resume` for the existing ordinary execution
+approval. Continuation consent and its actual execution wait commit atomically
+with the same clock transition rules. A fresh machine window at execution
+admission preserves the approved consent body/identity; preceding grants remain
+in ordinary M1 history. There is no second approval ledger.
 
 D2 implements the accepted [D1 specification](https://github.com/oduwan/adp_codex/issues/76#issuecomment-7280648094).
 This branch is under review. The previously accepted distributed implementations

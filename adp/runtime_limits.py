@@ -67,10 +67,12 @@ def _clock_decision(row):
             and type(row["checkpoint"]) is str and SHA.fullmatch(row["checkpoint"]),
             "Exact pending decision/checkpoint required")
     if "choice" in row:
-        fields(row["choice"], "seconds github_ci")
+        fields(row["choice"], "seconds github_ci" + (" operation" if "operation" in row["choice"] else ""))
         integer(row["choice"]["seconds"], 60)
         require(row["choice"]["seconds"] <= 3600 and type(row["choice"]["github_ci"]) is bool,
                 "Invalid pending continuation choice")
+        require("operation" not in row["choice"] or row["choice"]["operation"] in ("run", "resume"),
+                "Invalid pending execution operation")
 
 
 def clock_new(allowance_ms):

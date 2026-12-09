@@ -28,7 +28,8 @@ Task/clock, the ordinary `codex status --personal --for-operation resume`
 (or equivalent personal command) persists a continuation decision before
 returning it. Use the existing `--seconds` and optional CI choice arguments.
 This selected prospective preview reports `MUTATING` because it saves canonical
-clock coordination; ordinary observation/execution-preview results stay read-only.
+clock coordination. The prospective ordinary execution preview also saves its
+actual decision and reports `MUTATING`; legacy/read-only observations stay unchanged.
 
 The existing invocation lock and one M1 checkpoint atomically charge the active
 interval and save `waiting={decision,checkpoint}`. Repeated previews and cold
@@ -36,8 +37,9 @@ reconnects preserve that decision and its remaining task allowance. Quiescent
 human delay does not run either the task or a future Worker clock.
 The optional closed `choice={seconds,github_ci}` on that same decision retains
 the actual human operands, so a cold response need not repeat those flags.
-An already accepted live unchanged grant reaches the ordinary execution preview
-without another continuation question. Explicit changed choices require a new
+An accepted unchanged consent reaches the ordinary execution preview without
+another continuation question, including after its old machine window expires.
+Explicit changed choices require a new
 decision. A historical decision without retained choices needs its original
 explicit arguments; no values are invented for it.
 
@@ -54,15 +56,47 @@ admits the answer into bounded ACTIVE preparation. Its exact decision remains
 on the existing clock while current access/credential identity, source,
 requirements, prerequisites and project governance are read again through the
 ordinary production discovery/admission path. No execution grant is created
-until those checks pass. The current machine grant starts then, in the existing
-`personal_grant` field. It authorizes no product effect by itself: normal M2/M3,
-Worker, source and exact operation consent gates still apply.
+until those checks pass. Before returning `CONTINUATION_AUTHORIZED / NOT_STARTED`,
+one M1 checkpoint saves the current `personal_grant`, charges the completed
+preparation and parks the actual existing `personal-run` decision. The returned
+`execution_preview` contains that proposal; ordinary `status --for-operation
+resume` returns the same approval. Continuation consent does not approve the
+distinct execution operation. Normal M2/M3, Worker, source and operation gates
+still apply.
+
+That operation uses the same approval prefix and finite invocation operands.
+Its material projection retains source/ref/files/administration, journal, Worker
+inventory, original setup, owner/generation, operation and standing consent;
+clock-only checkpoints and short-lived machine expiry are excluded. The optional
+`choice.operation` (`run` or `resume`) identifies this actual decision on the
+existing clock. Human waiting leaves no active interval, including between
+continuation consent and the immediately following execution approval.
+
+An unchanged late `personal-run` answer resumes bounded preparation, revalidates
+current material authority and records a fresh machine window under the same
+human consent. Its approved body and preceding-consent identity are preserved;
+the prior machine grant remains immutable in M1 Git history. The existing
+executor consumes its current short-lived invocation token immediately under the
+same invocation lock. No additional human question or operation authority is
+inferred from elapsed time. Product/default invocation projections are unchanged;
+their remaining adapter integration is separately owned. The shared Guard also
+refuses new legacy action admission while this task has a pending clock decision;
+those callers cannot borrow the ordinary operation's waiting consent.
 
 Crash before/after wait persistence uses ordinary M1 exact recovery. A response
 admission crash retains the same active preparation interval; reentry cannot
 restart its watchdog. A lost applied-grant response adopts that exact grant,
-including its original expiry, without another checkpoint. Expired replay does
-not renew it. `--seconds` selects a machine window and cannot extend task time.
+including its original expiry and parked execution decision, without another
+checkpoint. Replaying continuation consent does not renew it. Only the distinct
+approved operation's current bounded admission establishes its machine window.
+`--seconds` cannot extend task time.
+
+A transient revalidation refusal can park the same decision only after the
+existing authority authenticates native/inbox/effect/network quiescence. It
+charges that preparation; a later retry receives a new clock sequence, never a
+renewed watchdog in place. Explicit unknown-stop controls and retained hazards
+prevent parking. A crash before dispatch reuses the already admitted current
+grant and original preparation bound; it cannot renew either by reconnecting.
 
 The prospective path requires an already admitted Task/clock. Initial setup
 before that boundary and legacy `pc1` continuations keep their existing strict

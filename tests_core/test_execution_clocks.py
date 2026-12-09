@@ -188,6 +188,18 @@ class ExecutionClockTests(unittest.TestCase):
         self.step("wait", decision="f" * 64, checkpoint=checkpoint, settle=True)
         self.assertEqual(self.memory.observation(), before)
 
+    def test_pending_decision_fences_legacy_guard_admission_without_resource_lineage(self):
+        from adp.guard_types import Action, ActionKind, Requirement
+        self.step('admit', allowance_ms=10000)
+        self.step('wait', decision='f' * 64, checkpoint=self.memory.observation()['checkpoint'])
+        spec = Requirement('clock:pending-operation', 'clock:gate', ('done',))
+        proof = self.authority.attest(self.guard.admission_subject('task', spec), 'admission')
+        identifier = self.guard.register('task', spec, proof)
+        before = self.memory.observation()
+        with self.assertRaisesRegex(ADPError, 'pending task decision'):
+            self.guard.begin('task', identifier, Action('fixture:legacy-owner', ActionKind.CHECK, 'one action'))
+        self.assertEqual(self.memory.observation(), before)
+
     def test_authentic_old_domain_stop_overrun_remains_known_task_usage(self):
         from adp.guard_types import Action, ActionKind, Requirement
         self.step('admit', allowance_ms=1000000)

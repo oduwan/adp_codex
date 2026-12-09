@@ -65,81 +65,85 @@ class ProgressGuard:
             "clock": task.get("execution_clock"), "operation": operation, "operands": operands})
 
     def task_clock(self, task_id, operation, operands, evidence):
-        """One fixed canonical clock transition under authenticated ownership.
-
-        Runtime adapters authenticate stop/current material facts through the
-        existing authority. No timer predicate establishes process containment.
-        Legacy tasks are untouched until explicit clock admission.
-        """
-        from .runtime_limits import clock_new, clock_start, clock_charge, clock_wait, clock_resume, clock_recover
-        require(operation in ("admit", "start", "charge", "recover", "wait", "resume"), "Unknown task clock operation")
+        """Commit an authenticated clock transition through its existing owner."""
         with self.memory.transaction():
             head, state, tasks = self.memory._start()
             task = self.memory._task(tasks, task_id)
-            self._verify(evidence, "task-clock/" + operation,
-                self._clock_subject(head, state, task, operation, operands))
-            old = task.get("execution_clock")
-            if operation == "admit":
-                from .schema import fields
-                fields(operands, "allowance_ms")
-                require(old is None, "An admitted task allowance cannot be refilled")
-                updated = clock_new(operands["allowance_ms"])
-            else:
-                require(old is not None, "Explicit active-time admission is required")
-                if operation == "start":
-                    from .schema import fields
-                    fields(operands, "identity domain at_ms limit_ms" + (" recovery_ms" if "recovery_ms" in operands else ""))
-                    updated = clock_start(old, **operands)
-                elif operation == "recover":
-                    from .schema import fields
-                    fields(operands, "identity domain")
-                    self._clock_quiescent(state, task)
-                    updated = clock_recover(old, **operands)
-                elif operation == "charge":
-                    from .schema import fields
-                    fields(operands, "identity elapsed_ms")
-                    if old["open"] is not None:self._clock_quiescent(state, task)
-                    updated = clock_charge(old, **operands)
-                else:
-                    from .schema import fields
-                    fields(operands, "decision checkpoint" + (" settle" if "settle" in operands else "")
-                           + (" recovery_ms" if "recovery_ms" in operands else "")
-                           + (" choice" if "choice" in operands else "")
-                           + (" previous" if "previous" in operands else ""))
-                    pending = {n: operands[n] for n in ("decision", "checkpoint", "choice") if n in operands}
-                    if operation == "wait":
-                        # The proof authenticates private/runtime boundaries;
-                        # these canonical facts must independently be quiescent.
-                        self._clock_quiescent(state, task)
-                        require(old["waiting"] == pending or operands["checkpoint"] == head,
-                                "Wait names a stale checkpoint")
-                        updated = old
-                        require("settle" not in operands or operands["settle"] is True, "Explicit atomic settlement required")
-                        if "previous" in operands:
-                            require(operands["checkpoint"] == head, "Replacement wait needs the current checkpoint")
-                            updated = clock_resume(old, **operands["previous"])
-                        if operands.get("settle") is True and old["open"] is not None:
-                            from .runtime_limits import clock_domain, clock_elapsed
-                            domain = clock_domain()
-                            interval = old["open"]
-                            updated = (clock_charge(updated, interval["id"], clock_elapsed(interval, domain, int(time.monotonic() * 1000)))
-                                if interval["domain"] == domain else clock_recover(updated, interval["id"], domain))
-                        require("recovery_ms" not in operands, "Wait cannot admit another interval")
-                        updated = clock_wait(updated, **pending)
-                    else:
-                        require("settle" not in operands, "Resume cannot settle another interval")
-                        require("previous" not in operands, "Resume cannot replace the decision")
-                        updated = clock_resume(old, **pending)
-                        if "recovery_ms" in operands:
-                            from .runtime_limits import clock_domain, clock_identity
-                            domain, at = clock_domain(), int(time.monotonic() * 1000)
-                            updated = clock_start(updated, clock_identity(updated, domain, at), domain, at,
-                                updated["allowance_ms"] - updated["charged_ms"], operands["recovery_ms"])
-                            updated["open"]["decision"] = pending
-            if old != updated:
+            updated = self._clock_update(head, state, task, operation, operands, evidence)
+            if task.get("execution_clock") != updated:
                 task["execution_clock"] = updated
                 self.memory._checkpoint(head, state, tasks)
             return copy.deepcopy(updated)
+
+    def _clock_update(self, head, state, task, operation, operands, evidence):
+        """Same clock rules for one enclosing M1 consent/wait checkpoint.
+
+        The caller holds the existing canonical transaction and commits the
+        returned value with its related consent change. This grants no dispatch.
+        """
+        from .runtime_limits import clock_new, clock_start, clock_charge, clock_wait, clock_resume, clock_recover
+        require(operation in ("admit", "start", "charge", "recover", "wait", "resume"), "Unknown task clock operation")
+        self._verify(evidence, "task-clock/" + operation,
+            self._clock_subject(head, state, task, operation, operands))
+        old = task.get("execution_clock")
+        if operation == "admit":
+            from .schema import fields
+            fields(operands, "allowance_ms")
+            require(old is None, "An admitted task allowance cannot be refilled")
+            updated = clock_new(operands["allowance_ms"])
+        else:
+            require(old is not None, "Explicit active-time admission is required")
+            if operation == "start":
+                from .schema import fields
+                fields(operands, "identity domain at_ms limit_ms" + (" recovery_ms" if "recovery_ms" in operands else ""))
+                updated = clock_start(old, **operands)
+            elif operation == "recover":
+                from .schema import fields
+                fields(operands, "identity domain")
+                self._clock_quiescent(state, task)
+                updated = clock_recover(old, **operands)
+            elif operation == "charge":
+                from .schema import fields
+                fields(operands, "identity elapsed_ms")
+                if old["open"] is not None:self._clock_quiescent(state, task)
+                updated = clock_charge(old, **operands)
+            else:
+                from .schema import fields
+                fields(operands, "decision checkpoint" + (" settle" if "settle" in operands else "")
+                       + (" recovery_ms" if "recovery_ms" in operands else "")
+                       + (" choice" if "choice" in operands else "")
+                       + (" previous" if "previous" in operands else ""))
+                pending = {n: operands[n] for n in ("decision", "checkpoint", "choice") if n in operands}
+                if operation == "wait":
+                    # The proof authenticates private/runtime boundaries;
+                    # these canonical facts must independently be quiescent.
+                    self._clock_quiescent(state, task)
+                    require(old["waiting"] == pending or operands["checkpoint"] == head,
+                            "Wait names a stale checkpoint")
+                    updated = old
+                    require("settle" not in operands or operands["settle"] is True, "Explicit atomic settlement required")
+                    if "previous" in operands:
+                        require(operands["checkpoint"] == head, "Replacement wait needs the current checkpoint")
+                        updated = clock_resume(old, **operands["previous"])
+                    if operands.get("settle") is True and old["open"] is not None:
+                        from .runtime_limits import clock_domain, clock_elapsed
+                        domain = clock_domain()
+                        interval = old["open"]
+                        updated = (clock_charge(updated, interval["id"], clock_elapsed(interval, domain, int(time.monotonic() * 1000)))
+                            if interval["domain"] == domain else clock_recover(updated, interval["id"], domain))
+                    require("recovery_ms" not in operands, "Wait cannot admit another interval")
+                    updated = clock_wait(updated, **pending)
+                else:
+                    require("settle" not in operands, "Resume cannot settle another interval")
+                    require("previous" not in operands, "Resume cannot replace the decision")
+                    updated = clock_resume(old, **pending)
+                    if "recovery_ms" in operands:
+                        from .runtime_limits import clock_domain, clock_identity
+                        domain, at = clock_domain(), int(time.monotonic() * 1000)
+                        updated = clock_start(updated, clock_identity(updated, domain, at), domain, at,
+                            updated["allowance_ms"] - updated["charged_ms"], operands["recovery_ms"])
+                        updated["open"]["decision"] = pending
+        return updated
 
     def _clock_quiescent(self, state, task):
         # An incomplete assignment can be a positively settled failure or
@@ -418,6 +422,8 @@ class ProgressGuard:
             decision = self._decision(identifier, state, task, item)
             if decision.kind != DecisionKind.ALLOW:
                 return None
+            require(task.get("execution_clock", {}).get("waiting") is None,
+                    "Resume the pending task decision before admitting new work")
             require(task["source_revision"] is not None, "An attempt requires an exact source revision")
             resources = item.get("resources")
             require(resources is not None or item['last'] is None or 'settlement' not in item['last'],

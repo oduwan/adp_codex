@@ -1890,9 +1890,13 @@ class PersonalCoordinator:
         self.guard.require_approval(self.task_id, requirement)
 
     @historical_operation
-    def invocation(self, operation="run", *, replan_code=None):
+    def invocation(self, operation="run", *, replan_code=None, _decision=None):
         require(operation in ("run", "resume", "handoff", "cancel", "supersede"), "Unsupported personal invocation")
-        if operation == "handoff":
+        if _decision is not None:
+            require(self.recoverable() and operation in ("run", "resume") and _decision.startswith("pc2."),
+                    "Durable invocation requires the original prospective consent")
+            self.factual()  # Material observation, never an expired dispatch grant.
+        elif operation == "handoff":
             # Expiry revokes execution, not a safe explicit owner release.
             observed = self.memory.observation()
             require(observed["health"] == "SYNCED" and observed["local_owner"], "Original M1 owner is required for handoff")
@@ -1911,6 +1915,10 @@ class PersonalCoordinator:
                 "source_digest": source_seal(root), "admin_digest": admin_seal(root),
                 "clean": not bool(value(root, "status", "--porcelain", "--untracked-files=all"))},
             "expires_at": self.personal.plan["window"]["expires_at"]}
+        if _decision is not None:
+            view.pop("checkpoint")
+            view.pop("expires_at")
+            view.update(continuation=_decision, owner=digest(state["state"]["owner"]))
         if replan_code is not None:
             require(operation in ("run", "resume"), "Code replan only belongs to a local execution invocation")
             view["replan_code"] = self.code_replan(replan_code)

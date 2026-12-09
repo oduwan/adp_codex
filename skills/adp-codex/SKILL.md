@@ -129,8 +129,15 @@ none. Translate “GitHub CI is not required” to `--no-github-ci`; omission in
 the current policy, including an old mandatory policy. Present the returned exact
 CONTINUATION_PROPOSED window, policy change and remaining cumulative resources.
 After explicit approval, use matching `resume --reviewed TOKEN --authorize-execution` with identical seconds/CI choices. This commits consent
-only; it does not dispatch. Reconnect, then continue through the existing finite
-advance preview/approval and the originally authorized conditional operations.
+only; it does not dispatch. For a prospective cumulative-clock enrollment, the
+result parks and returns the actual existing `personal-run` execution proposal.
+Use that proposal (or `status --for-operation resume` with the same selectors),
+obtain its distinct execution approval, then use `resume --reviewed TOKEN
+--authorize-execution`. Both human waits are durable. An unchanged late answer
+receives current bounded admission after source/owner/credential/policy checks;
+do not repeat the same question solely because a machine window expired.
+Then continue through separately approved conditional product operations. Legacy
+enrollments retain the existing finite advance preview/approval path.
 No separate manual product execution or shell lifecycle loop is involved.
 
 For a confirmed, accounted delegated MERGE awaiting actual acceptance, continue
