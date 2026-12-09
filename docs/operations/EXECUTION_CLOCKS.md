@@ -27,6 +27,8 @@ default and historical plans stay unchanged. Once that plan has an existing
 Task/clock, the ordinary `codex status --personal --for-operation resume`
 (or equivalent personal command) persists a continuation decision before
 returning it. Use the existing `--seconds` and optional CI choice arguments.
+This selected prospective preview reports `MUTATING` because it saves canonical
+clock coordination; ordinary observation/execution-preview results stay read-only.
 
 The existing invocation lock and one M1 checkpoint atomically charge the active
 interval and save `waiting={decision,checkpoint}`. Repeated previews and cold

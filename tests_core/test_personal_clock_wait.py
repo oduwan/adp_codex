@@ -46,6 +46,7 @@ class PersonalClockWaitTests(unittest.TestCase):
     def propose(self, seconds=300):
         view, code = self.command('status', '--for-operation', 'resume', '--seconds', str(seconds))
         self.assertEqual((code, view['status']), (0, 'CONTINUATION_PROPOSED'), view)
+        self.assertEqual(view['mode'], 'MUTATING')  # The prospective preview persists canonical clock coordination.
         self.assertTrue(view['approval'].startswith('pc2.'))
         return view['approval']
 
@@ -78,6 +79,7 @@ class PersonalClockWaitTests(unittest.TestCase):
         before = self.c.memory.observation()
         ordinary, code = self.command('status', '--for-operation', 'resume')
         self.assertEqual((code, ordinary['status']), (0, 'PREVIEW'), ordinary)
+        self.assertEqual(ordinary['mode'], 'READ_ONLY')
         self.assertTrue(ordinary['approval'].startswith('personal-run:'))
         self.assertEqual(self.c.memory.observation(), before)
         self.f.now += 1000
