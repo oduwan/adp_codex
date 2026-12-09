@@ -271,6 +271,10 @@ or completed native launch failure records nonlaunch without fabricating a
 supervisor receipt. Neither stopped failure nor missing output authorizes
 another command under that failed execution owner. Exact facts remain readable
 after expiry; new execution remains bounded by the original monotonic clock.
+The original action's output sample/byte caps are cumulative across commands
+and cold observation, with no refill from another command. The supervisor uses
+isolated Python startup while the Git child retains its existing admitted Git
+environment. Untrusted Python startup paths cannot execute before supervision.
 Personal stage separation, local factual settlement and bounded readback
 composition remain necessary consumers of this port option.
 

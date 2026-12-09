@@ -34,14 +34,16 @@ class LocalGitExecution:
     Private intent-bound process receipts supply facts only. Canonical attempts,
     settlement and successor admission remain in the original Guard.
     """
-    def __init__(self, directory, owner, bound, *, create=False):
+    def __init__(self, directory, owner, bound, *, create=False, samples=1000, payload_bytes=1048576):
         from .guard_schema import attempt_clock
         from .execution_schema import fingerprint
         attempt_clock(bound)
         fingerprint(owner)
+        integer(samples, 1);integer(payload_bytes, 1)
+        require(samples <= 1000 and payload_bytes <= 1048576, 'Local output limits exceed the admitted action ceiling')
         require(bound['kind'] == 'LOCAL', 'A local operation needs its original LOCAL clock')
         self.directory, self.owner, self.bound = safe_path(directory), owner, deepcopy(bound)
-        binding = dict(schema_version=1, owner=owner, clock=self.bound)
+        binding = dict(schema_version=1, owner=owner, clock=self.bound, limits=dict(samples=samples, payload_bytes=payload_bytes))
         path = self.directory / 'owner.json'
         if create:
             require(not self.directory.exists(), 'A local execution owner cannot be reminted')
@@ -57,9 +59,11 @@ class LocalGitExecution:
             row = load_json(self.directory / 'owner.json')
         except OSError:
             raise ADPError('Original local execution owner is unavailable; stop remains unknown') from None
-        fields(row, 'schema_version owner clock commands')
+        fields(row, 'schema_version owner clock limits commands')
         from .guard_schema import attempt_clock
         attempt_clock(row['clock'])
+        fields(row['limits'], 'samples payload_bytes')
+        for amount in row['limits'].values():integer(amount, 1)
         require(type(row['schema_version']) is int and all(row[k] == v for k,v in self.binding.items())
             and type(row['commands']) is int and 0 <= row['commands'] <= 128,
             'Original local execution binding changed')
@@ -72,7 +76,7 @@ class LocalGitExecution:
         rows = []
         for index, path in enumerate(paths):
             row = load_json(path, 8192)
-            fields(row, 'ordinal owner subject nonce phase pid output_bytes' + (' nonlaunch_at_ms' if row.get('phase') == 'NOT_LAUNCHED' else ''))
+            fields(row, 'ordinal owner subject nonce phase pid output_bytes output_samples' + (' nonlaunch_at_ms' if row.get('phase') == 'NOT_LAUNCHED' else ''))
             require(path.name == 'command-%03d.json' % index and type(row['ordinal']) is int and row['ordinal'] == index and row['owner'] == self.owner
                 and row['phase'] in ('STARTING', 'RUNNING', 'NOT_LAUNCHED') and type(row['nonce']) is str and len(row['nonce']) == 32,
                 'Original local command binding changed')
@@ -80,7 +84,8 @@ class LocalGitExecution:
             fingerprint(row['subject'])
             require(all(c in '0123456789abcdef' for c in row['nonce'])
                 and (row['pid'] is None if row['phase'] in ('STARTING', 'NOT_LAUNCHED') else type(row['pid']) is int and row['pid'] > 0)
-                and type(row['output_bytes']) is int and 0 < row['output_bytes'] <= 1048576,
+                and type(row['output_bytes']) is int and 0 < row['output_bytes'] <= self.binding['limits']['payload_bytes']
+                and type(row['output_samples']) is int and 0 < row['output_samples'] <= self.binding['limits']['samples'],
                 'Original local command launch identity differs')
             nonlaunch = row['phase'] == 'NOT_LAUNCHED'
             if nonlaunch:
@@ -117,21 +122,28 @@ class LocalGitExecution:
             'Original local command failed; settle before a successor')
         require(len(rows) < 128, 'Local command evidence limit exhausted')
         remaining = attempt_remaining(self.bound) / 1000
+        caps = {name: maximum - sum(row['stop']['capture'][field] for row in rows) for name,field,maximum in
+            (('samples', 'samples', self.binding['limits']['samples']), ('payload_bytes', 'bytes', self.binding['limits']['payload_bytes']))}
+        if any(amount <= 0 for amount in caps.values()):
+            from .runtime_limits import BudgetRefusal
+            raise BudgetRefusal('RESOURCE_LIMIT_EXHAUSTED', 'Original local action output allowance exhausted')
         index, nonce = len(rows), secrets.token_hex(16)
-        cap = min(limit, 1048576)
-        subject = digest(dict(owner=self.owner, ordinal=index, argv=argv, input=hashlib.sha256(input or b'').hexdigest(), nonce=nonce, output_bytes=cap))
+        cap = min(limit, caps['payload_bytes'])
+        subject = digest(dict(owner=self.owner, ordinal=index, argv=argv, input=hashlib.sha256(input or b'').hexdigest(), nonce=nonce,
+            output_bytes=cap, output_samples=caps['samples']))
         path = self.directory / ('command-%03d.json' % index)
         stop_path, output_path = self.directory / ('stop-%03d.json' % index), self.directory / ('output-%03d.bin' % index)
-        row = dict(ordinal=index, owner=self.owner, subject=subject, nonce=nonce, phase='STARTING', pid=None, output_bytes=cap)
+        row = dict(ordinal=index, owner=self.owner, subject=subject, nonce=nonce, phase='STARTING', pid=None,
+            output_bytes=cap, output_samples=caps['samples'])
         atomic(path, encode(row), replace=False)
         owner = self._owner()
         require(owner['commands'] == index, 'Local command ordinal changed before submission')
         owner['commands'] += 1
         atomic(self.directory / 'owner.json', encode(owner))  # Before Popen, independent of the child receipt.
-        command = (sys.executable, str(Path(__file__).with_name('execution_supervisor.py')),
+        command = (sys.executable, '-I', '-B', str(Path(__file__).with_name('execution_supervisor.py')),
             '--receipt', str(stop_path), '--request-digest', subject, '--seconds', str(max(1, math.ceil(remaining))),
             '--monotonic-deadline', str((self.bound['started_ms'] + self.bound['limit_ms']) / 1000),
-            '--output', str(output_path), '--output-bytes', str(min(limit, 1048576)), '--output-samples', '1000',
+            '--output', str(output_path), '--output-bytes', str(cap), '--output-samples', str(caps['samples']),
             '--launch-nonce', nonce, '--', *argv)
         process = None
         try:
@@ -153,7 +165,7 @@ class LocalGitExecution:
             stopped = self.stopped()[-1]['stop']
             require(stopped['status'] == 'EXITED' and stopped['cli_exit'] == 0, 'Local Git command did not complete successfully')
             output = output_path.read_bytes()
-            require(len(output) <= min(limit, 1048576) and hashlib.sha256(output).hexdigest() == stopped['capture']['sha256'],
+            require(len(output) <= cap and hashlib.sha256(output).hexdigest() == stopped['capture']['sha256'],
                 'Local Git output differs from original stopped capture')
             return output
         except (OSError, subprocess.TimeoutExpired) as error:

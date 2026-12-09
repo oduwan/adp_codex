@@ -51,7 +51,8 @@ class LocalGitReceiptTests(unittest.TestCase):
         self.assertEqual(len(self.execution.observations()), 1)
 
     def test_unknown_starting_receipt_cannot_be_inferred_stopped_or_launch_another_command(self):
-        pending = dict(ordinal=0, owner=self.owner, subject='a' * 64, nonce='b' * 32, phase='STARTING', pid=None, output_bytes=1048576)
+        pending = dict(ordinal=0, owner=self.owner, subject='a' * 64, nonce='b' * 32, phase='STARTING', pid=None,
+            output_bytes=1048576, output_samples=1000)
         atomic(self.directory / 'command-000.json', encode(pending), replace=False)
         atomic(self.directory / 'owner.json', encode(dict(self.execution._owner(), commands=1)))
         with patch('adp.execution_ports.subprocess.Popen', side_effect=AssertionError('Unknown predecessor cannot overlap')):
@@ -135,7 +136,8 @@ class LocalGitReceiptTests(unittest.TestCase):
             LocalGitExecution(self.directory, self.owner, self.bound)
 
     def test_original_pre_submission_command_is_positive_nonlaunch_and_never_blindly_replayed(self):
-        pending = dict(ordinal=0, owner=self.owner, subject='a' * 64, nonce='b' * 32, phase='STARTING', pid=None, output_bytes=1048576)
+        pending = dict(ordinal=0, owner=self.owner, subject='a' * 64, nonce='b' * 32, phase='STARTING', pid=None,
+            output_bytes=1048576, output_samples=1000)
         atomic(self.directory / 'command-000.json', encode(pending), replace=False)
         rows = self.execution.stopped()
         self.assertTrue(rows[0]['nonlaunch'])
@@ -163,3 +165,24 @@ class LocalGitReceiptTests(unittest.TestCase):
         records = self.execution.stopped()
         self.assertGreaterEqual(len(records), 8)
         self.assertTrue(all(r['stop']['stopped'] and r['stop']['capture']['cli_started'] for r in records))
+
+    def test_native_supervisor_ignores_python_startup_environment_without_changing_git_environment(self):
+        untrusted = Path(self.temp.name) / 'untrusted';untrusted.mkdir()
+        marker = untrusted / 'executed'
+        (untrusted / 'argparse.py').write_text('from pathlib import Path\nPath(' + repr(str(marker)) + ').touch()\nraise SystemExit(90)\n')
+        with patch.dict(os.environ, {'PYTHONPATH': str(untrusted), 'PYTHONHOME': str(untrusted / 'not-a-python-home')}):
+            output = git(self.root, 'rev-parse', '--git-dir', _execution=self.execution)
+        self.assertEqual(output, b'.git\n')
+        self.assertFalse(marker.exists())
+        self.assertTrue(self.execution.stopped()[0]['stop']['stopped'])
+
+    def test_cumulative_sample_and_payload_caps_survive_cold_owner_without_new_command(self):
+        for case, limits in (('samples', dict(samples=2, payload_bytes=100)), ('bytes', dict(samples=10, payload_bytes=10))):
+            execution = LocalGitExecution(self.directory / case, digest(case), self.bound, create=True, **limits)
+            for _ in range(2):self.assertEqual(git(self.root, 'rev-parse', '--git-dir', _execution=execution), b'.git\n')
+            before = execution.stopped()
+            cold = LocalGitExecution(self.directory / case, digest(case), self.bound, **limits)
+            with self.assertRaises(BudgetRefusal) as exhausted:git(self.root, 'status', '--porcelain', _execution=cold)
+            self.assertEqual(exhausted.exception.reason, 'RESOURCE_LIMIT_EXHAUSTED')
+            self.assertEqual(cold.stopped(), before)
+            self.assertEqual(cold._owner()['commands'], 2)
