@@ -47,7 +47,7 @@ def public(value_: object) -> None:
     require(not credential_shaped(value_), "Private credential-shaped value in enrollment protocol")
 
 
-def local_checkout(root: Path, remote: str, *, _config=None) -> dict:
+def local_checkout(root: Path, remote: str, *, _config=None, _allow_detached=False) -> dict:
     root = safe_path(root.absolute())
     cfg = Config.discover(root, remote=remote) if _config is None else _config
     require(type(cfg) is Config and (_config is None or cfg.remote == remote),
@@ -56,9 +56,12 @@ def local_checkout(root: Path, remote: str, *, _config=None) -> dict:
     url = value(root, "remote", "get-url", cfg.remote)
     match = ENDPOINT.fullmatch(url)
     require(match, "Select the canonical HTTPS GitHub remote")
-    ref = value(root, "symbolic-ref", "--quiet", "HEAD")
+    ref = (value(root, "rev-parse", "--symbolic-full-name", "HEAD") if _allow_detached
+           else value(root, "symbolic-ref", "--quiet", "HEAD"))
+    if _allow_detached and ref == "HEAD":
+        ref = None  # Read-only clock disposition; ordinary admission stays strict.
     head = value(root, "rev-parse", "HEAD")
-    require(ref.startswith("refs/heads/"), "Select an existing local branch")
+    require(_allow_detached and ref is None or ref is not None and ref.startswith("refs/heads/"), "Select an existing local branch")
     facts = {"path": str(root), "remote": cfg.remote, "repository": match[1], "ref": ref, "head": head}
     public(facts)
     return facts

@@ -184,7 +184,8 @@ def advance_dispatch(args, personal, *, transport, ci_transport, runtime, clock,
 
 
 def retained(args, *, resolve=True):
-    checkout = local_checkout(args.repo, args.remote)
+    checkout = local_checkout(args.repo, args.remote, _allow_detached=(
+        args.enroll_command in ("status", "preview") and getattr(args, "for_operation", None) == "resume"))
     directory = args.directory
     if directory is None:
         require(args.github_id is not None and getattr(args, "issue", None) is not None,

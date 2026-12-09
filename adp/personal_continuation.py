@@ -205,10 +205,12 @@ def _subject(c, *, _fence=True, _clock=False):
     root = c.personal.feature if c.personal.feature.exists() else Path(p["checkout"]["path"])
     from .git import value
     from .execution_containment import source_seal, admin_seal
+    source_ref = value(root, "rev-parse", "--symbolic-full-name", "HEAD") if _clock else value(root, "symbolic-ref", "HEAD")
     subject = {"checkpoint": observed["checkpoint"], "generation": observed["state"]["generation"],
         "owner": digest(observed["state"]["owner"]), "run": digest(row), "workers": digest(workers),
-        "source": value(root, "rev-parse", "HEAD"), "ref": value(root, "symbolic-ref", "HEAD"),
-        "files": source_seal(root), "administration": admin_seal(root)}
+        "source": value(root, "rev-parse", "HEAD"),
+        "ref": None if _clock and source_ref == "HEAD" else source_ref,
+        "files": source_seal(root), "administration": admin_seal(root, allow_detached=True) if _clock else admin_seal(root)}
     expected_ref = "refs/heads/" + p["feature"]["branch"] if root == c.personal.feature else p["checkout"]["ref"]
     if not _clock:
         require(subject["source"] == row["revision"] and subject["ref"] == expected_ref,

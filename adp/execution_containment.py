@@ -35,13 +35,17 @@ def source_seal(root: Path, admitted=()):
     return digest(rows)
 
 
-def admin_seal(root: Path):
+def admin_seal(root: Path, *, allow_detached=False):
     config = git(root, 'config', '--null', '--list')
     require(not any(row.lower().startswith(b'filter.') for row in config.split(b'\0')),
             'UNSUPPORTED_GIT_FILTER: executable clean/smudge filters require a contained Git port')
+    head = (git(root, 'rev-parse', '--symbolic-full-name', 'HEAD') if allow_detached
+            else git(root, 'symbolic-ref', 'HEAD'))
+    if allow_detached and head == b'HEAD\n':
+        head = b''  # An explicit detached observation; never a dispatch ref.
     return hashlib.sha256(config + git(root, 'ls-files', '--stage', '-z')
         + git(root, 'for-each-ref', '--format=%(refname) %(objectname)')
-        + git(root, 'symbolic-ref', 'HEAD')).hexdigest()
+        + head).hexdigest()
 
 
 if __name__ == '__main__':

@@ -203,6 +203,26 @@ class PersonalClockWaitTests(unittest.TestCase):
         self.assertEqual(value(self.f.a, 'rev-parse', 'HEAD'), revision)
         self.assertEqual(value(self.f.a, 'symbolic-ref', 'HEAD'), 'refs/heads/operator-disposition')
 
+    def test_detached_source_can_pause_but_cannot_admit_execution(self):
+        from adp.git import git, value
+        from adp.execution_containment import admin_seal
+        self.assertEqual(admin_seal(self.f.a), admin_seal(self.f.a, allow_detached=True))
+        revision = value(self.f.a, 'rev-parse', 'HEAD')
+        git(self.f.a, 'checkout', '--detach')
+        from adp.enrollment import local_checkout
+        with self.assertRaises(ADPError): local_checkout(self.f.a, 'forge')
+        with self.assertRaises(ADPError): admin_seal(self.f.a)
+        proposed, code = self.command('status', '--for-operation', 'resume', '--seconds', '300')
+        self.assertEqual((code, proposed['status']), (0, 'CONTINUATION_PROPOSED'), proposed)
+        self.assertIsNone(proposed['result']['grant']['subject']['ref'])
+        self.assertIsNone(self.clock()['open'])
+        self.assertEqual(self.clock()['charged_ms'], 12000)
+        result, code = self.answer(proposed['approval'])
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+        self.assertIsNone(self.c.memory.observation()['state']['execution'].get('personal_grant'))
+        self.assertEqual(value(self.f.a, 'rev-parse', 'HEAD'), revision)
+        self.assertEqual(value(self.f.a, 'rev-parse', '--symbolic-full-name', 'HEAD'), 'HEAD')
+
     def test_task_exhaustion_cannot_become_fresh_allowance(self):
         self.at += 601
         with self.assertRaises(ADPError): preview(self.c, seconds=3600)

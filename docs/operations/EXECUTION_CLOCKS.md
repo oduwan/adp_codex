@@ -97,6 +97,9 @@ after a domain change, including an overrun. Its post-stop exposure then covers
 the existing separate cleanup and preparation bounds. A later user HEAD/ref or
 file change does not prevent factual pause once children/effects are settled;
 strict source/policy applicability still gates current execution authority.
+A detached HEAD is represented by a null ref in the factual decision only;
+existing attached administration seals retain identical bytes, and detached
+execution remains refused by the ordinary source/admission checks.
 
 The historical 60/300/128 profile and approximately 220.674-second publication
 entry remainder remain historical measurements. The deterministic narrowed-window
