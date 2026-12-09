@@ -186,3 +186,56 @@ class LocalGitReceiptTests(unittest.TestCase):
             self.assertEqual(exhausted.exception.reason, 'RESOURCE_LIMIT_EXHAUSTED')
             self.assertEqual(cold.stopped(), before)
             self.assertEqual(cold._owner()['commands'], 2)
+
+    def test_separate_finite_cleanup_reads_original_effect_and_cannot_mutate(self):
+        from adp.config import Config
+        from adp.execution_ports import GitExecutionPort
+        from adp.policy_types import Operation
+        git(self.root, 'config', 'user.name', 'Fixture')
+        git(self.root, 'config', 'user.email', 'fixture@example.org')
+        (self.root / 'product.py').write_text('answer = 0\n')
+        git(self.root, 'add', '--', 'product.py');git(self.root, 'commit', '-m', 'Initial source')
+        revision = git(self.root, 'rev-parse', 'HEAD').decode().strip()
+        (self.root / 'product.py').write_text('answer = 42\n')
+        git(self.root, 'add', '--', 'product.py', _execution=self.execution)
+        cleanup_bound = dict(self.bound, kind='CLEANUP', started_ms=int(time.monotonic() * 1000), limit_ms=5000)
+        cleanup = LocalGitExecution(self.directory / 'readback', self.owner, cleanup_bound, create=True, samples=128, payload_bytes=65536)
+        port = GitExecutionPort(Config(self.root, 'unused', 'fixture:local'), execution=cleanup)
+        action = dict(operation=Operation.STAGE, source_ref='refs/heads/trunk', revision=revision,
+            payload=dict(paths=['product.py']))
+        result = port.observe(action)
+        self.assertEqual((result.status, result.revision), ('PRESENT', revision))
+        before = cleanup.stopped()
+        for argv in (('add', '--', 'product.py'), ('symbolic-ref', 'HEAD', 'refs/heads/foreign'),
+                ('diff', '--output', str(self.root / 'forbidden-output'))):
+            with self.assertRaisesRegex(ADPError, 'only exact local observation'):
+                git(self.root, *argv, _execution=cleanup)
+        self.assertEqual(cleanup.stopped(), before)
+        self.assertFalse((self.root / 'forbidden-output').exists())
+
+    def test_pinned_port_administration_probes_spend_original_cleanup_bound(self):
+        from adp.execution_ports import GitExecutionPort
+        from adp.config import Config
+        bound = dict(self.bound, kind='CLEANUP', limit_ms=5000)
+        owner = digest('pinned-local-readback')
+        cleanup = LocalGitExecution(self.directory / 'readback', owner, bound, create=True)
+        config = Config(self.root, 'origin', '123')
+        directory = Path(git(self.root, 'rev-parse', '--absolute-git-dir').decode().strip())
+        port = GitExecutionPort(config, bound_git_directory=directory, execution=cleanup)
+        original = cleanup.stopped()
+        self.assertEqual(len(original), 2)
+        self.assertTrue(all(r['stop']['capture']['cli_started'] for r in original))
+        with patch('time.monotonic', return_value=(bound['started_ms'] + 5001) / 1000):
+            with self.assertRaises(BudgetRefusal):port.observe(dict(operation='BRANCH', payload={}))
+            with self.assertRaises(BudgetRefusal):GitExecutionPort(config, bound_git_directory=directory, execution=cleanup)
+        self.assertEqual(cleanup.stopped(), original)
+
+    def test_native_pinned_reader_refuses_changed_common_indirection_without_launch(self):
+        from adp.execution_ports import GitExecutionPort
+        from adp.config import Config
+        port = GitExecutionPort(Config(self.root, 'origin', '123'), bound_git_directory=self.root / '.git', execution=self.execution)
+        before = self.execution.stopped()
+        (self.root / '.git' / 'commondir').write_text('../foreign-common\n')
+        with self.assertRaisesRegex(ADPError, 'Pinned product Git administration changed'):
+            port._value('rev-parse', 'HEAD')
+        self.assertEqual(self.execution.stopped(), before)

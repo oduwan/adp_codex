@@ -612,6 +612,16 @@ class PersonalWorkers:
                 "Current worker ownership/assignment differs")
         require(row["phase"] == "ACCOUNTED" and assignment["status"] == "accepted"
                 and assignment["result"] == self.result(row), "Actual M1 delivery is not accepted")
+        if "attempt" in row and self.c.recoverable():
+            # A selected, authentically stopped delivery is evidence, not a
+            # renewed permission to run.  Its original native facts and M1
+            # acceptance survive subsequent local reservations and deadlines.
+            facts = row["attempt"]["facts"]
+            require(facts is not None and facts["stop"] == "STOPPED" and facts["risk"] is None
+                    and facts["result"] == row["observation"]["receipt"]
+                    and facts == self.attempt_facts(row, observed_at=facts["observed_at"]),
+                    "Original settled Worker delivery facts differ")
+            return
         state, task = current["state"], current["tasks"][key(self.c.task_id)]
         item = self.c.guard._get(state, task, row["requirement"])
         if item["active"] is None:

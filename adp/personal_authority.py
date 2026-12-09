@@ -11,6 +11,7 @@ from dataclasses import replace
 from .discovery_schema import digest, typed
 from .errors import ADPError
 from .execution_types import RuntimeObservation
+from .execution_containment import source_seal
 from .guard_types import Action, Attestation, Observation, Permit, Requirement, data
 from .personal_storage import LIMIT, create_private, read_private
 from .policy import PolicyProvider
@@ -65,7 +66,7 @@ class PersonalAuthority:
         capture = _history_capture if _history_capture is not None else ({} if self.c.episode else None)
         observed = _observed
         if observed is None:
-            observed = self.c.factual() if kind == "worker-settlement" else (self.c.live(_history_capture=capture) if capture is not None else self.c.live())
+            observed = self.c.factual() if kind in ("worker-settlement", "local-settlement", "local-readback") else (self.c.live(_history_capture=capture) if capture is not None else self.c.live())
         body = {"schema_version": 1, "purpose": purpose, "subject": subject, "kind": kind,
             "payload": payload, "principal": principal, "approval": self.c.personal.intent["approval"],
             "generation": observed["state"]["generation"],
@@ -92,7 +93,7 @@ class PersonalAuthority:
     def verify(self, evidence, *, purpose, subject):
         try:
             capture = {} if self.c.episode else None
-            observed = self.c.factual() if purpose == "settlement" else (self.c.live(_history_capture=capture) if capture is not None else self.c.live())
+            observed = self.c.factual() if purpose in ("settlement", "task-resources/charge") else (self.c.live(_history_capture=capture) if capture is not None else self.c.live())
             return self._verify(evidence, purpose=purpose, subject=subject,
                                 _observed=observed, _history_capture=capture)
         except BudgetRefusal:
@@ -127,7 +128,7 @@ class PersonalAuthority:
         The latter is not an old ALLOW: it must still be the canonical approval
         of this unchanged task context, with its actual original stopped Worker.
         """
-        if body["kind"] == "worker-settlement":
+        if body["kind"] in ("worker-settlement", "local-settlement", "local-readback"):
             return self.c.recoverable() and observed == self.c.factual()
         if not self.c.episode:
             from .personal_continuation import identity
@@ -255,6 +256,70 @@ class PersonalAuthority:
                         digest({"task": self.c.task_id, "label": payload["label"], "context": coordination["context"]}),
                         typed(Action, coordination["action"])),
                     "Current original local stage differs")
+        elif kind == "local-clock":
+            fields(payload, "label permit seconds")
+            coordination = self.c.record()["coordination"]
+            permit = typed(Permit, payload["permit"])
+            require(self.c.recoverable() and coordination is not None and coordination["label"] == payload["label"]
+                and coordination["label"].startswith(("stage:", "commit:")) and coordination["permit"] == payload["permit"]
+                and payload["seconds"] == coordination["action"]["seconds"] and purpose == "dispatch-clock"
+                and body["principal"] == "personal:operator" and subject == self.c.guard.dispatch_clock_subject(
+                    self.c.task_id, coordination["requirement"], permit, "LOCAL", payload["seconds"]),
+                "Original current local dispatch bound differs")
+        elif kind == 'local-successor':
+            fields(payload, 'label predecessor')
+            coordination = self.c.record()['coordination']
+            _, previous = self.c.local_action(payload['label'])
+            require(self.c.recoverable() and coordination is not None and coordination['permit'] is None
+                and coordination['label'] == payload['label'] and coordination.get('predecessor') == payload['predecessor']
+                and previous is not None and previous['local_attempt'] == payload['predecessor']
+                and previous.get('settlement') is not None and self.c.guard.retryable(previous['settlement']['facts'])
+                and previous['settlement']['facts'] == self.c.local_effect_facts(previous,
+                    observed_at=previous['settlement']['facts']['observed_at'], evidence=previous['settlement']['facts']['evidence'][3:])
+                and purpose == 'successor' and body['principal'] == 'personal:operator'
+                and source_seal(self.c.personal.feature) == self.c.source_origin()['source']
+                and subject == self.c.guard.successor_subject(self.c.task_id, coordination['requirement'], payload['predecessor'], typed(Action, coordination['action'])),
+                'Current local successor lacks its original positive failure or unchanged source')
+        elif kind == "task-resources":
+            fields(payload, 'operation operands')
+            operation, operands = payload['operation'], payload['operands']
+            profile = self.c.personal.plan.get('execution_semantics', {})
+            require(self.c.recoverable() and profile.get('version') == 2 and operation == 'admit'
+                and purpose == 'task-resources/admit' and body['principal'] == 'personal:operator'
+                and operands == dict(network_requests=profile['runtime_limits']['request_limit'], reconciliations=profile['reconciliations'])
+                and subject == self.c.guard.task_resource_subject(self.c.task_id, operation, operands),
+                'Original task resource admission differs from approved prospective contract')
+        elif kind == "local-settlement":
+            fields(payload, "label facts")
+            coordination = self.c.record()["coordination"]
+            require(self.c.recoverable() and coordination is not None and coordination["label"] == payload["label"]
+                and body["principal"] == "personal:local-runtime" and purpose == "settlement"
+                and payload["facts"] == self.c.local_attempt_facts(coordination, observed_at=payload["facts"]["observed_at"])
+                and subject == self.c.guard.settlement_subject(self.c.task_id, coordination["requirement"],
+                    typed(Permit, coordination["permit"]), payload["facts"]), "Original native local settlement differs")
+        elif kind == "local-readback":
+            fields(payload, 'label id')
+            coordination = self.c.record()['coordination']
+            require(self.c.recoverable() and self.c.personal.plan['execution_semantics']['version'] == 2
+                and coordination is not None and coordination['label'] == payload['label']
+                and body['principal'] == 'personal:local-runtime' and purpose == 'task-resources/charge',
+                'Original bounded local readback owner differs')
+            self.c.original_local_execution(coordination).stopped()
+            rows = coordination.get('readbacks', [])
+            require(type(rows) is list and len(rows) <= self.c.personal.plan['execution_semantics']['reconciliations'],
+                'Original finite local readback inventory differs')
+            for index, row in enumerate(rows):
+                fields(row, 'id clock phase')
+                require(row['id'] == digest({'local-readback': coordination['permit']['token'], 'ordinal': index})
+                    and row['phase'] in ('PREPARED', 'SUBMITTED')
+                    and (row['clock'] is None and row['phase'] == 'PREPARED' or row['clock'] is not None
+                        and row['clock']['kind'] == 'CLEANUP' and row['clock']['limit_ms'] == 5000 and row['clock']['limit_source'] == 'ATTEMPT'),
+                    'Original finite readback intent changed')
+                from .guard_schema import attempt_clock
+                if row['clock'] is not None:attempt_clock(row['clock'])
+            require(sum(r['id'] == payload['id'] for r in rows) == 1 and subject == self.c.guard.task_resource_subject(
+                self.c.task_id, 'charge', dict(id=payload['id'], network_requests=0, reconciliations=1)),
+                'Original local readback charge differs')
         elif kind == "check-policy":
             from .project_validation import policy_subject
             from .project_validation_types import EvidencePolicy
@@ -430,6 +495,32 @@ class PersonalAuthority:
         logical = digest({"task": self.c.task_id, "label": coordination["label"], "context": coordination["context"]})
         subject = self.c.guard.logical_stage_subject(self.c.task_id, coordination["requirement"], logical, typed(Action, coordination["action"]))
         return logical, self._proof("logical-stage", subject, "local-stage", {"label": coordination["label"]}, "personal:operator")
+
+    def local_clock(self, coordination):
+        permit, seconds = typed(Permit, coordination["permit"]), coordination["action"]["seconds"]
+        subject = self.c.guard.dispatch_clock_subject(self.c.task_id, coordination["requirement"], permit, "LOCAL", seconds)
+        return self._proof("dispatch-clock", subject, "local-clock",
+            {"label": coordination["label"], "permit": data(permit), "seconds": seconds}, "personal:operator")
+
+    def local_successor(self, coordination):
+        subject = self.c.guard.successor_subject(self.c.task_id, coordination['requirement'], coordination['predecessor'], typed(Action, coordination['action']))
+        return self._proof('successor', subject, 'local-successor',
+            dict(label=coordination['label'], predecessor=coordination['predecessor']), 'personal:operator')
+
+    def task_resources(self, operation, operands):
+        subject = self.c.guard.task_resource_subject(self.c.task_id, operation, operands)
+        return self._proof('task-resources/' + operation, subject, 'task-resources',
+            dict(operation=operation, operands=operands), 'personal:operator')
+
+    def local_readback(self, coordination, entry):
+        operands = dict(id=entry['id'], network_requests=0, reconciliations=1)
+        subject = self.c.guard.task_resource_subject(self.c.task_id, 'charge', operands)
+        return self._proof('task-resources/charge', subject, 'local-readback',
+            dict(label=coordination['label'], id=entry['id']), 'personal:local-runtime')
+
+    def local_settlement(self, coordination, facts):
+        subject = self.c.guard.settlement_subject(self.c.task_id, coordination["requirement"], typed(Permit, coordination["permit"]), facts)
+        return self._proof("settlement", subject, "local-settlement", {"label": coordination["label"], "facts": facts}, "personal:local-runtime")
 
     def check_policy(self, plan, policy):
         from .project_validation import policy_subject

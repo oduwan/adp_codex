@@ -160,6 +160,77 @@ def assert_public(value_) -> None:
     encode(value_, LIMIT)
 
 
+def local_execution_record(row):
+    """Closed prospective fields in the existing personal operation journal."""
+    from . import guard_schema as g
+    from .discovery_schema import typed
+    from .execution_schema import fingerprint
+    from .execution_types import ExternalObservation
+    from .guard_types import Permit
+    from .schema import integer
+    require(type(row['actions']) is dict and len(row['actions']) <= 128, 'Original local action capacity exhausted')
+    for label, action in row['actions'].items():
+        if 'local_attempt' not in action:continue
+        base = 'operation revision status observation local_attempt logical_label local_predecessor native'
+        fields(action, base + (' pre_effect' if 'pre_effect' in action else ' source_ref target expected_target payload')
+            + (' settlement' if 'settlement' in action else '') + (' readbacks' if 'readbacks' in action else ''))
+        fingerprint(action['local_attempt'])
+        if action['local_predecessor'] is not None:fingerprint(action['local_predecessor'])
+        logical = action['logical_label']
+        require(type(logical) is str and logical.startswith(('stage:', 'commit:'))
+            and label in (logical, logical + ':' + action['local_attempt'])
+            and action['operation'] == logical.split(':', 1)[0].upper()
+            and action['status'] in ('PREPARED', 'OBSERVED', 'SETTLED'), 'Original local attempt identity changed')
+        g.sha(action['revision'])
+        if 'pre_effect' in action:
+            require(action['pre_effect'] is True and action['status'] == 'SETTLED', 'A pre-effect nonlaunch cannot claim an effect')
+        native = action['native'];fields(native, 'clock samples payload_bytes logical_step')
+        g.attempt_clock(native['clock']);fingerprint(native['logical_step'])
+        integer(native['samples'], 1);integer(native['payload_bytes'], 1)
+        require(native['clock']['kind'] == 'LOCAL' and native['samples'] <= 1000 and native['payload_bytes'] <= 1048576,
+            'Original local containment differs')
+        if action['observation'] is not None:
+            observed = typed(ExternalObservation, action['observation'])
+            require(observed.status == ('PRESENT' if action['status'] == 'OBSERVED' else 'ABSENT'), 'Local factual disposition differs')
+        else:require(action['status'] == 'PREPARED', 'Original local effect observation is missing')
+        if 'settlement' in action:
+            fields(action['settlement'], 'facts');facts = action['settlement']['facts'];g.attempt_facts(facts)
+            require(facts['attempt'] == action['local_attempt'] and facts['logical_step'] == native['logical_step']
+                and facts['predecessor'] == action['local_predecessor'], 'Original local settled lineage differs')
+        local_readbacks(action.get('readbacks', []), action['local_attempt'])
+    coordination = row['coordination']
+    if coordination is not None and coordination['label'].startswith(('stage:', 'commit:')):
+        fields(coordination, 'label requirement permit action context sequence observation next_phase check_state'
+            + ''.join(' ' + k for k in ('predecessor', 'local_execution', 'dispatch_clock', 'readbacks', 'facts') if k in coordination))
+        fingerprint(coordination['requirement']);g.action(coordination['action']);g.context(coordination['context'])
+        integer(coordination['sequence'])
+        if coordination['permit'] is not None:typed(Permit, coordination['permit'])
+        if coordination['observation'] is not None:g.observation(coordination['observation'])
+        if 'predecessor' in coordination:fingerprint(coordination['predecessor'])
+        if 'local_execution' in coordination:
+            require(coordination['permit'] is not None and coordination['local_execution'] == coordination['permit']['token'], 'Original local owner differs')
+            g.attempt_clock(coordination['dispatch_clock'])
+        if 'facts' in coordination:g.attempt_facts(coordination['facts'])
+        readbacks = coordination.get('readbacks', [])
+        if readbacks:
+            local_readbacks(readbacks, coordination['permit']['token'])
+            matches = [a for a in row['actions'].values() if a.get('local_attempt') == coordination['permit']['token']]
+            require(len(matches) == 1 and matches[0].get('readbacks') == readbacks, 'Original local readback projection differs')
+
+
+def local_readbacks(rows, owner):
+    from .guard_schema import attempt_clock
+    require(type(rows) is list and len(rows) <= 128, 'Original finite local readback inventory differs')
+    for index, readback in enumerate(rows):
+        fields(readback, 'id phase clock')
+        if readback['clock'] is not None:attempt_clock(readback['clock'])
+        require(readback['id'] == digest({'local-readback': owner, 'ordinal': index})
+            and readback['phase'] in ('PREPARED', 'SUBMITTED')
+            and (readback['clock'] is None and readback['phase'] == 'PREPARED' or readback['clock'] is not None
+                and readback['clock']['kind'] == 'CLEANUP' and readback['clock']['limit_ms'] <= 5000 and readback['clock']['limit_source'] == 'ATTEMPT'),
+            'Original bounded local readback binding differs')
+
+
 def validate_plan(plan, directory):
     """Closed personal data never widens an existing signed or M2 contract."""
     from .discovery_schema import typed
@@ -201,10 +272,16 @@ def validate_plan(plan, directory):
     require(60 <= window["expires_at"] - window["issued_at"] <= 3600
             and type(window["nonce"]) is str and re.fullmatch("[0-9a-f]{32}", window["nonce"]), "Invalid personal finite window")
     if "execution_semantics" in plan:
-        require(plan["schema_version"] == 3 and type(plan["execution_semantics"]) is dict
-            and all(type(amount) is int for amount in plan["execution_semantics"].values()) and plan["execution_semantics"] == {
-            "version": 1, "task_ms": (window["expires_at"] - window["issued_at"]) * 1000,
-            "attempts": 128, "samples": 128000, "payload_bytes": 134217728},
+        semantics = plan["execution_semantics"]
+        require(plan["schema_version"] == 3 and type(semantics) is dict and type(semantics.get('version')) is int
+            and semantics['version'] in (1, 2), "Unsupported prospective execution contract")
+        expected = {"version": semantics['version'], "task_ms": (window["expires_at"] - window["issued_at"]) * 1000,
+            "attempts": 128, "samples": 128000, "payload_bytes": 134217728}
+        if semantics['version'] == 2:
+            from .runtime_limits import consent_limits
+            profile = consent_limits({'runtime_limits': semantics.get('runtime_limits')})
+            expected.update(runtime_limits=profile.values(), reconciliations=128)
+        require(all(type(amount) is int for name,amount in semantics.items() if name != 'runtime_limits') and semantics == expected,
             "Unsupported prospective active-task/attempt contract")
     # Existing protected grants keep their actual2/3; only fresh ordinary plans
     # issue approved4/4. The episode shadow still uses original ROLE_LIMITS.

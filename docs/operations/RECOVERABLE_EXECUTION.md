@@ -96,8 +96,41 @@ the existing shared Code/Product allowance. Historical charges retain their old
 meaning. Further sequential successors are finite and each predecessor has at
 most one immediate successor.
 
-This adapter checkpoint is not full D completion: local-stage separation,
-general Conductor/interrupted validation and Product consumers remain required.
+The next local adapter candidate separates STAGE and COMMIT around Candidate,
+with separately bound native Git clocks, stop facts and retained command IO.
+Candidate receives its own Worker clock. Version-two fresh plans retain their
+original runtime profile and task-wide reconciliation allowance. Existing
+version-one plans retain their original local contract; no old grant is rewritten.
+
+Cold local recovery authenticates original native stops before any readback.
+An already retained authentic observation needs no new Git mutation or readback.
+An unretained effect uses a separately bounded read-only CLEANUP owner, charged
+once to its original reconciliation identity. Its fixed command grammar permits
+only existing effect observations and administration discovery. Native discovery
+pins the original protected Git directories and indirection bytes; subsequent
+commands check those filesystem identities before and after the explicit pinned
+Git command. Unknown original or cleanup stops block another child. Readback
+intents and native receipt references stay on their original action after factual
+settlement. Clearing a current observation cannot erase predecessor commands.
+
+Positive failure retains the original action and charge. Only the same logical
+step, positive stop/nonexecution and absent effect, current unchanged operands
+and remaining original limits can admit one successor. A protected zero-command
+owner before effect preparation supplies positive nonexecution; a missing owner
+or submitted-command receipt does not. Local factual settlement precedes current
+source adoption, so later user edits remain untouched and block adoption without
+erasing an authentic stopped COMMIT. Current staged source/index must still match
+the stopped Developer output, and the immutable written tree must match the
+authorized index before COMMIT CAS. Commit author operands are pinned.
+
+The existing private journal has a finite capacity; new local admission reserves
+32 KiB for its effect and factual projection before canonical reservation. Compact
+action facts avoid duplicating whole coordination/permit histories. Capacity
+exhaustion cannot justify overwriting history or starting another attempt.
+
+This local candidate is undergoing focused checks and independent review. It is
+not full D completion: general Conductor/interrupted validation, local immutable
+subunit continuation, and Product consumers remain required.
 The current task interval admission/start is not a claim that F's durable human
 waiting, closure, acceptance/history or NEXT integration is complete. G's actual
 production first-PR recovery proof remains required.

@@ -23,7 +23,7 @@ from .errors import ADPError, Conflict, GitError
 from .execution_memory import invocation_lock
 from .execution_policy import ReservedSafety
 from .execution_ports import GitExecutionPort, index_digest
-from .execution_types import RuntimeStatus
+from .execution_types import ExternalObservation, RuntimeStatus
 from .execution_containment import admin_seal, source_seal
 from .git import author, git, value
 from .guard import ProgressGuard
@@ -213,6 +213,9 @@ class PersonalCoordinator:
     def recoverable(self):
         return not self.episode and "execution_semantics" in self.personal.plan
 
+    def recoverable_local(self):
+        return self.recoverable() and self.personal.plan['execution_semantics']['version'] == 2
+
     def open_task_clock(self):
         """One original cumulative interval, reused across nested owners."""
         require(self.recoverable(), "Explicit prospective active-task contract required")
@@ -228,6 +231,10 @@ class PersonalCoordinator:
             operands = {"identity": clock_identity(clock, domain, at), "domain": domain, "at_ms": at,
                 "limit_ms": clock["allowance_ms"] - clock["charged_ms"]}
             self.guard.task_clock(self.task_id, "start", operands, self.authority.task_clock("start", operands))
+        profile = self.personal.plan['execution_semantics']
+        if profile['version'] == 2:
+            limits = dict(network_requests=profile['runtime_limits']['request_limit'], reconciliations=profile['reconciliations'])
+            self.guard.task_resource(self.task_id, 'admit', limits, self.authority.task_resources('admit', limits))
         else:
             self.guard._task_remaining(self.memory.observation()["tasks"][key(self.task_id)], require_active=True)
 
@@ -256,6 +263,9 @@ class PersonalCoordinator:
                     and type(row["observations"]) is int and 0 <= row["observations"] <= self.personal.plan["window"]["maximum_check_observations"]
                     and type(row["feedback"]) is list and len(row["feedback"]) <= 8
                     and type(row["gates"]) is list and len(row["gates"]) <= 3, "Malformed personal phase or finite accounting")
+            if self.recoverable_local():
+                from .personal_storage import local_execution_record
+                local_execution_record(row)
         return row
 
     def check_administration(self, row=None, *, _reader=None):
@@ -414,7 +424,8 @@ class PersonalCoordinator:
         expected_checkout = dict(plan["checkout"])
         if not plan["feature"]["prepare"] and self.record() is not None:
             expected_checkout["head"] = self.revision()
-            current = self.record()["actions"].get("commit:" + (self.record()["developer"] or ""))
+            label = 'commit:' + (self.record()['developer'] or '')
+            current = self.local_action(label)[1] if self.recoverable() else self.record()['actions'].get(label)
             if current is not None and checkout["head"] != expected_checkout["head"]:
                 observed = GitExecutionPort(Config.discover(Path(expected_checkout["path"]), remote=plan["checkout"]["remote"],
                     repository_id=self.personal.repository_id), bound_git_directory=Path(plan["administration"]["directory"]["path"])).observe(current)
@@ -883,7 +894,7 @@ class PersonalCoordinator:
                     "Developer completion/source receipt differs")
         else:
             coordination = row["coordination"]
-            commit = row["actions"].get("commit:" + identifier)
+            commit = self.local_action('commit:' + identifier)[1] if self.recoverable() else row['actions'].get('commit:' + identifier)
             candidate = self.worker(row["candidate"])
             self.workers.actual(candidate, approval=True, accounted=True)
             require(row["phase"] == "SOURCE_TRANSITION" and coordination is not None
@@ -1062,9 +1073,20 @@ class PersonalCoordinator:
 
     def effect(self, name, root, permit, request):
         row = self.record()
-        existing = row["actions"].get(name)
+        prospective = self.recoverable_local() and name.startswith(('stage:', 'commit:'))
+        action_key, existing = self.local_action(name) if prospective else (name, row['actions'].get(name))
+        if prospective and existing is not None and existing.get('local_attempt') != permit.token:
+            require(existing.get('settlement') is not None and self.guard.retryable(existing['settlement']['facts']),
+                'Original local predecessor is not positively settled')
+            existing = None
+            action_key = name + ':' + permit.token
         expected = Path(self.personal.plan["checkout"]["path"]) if request.operation == Operation.BRANCH else self.personal.feature
         require(root == expected, "Local effect must use the exact admitted checkout root")
+        if prospective and existing is not None:
+            self.reconcile_local()  # Facts only; never resubmit a consumed Git effect.
+            original = self.local_action(name, attempt=permit.token)[1]
+            if original['observation']['status'] == 'PRESENT':return typed(ExternalObservation, original['observation'])
+            return self.effect(name, root, self.reserve(name), request)
         entry = self._local_entry(root) if existing is None else None
         if existing is not None:
             self.local()
@@ -1078,7 +1100,8 @@ class PersonalCoordinator:
             cfg = Config(root, self.personal.plan["checkout"]["remote"], self.personal.repository_id)
         else:
             cfg = Config.discover(root, remote=self.personal.plan["checkout"]["remote"], repository_id=self.personal.repository_id)
-        port = GitExecutionPort(cfg, bound_git_directory=Path(administration(root)["directory"]["path"]))
+        local_execution = self.local_execution(permit) if prospective else None
+        port = None if prospective else GitExecutionPort(cfg, bound_git_directory=Path(administration(root)['directory']['path']))
         if existing is not None:
             observation = port.observe(existing)
             require(observation.status in ("PRESENT", "ABSENT"), "Git effect is uncertain; never blindly retry")
@@ -1096,8 +1119,20 @@ class PersonalCoordinator:
             "status": "PREPARED", "observation": None}
         require(existing is None or all(existing[k] == action[k] for k in ("operation", "revision", "source_ref", "target", "expected_target", "payload")),
                 "Reserved local effect operands changed")
-        row["actions"][name] = action
+        if local_execution is not None:
+            action['local_attempt'] = permit.token
+            action['logical_label'] = name
+            coordination = self.record()['coordination']
+            action['local_predecessor'] = coordination.get('predecessor')
+            action['native'] = dict(clock=coordination['dispatch_clock'], samples=coordination['action']['samples'],
+                payload_bytes=coordination['action']['payload_bytes'], logical_step=digest({
+                    'task': self.task_id, 'label': name, 'context': coordination['context']}))
+        row = self.record()
+        row["actions"][action_key] = action
         self.save(row)
+        if prospective:
+            port = GitExecutionPort(cfg, bound_git_directory=Path(row['feature_administration']['directory']['path']),
+                execution=local_execution, expected_author=self.personal.plan['author'])
         self.live()
         try:
             observation = port.submit(action, provider, plan, authorization)
@@ -1107,6 +1142,28 @@ class PersonalCoordinator:
         action.update(status="OBSERVED", observation=data(observation))
         self.save(row)
         return observation
+
+    def local_action(self, label, *, attempt=None):
+        rows = [(k,a) for k,a in self.record()['actions'].items()
+            if k == label or a.get('logical_label') == label]
+        if not rows:return label, None
+        if attempt is not None:
+            matches = [(k,a) for k,a in rows if a.get('local_attempt') == attempt]
+            require(len(matches) == 1, 'Original physical local attempt is missing or ambiguous')
+            return matches[0]
+        parents = [a.get('local_predecessor') for _,a in rows if a.get('local_predecessor') is not None]
+        require(len(parents) == len(set(parents)), 'Local attempts cannot branch')
+        leaves = [(k,a) for k,a in rows if a.get('local_attempt') not in parents]
+        require(len(leaves) == 1, 'Original local attempt has no unique leaf')
+        return leaves[0]
+
+    def check_local_readback_administration(self, readback):
+        from .personal_git import administration as native_administration
+        def paths(root):
+            read = lambda *args: git(root, *args, _execution=readback).decode('utf-8', 'strict').strip()
+            return (read('rev-parse', '--show-toplevel'), read('rev-parse', '--absolute-git-dir'),
+                read('rev-parse', '--path-format=absolute', '--git-common-dir'))
+        self.check_administration(_reader=lambda root: native_administration(root, _paths=paths))
 
     def checks(self):
         return tuple(typed(RequiredCheck, row) for row in self.personal.plan["checks"])
@@ -1203,15 +1260,31 @@ class PersonalCoordinator:
             state, task, _ = self.guard._snapshot(self.task_id, requirement)
         item = self.guard._get(state, task, requirement)
         if row["coordination"] is None:
+            if self.recoverable_local() and label.startswith(('stage:', 'commit:')):
+                require(len(encode(row, LIMIT)) <= LIMIT - 32768,
+                    'Original private journal capacity exhausted before local admission; preserve existing facts')
             action = Action("personal:coordinator", ActionKind.CHECK, "personal:" + label,
                 "One observed local operation and project-check disposition", seconds=min(300, self.seconds_left()))
-            if row["schema_version"] == 3 and label.startswith("commit:") and row["developer"] is not None:
+            if self.recoverable_local() and label.startswith(("stage:", "commit:")):
+                from .runtime_limits import settings_for
+                action = replace(action, seconds=min(action.seconds, settings_for().limits.operation_timeout_seconds))
+                profile = self.personal.plan['execution_semantics']
+                if profile['version'] == 2:
+                    action = replace(action, seconds=min(action.seconds, profile['runtime_limits']['operation_timeout_seconds']))
+            if row["schema_version"] == 3 and label.startswith(("commit:", "stage:")) and row["developer"] is not None:
                 developer = self.worker(row["developer"])
-                require(label == "commit:" + developer["request"]["id"], "Commit belongs to another logical attempt")
-                action = replace(action, kind=self.development_kind(developer), exit_criteria=self.development_stage(developer, "COMMIT"))
+                stage = "STAGE" if label.startswith("stage:") else "COMMIT"
+                require(label == stage.lower() + ":" + developer["request"]["id"], "Local stage belongs to another logical attempt")
+                action = replace(action, kind=self.development_kind(developer), exit_criteria=self.development_stage(developer, stage))
             row["coordination"] = {"label": label, "requirement": requirement, "permit": None,
                 "action": data(action), "context": self.guard._context(state, task), "sequence": item["sequence"],
                 "observation": None, "next_phase": None, "check_state": None}
+            if self.recoverable_local() and label.startswith(('stage:', 'commit:')):
+                _, predecessor = self.local_action(label)
+                if predecessor is not None:
+                    require(predecessor.get('settlement') is not None
+                        and self.guard.retryable(predecessor['settlement']['facts']), 'Local predecessor needs positive failure settlement')
+                    row['coordination']['predecessor'] = predecessor['local_attempt']
             self.save(row)  # Intent exists before canonical guard allocation.
         coordination = row["coordination"]
         require(coordination["label"] == label and coordination["requirement"] == requirement,
@@ -1227,13 +1300,131 @@ class PersonalCoordinator:
         else:
             require(item["sequence"] == coordination["sequence"], "Coordinator guard history advanced without a recoverable permit")
             if self.recoverable() and "resources" in item:
-                logical, proof = self.authority.local_stage(coordination)
-                permit = self.guard.begin(self.task_id, requirement, typed(Action, coordination["action"]), logical_step=logical, stage_evidence=proof)
+                if coordination.get('predecessor') is not None:
+                    proof = self.authority.local_successor(coordination)
+                    permit = self.guard.successor(self.task_id, requirement, coordination['predecessor'], typed(Action, coordination['action']), proof)
+                else:
+                    logical, proof = self.authority.local_stage(coordination)
+                    permit = self.guard.begin(self.task_id, requirement, typed(Action, coordination["action"]), logical_step=logical, stage_evidence=proof)
             else:
                 permit = self.guard.begin(self.task_id, requirement, typed(Action, coordination["action"]))
         row["coordination"]["permit"] = data(permit)
         self.save(row)
         return permit
+
+    def local_execution(self, permit):
+        from .execution_ports import LocalGitExecution
+        row = self.record()
+        coordination = row["coordination"]
+        require(coordination is not None and coordination["permit"]["token"] == permit.token
+            and coordination["label"].startswith(("stage:", "commit:")), "Original local operation owner required")
+        state, task, item = self.guard._snapshot(self.task_id, coordination["requirement"])
+        active = self.guard._active(state, task, item, permit.token)
+        bound = active.get("dispatch_clock")
+        if bound is None:
+            proof = self.authority.local_clock(coordination)
+            bound = self.guard.bind_dispatch_clock(self.task_id, coordination["requirement"], permit, "LOCAL", coordination["action"]["seconds"], proof)
+        directory = self.personal.state / "local-actions" / permit.token
+        prepared = "local_execution" not in coordination
+        execution = LocalGitExecution(directory, permit.token, bound, create=prepared and not directory.exists(),
+            samples=coordination["action"]["samples"], payload_bytes=coordination["action"]["payload_bytes"])
+        if prepared:
+            self.guard.charge_resources(self.task_id, coordination["requirement"], permit, 1,
+                samples=coordination["action"]["samples"], payload_bytes=coordination["action"]["payload_bytes"])
+            row = self.record();row["coordination"].update(local_execution=permit.token, dispatch_clock=bound)
+            self.save(row)
+        return execution
+
+    def original_local_execution(self, coordination):
+        from .execution_ports import LocalGitExecution
+        require(coordination.get('local_execution') == coordination['permit']['token'], 'Original native local owner is missing')
+        return LocalGitExecution(self.personal.state / 'local-actions' / coordination['local_execution'],
+            coordination['local_execution'], coordination['dispatch_clock'], samples=coordination['action']['samples'],
+            payload_bytes=coordination['action']['payload_bytes'])
+
+    def local_readback(self, permit):
+        from .execution_ports import LocalGitExecution
+        from .runtime_limits import clock_domain
+        require(self.personal.plan['execution_semantics']['version'] == 2,
+            'Original version-one local execution has no approved durable readback allowance; preserve it for explicit disposition')
+        row = self.record();coordination = row['coordination']
+        require(coordination is not None and coordination['permit']['token'] == permit.token,
+            'Original local operation needs its own readback admission')
+        self.original_local_execution(coordination).stopped()
+        rows = coordination.setdefault('readbacks', [])
+        require(len(rows) < self.personal.plan['execution_semantics']['reconciliations'], 'Original local readback allowance exhausted')
+        base = self.personal.state / 'local-actions' / permit.token / 'readbacks'
+        for previous in rows[-1:]:
+            directory = base / previous['id']
+            if previous['phase'] == 'SUBMITTED':
+                LocalGitExecution(directory, previous['id'], previous['clock'], samples=128, payload_bytes=65536).stopped()
+            elif directory.exists():
+                require(previous['clock'] is not None, 'Readback owner exists before its original dispatch clock')
+                prepared = LocalGitExecution(directory, previous['id'], previous['clock'], samples=128, payload_bytes=65536)
+                require(not prepared.observations(), 'Unsubmitted readback has conflicting native execution')
+            operands = dict(id=previous['id'], network_requests=0, reconciliations=1)
+            self.guard.task_resource(self.task_id, 'charge', operands, self.authority.local_readback(coordination, previous))
+        entry = dict(id=digest({'local-readback': permit.token, 'ordinal': len(rows)}), phase='PREPARED', clock=None)
+        rows.append(entry)
+        action_key = self.local_action(coordination['label'], attempt=permit.token)[0]
+        row['actions'][action_key]['readbacks'] = deepcopy(rows)
+        self.save(row, _factual=True)  # Original readback intent precedes canonical charge and launch.
+        operands = dict(id=entry['id'], network_requests=0, reconciliations=1)
+        self.guard.task_resource(self.task_id, 'charge', operands, self.authority.local_readback(coordination, entry))
+        # Preparation and its canonical charge spend the cumulative task fuse.
+        # The cleanup watchdog starts only when its native stage can dispatch.
+        entry['clock'] = dict(kind='CLEANUP', domain=clock_domain(), started_ms=int(time.monotonic() * 1000),
+            limit_ms=5000, limit_source='ATTEMPT')
+        row = self.record();row['coordination']['readbacks'][-1] = deepcopy(entry)
+        row['actions'][action_key]['readbacks'] = deepcopy(row['coordination']['readbacks']);self.save(row, _factual=True)
+        execution = LocalGitExecution(base / entry['id'], entry['id'], entry['clock'], create=True, samples=128, payload_bytes=65536)
+        row = self.record();row['coordination']['readbacks'][-1]['phase'] = 'SUBMITTED'
+        row['actions'][action_key]['readbacks'] = deepcopy(row['coordination']['readbacks']);self.save(row, _factual=True)
+        return execution
+
+    def local_readback_facts(self, action):
+        from .execution_ports import LocalGitExecution
+        observations = []
+        for entry in action.get('readbacks', []):
+            directory = self.personal.state / 'local-actions' / action['local_attempt'] / 'readbacks' / entry['id']
+            if entry['phase'] == 'PREPARED' and not directory.exists():
+                observations.append(dict(id=entry['id'], commands=[]));continue
+            require(entry['clock'] is not None, 'Readback owner exists before its original dispatch clock')
+            native = LocalGitExecution(directory, entry['id'], entry['clock'], samples=128, payload_bytes=65536)
+            records = native.stopped()
+            require(entry['phase'] == 'SUBMITTED' or not records, 'Unsubmitted readback has conflicting native execution')
+            observations.append(dict(id=entry['id'], commands=records))
+        return observations
+
+    def local_attempt_facts(self, coordination, *, observed_at):
+        require(coordination.get("local_execution") == coordination["permit"]["token"]
+            and coordination["label"].startswith(("stage:", "commit:")), "Original native local execution is missing")
+        permit = typed(Permit, coordination["permit"])
+        _, action = self.local_action(coordination['label'], attempt=permit.token)
+        require(action is not None and action.get('local_attempt') == permit.token
+            and action['status'] in ('OBSERVED', 'SETTLED') and action['observation']['status'] in ('PRESENT', 'ABSENT'),
+            'Original local effect observation is missing')
+        return self.local_effect_facts(action, observed_at=observed_at, evidence=coordination['observation']['evidence'])
+
+    def local_effect_facts(self, action, *, observed_at, evidence):
+        from .execution_ports import LocalGitExecution
+        native = action['native']
+        execution = LocalGitExecution(self.personal.state / 'local-actions' / action['local_attempt'], action['local_attempt'],
+            native['clock'], samples=native['samples'], payload_bytes=native['payload_bytes'])
+        records = execution.stopped()
+        readbacks = self.local_readback_facts(action)
+        stops = [r["stop"] for r in records if r["stop"] is not None]
+        bound = native['clock']
+        stop_ms = max([bound['started_ms'], *[s['capture']['stopped_ms'] for s in stops],
+            *[r['intent'].get('nonlaunch_at_ms', bound['started_ms']) for r in records if r['nonlaunch']]])
+        present = action['observation']['status'] == 'PRESENT'
+        launched = any(r['stop'] is not None and r['stop']['capture']['cli_started'] for r in records)
+        return dict(attempt=action['local_attempt'], logical_step=native['logical_step'], predecessor=action.get('local_predecessor'),
+            dispatch='DISPATCHED' if launched else 'NOT_DISPATCHED', stop='STOPPED' if launched else 'NOT_STARTED',
+            result=None, effect='PRESENT' if present else 'NONE' if action.get('pre_effect') else 'ABSENT', verdict=None, outcome='PASS' if present else 'ERROR', evidence=["local:commands:" + digest(records),
+                "local:effect:" + digest({k:v for k,v in action.items() if k != 'settlement'}), 'local:readbacks:' + digest(readbacks), *evidence], observed_at=observed_at,
+            stopped_at=None, stop_clock={"domain": bound["domain"], "observed_ms": stop_ms} if launched else None, elapsed_ms=stop_ms - bound["started_ms"],
+            risk=None, usage={"samples": sum(s["capture"]["samples"] for s in stops), "payload_bytes": sum(s["capture"]["bytes"] for s in stops)})
 
     def conclude(self, permit, reference, outcome=Outcome.PASS, *, next_phase=None, _interrupted=False):
         requirement = permit.decision.baseline.requirement_id
@@ -1247,10 +1438,25 @@ class PersonalCoordinator:
                     "Coordinator result has no live original reservation")
             coordination["observation"] = data(Observation(outcome, (reference,), tuple(item["unresolved"])))
             coordination["next_phase"] = next_phase
-            self.save(row, **({"_factual": True} if _interrupted else {}))  # Original accounting intent precedes M2.
+            factual_local = self.recoverable_local() and coordination["label"].startswith(("stage:", "commit:"))
+            self.save(row, **({"_factual": True} if _interrupted or factual_local else {}))  # Facts grant no dispatch.
         measured = typed(Observation, coordination["observation"])
         require(measured.evidence == (reference,) and measured.outcome == outcome and coordination["next_phase"] == next_phase,
                 "Retained coordinator result differs")
+        if self.recoverable_local() and coordination["label"].startswith(("stage:", "commit:")):
+            facts = coordination.get("facts") or self.local_attempt_facts(coordination, observed_at=self.clock())
+            if "facts" not in coordination:
+                coordination["facts"] = facts;self.save(row, _factual=True)
+            proof = self.authority.local_settlement(coordination, facts)
+            self.guard.settle(self.task_id, requirement, permit, facts, proof)
+            row = self.record()
+            action_key, _ = self.local_action(coordination['label'])
+            row['actions'][action_key]['settlement'] = dict(facts=facts)
+            row["coordination"] = None
+            if next_phase is not None:row["phase"] = next_phase
+            self.save(row, _factual=True)
+            self.allowed(requirement)
+            return
         if item["active"] is not None:
             internal = (row["schema_version"] == 3 and row["phase"] == "SOURCE_TRANSITION"
                 and row["developer"] is not None and coordination["label"] == "commit:" + row["developer"]
@@ -1279,6 +1485,13 @@ class PersonalCoordinator:
     def finish_transition(self):
         row = self.record()
         coordination = row["coordination"]
+        if self.recoverable_local() and row["phase"] == "CANDIDATE_REJECTED" and coordination is None:
+            candidate = self.worker(row["candidate"])
+            actual = self.workers.actual(candidate, accounted=True)
+            require(actual.result.approved is False and row["feedback"][-1] == data(actual.result),
+                "Original Candidate rejection differs")
+            row["phase"] = "DEVELOP";self.save(row)
+            return
         require(row["phase"] in ("CANDIDATE_REJECTED", "CHECKS_TRANSITION") and coordination is not None,
                 "No retained result transition to reconcile")
         if coordination["observation"] is None:
@@ -1341,6 +1554,7 @@ class PersonalCoordinator:
     def _run(self, *, _work=None, replan_code=None):
         require(self.record() is None or "disposition" not in self.record(), "The owning attempt is explicitly cancelled/superseded; no new dispatch")
         self.workers.fence()
+        if self.recoverable_local():self.reconcile_local()
         for worker in self.workers.records():
             if worker["phase"] == "SUBMITTED" and "attempt" in worker:
                 self.workers.execute(worker["purpose"], worker["context"], Path(worker["request"]["workspace"]))
@@ -1423,15 +1637,69 @@ class PersonalCoordinator:
                 return self.status()
         return self.status()
 
+    def reconcile_local(self):
+        """Settle the original stopped local attempt before current adoption.
+
+        This entry has no mutation or successor capability. Current policy and
+        source admission follows it in _run; user changes cannot erase facts.
+        """
+        row = self.record()
+        coordination = row['coordination'] if row is not None else None
+        if coordination is None or 'local_execution' not in coordination:return
+        require(coordination['label'].startswith(('stage:', 'commit:')), 'Unknown local execution owner')
+        self.factual()
+        records = self.original_local_execution(coordination).stopped()
+        permit, label = typed(Permit, coordination['permit']), coordination['label']
+        action_key, action = self.local_action(label, attempt=permit.token) if any(
+            a.get('local_attempt') == permit.token for a in row['actions'].values()) else (label, None)
+        if action is None:
+            require(not records, 'Local commands exist without their original effect intent; exact reconciliation is required')
+            # The protected original owner positively records zero submitted
+            # commands, before the write-ahead effect protocol. No absent
+            # telemetry or newly created receipt supplies this fact.
+            action = dict(operation=label.split(':', 1)[0].upper(), status='SETTLED', pre_effect=True,
+                revision=permit.decision.baseline.revision, local_attempt=permit.token,
+                logical_label=label, local_predecessor=coordination.get('predecessor'),
+                observation=data(ExternalObservation('ABSENT')), native=dict(clock=coordination['dispatch_clock'],
+                    samples=coordination['action']['samples'], payload_bytes=coordination['action']['payload_bytes'],
+                    logical_step=digest(dict(task=self.task_id, label=label, context=coordination['context']))))
+            row['actions'][action_key] = action;self.save(row, _factual=True)
+        elif action['status'] == 'PREPARED':
+            readback = self.local_readback(permit)
+            action = self.record()['actions'][action_key]
+            self.check_local_readback_administration(readback)
+            cfg = Config(self.personal.feature, self.personal.plan['checkout']['remote'], self.personal.repository_id)
+            port = GitExecutionPort(cfg, bound_git_directory=Path(row['feature_administration']['directory']['path']),
+                execution=readback, expected_author=self.personal.plan['author'])
+            observed = port.observe(action)
+            require(observed.status in ('PRESENT', 'ABSENT'), 'Original local effect remains UNKNOWN; exact effect fact is missing')
+            action.update(status='OBSERVED' if observed.status == 'PRESENT' else 'SETTLED', observation=data(observed))
+            row = self.record();row['actions'][action_key] = action;self.save(row, _factual=True)
+        present = action['observation']['status'] == 'PRESENT'
+        phase = None
+        if present:
+            phase = 'CANDIDATE' if label.startswith('stage:') else 'SOURCE_TRANSITION'
+            row = self.record()
+            if label.startswith('commit:'):row.update(revision=action['observation']['revision'], code_review=None)
+            row['phase'] = phase;self.save(row, _factual=True)
+        reference = ('personal:stage:' + label.split(':', 1)[1] if label.startswith('stage:') else
+            'personal:commit:' + action['observation']['revision']) if present else 'personal:local-failure:' + permit.token
+        next_phase = coordination['next_phase'] if coordination['observation'] is not None else ('CANDIDATE' if present and label.startswith('stage:') else None)
+        self.conclude(permit, reference, Outcome.PASS if present else Outcome.ERROR, next_phase=next_phase)
+        require(source_seal(self.personal.feature) == self.source_origin()['source'],
+            'Original local facts settled; current owned source changed, preserve user edits before adoption')
+
     def commit_and_checks(self):
         row = self.record()
         origin = self.source_origin()
         attempt = origin["label"]
         if row["phase"] == "SOURCE_TRANSITION":
             return self.source_transition()
-        permit = self.reserve("commit:" + attempt)
+        prospective = self.recoverable_local()
+        permit = None if prospective else self.reserve("commit:" + attempt)
         row = self.record()
         if row["phase"] == "STAGE":
+            if prospective:permit = self.reserve("stage:" + attempt)
             require(source_seal(self.personal.feature) == origin["source"], "Authenticated source origin changed before staging")
             changed = git(self.personal.feature, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "HEAD", "-z")
             changed += git(self.personal.feature, "ls-files", "--others", "--exclude-standard", "-z")
@@ -1441,10 +1709,15 @@ class PersonalCoordinator:
             row = self.record()
             row.update(phase="CANDIDATE", candidate=None)
             self.save(row)
+        if prospective and self.record()["phase"] == "CANDIDATE" and self.record()["coordination"] is not None:
+            coordination = self.record()["coordination"]
+            require(coordination["label"] == "stage:" + attempt, "Original staging needs factual settlement")
+            self.conclude(typed(Permit, coordination["permit"]), "personal:stage:" + attempt, next_phase="CANDIDATE")
         if self.record()["phase"] == "CANDIDATE":
+            if prospective:self.current_staged_source(origin)
             _, _, item = self.guard._snapshot(self.task_id, self.requirement("develop"))
             candidate = self.workers.execute("candidate", self.context("candidate"), self.personal.feature,
-                                             deadline=item["active"]["deadline"])
+                                             deadline=None if prospective else item["active"]["deadline"])
             actual = self.workers.actual(candidate, accounted=True)
             if actual.result.approved is not True or actual.result.outcome != Outcome.PASS:
                 row = self.record()
@@ -1458,12 +1731,26 @@ class PersonalCoordinator:
             row.update(candidate=candidate["request"]["id"], phase="COMMIT")
             self.save(row)
         if self.record()["phase"] == "COMMIT":
+            if prospective:self.current_staged_source(origin)
+            if prospective:permit = self.reserve("commit:" + attempt)
             observed = self.effect("commit:" + attempt, self.personal.feature, permit,
                 Request(Operation.COMMIT, summary=self.personal.plan["commit_message"]))
             row = self.record()
             row.update(revision=observed.revision, phase="SOURCE_TRANSITION", code_review=None)
             self.save(row)
             self.source_transition()
+
+    def current_staged_source(self, origin):
+        """Current applicability of the owned Developer output and staged index."""
+        root = self.personal.feature
+        _, stage = self.local_action('stage:' + origin['label'])
+        require(stage is not None and stage['status'] == 'OBSERVED'
+                and stage['observation']['status'] == 'PRESENT'
+                and stage['observation']['reference'] == 'index:' + index_digest(root)
+                and source_seal(root) == origin['source']
+                and not git(root, 'diff', '--no-ext-diff', '--no-textconv', '--name-only')
+                and not git(root, 'ls-files', '--others', '--exclude-standard'),
+                'Current staged source differs from authenticated Developer output; preserve user edits')
 
     def source_transition(self):
         row = self.record()

@@ -115,9 +115,9 @@ class PersonalAttemptRecoveryTests(unittest.TestCase):
         self.assertEqual(children[0]["phase"], "ACCOUNTED")
         self.assertEqual(len([r for r in rows if r["purpose"] == "develop"]), 2)
         item = self.c.guard._snapshot(self.c.task_id, failed["requirement"])[2]
-        self.assertEqual(item["resources"]["used"]["attempts"], 4)  # Failure, successor, commit stage, Code.
-        self.assertEqual(item["resources"]["used"]["samples"], 3000)
-        self.assertEqual(item["resources"]["used"]["payload_bytes"], 3 * 1048576)
+        self.assertEqual(item["resources"]["used"]["attempts"], 5)  # Failure, successor, STAGE, COMMIT, Code.
+        self.assertEqual(item["resources"]["used"]["samples"], 5000)
+        self.assertEqual(item["resources"]["used"]["payload_bytes"], 5 * 1048576)
         self.assertEqual(sum(self.runtime._stop_receipt(r["request"]["id"], self.runtime._read(r["request"]["id"]))["capture"]["cli_started"] for r in rows), 5)
 
     def test_genuine_replacement_workers_exhaust_original_role_allowance(self):
@@ -305,7 +305,17 @@ class PersonalAttemptRecoveryTests(unittest.TestCase):
         historical, _ = self.c.memory._read_ref(checkpoint)
         self.assertEqual(historical["progress_guard"]["requirements"][developer["requirement"]]["active"]["facts"]["stop"], "UNKNOWN")
         item = self.c.guard._snapshot(self.c.task_id, developer["requirement"])[2]
-        self.assertEqual(item["resources"]["observed"]["samples"], sum(r["observation"]["samples"] for r in rows if r["requirement"] == developer["requirement"]))
+        from adp.config import load_json
+        from adp.execution_ports import LocalGitExecution
+        local_samples = 0
+        for action in self.c.record()['actions'].values():
+            if 'local_attempt' not in action:continue
+            directory = self.personal.state / 'local-actions' / action['local_attempt']
+            owner = load_json(directory / 'owner.json')
+            native = LocalGitExecution(directory, action['local_attempt'], owner['clock'], **owner['limits'])
+            local_samples += sum(r['stop']['capture']['samples'] for r in native.stopped())
+        self.assertEqual(item["resources"]["observed"]["samples"], local_samples +
+            sum(r["observation"]["samples"] for r in rows if r["requirement"] == developer["requirement"]))
 
     def test_native_sample_overrun_retains_actual_usage_and_original_containment_fence(self):
         marker = "print(json.dumps({'type':'item.completed'"

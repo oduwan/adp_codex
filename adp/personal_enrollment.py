@@ -93,7 +93,7 @@ def marker(checkout, repository_id, issue_id):
 
 
 def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None,
-                  ci_transport=None, clock=None):
+                  ci_transport=None, clock=None, _execution_contract=None):
     read_clock = clock or (lambda: int(time.time()))
     now = read_clock()
     checkout, repository = observation.checkout, observation.repository
@@ -235,8 +235,9 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
     }
     require(type(choices.recoverable_execution) is bool, "Explicit clock contract selection is required")
     if choices.recoverable_execution:
-        proposed["execution_semantics"] = {"version": 1, "task_ms": (expires - issued) * 1000,
-            "attempts": 128, "samples": 128000, "payload_bytes": 134217728}
+        proposed["execution_semantics"] = (_execution_contract if _execution_contract is not None else
+            {"version": 2, "task_ms": (expires - issued) * 1000, "attempts": 128, "samples": 128000,
+                "payload_bytes": 134217728, "runtime_limits": settings_for().limits.values(), "reconciliations": 128})
     assert_public(proposed)
     validate_plan(proposed, directory)
     # No worker receives an incomplete original, policy or governance context.
@@ -308,7 +309,7 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
         github_ci=github_ci_required(plan), governing_labels=tuple(plan["contract_policy"]["governing_labels"]),
         governing_assignees=plan["contract_policy"]["governing_assignees"], recoverable_execution="execution_semantics" in plan)
     current, current_original, current_docs = plan_personal(observation, owner, choices,
-        approved=approved, ci_transport=ci_transport, clock=read_clock)
+        approved=approved, ci_transport=ci_transport, clock=read_clock, _execution_contract=plan.get("execution_semantics"))
     require(approval(current) == approval(plan) and contract_digest(typed(Issue, current_original), **plan["contract_policy"]) == contract_digest(typed(Issue, original), **plan["contract_policy"])
             and current_docs == docs,
             "Current source, original ticket, policy or personal plan changed")

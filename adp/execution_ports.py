@@ -41,7 +41,9 @@ class LocalGitExecution:
         fingerprint(owner)
         integer(samples, 1);integer(payload_bytes, 1)
         require(samples <= 1000 and payload_bytes <= 1048576, 'Local output limits exceed the admitted action ceiling')
-        require(bound['kind'] == 'LOCAL', 'A local operation needs its original LOCAL clock')
+        require(bound['kind'] in ('LOCAL', 'CLEANUP'), 'A local operation needs its original LOCAL or factual CLEANUP clock')
+        if bound['kind'] == 'CLEANUP':
+            require(bound['limit_ms'] <= 5000 and bound['limit_source'] == 'ATTEMPT', 'Factual local readback needs its separate finite cleanup bound')
         self.directory, self.owner, self.bound = safe_path(directory), owner, deepcopy(bound)
         binding = dict(schema_version=1, owner=owner, clock=self.bound, limits=dict(samples=samples, payload_bytes=payload_bytes))
         path = self.directory / 'owner.json'
@@ -118,6 +120,8 @@ class LocalGitExecution:
         from .runtime_limits import attempt_remaining
         from .execution_supervisor import launch_mask
         rows = self.stopped()  # A cold unknown command cannot overlap any successor command.
+        if self.bound['kind'] == 'CLEANUP':
+            self._readback_argv(argv, input)
         require(all(not row['nonlaunch'] and row['stop']['status'] == 'EXITED' and row['stop']['cli_exit'] == 0 for row in rows),
             'Original local command failed; settle before a successor')
         require(len(rows) < 128, 'Local command evidence limit exhausted')
@@ -176,6 +180,38 @@ class LocalGitExecution:
                     os.kill(process.pid, signal.SIGTERM);process.wait(timeout=8)
                 finally:
                     self.stopped()
+
+    @staticmethod
+    def _readback_argv(argv, input):
+        """Only the existing local effect observer's fixed nonmutating shapes."""
+        require(input is None and argv[0] == 'git' and '-C' in argv, 'Factual Git readback cannot carry input or another executable')
+        args = list(argv[argv.index('-C') + 2:])
+        for option in ('--git-dir', '--work-tree'):
+            if args[:1] == [option]:
+                require(len(args) >= 2, 'Original Git readback prefix is incomplete')
+                args = args[2:]
+        from .policy_schema import sha, ref
+        require(bool(args), 'Missing factual Git readback command')
+        verb, rest = args[0], args[1:]
+        safe = False
+        if verb == 'rev-parse' and len(rest) == 1:
+            operand = rest[0]
+            if operand in ('HEAD', 'HEAD^', '--absolute-git-dir', '--show-toplevel'):safe = True
+            else:
+                sha(operand.removesuffix('^'));safe = True
+        elif verb == 'rev-parse':safe = rest == ['--path-format=absolute', '--git-common-dir']
+        elif verb == 'symbolic-ref':safe = rest == ['HEAD']
+        elif verb == 'diff':
+            safe = rest == ['--no-ext-diff', '--no-textconv', '--binary'] or rest[:4] == ['--no-ext-diff', '--no-textconv', '--name-only', '--']
+        elif verb == 'ls-files':
+            safe = rest in (['--stage', '-z'], ['--others', '--exclude-standard', '-z']) or rest[:3] == ['--others', '--exclude-standard', '--']
+        elif verb == 'ls-tree' and len(rest) == 2 and rest[0] == '-rz':
+            sha(rest[1]);safe = True
+        elif verb == 'log' and len(rest) == 3 and rest[0] == '-1' and rest[1] in ('--format=%B', '--format=%an%x00%ae%x00%cn%x00%ce'):
+            sha(rest[2]);safe = True
+        elif verb == 'for-each-ref' and len(rest) == 2 and rest[0] == '--format=%(objectname)':
+            ref(rest[1]);safe = True
+        require(safe, 'Factual Git cleanup permits only exact local observation commands')
 
 
 class UnconfirmedValidation(ADPError):
@@ -247,29 +283,60 @@ class GitExecutionPort:
     Immutable object transfer is followed by update-ref's exact old-SHA CAS.
     No force/lease option or unadvertised temporary ref is used.
     """
-    def __init__(self, config, *, local_remotes=(), bound_git_directory=None, execution=None):
+    def __init__(self, config, *, local_remotes=(), bound_git_directory=None, execution=None, expected_author=None):
         self.config = config
         self.root = config.root
         self.execution = execution
+        from .git import validate_author
+        self.expected_author = validate_author(*expected_author) if expected_author is not None else None
         self.bound_git_directory = safe_path(bound_git_directory) if bound_git_directory is not None else None
         if self.bound_git_directory is not None:
-            require(value(self.root, "rev-parse", "--absolute-git-dir") == str(self.bound_git_directory),
+            initial = self._indirections() if self.execution is not None else None
+            require(self._pin_value('rev-parse', '--absolute-git-dir') == str(self.bound_git_directory),
                     "Explicit product Git directory differs from the selected checkout")
-            self._bound_common = safe_path(Path(value(self.root, "rev-parse", "--path-format=absolute", "--git-common-dir")))
+            self._bound_common = safe_path(Path(self._pin_value('rev-parse', '--path-format=absolute', '--git-common-dir')))
             self._bound_identities = tuple((p.stat().st_dev, p.stat().st_ino) for p in
                 (self.root, self.bound_git_directory, self._bound_common))
+            if self.execution is not None:
+                require(initial == self._indirections(), 'Product Git indirection changed during bounded pinning')
+                self._bound_indirections = initial
         self.local_remotes = tuple(safe_path(Path(p)) for p in local_remotes)
+
+    def _pin_value(self, *args):
+        return git(self.root, *args, _execution=self.execution).decode('utf-8', 'strict').strip()
+
+    def _indirections(self):
+        import stat
+        rows = []
+        for path in (self.root / '.git', self.bound_git_directory / 'commondir'):
+            if not path.exists():
+                require(not path.is_symlink(), 'Product Git indirection is a dangling symlink')
+                rows.append(None);continue
+            safe_path(path)
+            info = path.lstat()
+            require(info.st_uid == os.getuid() and not info.st_mode & 0o022
+                and (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= 4096),
+                'Product Git indirection is not protected')
+            rows.append((info.st_dev, info.st_ino, info.st_mode,
+                hashlib.sha256(path.read_bytes()).hexdigest() if stat.S_ISREG(info.st_mode) else None))
+        return rows
 
     def _git(self, *args, **kwargs):
         if self.bound_git_directory is not None:
             require(tuple((safe_path(p).stat().st_dev, p.stat().st_ino) for p in
                     (self.root, self.bound_git_directory, self._bound_common)) == self._bound_identities
-                    and value(self.root, "rev-parse", "--absolute-git-dir") == str(self.bound_git_directory)
-                    and value(self.root, "rev-parse", "--path-format=absolute", "--git-common-dir") == str(self._bound_common),
+                    and (self._indirections() == self._bound_indirections if self.execution is not None else
+                        self._pin_value('rev-parse', '--absolute-git-dir') == str(self.bound_git_directory)
+                        and self._pin_value('rev-parse', '--path-format=absolute', '--git-common-dir') == str(self._bound_common)),
                     "Pinned product Git administration changed")
         prefix = (("--git-dir", str(self.bound_git_directory), "--work-tree", str(self.root))
                   if self.bound_git_directory is not None else ())
-        return git(self.root, *prefix, *args, _execution=self.execution, **kwargs)
+        output = git(self.root, *prefix, *args, _execution=self.execution, **kwargs)
+        if self.execution is not None and self.bound_git_directory is not None:
+            require(tuple((safe_path(p).stat().st_dev, p.stat().st_ino) for p in
+                (self.root, self.bound_git_directory, self._bound_common)) == self._bound_identities
+                and self._indirections() == self._bound_indirections, 'Pinned Git administration changed during native command')
+        return output
 
     def _value(self, *args):
         if self.bound_git_directory is None and self.execution is None:
@@ -322,7 +389,8 @@ class GitExecutionPort:
             parent = self._value("rev-parse", head + "^")
             message = payload["subject"] + ("\n\n" + payload["body"] if payload["body"] else "")
             if (parent == action["revision"] and tree_index_digest(root, head, git_reader=self._reader) == payload["index_digest"]
-                    and self._value("log", "-1", "--format=%B", head) == message.strip()):
+                    and self._value("log", "-1", "--format=%B", head) == message.strip()
+                    and (self.expected_author is None or tuple(self._value('log', '-1', '--format=%an%x00%ae%x00%cn%x00%ce', head).split('\0')) == self.expected_author * 2)):
                 return ExternalObservation("PRESENT", "commit:" + head, head)
             return ExternalObservation("UNKNOWN")
         if operation == Operation.BRANCH:
@@ -355,13 +423,21 @@ class GitExecutionPort:
             require(all(not (self.root / p).is_dir() for p in payload["paths"]), "Stage explicit files, not an unbounded directory")
             self._git("add", "--", *payload["paths"])
         elif operation == Operation.COMMIT:
-            author(self.root)
+            if self.execution is None:
+                name, email = author(self.root)
+            else:
+                from .git import validate_author
+                name, email = validate_author(self._value('config', '--get', 'user.name'), self._value('config', '--get', 'user.email'))
+            require(self.expected_author is None or (name, email) == self.expected_author, 'Original commit author changed')
             require(self._index_digest() == payload["index_digest"], "Commit index changed")
             tree = self._value("write-tree")
+            require(tree_index_digest(self.root, tree, git_reader=self._reader) == payload['index_digest'],
+                'Written commit tree differs from the authorized index')
             if tree == self._value("rev-parse", "HEAD^{tree}"):
                 return ExternalObservation("PRESENT", "commit:" + action["revision"], action["revision"])
             message = payload["subject"] + ("\n\n" + payload["body"] if payload["body"] else "")
-            commit = self._git("commit-tree", tree, "-p", action["revision"], "-F", "-", input=message.encode()).decode().strip()
+            commit = self._git('-c', 'user.name=' + name, '-c', 'user.email=' + email,
+                "commit-tree", tree, "-p", action["revision"], "-F", "-", input=message.encode()).decode().strip()
             self._git("update-ref", action["source_ref"], commit, action["revision"])
         elif operation == Operation.BRANCH:
             require(not payload["reuse"], "Existing branch requires observation, not overwrite")
