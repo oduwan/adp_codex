@@ -143,8 +143,13 @@ def lineage(value):
     integer(value["ordinal"], 1)
 
 
-def resource_record(value):
-    fields(value, "limits used")
+def resource_record(value, repository_id=None):
+    fields(value, "limits used root")
+    if value["root"] is not None:
+        fields(value["root"], "logical_step context attempt")
+        for name in ("logical_step", "attempt"):
+            require(type(value["root"][name]) is str and KEY.fullmatch(value["root"][name]), "Invalid original logical root")
+        context(value["root"]["context"], repository_id)
     for name in ("limits", "used"):
         fields(value[name], "attempts samples payload_bytes")
         for amount in value[name].values():integer(amount, 1 if name == "limits" else 0)
@@ -183,7 +188,7 @@ def record(value: dict, identifier: str, repository_id: str | None = None) -> No
     fields(value, "contract gate acceptance dependencies limits tasks sequence mode counters authors seen_facts cause unresolved pending_dependencies last last_event active forensic_round request plan approval campaign campaign_runs reason" +
            (" resources" if "resources" in value else ""))
     if "resources" in value:
-        resource_record(value["resources"])
+        resource_record(value["resources"], repository_id)
     require(requirement_id(value["contract"], value["gate"]) == identifier, "Guard requirement identity mismatch")
     strings(value["acceptance"], MAX_ACCEPTANCE, 128, nonempty=True)
     strings(value["dependencies"], MAX_ACCEPTANCE, 128)

@@ -328,6 +328,13 @@ class ProgressGuard:
                 from .guard_schema import lineage
                 lineage({"logical_step": logical, "predecessor": None, "ordinal": 1})
                 last = item["last"]
+                root = resources["root"]
+                if root is not None:
+                    require(root["context"]["task_key"] == task["key"], "A task alias cannot replace the original resource owner")
+                    if _successor is None:
+                        require(root["context"] != self._context(state, task),
+                                "Use the original logical root and an authenticated successor")
+                        require(root["logical_step"] != logical, "A changed context cannot revive an earlier logical root")
                 if _successor is not None:
                     predecessor, proof = _successor
                     settled = last.get("settlement") if last is not None else None
@@ -377,6 +384,8 @@ class ProgressGuard:
                               "bounded": bounded, "started": now, "deadline": now + proposal.seconds}
             if resources is not None:
                 resources["used"]["attempts"] += 1
+                if resources["root"] is None or resources["root"]["context"] != self._context(state, task):
+                    resources["root"] = {"logical_step": logical, "context": self._context(state, task), "attempt": token}
                 item["active"].update(lineage={"logical_step": logical, "predecessor": predecessor,
                     "ordinal": resources["used"]["attempts"]}, resource_sequence=0, last_charge=None)
             if bounded:
@@ -402,7 +411,7 @@ class ProgressGuard:
     def configure_resources(self, task_id, identifier, limits, evidence):
         """One original finite resource admission; never reset existing usage."""
         from .guard_schema import resource_record
-        resources = {"limits": copy.deepcopy(limits), "used": dict(attempts=0, samples=0, payload_bytes=0)}
+        resources = {"limits": copy.deepcopy(limits), "used": dict(attempts=0, samples=0, payload_bytes=0), "root": None}
         resource_record(resources)
         def transition(state, task, item):
             if "resources" in item:
@@ -487,6 +496,7 @@ class ProgressGuard:
             item["last"] = {"context": active["context"], "action": active["action"], "observation": measured,
                 "counters": copy.deepcopy(item["counters"]), "settlement": {"facts": copy.deepcopy(facts),
                     "accounted_at": self._now(), "late": self._now() > active["deadline"]
+                        or facts["elapsed_ms"] > active["action"]["seconds"] * 1000
                         or facts["stopped_at"] is not None and facts["stopped_at"] > active["deadline"],
                     "accepted": False, "acceptance": None}}
             item["active"] = None

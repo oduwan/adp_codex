@@ -240,6 +240,24 @@ class AttemptSettlementTests(unittest.TestCase):
         self.assertNotEqual(second.token, self.permit.token)
         self.assertEqual(self.item()["resources"]["used"]["attempts"], 2)
 
+    def test_interleaving_logical_labels_cannot_recreate_a_consumed_root(self):
+        self.settle(self.facts())
+        before = self.memory.observation()
+        for logical in ("e" * 64, "f" * 64):
+            with self.assertRaisesRegex(ADPError, "original logical root"):
+                self.guard.begin("task", self.identifier, self.action, logical_step=logical)
+            self.assertEqual(self.memory.observation(), before)
+        second = self.successor()
+        self.assertNotEqual(second.token, self.permit.token)
+
+    def test_authenticated_duration_overrun_remains_late_after_wall_rollback(self):
+        self.f.now = 90
+        facts = self.facts(dispatch="DISPATCHED", stop="STOPPED", outcome="TIMEOUT", elapsed_ms=6000,
+            observed_at=self.f.now, evidence=["fixture:actual-relative-overrun"])
+        self.settle(facts)
+        self.assertTrue(self.item()["last"]["settlement"]["late"])
+        self.assertIsNone(self.item()["last"]["settlement"]["facts"]["stopped_at"])
+
     def test_registered_alias_cannot_settle_refine_or_replay_another_task(self):
         self.memory.add_task("alias", "a" * 40)
         subject = self.guard.admission_subject("alias", self.spec)

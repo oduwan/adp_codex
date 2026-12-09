@@ -156,6 +156,12 @@ charges persist before I/O, survive restart and reject conflicting/skipped
 replay. A repeated charge records no new dispatch permission. Semantic Guard
 counters stay separate and are not reset by infrastructure health.
 
+The same bounded resource record binds one logical root to its exact task and
+material context. Changing a logical label in that unchanged context cannot
+create another initial attempt. A genuinely changed canonical source context
+can admit a new logical step without resetting cumulative resources; the
+monotonic task iteration prevents returning to an earlier exact context.
+
 `settlement_subject/settle` authenticate a closed facts record on the original
 permit: logical/predecessor identity, dispatch, stop, effect, result reference,
 separate actual outcome/verdict, evidence, observed UTC, optional authentic stop
@@ -173,6 +179,12 @@ containment. A genuine product verdict still receives ordinary semantic Guard
 accounting. A retained successful judgment needs separate `accept_settled`
 validation of actual independent progress and current exact context before it
 can create an approval. Its original settlement facts remain unchanged.
+
+Known operational outcomes cannot be rewritten during refinement; an original
+TIMEOUT may coexist with a later authentic PASS judgment. Proven relative
+duration overrun remains late even after wall-clock rollback; absent absolute
+stop timing remains absent. Another registered task alias cannot settle, refine
+or replay the original task's permit.
 
 `successor_subject/successor` verify current authority and an exact eligible
 settled predecessor, then reuse `begin` for one new physical token. A consumed
