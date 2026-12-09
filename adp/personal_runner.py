@@ -1435,6 +1435,8 @@ class PersonalCoordinator:
             require(entry['clock'] is not None, 'Readback owner exists before its original dispatch clock')
             native = LocalGitExecution(directory, entry['id'], entry['clock'], samples=128, payload_bytes=65536)
             records = native.stopped()
+            for record in records:
+                if record['stop'] is not None:native.captured(record, within_limits=False)
             require(entry['phase'] == 'SUBMITTED' or not records, 'Unsubmitted readback has conflicting native execution')
             observations.append(dict(id=entry['id'], commands=records))
         return observations
@@ -1455,6 +1457,8 @@ class PersonalCoordinator:
         execution = LocalGitExecution(self.personal.state / 'local-actions' / action['local_attempt'], action['local_attempt'],
             native['clock'], samples=native['samples'], payload_bytes=native['payload_bytes'])
         records = execution.stopped()
+        for record in records:
+            if record['stop'] is not None:execution.captured(record, within_limits=False)
         readbacks = self.local_readback_facts(action)
         stops = [r["stop"] for r in records if r["stop"] is not None]
         bound = native['clock']

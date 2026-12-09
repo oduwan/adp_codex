@@ -283,3 +283,24 @@ class LocalGitReceiptTests(unittest.TestCase):
             with self.assertRaises(GitError):git(self.root, 'rev-parse', '--verify', 'nonexistent-disposable-ref')
         self.assertGreater(failed['payload_bytes'], 0);self.assertGreater(failed['samples'], 0)
         self.assertEqual((failed['admitted'], failed['launched']), (1, 1))
+
+    def test_inconsistent_capture_metrics_cannot_supply_output_or_free_cold_quota(self):
+        execution = LocalGitExecution(self.directory / 'exact-cap', digest('exact-capture-cap'), self.bound,
+            create=True, samples=1, payload_bytes=5)
+        captured, run = [], execution.run
+        def command(argv, env, input, limit):
+            captured.append((argv, input));return run(argv, env, input, limit)
+        with patch.object(execution, 'run', side_effect=command):
+            self.assertEqual(git(self.root, 'rev-parse', '--git-dir', _execution=execution), b'.git\n')
+        original = execution.stopped()[0]['stop']
+        from copy import deepcopy
+        for metrics in (dict(bytes=0, samples=0), dict(bytes=5, samples=0)):
+            wrong = deepcopy(original);wrong['capture'].update(metrics)
+            atomic(execution.directory / 'stop-000.json', encode(wrong))
+            cold = LocalGitExecution(execution.directory, execution.owner, self.bound, samples=1, payload_bytes=5)
+            self.assertTrue(cold.stopped()[0]['stop']['stopped'])  # No invented unknown OS stop.
+            with patch('adp.execution_ports.subprocess.Popen', side_effect=AssertionError('Corrupt metrics cannot authorize another command')):
+                with self.assertRaisesRegex(ADPError, 'differs from stopped capture'):cold.output(0, *captured[0])
+                with self.assertRaisesRegex(ADPError, 'differs from stopped capture'):
+                    git(self.root, 'rev-parse', '--git-dir', _execution=cold)
+            self.assertEqual(cold._owner()['commands'], 1)

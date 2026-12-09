@@ -126,9 +126,23 @@ class LocalGitExecution:
             output_bytes=intent['output_bytes'], output_samples=intent['output_samples']))
         require(not row['nonlaunch'] and stop is not None and stop['status'] == 'EXITED' and stop['cli_exit'] == 0
             and intent['subject'] == expected, 'Original completed command input/result binding differs')
-        output = (self.directory / ('output-%03d.bin' % ordinal)).read_bytes()
-        require(len(output) <= intent['output_bytes'] and hashlib.sha256(output).hexdigest() == stop['capture']['sha256'],
+        return self.captured(row)
+
+    def captured(self, row, *, within_limits=True):
+        """Result/usage integrity is separate from original process stop facts."""
+        intent, stop = row['intent'], row['stop']
+        require(stop is not None, 'Original captured result has no authentic stopped process')
+        try:
+            with (self.directory / ('output-%03d.bin' % intent['ordinal'])).open('rb') as stream:
+                output = stream.read(intent['output_bytes'] + 2)
+        except OSError:
+            raise ADPError('Original captured command output is unavailable; stop grants no result or quota') from None
+        capture = stop['capture']
+        require(len(output) <= intent['output_bytes'] + 1 and len(output) == capture['bytes']
+            and output.count(b'\n') == capture['samples'] and hashlib.sha256(output).hexdigest() == capture['sha256'],
             'Original completed command output differs from stopped capture')
+        require(not within_limits or len(output) <= intent['output_bytes'] and capture['samples'] <= intent['output_samples'],
+            'Original captured command exceeded its output allowance')
         return output
 
     def run(self, argv, environment, input, limit):
@@ -139,6 +153,7 @@ class LocalGitExecution:
             self._readback_argv(argv, input)
         require(all(not row['nonlaunch'] and row['stop']['status'] == 'EXITED' and row['stop']['cli_exit'] == 0 for row in rows),
             'Original local command failed; settle before a successor')
+        for row in rows:self.captured(row)  # Corrupt metrics cannot create quota for another command.
         require(len(rows) < 128, 'Local command evidence limit exhausted')
         remaining = attempt_remaining(self.bound) / 1000
         caps = {name: maximum - sum(row['stop']['capture'][field] for row in rows) for name,field,maximum in
@@ -181,12 +196,10 @@ class LocalGitExecution:
                 if process.poll() is None:os.kill(process.pid, signal.SIGTERM)
                 process.wait(timeout=8)
                 raise
-            stopped = self.stopped()[-1]['stop']
+            observed = self.stopped()[-1]
+            stopped = observed['stop']
             require(stopped['status'] == 'EXITED' and stopped['cli_exit'] == 0, 'Local Git command did not complete successfully')
-            output = output_path.read_bytes()
-            require(len(output) <= cap and hashlib.sha256(output).hexdigest() == stopped['capture']['sha256'],
-                'Local Git output differs from original stopped capture')
-            return output
+            return self.captured(observed)
         except (OSError, subprocess.TimeoutExpired) as error:
             raise GitError('Local Git execution requires original stop/result reconciliation') from error
         finally:

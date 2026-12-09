@@ -121,6 +121,10 @@ block another child. Readback intents and native receipt references stay on thei
 original action after factual settlement. Clearing a current observation cannot
 erase predecessor commands. Neither compound observation nor reuse extends a
 watchdog or dispatch permission.
+Retained result and quota use also require the actual bounded capture bytes,
+SHA256 and newline count to match their original receipt. Missing or corrupt
+result metadata cannot free quota or authorize another command. The separately
+authenticated process-stop fact remains observable without accepting that result.
 
 Positive failure retains the original action and charge. Only the same logical
 step, positive stop/nonexecution and absent effect, current unchanged operands
