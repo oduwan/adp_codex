@@ -93,6 +93,7 @@ class ProgressGuard:
                 elif operation == "charge":
                     from .schema import fields
                     fields(operands, "identity elapsed_ms")
+                    if old["open"] is not None:self._clock_quiescent(state, task)
                     updated = clock_charge(old, **operands)
                 else:
                     from .schema import fields
@@ -313,9 +314,14 @@ class ProgressGuard:
                 item["reason"] = f"{name} threshold reached without independently established progress"
                 return
 
-    def begin(self, task_id: str, identifier: str, proposal: Action, *, logical_step=None, stage_evidence=None, _successor=None) -> Permit:
+    def begin(self, task_id: str, identifier: str, proposal: Action, *, logical_step=None, stage_evidence=None,
+              preparation_seconds=None, _successor=None) -> Permit:
         proposed = data(proposal)
         action(proposed)
+        from .runtime_limits import settings_for, PARAMETERS
+        preparation = settings_for().limits.operation_timeout_seconds if preparation_seconds is None else preparation_seconds
+        integer(preparation, 1)
+        require(preparation <= PARAMETERS["operation_timeout_seconds"].maximum, "Preparation exceeds configured safety ceiling")
         def transition(state: dict, task: dict, item: dict) -> str | None:
             decision = self._decision(identifier, state, task, item)
             if decision.kind != DecisionKind.ALLOW:
@@ -326,6 +332,7 @@ class ProgressGuard:
             predecessor = None
             if resources is not None:
                 from .guard_schema import lineage
+                from .runtime_limits import clock_domain
                 lineage({"logical_step": logical, "predecessor": None, "ordinal": 1})
                 last = item["last"]
                 root = resources["root"]
@@ -387,7 +394,10 @@ class ProgressGuard:
                     resources["roots"].append(logical)
                     resources["root"] = {"logical_step": logical, "context": self._context(state, task), "attempt": token}
                 item["active"].update(lineage={"logical_step": logical, "predecessor": predecessor,
-                    "ordinal": resources["used"]["attempts"]}, resource_sequence=0, last_charge=None)
+                    "ordinal": resources["used"]["attempts"]}, resource_sequence=0, last_charge=None,
+                    preparation_clock={"kind": "PREPARATION", "domain": clock_domain(),
+                        "started_ms": int(time.monotonic() * 1000), "limit_ms": preparation * 1000,
+                        "limit_source": "PREPARATION"}, dispatch_clock=None)
             if bounded:
                 item["mode"] = "running"
             return token
@@ -435,8 +445,10 @@ class ProgressGuard:
                 return  # Lost response replays the charge, never dispatch permission.
             require(sequence == active["resource_sequence"] + 1, "Resource charge is stale, skipped or conflicting")
             if _reconciliation is None:
-                require(active["started"] <= self._now() < active["deadline"] and "facts" not in active,
-                        "Expired or unresolved attempt cannot admit new execution")
+                require("facts" not in active and active["dispatch_clock"] is not None,
+                        "Unbound or unresolved attempt cannot admit new execution")
+                self._attempt_remaining(active["dispatch_clock"])
+                self._task_remaining(task, require_active=True)
             else:
                 self._verify(_reconciliation, "reconciliation", digest({"permit": data(permit),
                     "charge": charge, "baseline": digest(item), "context": self._context(state, task)}))
@@ -447,6 +459,63 @@ class ProgressGuard:
             for name in ("samples", "payload_bytes"):resources["used"][name] += charge[name]
             active.update(resource_sequence=sequence, last_charge=charge)
         return self._change(task_id, identifier, transition)[1]
+
+    @staticmethod
+    def _attempt_remaining(bound):
+        from .runtime_limits import clock_domain, BudgetRefusal
+        require(bound["domain"] == clock_domain(), "Reconcile the original attempt clock domain")
+        now = int(time.monotonic() * 1000)
+        require(now >= bound["started_ms"], "Monotonic clock moved backwards")
+        remaining = bound["started_ms"] + bound["limit_ms"] - now
+        if remaining <= 0:
+            code = "TASK_TIME_EXHAUSTED" if bound["limit_source"] == "TASK" else bound["kind"] + "_TIME_EXHAUSTED"
+            raise BudgetRefusal(code, "Original physical attempt watchdog exhausted")
+        return remaining
+
+    @staticmethod
+    def _task_remaining(task, *, require_active=False):
+        from .runtime_limits import clock_domain, clock_elapsed, BudgetRefusal
+        clock = task.get("execution_clock")
+        require(clock is not None and clock["waiting"] is None, "Current active-task authority is required")
+        require(not require_active or clock["open"] is not None, "Actual task interval must remain active during execution")
+        elapsed = 0
+        if clock["open"] is not None:
+            require(clock["open"]["domain"] == clock_domain(), "Reconcile the original task clock domain")
+            elapsed = clock_elapsed(clock["open"], clock_domain(), int(time.monotonic() * 1000))
+        remaining = clock["allowance_ms"] - clock["charged_ms"] - elapsed
+        if remaining <= 0:raise BudgetRefusal("TASK_TIME_EXHAUSTED", "Cumulative active task allowance exhausted")
+        return remaining
+
+    def dispatch_clock_subject(self, task_id, identifier, permit, kind, seconds):
+        state, task, item = self._snapshot(task_id, identifier)
+        return digest({"baseline": asdict(self._baseline(identifier, state, task, item)),
+            "permit": permit.token, "kind": kind, "seconds": seconds})
+
+    def bind_dispatch_clock(self, task_id, identifier, permit, kind, seconds, evidence):
+        """Bind once at actual dispatch admission; replay never renews it."""
+        integer(seconds, 1)
+        require(kind in ("LOCAL", "WORKER", "REQUEST"), "Unsupported dispatch clock")
+        def transition(state, task, item):
+            active = self._active(state, task, item, permit.token)
+            require("lineage" in active and "facts" not in active, "Original unsettled bounded attempt required")
+            require(seconds <= active["action"]["seconds"], "Dispatch watchdog exceeds original allowance")
+            existing = active["dispatch_clock"]
+            if existing is not None:
+                require(existing["kind"] == kind and existing["limit_ms"] <= seconds * 1000,
+                        "Cannot replace the original dispatch clock")
+                return copy.deepcopy(existing)  # Bound readback; no dispatch capability.
+            subject = digest({"baseline": asdict(self._baseline(identifier, state, task, item)),
+                "permit": permit.token, "kind": kind, "seconds": seconds})
+            self._verify(evidence, "dispatch-clock", subject)
+            self._attempt_remaining(active["preparation_clock"])
+            from .runtime_limits import clock_domain
+            task_remaining = self._task_remaining(task, require_active=True)
+            bound = {"kind": kind, "domain": clock_domain(), "started_ms": int(time.monotonic() * 1000),
+                "limit_ms": min(seconds * 1000, task_remaining),
+                "limit_source": "TASK" if task_remaining <= seconds * 1000 else "ATTEMPT"}
+            active["dispatch_clock"] = bound
+            return copy.deepcopy(bound)
+        return self._change(task_id, identifier, transition)[0]
 
     @staticmethod
     def settlement_subject(task_id, identifier, permit, facts):
@@ -496,7 +565,8 @@ class ProgressGuard:
             item["last"] = {"context": active["context"], "action": active["action"], "observation": measured,
                 "counters": copy.deepcopy(item["counters"]), "settlement": {"facts": copy.deepcopy(facts),
                     "accounted_at": self._now(), "late": self._now() > active["deadline"]
-                        or facts["elapsed_ms"] > active["action"]["seconds"] * 1000
+                        or facts["elapsed_ms"] > (active.get("dispatch_clock") or
+                            {"limit_ms": active["action"]["seconds"] * 1000})["limit_ms"]
                         or facts["stopped_at"] is not None and facts["stopped_at"] > active["deadline"],
                     "accepted": False, "acceptance": None}}
             item["active"] = None

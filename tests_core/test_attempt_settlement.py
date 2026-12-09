@@ -1,6 +1,7 @@
 """Shared Guard facts/limits in actual M1; controlled evidence authority only."""
 from copy import deepcopy
 import json
+import time
 import unittest
 from unittest.mock import patch
 
@@ -8,17 +9,20 @@ from adp.errors import ADPError
 from adp.git import git
 from adp.guard import GuardRefusal, ProgressGuard
 from adp.guard_types import Action, ActionKind, DecisionKind, Observation, Outcome, Progress, ProgressKind, Requirement
-from adp.runtime_limits import BudgetRefusal
+from adp.runtime_limits import BudgetRefusal, clock_domain, clock_identity
 from adp.schema import key
 import test_execution_clocks as clock_fixtures
 
 
 class AttemptSettlementTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self, *, task_ms=100000):
         self.f = clock_fixtures.ExecutionClockTests("runTest")
         self.f.setUp(); self.addCleanup(self.f.doCleanups)
         self.memory, self.guard, self.authority = self.f.memory, self.f.guard, self.f.authority
-        self.f.step("admit", allowance_ms=100000)
+        self.f.step("admit", allowance_ms=task_ms)
+        clock = self.memory.observation()["tasks"][key("task")]["execution_clock"]
+        domain, at = clock_domain(), int(time.monotonic() * 1000)
+        self.f.step("start", identity=clock_identity(clock, domain, at), domain=domain, at_ms=at, limit_ms=task_ms)
         self.spec = Requirement("contract:attempt-settlement", "gate:shared", ("done",))
         subject = self.guard.admission_subject("task", self.spec)
         self.identifier = self.guard.register("task", self.spec, self.authority.attest(subject, "admission"))
@@ -27,6 +31,12 @@ class AttemptSettlementTests(unittest.TestCase):
         self.guard.configure_resources("task", self.identifier, self.limits, proof)
         self.action = Action("fixture:coordinator", ActionKind.CHECK, "one bounded logical step", seconds=5)
         self.permit = self.guard.begin("task", self.identifier, self.action, logical_step="f" * 64)
+        self.bind(self.permit)
+
+    def bind(self, permit):
+        subject = self.guard.dispatch_clock_subject("task", self.identifier, permit, "WORKER", 5)
+        proof = self.authority.attest(subject, "dispatch-clock")
+        return self.guard.bind_dispatch_clock("task", self.identifier, permit, "WORKER", 5, proof)
 
     def item(self):
         return self.memory.observation()["state"]["progress_guard"]["requirements"][self.identifier]
@@ -46,10 +56,12 @@ class AttemptSettlementTests(unittest.TestCase):
         proof = self.authority.attest(self.guard.settlement_subject("task", self.identifier, permit, facts), "settlement")
         return self.guard.settle("task", self.identifier, permit, facts, proof)
 
-    def successor(self, predecessor=None):
+    def successor(self, predecessor=None, *, bind=True):
         predecessor = predecessor or self.permit.token
         proof = self.authority.attest(self.guard.successor_subject("task", self.identifier, predecessor, self.action), "successor")
-        return self.guard.successor("task", self.identifier, predecessor, self.action, proof)
+        result = self.guard.successor("task", self.identifier, predecessor, self.action, proof)
+        if bind:self.bind(result)
+        return result
 
     def test_late_nonexecution_is_charged_and_one_successor_survives_restart(self):
         self.f.now = 10000
@@ -192,9 +204,11 @@ class AttemptSettlementTests(unittest.TestCase):
             self.guard.charge_resources("task", self.identifier, self.permit, 1, samples=1)
         self.guard.charge_resources("task", self.identifier, self.permit, 1, samples=1)
         self.assertEqual(self.item()["resources"]["used"]["samples"], 1)
-        self.f.now += 1000
-        with self.assertRaisesRegex(ADPError, "Expired or unresolved"):
-            self.guard.charge_resources("task", self.identifier, self.permit, 2, samples=1)
+        bound = self.item()["active"]["dispatch_clock"]
+        with patch("time.monotonic", return_value=(bound["started_ms"] + bound["limit_ms"] + 1) / 1000):
+            with self.assertRaises(BudgetRefusal) as refused:
+                self.guard.charge_resources("task", self.identifier, self.permit, 2, samples=1)
+        self.assertEqual(refused.exception.reason, "WORKER_TIME_EXHAUSTED")
         self.assertEqual(self.item()["resources"]["used"]["samples"], 1)
 
     def test_unknown_fact_refinement_requires_positive_evidence_and_keeps_old_usage(self):
@@ -284,3 +298,40 @@ class AttemptSettlementTests(unittest.TestCase):
         wrong_task(refined)
         self.settle(refined)
         wrong_task(refined)
+
+    def test_worker_watchdog_starts_after_preparation_and_cannot_restart(self):
+        self.settle(self.facts())
+        second = self.successor(bind=False)
+        prepared = self.item()["active"]["preparation_clock"]
+        at = prepared["started_ms"] / 1000 + 40
+        with patch("time.monotonic", return_value=at):
+            bound = self.bind(second)
+        self.assertEqual(bound["limit_ms"], 5000)
+        self.assertEqual(bound["started_ms"], int(at * 1000))
+        self.f.now = 90000  # UTC delay/adjustment cannot move a physical cap.
+        with patch("time.monotonic", return_value=at + 6):
+            self.assertEqual(self.bind(second), bound)
+            with self.assertRaises(BudgetRefusal) as refused:self.guard._attempt_remaining(bound)
+            self.assertEqual(refused.exception.reason, "WORKER_TIME_EXHAUSTED")
+        with patch("adp.runtime_limits.os.readlink", return_value="time:[other]"):
+            with self.assertRaisesRegex(ADPError, "original attempt clock domain"):
+                self.guard._attempt_remaining(bound)
+
+    def test_task_exhaustion_blocks_execution_but_not_authentic_settlement(self):
+        now = [1000.0]
+        with patch("time.monotonic", side_effect=lambda: now[0]):
+            other = AttemptSettlementTests("runTest"); other.setUp(task_ms=2000); self.addCleanup(other.doCleanups)
+            bound = other.item()["active"]["dispatch_clock"]
+            self.assertEqual((bound["limit_ms"], bound["limit_source"]), (2000, "TASK"))
+            now[0] += 2.5
+            with self.assertRaises(BudgetRefusal) as refused:
+                other.guard.charge_resources("task", other.identifier, other.permit, 1, samples=1)
+            self.assertEqual(refused.exception.reason, "TASK_TIME_EXHAUSTED")
+            other.f.now = 90
+            facts = other.facts(dispatch="DISPATCHED", stop="STOPPED", outcome="TIMEOUT", elapsed_ms=2500,
+                evidence=["fixture:actual-task-limited-stop"], observed_at=90)
+            other.settle(facts)
+            self.assertTrue(other.item()["last"]["settlement"]["late"])
+            self.assertIsNone(other.item()["last"]["settlement"]["facts"]["stopped_at"])
+            with self.assertRaisesRegex(ADPError, "Cumulative task allowance is exhausted"):
+                other.successor()

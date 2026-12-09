@@ -191,6 +191,15 @@ def attempt_facts(value):
         require(value["dispatch"] == "NOT_DISPATCHED", "Missing launch evidence is not nonexecution")
 
 
+def attempt_clock(value):
+    fields(value, "kind domain started_ms limit_ms limit_source")
+    choice(value["kind"], {"LOCAL", "WORKER", "REQUEST", "CLEANUP", "PREPARATION"})
+    choice(value["limit_source"], {"ATTEMPT", "TASK", "PREPARATION"})
+    require(type(value["domain"]) is str and KEY.fullmatch(value["domain"]), "Exact attempt clock domain required")
+    integer(value["started_ms"])
+    integer(value["limit_ms"], 1)
+
+
 def record(value: dict, identifier: str, repository_id: str | None = None) -> None:
     fields(value, "contract gate acceptance dependencies limits tasks sequence mode counters authors seen_facts cause unresolved pending_dependencies last last_event active forensic_round request plan approval campaign campaign_runs reason" +
            (" resources" if "resources" in value else ""))
@@ -253,13 +262,19 @@ def record(value: dict, identifier: str, repository_id: str | None = None) -> No
     if value["active"] is not None:
         active = value["active"]
         fields(active, "id context action bounded started deadline" +
-               (" lineage resource_sequence last_charge" if "lineage" in active else "") +
+               (" lineage resource_sequence last_charge preparation_clock dispatch_clock" if "lineage" in active else "") +
                (" facts" if "facts" in active else ""))
         if "facts" in active:
             attempt_facts(active["facts"])
             require(active["facts"]["attempt"] == active["id"], "Attempt facts name another reservation")
         if "lineage" in active:
             lineage(active["lineage"])
+            attempt_clock(active["preparation_clock"])
+            require(active["preparation_clock"]["kind"] == "PREPARATION", "Preparation has its own inclusive safety bound")
+            if active["dispatch_clock"] is not None:
+                attempt_clock(active["dispatch_clock"])
+                require(active["dispatch_clock"]["limit_ms"] <= active["action"]["seconds"] * 1000,
+                        "Dispatch clock exceeds original attempt allowance")
             integer(active["resource_sequence"])
             if active["last_charge"] is not None:
                 fields(active["last_charge"], "sequence samples payload_bytes")

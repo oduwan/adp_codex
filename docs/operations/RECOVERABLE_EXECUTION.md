@@ -204,6 +204,22 @@ The F lifecycle readers must retain safe failed predecessors separately from
 selected contributing judgments. This shared foundation does not claim that
 those ordinary production consumers are already converted.
 
+Each new active reservation also retains a finite inclusive preparation safety
+bound, using the existing configured operation profile. This is separate from
+the local-only Watchdog that excludes explicitly bounded network spans. An
+inclusive preparation expiry reports PREPARATION_TIME_EXHAUSTED, never a claim
+that network time consumed the local-only meter or the Worker runtime budget.
+`dispatch_clock_subject/bind_dispatch_clock` authenticate and persist one actual
+dispatch start/domain/cap in that same reservation. A repeat returns the exact
+original bound and cannot move its start or extend it. The cap starts after
+preparation and is narrowed only by the actual remaining task fuse. Its fixed
+limit source distinguishes task exhaustion from attempt exhaustion. Every new
+execution resource admission checks this monotonic bound and the active task
+interval; UTC proposal time is not its process timer. Actual adapters must
+recheck the returned remainder immediately before native launch. Historical
+cleanup/reconciliation uses separately authenticated, finite authority and
+persistent charges; neither a bound readback nor a charge replay grants dispatch.
+
 ### Clock and admission rules
 
 Count the union of admitted active task intervals once. Nested Worker/network
