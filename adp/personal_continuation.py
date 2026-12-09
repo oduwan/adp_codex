@@ -348,7 +348,7 @@ def _clock_preview(c, *, seconds=None, github_ci=None, approved=None):
             operands["previous"] = pending
         c.guard.task_clock(c.task_id, "wait", operands, c.authority.task_clock("wait", operands))
     c.preparation_ms(c.memory.observation()["tasks"][key(c.task_id)]["execution_clock"])
-    return {"status": "CONTINUATION_PROPOSED", "mode": "MUTATING", "approval": token,
+    return {"status": "CONTINUATION_PROPOSED", "approval": token,
         "result": {"grant": grant, "accounting": "CUMULATIVE_UNCHANGED", "effects": "NOT_AUTHORIZED",
                    "decision": "DURABLE_UNTIL_MATERIAL_CHANGE", "machine_window": "STARTS_AFTER_CURRENT_REVALIDATION"}}
 

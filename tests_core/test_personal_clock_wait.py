@@ -227,7 +227,9 @@ class PersonalClockWaitTests(unittest.TestCase):
 
     def test_task_exhaustion_cannot_become_fresh_allowance(self):
         self.at += 601
-        with self.assertRaises(ADPError): preview(self.c, seconds=3600)
+        result, code = self.command('status', '--for-operation', 'resume', '--seconds', '3600')
+        self.assertEqual((code, result['status'], result['mode']), (4, 'BLOCKED', 'MUTATING'))
+        self.assertEqual(result['blockers'][0]['code'], 'TASK_TIME_EXHAUSTED')
         self.assertGreaterEqual(self.clock()['charged_ms'], self.clock()['allowance_ms'])
         self.assertEqual(self.clock()['allowance_ms'], 600000)
 

@@ -514,11 +514,16 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
             elif action == "preview" or getattr(args, "for_operation", None):
                 if getattr(args, "for_operation", None) == "resume":
                     from .personal_continuation import preview
+                    from .schema import key
+                    task = c.memory.observation()["tasks"].get(key(c.task_id))
+                    if c.recoverable() and task is not None and "execution_clock" in task:
+                        report["mode"] = "MUTATING"  # May persist a clock checkpoint even when the result is BLOCKED.
                     proposed = preview(c, seconds=args.seconds, github_ci=args.github_ci)
                     if proposed is not None:
                         report.update(proposed)
                         assert_public(report)
                         return report, 0
+                    report["mode"] = "READ_ONLY"  # The accepted live grant needs only an execution preview.
                 view, token = c.invocation(getattr(args, "for_operation", None) or "run")
                 report.update(status="PREVIEW", result=view, approval=token)
             else:
