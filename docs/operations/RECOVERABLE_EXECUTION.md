@@ -156,11 +156,14 @@ charges persist before I/O, survive restart and reject conflicting/skipped
 replay. A repeated charge records no new dispatch permission. Semantic Guard
 counters stay separate and are not reset by infrastructure health.
 
-The same bounded resource record binds one logical root to its exact task and
-material context. Changing a logical label in that unchanged context cannot
-create another initial attempt. A genuinely changed canonical source context
-can admit a new logical step without resetting cumulative resources; the
-monotonic task iteration prevents returning to an earlier exact context.
+The same bounded resource record retains consumed logical-root digests within
+its already bounded attempt capacity, plus the current root's exact task/context.
+Code and Product can be distinct legitimate stages at the same SHA under the
+shared requirement. A new stage needs a separately authenticated current
+`logical-stage` subject; a label alone grants nothing. Once consumed, a logical
+root cannot become another initial attempt even after an intervening stage or
+source change. These admission digests contain no duplicate attempt facts and
+never reset cumulative resources or semantic counters.
 
 `settlement_subject/settle` authenticate a closed facts record on the original
 permit: logical/predecessor identity, dispatch, stop, effect, result reference,

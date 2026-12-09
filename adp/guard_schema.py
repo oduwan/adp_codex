@@ -144,7 +144,7 @@ def lineage(value):
 
 
 def resource_record(value, repository_id=None):
-    fields(value, "limits used root")
+    fields(value, "limits used root roots")
     if value["root"] is not None:
         fields(value["root"], "logical_step context attempt")
         for name in ("logical_step", "attempt"):
@@ -153,6 +153,13 @@ def resource_record(value, repository_id=None):
     for name in ("limits", "used"):
         fields(value[name], "attempts samples payload_bytes")
         for amount in value[name].values():integer(amount, 1 if name == "limits" else 0)
+    require(value["limits"]["attempts"] <= 128, "Attempt capacity exceeds canonical assignment bound")
+    strings(value["roots"], 128, 64)
+    require(all(KEY.fullmatch(root) for root in value["roots"])
+            and len(value["roots"]) <= value["used"]["attempts"]
+            and (value["root"] is None) == (value["used"]["attempts"] == 0)
+            and (value["root"] is None or value["root"]["logical_step"] in value["roots"]),
+            "Logical root admission history differs from charged attempts")
     require(all(value["used"][name] <= limit for name, limit in value["limits"].items()),
             "Cumulative attempt resources exceeded")
 

@@ -313,7 +313,7 @@ class ProgressGuard:
                 item["reason"] = f"{name} threshold reached without independently established progress"
                 return
 
-    def begin(self, task_id: str, identifier: str, proposal: Action, *, logical_step=None, _successor=None) -> Permit:
+    def begin(self, task_id: str, identifier: str, proposal: Action, *, logical_step=None, stage_evidence=None, _successor=None) -> Permit:
         proposed = data(proposal)
         action(proposed)
         def transition(state: dict, task: dict, item: dict) -> str | None:
@@ -332,9 +332,8 @@ class ProgressGuard:
                 if root is not None:
                     require(root["context"]["task_key"] == task["key"], "A task alias cannot replace the original resource owner")
                     if _successor is None:
-                        require(root["context"] != self._context(state, task),
-                                "Use the original logical root and an authenticated successor")
-                        require(root["logical_step"] != logical, "A changed context cannot revive an earlier logical root")
+                        require(logical not in resources["roots"], "Use the consumed logical root and an authenticated successor")
+                        self._verify(stage_evidence, "logical-stage", self._logical_stage_subject(state, task, identifier, item, logical, proposed))
                 if _successor is not None:
                     predecessor, proof = _successor
                     settled = last.get("settlement") if last is not None else None
@@ -384,7 +383,8 @@ class ProgressGuard:
                               "bounded": bounded, "started": now, "deadline": now + proposal.seconds}
             if resources is not None:
                 resources["used"]["attempts"] += 1
-                if resources["root"] is None or resources["root"]["context"] != self._context(state, task):
+                if _successor is None:
+                    resources["roots"].append(logical)
                     resources["root"] = {"logical_step": logical, "context": self._context(state, task), "attempt": token}
                 item["active"].update(lineage={"logical_step": logical, "predecessor": predecessor,
                     "ordinal": resources["used"]["attempts"]}, resource_sequence=0, last_charge=None)
@@ -411,7 +411,7 @@ class ProgressGuard:
     def configure_resources(self, task_id, identifier, limits, evidence):
         """One original finite resource admission; never reset existing usage."""
         from .guard_schema import resource_record
-        resources = {"limits": copy.deepcopy(limits), "used": dict(attempts=0, samples=0, payload_bytes=0), "root": None}
+        resources = {"limits": copy.deepcopy(limits), "used": dict(attempts=0, samples=0, payload_bytes=0), "root": None, "roots": []}
         resource_record(resources)
         def transition(state, task, item):
             if "resources" in item:
@@ -510,6 +510,14 @@ class ProgressGuard:
     def _successor_subject(self, state, task, identifier, item, predecessor, action):
         return digest({"baseline": asdict(self._baseline(identifier, state, task, item)),
             "predecessor": predecessor, "action": action})
+
+    def _logical_stage_subject(self, state, task, identifier, item, logical, action):
+        return digest({"baseline": asdict(self._baseline(identifier, state, task, item)),
+            "logical_step": logical, "action": action})
+
+    def logical_stage_subject(self, task_id, identifier, logical, action):
+        state, task, item = self._snapshot(task_id, identifier)
+        return self._logical_stage_subject(state, task, identifier, item, logical, data(action))
 
     def successor_subject(self, task_id, identifier, predecessor, action):
         state, task, item = self._snapshot(task_id, identifier)

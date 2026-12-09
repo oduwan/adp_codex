@@ -34,7 +34,7 @@ class AttemptSettlementTests(unittest.TestCase):
     def facts(self, permit=None, **changes):
         permit = permit or self.permit
         active = self.item()["active"]
-        facts = dict(attempt=permit.token, logical_step="f" * 64, predecessor=active["lineage"]["predecessor"],
+        facts = dict(attempt=permit.token, logical_step=active["lineage"]["logical_step"], predecessor=active["lineage"]["predecessor"],
             dispatch="NOT_DISPATCHED", stop="NOT_STARTED", result=None, effect="NONE", verdict=None,
             outcome="NOTRUN", evidence=["fixture:positive-nonexecution"], observed_at=self.f.now,
             stopped_at=None, elapsed_ms=0, risk=None)
@@ -242,13 +242,20 @@ class AttemptSettlementTests(unittest.TestCase):
 
     def test_interleaving_logical_labels_cannot_recreate_a_consumed_root(self):
         self.settle(self.facts())
+        logical = "e" * 64
+        with self.assertRaisesRegex(ADPError, "verified evidence"):
+            self.guard.begin("task", self.identifier, self.action, logical_step=logical)
+        proof = self.authority.attest(self.guard.logical_stage_subject("task", self.identifier, logical, self.action), "logical-stage")
+        second = self.guard.begin("task", self.identifier, self.action, logical_step=logical, stage_evidence=proof)
+        self.settle(self.facts(second), second)
         before = self.memory.observation()
-        for logical in ("e" * 64, "f" * 64):
-            with self.assertRaisesRegex(ADPError, "original logical root"):
-                self.guard.begin("task", self.identifier, self.action, logical_step=logical)
-            self.assertEqual(self.memory.observation(), before)
-        second = self.successor()
-        self.assertNotEqual(second.token, self.permit.token)
+        proof = self.authority.attest(self.guard.logical_stage_subject("task", self.identifier, "f" * 64, self.action), "logical-stage")
+        with self.assertRaisesRegex(ADPError, "consumed logical root"):
+            self.guard.begin("task", self.identifier, self.action, logical_step="f" * 64, stage_evidence=proof)
+        self.assertEqual(self.memory.observation(), before)
+        third = self.successor(second.token)
+        self.assertNotEqual(third.token, second.token)
+        self.assertEqual(self.item()["resources"]["used"]["attempts"], 3)
 
     def test_authenticated_duration_overrun_remains_late_after_wall_rollback(self):
         self.f.now = 90
