@@ -213,6 +213,26 @@ def attempt_clock(value):
     integer(value["limit_ms"], 1)
 
 
+def task_resources(value):
+    """Finite shared task request/reconciliation charges, never dispatch grants."""
+    fields(value, 'schema_version limits used charges')
+    require(type(value['schema_version']) is int and value['schema_version'] == 1, 'Unsupported task resource contract')
+    for name in ('limits', 'used'):
+        fields(value[name], 'network_requests reconciliations')
+        for amount in value[name].values():integer(amount)
+    require(1 <= value['limits']['network_requests'] <= 256 and 1 <= value['limits']['reconciliations'] <= 128,
+        'Original task resources exceed the finite ceiling')
+    rows = value['charges']
+    require(type(rows) is list and len(rows) <= sum(value['limits'].values()), 'Task resource charge capacity exhausted')
+    seen, used = set(), dict(network_requests=0, reconciliations=0)
+    for row in rows:
+        require(type(row) is list and len(row) == 2 and type(row[0]) is str and KEY.fullmatch(row[0])
+            and row[0] not in seen and type(row[1]) is int and row[1] in (1, 2, 3), 'Invalid original task resource charge')
+        seen.add(row[0]);used['network_requests'] += row[1] & 1;used['reconciliations'] += (row[1] >> 1) & 1
+    require(value['used'] == used and all(used[n] <= maximum for n,maximum in value['limits'].items()),
+        'Original task resource accounting differs or exceeds admission')
+
+
 def record(value: dict, identifier: str, repository_id: str | None = None) -> None:
     fields(value, "contract gate acceptance dependencies limits tasks sequence mode counters authors seen_facts cause unresolved pending_dependencies last last_event active forensic_round request plan approval campaign campaign_runs reason" +
            (" resources" if "resources" in value else ""))

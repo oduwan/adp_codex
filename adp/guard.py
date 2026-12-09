@@ -127,6 +127,59 @@ class ProgressGuard:
         require(not any(self.memory.control.glob("network-stop-*.json")),
                 "Unconfirmed network context cannot be paused")
 
+    def task_resource_subject(self, task_id, operation, operands):
+        observed = self.memory.observation()
+        require(observed['health'] == 'SYNCED' and observed['local_owner'], 'Task resources require the actual synchronized owner')
+        task = self.memory._task(observed['tasks'], task_id)
+        return digest(dict(checkpoint=observed['checkpoint'], context=self._context(observed['state'], task),
+            resources=task.get('execution_resources'), operation=operation, operands=operands))
+
+    def task_resource(self, task_id, operation, operands, evidence):
+        """One original task allowance across owners, nesting and restarts.
+
+        Charge identity is an existing immutable request/readback intent. Exact
+        replay remains free after intervening charges; it grants no I/O replay.
+        Adapters separately enforce their current dispatch or factual read bound.
+        """
+        from .guard_schema import task_resources
+        from .schema import KEY, fields
+        require(operation in ('admit', 'charge'), 'Unsupported task resource transition')
+        with self.memory.transaction():
+            head, state, tasks = self.memory._start()
+            task = self.memory._task(tasks, task_id)
+            subject = digest(dict(checkpoint=head, context=self._context(state, task), resources=task.get('execution_resources'),
+                operation=operation, operands=operands))
+            self._verify(evidence, 'task-resources/' + operation, subject)
+            previous = task.get('execution_resources')
+            if operation == 'admit':
+                fields(operands, 'network_requests reconciliations')
+                if previous is not None:
+                    require(previous['limits'] == operands, 'Original task resources cannot be replaced or refilled')
+                    return copy.deepcopy(previous)
+                updated = dict(schema_version=1, limits=copy.deepcopy(operands),
+                    used=dict(network_requests=0, reconciliations=0), charges=[])
+            else:
+                fields(operands, 'id network_requests reconciliations')
+                require(previous is not None, 'Original task resource admission is missing')
+                require(type(operands['id']) is str and KEY.fullmatch(operands['id'])
+                    and all(type(operands[n]) is int and operands[n] in (0, 1) for n in ('network_requests', 'reconciliations'))
+                    and operands['network_requests'] + operands['reconciliations'] > 0, 'Invalid physical task resource charge')
+                code = operands['network_requests'] + 2 * operands['reconciliations']
+                matches = [r for r in previous['charges'] if r[0] == operands['id']]
+                if matches:
+                    require(matches == [[operands['id'], code]], 'Original request resource charge conflicts')
+                    return copy.deepcopy(previous)
+                updated = copy.deepcopy(previous)
+                if any(updated['used'][n] + operands[n] > updated['limits'][n] for n in ('network_requests', 'reconciliations')):
+                    from .runtime_limits import BudgetRefusal
+                    raise BudgetRefusal('RESOURCE_LIMIT_EXHAUSTED', 'Original task request/reconciliation allowance exhausted')
+                updated['charges'].append([operands['id'], code])
+                for n in ('network_requests', 'reconciliations'):updated['used'][n] += operands[n]
+            task_resources(updated)
+            task['execution_resources'] = updated
+            self.memory._checkpoint(head, state, tasks)
+            return copy.deepcopy(updated)
+
     @staticmethod
     def _context(state: dict, task: dict) -> dict:
         return {"repository_id": state["repository_id"], "task_key": task["key"], "revision": task["source_revision"],

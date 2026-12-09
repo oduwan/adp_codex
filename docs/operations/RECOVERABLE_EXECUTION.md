@@ -308,6 +308,18 @@ charges persist before I/O, survive restart and reject conflicting/skipped
 replay. A repeated charge records no new dispatch permission. Semantic Guard
 counters stay separate and are not reset by infrastructure health.
 
+The canonical task may also explicitly admit `execution_resources` for network
+requests and separately bounded factual reconciliations across all its owners.
+`ProgressGuard.task_resource_subject/task_resource` authenticates admission and
+charges against the exact task/context/checkpoint. The compact bounded charge
+roster binds each existing immutable request/readback ID to its resource kind;
+exact replay after nested or intervening charges never charges twice. Conflicting
+replay, exhausted limits and a replacement admission refuse. No historical task
+is populated implicitly. This counter grants no I/O replay, dispatch authority,
+clock renewal or semantic judgment; adapters still own the finite actual request
+or read-only cleanup boundary. This shared meter foundation requires explicit
+prospective admission and ordinary D/E/F consumer integration.
+
 The same bounded resource record retains consumed logical-root digests within
 its already bounded attempt capacity, plus the current root's exact task/context.
 Code and Product can be distinct legitimate stages at the same SHA under the
