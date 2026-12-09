@@ -156,6 +156,7 @@ class GitHubCAS:
             except OSError:
                 # No transport has launched. Do not turn failed safety persistence
                 # into an ordinary reconnect/reobservation path.
+                uncertain_request()
                 raise ADPError("UNKNOWN: cannot persist transport stop boundary; no request launched") from None
 
     def _confirmed_stop(self):
@@ -166,6 +167,7 @@ class GitHubCAS:
                 from .storage import sync_directory
                 sync_directory(path.parent)
         except OSError:
+            uncertain_request()
             raise ADPError("UNKNOWN: cannot confirm durable transport stop boundary") from None
         self._live_unknown = False
         reached("transport.stop_confirmed")
@@ -183,7 +185,17 @@ class GitHubCAS:
     def request(self, method, path, payload=None, *, missing=False, seconds=None, receipt=None):
         scope = self.bounded(name="network.request") if self._budget.get() is None and current_budget() is None else nullcontext()
         with scope, request_observation(method, path):
-            return self._request(method, path, payload, missing=missing, seconds=seconds, receipt=receipt)
+            try:
+                return self._request(method, path, payload, missing=missing, seconds=seconds, receipt=receipt)
+            finally:
+                # This owner covers every exit, including safety persistence
+                # before transport and failed durable clearing after a response.
+                # A caught nested exception cannot erase the parent's uncertainty.
+                try:
+                    unresolved = self.unconfirmed_contexts()
+                except (ADPError, OSError):
+                    unresolved = True
+                if unresolved:uncertain_request()
 
     def _request(self, method, path, payload=None, *, missing=False, seconds=None, receipt=None):
         from .personal_read_frame import forbid_writes
@@ -225,6 +237,7 @@ class GitHubCAS:
             if budget.transport_calls == transports or getattr(error, "transport_stopped", False) is True:
                 self._confirmed_stop()  # Native no-launch or confirmed-stop evidence.
             else:
+                uncertain_request()
                 reached("transport.stop_unconfirmed")
             raise
         except UnconfirmedValidation as exc:

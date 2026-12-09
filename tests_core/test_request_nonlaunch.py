@@ -2,10 +2,11 @@
 import json
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from adp.errors import ADPError
 from adp.network_git import GitHubCAS, NetworkUncertain
-from adp.runtime_limits import AuthorizationPredicate, causal_details
+from adp.runtime_limits import AuthorizationPredicate, BudgetRefusal, causal_details
 import test_publication_write_fence as fixtures
 
 
@@ -85,6 +86,40 @@ class RequestNonlaunchTests(unittest.TestCase):
             with self.assertRaises(NetworkUncertain):f.blob()
         self.assertTrue(f.service.unconfirmed_contexts())
         self.assertEqual(f.http_calls, [])
+
+    def nested_owner_failure(self, kind):
+        from adp.network_http import Response
+        f = self.f
+        def transport(*args, **kwargs):
+            if kind == 'budget':raise BudgetRefusal('REQUEST_DEADLINE_EXHAUSTED', 'PRIVATE_SECRET')
+            return Response(200, b'{}')
+        inner = GitHubCAS(f.target, SimpleNamespace(bind_repository=lambda *a: None, request=transport))
+        control = f.control / 'inner';control.mkdir(mode=0o700);inner.bind_control(control)
+        original_unlink = type(control).unlink
+        def unlink(path, *args, **kwargs):
+            if path == inner._hazard_path():raise OSError('PRIVATE_SECRET')
+            return original_unlink(path, *args, **kwargs)
+        def callback():
+            try:
+                if kind == 'durable-stop':
+                    with patch.object(type(control), 'unlink', unlink):inner.request('GET', '/user')
+                else:
+                    inner.request('GET', '/user')
+            except ADPError:pass
+            return False
+        f.transport.authorize_write = callback
+        with f.service.bounded() as budget:
+            f.seed(budget)
+            with self.assertRaises(NetworkUncertain):f.blob()
+        self.assertTrue(inner.unconfirmed_contexts())
+        self.assertTrue(f.service.unconfirmed_contexts())
+        self.assertEqual(f.http_calls, [])
+
+    def test_caught_nested_unconfirmed_budget_refusal_retains_parent_fence(self):
+        self.nested_owner_failure('budget')
+
+    def test_caught_nested_failed_durable_stop_clearing_retains_parent_fence(self):
+        self.nested_owner_failure('durable-stop')
 
     def test_diagnostic_labels_are_closed_and_never_grant_a_control_flag(self):
         raw = (('reason', 'AUTHORIZATION_UNVERIFIED'), ('invariant', 'PRIVATE_SECRET'),
