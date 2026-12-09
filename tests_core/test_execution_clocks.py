@@ -215,7 +215,7 @@ class ExecutionClockTests(unittest.TestCase):
                 with local.network(request):now[0] = 1000
             self.assertEqual(refused.exception.reason, "REQUEST_TIME_EXHAUSTED")
             request = Watchdog("REQUEST", 1)
-            unknown = UnconfirmedValidation("fixture unknown stop")
+            unknown = UnconfirmedValidation("fixture:unknown-stop", self.root / "unconfirmed")
             with self.assertRaises(UnconfirmedValidation) as refused:
                 with local.network(request):
                     now[0] += 1000
