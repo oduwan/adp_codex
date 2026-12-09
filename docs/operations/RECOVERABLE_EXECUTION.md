@@ -247,6 +247,20 @@ ordinary personal entry points already use the prospective clocks.
 
 ### C implementation boundary
 
+Retained unresolved facts can only be refined through authenticated settlement.
+Ordinary observation, internal-stage observation and abandonment refuse to clear
+that slot, including after its old UTC deadline. No caller-only observation can
+erase authentic uncertainty and restore dispatch authority.
+
+The general Conductor durably distinguishes its newly prepared request from a
+submitted request with missing runtime telemetry. Cleanup and handoff authenticate
+positive stop against the original request ID, host and request digest. A new
+pre-submission request may establish nonlaunch through its original PREPARED
+phase and matching NOT_STARTED host observation. An unreadable canonical task
+remains UNKNOWN while cleanup still attempts every independently tracked child.
+Terminal status labels alone do not release ownership. These stop fences do not
+yet establish the remaining general attempt/validation lifecycle integration.
+
 The existing Guard now owns optional, explicitly admitted cumulative resource
 limits (`attempts`, `samples`, `payload_bytes`) and physical-attempt lineage on
 its original active reservation. Each new permit charges an attempt exactly

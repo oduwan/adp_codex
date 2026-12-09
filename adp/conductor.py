@@ -259,7 +259,7 @@ class Conductor:
 
     def _quiesce(self, admissions):
         unconfirmed, requests = set(self._validation_unknown), set(self._launched)
-        prepared = set()
+        prepared, bindings = set(), {}
         for identity, project in self.projects.items():
             try:
                 if hasattr(project.git_port, "unconfirmed_contexts"):
@@ -284,6 +284,12 @@ class Conductor:
                 try:
                     groups.append(self._task(admission)["jobs"].values())
                 except Exception:
+                    try:
+                        if key(admission.task_id) not in self.journal.inspect()["state"]["execution"]["tasks"]:
+                            continue  # Positively observed not admitted; no hidden canonical child.
+                    except Exception:
+                        pass
+                    unconfirmed.add("execution:unreadable-worker-state:" + key(admission.task_id))
                     continue
         for jobs in groups:
             for job in jobs:
@@ -296,6 +302,7 @@ class Conductor:
                 if job["role"] == Role.COORDINATION:
                     continue
                 requests.add(job["request_id"])
+                bindings[job["request_id"]] = job
                 if job.get("dispatch_state") == "PREPARED" and job["request_id"] not in self._launched:
                     prepared.add(job["request_id"])
         for request_id in sorted(requests):
@@ -308,8 +315,12 @@ class Conductor:
             except Exception:
                 unconfirmed.add(request_id)
                 continue
-            if (observed_runtime.request_id != request_id or observed_runtime.stopped is not True
-                    and not (request_id in prepared and observed_runtime.status == RuntimeStatus.NOT_STARTED)):
+            not_launched = request_id in prepared and observed_runtime.status == RuntimeStatus.NOT_STARTED
+            job = bindings.get(request_id)
+            if (observed_runtime.request_id != request_id
+                    or observed_runtime.host != (job["host"] if job else self.runtime.capabilities().host)
+                    or not not_launched and (observed_runtime.stopped is not True
+                        or job is not None and observed_runtime.request_digest != job["request_digest"])):
                 unconfirmed.add(request_id)
         return sorted(unconfirmed)
 
@@ -997,6 +1008,7 @@ class Conductor:
                         if hasattr(project.forge, "unconfirmed_contexts")), "Unconfirmed forge transport stop refuses handoff")
         observed = self.journal.inspect()
         require(observed["local_owner"], "Only the owning Conductor may hand off")
+        require(not self._quiesce(None), "Original runtime stop/binding is unconfirmed; handoff refused")
         require(not any(a["operation"] in (Operation.PR, Operation.MERGE, Operation.REPORT)
                         and a["status"] in ("SUBMITTED", "UNKNOWN")
                         for a in observed["state"]["execution"]["actions"].values()),
@@ -1007,8 +1019,6 @@ class Conductor:
             for assignment_id, job in task["jobs"].items():
                 require(job["validation_stop"] not in ("RUNNING", "UNKNOWN"), "Unconfirmed validation descendants refuse handoff")
                 if job["status"] in ("PREPARED", "RUNNING", "UNKNOWN"):
-                    stopped = self.runtime.cancel(job["request_id"])
-                    require(stopped.status in (RuntimeStatus.CANCELLED, RuntimeStatus.COMPLETED, RuntimeStatus.NOT_STARTED), "Cancellation is unconfirmed; handoff refused")
                     if job["permit"]:
                         from .guard_schema import requirement_id
                         requirements = observed["state"]["progress_guard"]["requirements"]

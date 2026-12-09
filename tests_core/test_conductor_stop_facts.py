@@ -2,8 +2,11 @@
 from dataclasses import replace
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
+from adp.errors import ADPError
 from adp.execution_types import Role, RuntimeObservation, RuntimeStatus
+from adp.schema import key
 import execution_fixtures as fixtures
 
 
@@ -87,3 +90,32 @@ class ConductorStopFactTests(unittest.TestCase):
         self.runtime.cancel = stop
         self.assertEqual(self.c._quiesce(self.f.admissions), [bad])
         self.assertEqual(cancelled, [running])
+
+    def test_cold_unreadable_task_is_unknown_even_without_in_memory_launch_handles(self):
+        admission = self.f.admissions[0]
+        generation = self.f.memory.observation()["state"]["generation"]
+        self.c._admit(admission, self.f.readiness.observe(), generation)
+        _, job = self.c._job(admission, Role.DEVELOPER, generation)
+        self.c._launched.clear()
+        with patch.object(self.c, "_task", side_effect=ADPError("Unreadable owning task")):
+            self.assertEqual(self.c._quiesce((admission,)), ["execution:unreadable-worker-state:" + key(admission.task_id)])
+        self.assertEqual(self.runtime.dispatch_count, 0)
+
+    def test_handoff_cannot_release_owner_on_unconfirmed_or_foreign_cancel_reply(self):
+        admission = self.f.admissions[0]
+        generation = self.f.memory.observation()["state"]["generation"]
+        self.c._admit(admission, self.f.readiness.observe(), generation)
+        aid, job = self.c._job(admission, Role.DEVELOPER, generation)
+        self.c.journal.change(lambda execution, state, tasks: execution['tasks'][key(admission.task_id)]['jobs'][aid].update(
+            status='RUNNING', dispatch_state='SUBMITTED'))
+        running = RuntimeObservation(job['request_id'], self.runtime.host, RuntimeStatus.RUNNING, None, None,
+            'fixture:running', 0, job['request_digest'], stopped=False)
+        self.runtime.observations[job['request_id']] = running
+        for update in (dict(stopped=None), dict(request_id='d' * 64), dict(host='foreign-host'), dict(request_digest='e' * 64)):
+            reply = replace(running, status=RuntimeStatus.CANCELLED, stopped=True, **{k:v for k,v in update.items() if k != 'stopped'})
+            if 'stopped' in update:reply = replace(reply, stopped=update['stopped'])
+            with patch.object(self.runtime, 'cancel', return_value=reply):
+                with self.assertRaisesRegex(ADPError, 'stop/binding is unconfirmed'):
+                    self.c.handoff(authorized=True)
+            self.assertTrue(self.c.memory.observation()['local_owner'])
+            self.assertEqual(self.c._task(admission)['jobs'][aid]['status'], 'RUNNING')

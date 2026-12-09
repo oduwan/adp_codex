@@ -94,8 +94,10 @@ class FencingTests(ExecutionFixture):
             cancelled.append(request_id)
             return RuntimeObservation(request_id,self.runtime.host,RuntimeStatus.CANCELLED,None,None,'fixture:stopped',0,stopped=True)
         self.runtime.cancel=cancel
-        with patch.object(self.conductor,'_task',side_effect=ADPError('synthetic memory unavailable')):
-            self.assertEqual(self.conductor._quiesce(self.admissions),[])
+        with (patch.object(self.conductor,'_task',side_effect=ADPError('synthetic memory unavailable')),
+              patch.object(self.conductor.journal,'inspect',side_effect=ADPError('synthetic memory unavailable'))):
+            self.assertEqual(self.conductor._quiesce(self.admissions),
+                sorted('execution:unreadable-worker-state:' + key(a.task_id) for a in self.admissions))
         self.assertEqual(cancelled,[rid])
 
     def test_observed_publication_cannot_complete_after_local_sha_drift(self):
