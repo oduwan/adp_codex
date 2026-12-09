@@ -239,3 +239,47 @@ class LocalGitReceiptTests(unittest.TestCase):
         with self.assertRaisesRegex(ADPError, 'Pinned product Git administration changed'):
             port._value('rev-parse', 'HEAD')
         self.assertEqual(self.execution.stopped(), before)
+
+    def test_retained_output_requires_exact_original_command_input_and_native_capture(self):
+        from adp.git import git as native
+        captured = []
+        run = self.execution.run
+        def command(argv, env, input, limit):
+            captured.append((argv, input))
+            return run(argv, env, input, limit)
+        with patch.object(self.execution, 'run', side_effect=command):
+            result = native(self.root, 'rev-parse', '--git-dir', _execution=self.execution)
+        argv, input = captured[0]
+        before = self.execution.stopped()
+        with patch('adp.execution_ports.subprocess.Popen', side_effect=AssertionError('Retained output never dispatches')):
+            self.assertEqual(self.execution.output(0, argv, input), result)
+            with self.assertRaisesRegex(ADPError, 'input/result binding differs'):self.execution.output(0, [*argv, 'HEAD'], input)
+            with self.assertRaisesRegex(ADPError, 'input/result binding differs'):self.execution.output(0, argv, b'changed')
+            (self.directory / 'output-000.bin').write_bytes(b'changed\n')
+            with self.assertRaisesRegex(ADPError, 'differs from stopped capture'):self.execution.output(0, argv, input)
+        self.assertEqual(self.execution.stopped(), before)
+
+    def test_compound_read_io_counts_actual_launches_and_never_refills_nested_or_exhausted_allowance(self):
+        from adp.git import read_allowance
+        from adp.errors import GitError
+        with read_allowance(calls=2, samples=2, payload_bytes=10) as usage:
+            self.assertEqual(git(self.root, 'rev-parse', '--git-dir'), b'.git\n')
+            self.assertEqual(git(self.root, 'rev-parse', '--git-dir'), b'.git\n')
+            self.assertEqual({k:v for k,v in usage.items() if k != 'limits'},
+                dict(admitted=2, launched=2, samples=2, payload_bytes=10))
+            with self.assertRaisesRegex(ADPError, 'nested Git read cannot refill'):
+                with read_allowance(calls=2, samples=2, payload_bytes=10):pass
+            with patch('adp.git.subprocess.Popen', side_effect=AssertionError('Exhausted original IO cannot launch')):
+                with self.assertRaisesRegex(GitError, 'allowance exhausted'):git(self.root, 'rev-parse', '--git-dir')
+            self.assertEqual(usage['admitted'], 3);self.assertEqual(usage['launched'], 2)
+
+    def test_compound_read_io_retains_actual_overrun_and_stderr_without_a_success_claim(self):
+        from adp.git import read_allowance
+        from adp.errors import GitError
+        with read_allowance(calls=2, samples=2, payload_bytes=4) as usage:
+            with self.assertRaisesRegex(GitError, 'allowance exhausted'):git(self.root, 'rev-parse', '--git-dir')
+        self.assertEqual((usage['payload_bytes'], usage['samples'], usage['admitted'], usage['launched']), (5, 1, 1, 1))
+        with read_allowance(calls=2, samples=16, payload_bytes=1024) as failed:
+            with self.assertRaises(GitError):git(self.root, 'rev-parse', '--verify', 'nonexistent-disposable-ref')
+        self.assertGreater(failed['payload_bytes'], 0);self.assertGreater(failed['samples'], 0)
+        self.assertEqual((failed['admitted'], failed['launched']), (1, 1))

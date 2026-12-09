@@ -116,6 +116,21 @@ class LocalGitExecution:
         require(all(row['stop'] is not None or row['nonlaunch'] for row in rows), 'Original local command stop receipt is missing or unconfirmed')
         return rows
 
+    def output(self, ordinal, argv, input=None):
+        """Authenticate a retained completed command; never launch or renew it."""
+        rows = self.stopped()
+        require(type(ordinal) is int and 0 <= ordinal < len(rows), 'Original command output ordinal is missing')
+        row = rows[ordinal];intent, stop = row['intent'], row['stop']
+        expected = digest(dict(owner=self.owner, ordinal=ordinal, argv=argv,
+            input=hashlib.sha256(input or b'').hexdigest(), nonce=intent['nonce'],
+            output_bytes=intent['output_bytes'], output_samples=intent['output_samples']))
+        require(not row['nonlaunch'] and stop is not None and stop['status'] == 'EXITED' and stop['cli_exit'] == 0
+            and intent['subject'] == expected, 'Original completed command input/result binding differs')
+        output = (self.directory / ('output-%03d.bin' % ordinal)).read_bytes()
+        require(len(output) <= intent['output_bytes'] and hashlib.sha256(output).hexdigest() == stop['capture']['sha256'],
+            'Original completed command output differs from stopped capture')
+        return output
+
     def run(self, argv, environment, input, limit):
         from .runtime_limits import attempt_remaining
         from .execution_supervisor import launch_mask
@@ -184,6 +199,10 @@ class LocalGitExecution:
     @staticmethod
     def _readback_argv(argv, input):
         """Only the existing local effect observer's fixed nonmutating shapes."""
+        observer = (sys.executable, '-I', '-B', str(Path(__file__).with_name('execution_local_observer.py')))
+        if tuple(argv) == observer:
+            require(type(input) is bytes and 0 < len(input) <= 65536, 'Bounded local observer input required')
+            return
         require(input is None and argv[0] == 'git' and '-C' in argv, 'Factual Git readback cannot carry input or another executable')
         args = list(argv[argv.index('-C') + 2:])
         for option in ('--git-dir', '--work-tree'):

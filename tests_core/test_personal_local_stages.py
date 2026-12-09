@@ -263,8 +263,36 @@ class PersonalLocalStageTests(unittest.TestCase):
             self.assertEqual(self.f.run_personal()['status'], 'LOCAL_DRAFT_CODE_REVIEWED')
         self.assertEqual(len([a for a in self.c.record()['actions'].values() if a['operation'] == 'STAGE']), 1)
         stage = next(a for a in self.c.record()['actions'].values() if a['operation'] == 'STAGE')
-        self.assertEqual(len(stage['readbacks']), 2)
-        self.assertEqual(len(self.c.local_readback_facts(stage)), 2)
+        self.assertEqual(len(stage['readbacks']), 1)
+        self.assertEqual(len(self.c.local_readback_facts(stage)), 1)
         resources = self.c.memory.observation()['tasks'][key(self.c.task_id)]['execution_resources']
-        self.assertEqual(resources['used']['reconciliations'], 2)
-        self.assertEqual(len(resources['charges']), 2)
+        self.assertEqual(resources['used']['reconciliations'], 1)
+        self.assertEqual(len(resources['charges']), 1)
+
+    def test_readback_capacity_refuses_before_charge_or_launch_and_preserves_original_facts(self):
+        from adp.schema import encode
+        submit, applied = GitExecutionPort.submit, []
+        def parent_loss(port, action, *args, **kwargs):
+            result = submit(port, action, *args, **kwargs)
+            if action['operation'] == 'STAGE' and not applied:
+                applied.append(action['local_attempt'])
+                raise ADPError('Controlled parent interruption before local observation retention')
+            return result
+        with patch.object(GitExecutionPort, 'submit', parent_loss):
+            with self.assertRaisesRegex(ADPError, 'Controlled parent interruption'):self.f.run_personal()
+        original, canonical = self.c.record(), self.c.memory.observation()
+        readback = self.c.local_readback
+        def smaller_storage(permit):
+            # A lower disposable storage quota reaches the real admission
+            # boundary without fabricating historical attempts or judgments.
+            capacity = len(encode(self.c.record(), 131072)) + 32768 + 2047
+            self.assertLess(capacity, 131072)
+            with patch('adp.personal_runner.LIMIT', capacity):return readback(permit)
+        with patch.object(self.c, 'local_readback', side_effect=smaller_storage), patch.object(
+                LocalGitExecution, 'run', side_effect=AssertionError('Capacity refusal cannot launch a child')):
+            with self.assertRaisesRegex(ADPError, 'capacity exhausted before local readback admission'):self.f.run_personal()
+        self.assertEqual(self.c.record(), original)
+        self.assertEqual(self.c.memory.observation(), canonical)
+        self.assertFalse((self.c.personal.state / 'local-actions' / applied[0] / 'readbacks').exists())
+        self.assertEqual(self.f.run_personal()['status'], 'LOCAL_DRAFT_CODE_REVIEWED')
+        self.assertEqual(len([a for a in self.c.record()['actions'].values() if a['operation'] == 'STAGE']), 1)

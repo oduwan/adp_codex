@@ -1157,13 +1157,54 @@ class PersonalCoordinator:
         require(len(leaves) == 1, 'Original local attempt has no unique leaf')
         return leaves[0]
 
-    def check_local_readback_administration(self, readback):
-        from .personal_git import administration as native_administration
-        def paths(root):
-            read = lambda *args: git(root, *args, _execution=readback).decode('utf-8', 'strict').strip()
-            return (read('rev-parse', '--show-toplevel'), read('rev-parse', '--absolute-git-dir'),
-                read('rev-parse', '--path-format=absolute', '--git-common-dir'))
-        self.check_administration(self.record(), _reader=lambda root: native_administration(root, _paths=paths))
+    def local_observer_input(self, action):
+        import sys
+        packet = dict(root=str(self.personal.feature), remote=self.personal.plan['checkout']['remote'],
+            repository=self.personal.repository_id, author=self.personal.plan['author'],
+            administrations=[dict(root=self.personal.plan['checkout']['path'], expected=self.personal.plan['administration']),
+                dict(root=str(self.personal.feature), expected=self.record()['feature_administration'])],
+            action={k:action[k] for k in ('operation', 'revision', 'source_ref', 'target', 'expected_target', 'payload')})
+        return ((sys.executable, '-I', '-B', str(Path(__file__).with_name('execution_local_observer.py'))), encode(packet, 65536))
+
+    def observe_local_action(self, action, readback):
+        import os
+        argv, packet = self.local_observer_input(action)
+        environment = {name:os.environ[name] for name in ('PATH', 'LANG', 'LC_ALL', 'TMPDIR', 'HOME') if name in os.environ}
+        output = readback.run(argv, environment, packet, 8192)
+        return self.local_observer_result(output)
+
+    @staticmethod
+    def local_observer_result(output, *, allow_refused=False):
+        from .schema import decode
+        reply = decode(output, 8192);fields(reply, 'observation refusal usage')
+        fields(reply['usage'], 'admitted launched samples payload_bytes')
+        require(all(type(v) is int and v >= 0 for v in reply['usage'].values())
+            and reply['usage']['launched'] <= min(128, reply['usage']['admitted']) and reply['usage']['admitted'] <= 129
+            and reply['usage']['samples'] <= reply['usage']['payload_bytes'] <= 57345, 'Malformed native inner Git accounting')
+        require(reply['refusal'] in (None, 'ORIGINAL_ADMINISTRATION_CHANGED', 'LOCAL_EFFECT_UNVERIFIED', 'RESOURCE_LIMIT_EXHAUSTED'), 'Malformed native local observer result')
+        if reply['refusal'] == 'RESOURCE_LIMIT_EXHAUSTED':
+            from .runtime_limits import BudgetRefusal
+            raise BudgetRefusal('RESOURCE_LIMIT_EXHAUSTED', 'Original cleanup Git IO allowance exhausted; retain native facts')
+        require(reply['usage']['samples'] <= 96 and reply['usage']['payload_bytes'] <= 57344
+            and reply['usage']['admitted'] <= 128, 'Native Git observer exceeded its original read allowance')
+        if allow_refused and reply['refusal'] in ('ORIGINAL_ADMINISTRATION_CHANGED', 'LOCAL_EFFECT_UNVERIFIED'):
+            require(reply['observation'] is None, 'A refused observer cannot claim an effect')
+            return None
+        require(reply['refusal'] is None, 'Original local observation refused: ' + str(reply['refusal']))
+        return typed(ExternalObservation, reply['observation'])
+
+    def retained_local_observation(self, action):
+        from .execution_ports import LocalGitExecution
+        self.local_readback_facts(action)  # A newer unknown child cannot be ignored.
+        entries = action.get('readbacks', [])
+        if not entries or entries[-1]['phase'] != 'SUBMITTED':return None
+        entry = entries[-1]
+        native = LocalGitExecution(self.personal.state / 'local-actions' / action['local_attempt'] / 'readbacks' / entry['id'],
+            entry['id'], entry['clock'], samples=128, payload_bytes=65536)
+        records = native.stopped()
+        if len(records) != 1 or records[0]['stop'] is None or records[0]['stop']['status'] != 'EXITED' or records[0]['stop']['cli_exit'] != 0:return None
+        argv, packet = self.local_observer_input(action)
+        return self.local_observer_result(native.output(0, argv, packet), allow_refused=True)
 
     def checks(self):
         return tuple(typed(RequiredCheck, row) for row in self.personal.plan["checks"])
@@ -1352,6 +1393,8 @@ class PersonalCoordinator:
             'Original local operation needs its own readback admission')
         self.original_local_execution(coordination).stopped()
         rows = coordination.setdefault('readbacks', [])
+        require(len(encode(row, LIMIT)) <= LIMIT - 32768 - 2048,
+            'Original private journal capacity exhausted before local readback admission; preserve existing facts')
         require(len(rows) < self.personal.plan['execution_semantics']['reconciliations'], 'Original local readback allowance exhausted')
         base = self.personal.state / 'local-actions' / permit.token / 'readbacks'
         for previous in rows[-1:]:
@@ -1665,13 +1708,11 @@ class PersonalCoordinator:
                     logical_step=digest(dict(task=self.task_id, label=label, context=coordination['context']))))
             row['actions'][action_key] = action;self.save(row, _factual=True)
         elif action['status'] == 'PREPARED':
-            readback = self.local_readback(permit)
-            action = self.record()['actions'][action_key]
-            self.check_local_readback_administration(readback)
-            cfg = Config(self.personal.feature, self.personal.plan['checkout']['remote'], self.personal.repository_id)
-            port = GitExecutionPort(cfg, bound_git_directory=Path(row['feature_administration']['directory']['path']),
-                execution=readback, expected_author=self.personal.plan['author'])
-            observed = port.observe(action)
+            observed = self.retained_local_observation(action)
+            if observed is None:
+                readback = self.local_readback(permit)
+                action = self.record()['actions'][action_key]
+                observed = self.observe_local_action(action, readback)
             require(observed.status in ('PRESENT', 'ABSENT'), 'Original local effect remains UNKNOWN; exact effect fact is missing')
             action.update(status='OBSERVED' if observed.status == 'PRESENT' else 'SETTLED', observation=data(observed))
             row = self.record();row['actions'][action_key] = action;self.save(row, _factual=True)

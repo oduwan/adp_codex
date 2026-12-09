@@ -105,13 +105,22 @@ version-one plans retain their original local contract; no old grant is rewritte
 Cold local recovery authenticates original native stops before any readback.
 An already retained authentic observation needs no new Git mutation or readback.
 An unretained effect uses a separately bounded read-only CLEANUP owner, charged
-once to its original reconciliation identity. Its fixed command grammar permits
-only existing effect observations and administration discovery. Native discovery
-pins the original protected Git directories and indirection bytes; subsequent
-commands check those filesystem identities before and after the explicit pinned
-Git command. Unknown original or cleanup stops block another child. Readback
-intents and native receipt references stay on their original action after factual
-settlement. Clearing a current observation cannot erase predecessor commands.
+once to its original reconciliation identity. One fixed trusted child runs the
+existing Git effect observer under the original five-second subreaper bound;
+original checkout and feature administration are compared before and after it.
+It executes no project Python, shell or mutation entry. Inner Git admissions,
+actual launches, stdout/stderr bytes and lines are metered and sealed with the
+result. The original 64 KiB/128-line allowance includes a reserved control
+envelope; resource exhaustion cannot become an observation. A completed native
+reply is authenticated against its original argv, input digest, nonce and captured
+output before factual reuse, without another launch or reconciliation charge.
+
+Normal supervised Git effects pin protected directories and indirection bytes
+before and after each explicit pinned command. Unknown original or cleanup stops
+block another child. Readback intents and native receipt references stay on their
+original action after factual settlement. Clearing a current observation cannot
+erase predecessor commands. Neither compound observation nor reuse extends a
+watchdog or dispatch permission.
 
 Positive failure retains the original action and charge. Only the same logical
 step, positive stop/nonexecution and absent effect, current unchanged operands
@@ -124,8 +133,10 @@ the stopped Developer output, and the immutable written tree must match the
 authorized index before COMMIT CAS. Commit author operands are pinned.
 
 The existing private journal has a finite capacity; new local admission reserves
-32 KiB for its effect and factual projection before canonical reservation. Compact
-action facts avoid duplicating whole coordination/permit histories. Capacity
+32 KiB for its effect and factual projection before canonical reservation. Each
+new readback also checks this margin plus 2 KiB for its new intent before append,
+charge or native-owner creation. Compact action facts avoid duplicating whole
+coordination/permit histories. Capacity
 exhaustion cannot justify overwriting history or starting another attempt.
 
 This local candidate is undergoing focused checks and independent review. It is

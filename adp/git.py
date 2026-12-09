@@ -6,12 +6,28 @@ import re
 import selectors
 import subprocess
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from .errors import ConfigurationError, GitError
 from .runtime_limits import measured
 
 SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
+_READ_ALLOWANCE = ContextVar('adp_fixed_git_read_allowance', default=None)
+
+
+@contextmanager
+def read_allowance(*, calls, samples, payload_bytes):
+    """Transient IO meter inside the existing bounded native read-only child."""
+    from .schema import integer, require
+    for value in (calls, samples, payload_bytes):integer(value, 1)
+    require(_READ_ALLOWANCE.get() is None, 'A nested Git read cannot refill its original IO allowance')
+    value = dict(admitted=0, launched=0, samples=0, payload_bytes=0,
+        limits=dict(calls=calls, samples=samples, payload_bytes=payload_bytes))
+    token = _READ_ALLOWANCE.set(value)
+    try:yield value
+    finally:_READ_ALLOWANCE.reset(token)
 
 
 @measured("git.native")
@@ -29,6 +45,14 @@ def git(path: Path, *args: str, input: bytes | None = None,
         "-c", "commit.gpgsign=false", "-C", str(path), *args]
     if _execution is not None:
         return _execution.run(argv, env, input, limit)
+    allowance = _READ_ALLOWANCE.get()
+    if allowance is not None:
+        allowance['admitted'] += 1
+        caps = allowance['limits']
+        if (input is not None or allowance['admitted'] > caps['calls']
+                or any(allowance[n] >= caps[n] for n in ('samples', 'payload_bytes'))):
+            raise GitError('Original bounded Git read allowance exhausted')
+        limit = min(limit, caps['payload_bytes'] - allowance['payload_bytes'])
     try:
         with subprocess.Popen(
             argv,
@@ -36,7 +60,8 @@ def git(path: Path, *args: str, input: bytes | None = None,
             # Git does not apply sharedRepository permissions to every artifact
             # (notably linked-worktree metadata). Keep creation private in this
             # child only, without changing the Conductor/Worker/login umask.
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, umask=0o077) as process:
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT if allowance is not None else subprocess.DEVNULL, env=env, umask=0o077) as process:
+            if allowance is not None:allowance['launched'] += 1
             try:
                 if input is not None:
                     process.stdin.write(input)
@@ -53,6 +78,10 @@ def git(path: Path, *args: str, input: bytes | None = None,
                         if not block:
                             break
                         output.extend(block)
+                        if allowance is not None:
+                            allowance['payload_bytes'] += len(block);allowance['samples'] += block.count(b'\n')
+                            if any(allowance[n] > allowance['limits'][n] for n in ('samples', 'payload_bytes')):
+                                raise GitError('Original bounded Git read allowance exhausted')
                         if len(output) > limit:
                             raise GitError(f"Git {args[0]} output exceeds the permitted size")
                 if process.wait(timeout=max(0.1, deadline - time.monotonic())):
