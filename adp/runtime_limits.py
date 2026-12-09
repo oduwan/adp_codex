@@ -18,6 +18,166 @@ from types import MappingProxyType
 from .errors import ADPError
 
 
+def clock_record(value):
+    """Closed canonical active-task accounting, independent of UTC validity."""
+    from .schema import KEY, SHA, fields, integer, require
+    fields(value, "schema_version allowance_ms charged_ms sequence open waiting last")
+    require(type(value["schema_version"]) is int and value["schema_version"] == 1,
+            "Unsupported task clock")
+    integer(value["allowance_ms"], 1)
+    integer(value["charged_ms"])
+    integer(value["sequence"])
+    require(value["open"] is None or value["waiting"] is None, "Active work cannot be waiting")
+    if value["open"] is not None:
+        row = value["open"]
+        fields(row, "id domain started_ms limit_ms")
+        require(all(type(row[n]) is str and KEY.fullmatch(row[n]) for n in ("id", "domain")),
+                "Exact task interval and clock domain required")
+        integer(row["started_ms"])
+        integer(row["limit_ms"], 1)
+        require(row["limit_ms"] <= value["allowance_ms"] - value["charged_ms"],
+                "Task interval exceeds cumulative allowance")
+    if value["waiting"] is not None:
+        row = value["waiting"]
+        fields(row, "decision checkpoint")
+        require(type(row["decision"]) is str and KEY.fullmatch(row["decision"])
+                and type(row["checkpoint"]) is str and SHA.fullmatch(row["checkpoint"]),
+                "Exact pending decision/checkpoint required")
+    if value["last"] is not None:
+        fields(value["last"], "id elapsed_ms")
+        require(type(value["last"]["id"]) is str and KEY.fullmatch(value["last"]["id"]),
+                "Exact closed task interval required")
+        integer(value["last"]["elapsed_ms"])
+
+
+def clock_new(allowance_ms):
+    value = dict(schema_version=1, allowance_ms=allowance_ms, charged_ms=0,
+                 sequence=0, open=None, waiting=None, last=None)
+    clock_record(value)
+    return value
+
+
+def _clock_copy(value):
+    from copy import deepcopy
+    clock_record(value)
+    return deepcopy(value)
+
+
+def clock_start(clock, identity, domain, at_ms, limit_ms):
+    from .schema import require
+    value = _clock_copy(clock)
+    row = dict(id=identity, domain=domain, started_ms=at_ms, limit_ms=limit_ms)
+    require(value["waiting"] is None, "Resume the pending material decision first")
+    require(value["open"] in (None, row), "Unsettled task interval; no replacement or renewal")
+    require(value["last"] is None or value["last"]["id"] != identity,
+            "A settled task interval cannot be reused")
+    value["open"] = row
+    clock_record(value)
+    return value
+
+
+def clock_charge(clock, identity, elapsed_ms):
+    from .schema import integer, require
+    value = _clock_copy(clock)
+    integer(elapsed_ms)
+    closed = dict(id=identity, elapsed_ms=elapsed_ms)
+    if value["open"] is None:
+        require(value["last"] == closed, "Task settlement conflicts with the original interval")
+        return value
+    require(value["open"]["id"] == identity, "Task settlement names another interval")
+    value["charged_ms"] += elapsed_ms  # Authentic overrun is retained, never capped/refunded.
+    value.update(open=None, last=closed, sequence=value["sequence"] + 1)
+    clock_record(value)
+    return value
+
+
+def clock_wait(clock, decision, checkpoint):
+    from .schema import require
+    value = _clock_copy(clock)
+    pending = dict(decision=decision, checkpoint=checkpoint)
+    require(value["open"] is None and value["waiting"] in (None, pending),
+            "Active or different pending work cannot be paused")
+    value["waiting"] = pending
+    clock_record(value)
+    return value
+
+
+def clock_resume(clock, decision, checkpoint):
+    from .schema import require
+    value = _clock_copy(clock)
+    require(value["waiting"] == dict(decision=decision, checkpoint=checkpoint),
+            "Material decision changed; the old answer cannot authorize it")
+    value["waiting"] = None
+    return value
+
+
+def clock_domain():
+    """Linux monotonic identity across processes, never across boot/namespace."""
+    from .codex_runtime import _host_identity
+    from .discovery_schema import digest
+    return digest({"host": _host_identity(),
+        "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip()})
+
+
+def clock_elapsed(interval, domain, at_ms):
+    """Conservative crash charge; this mathematical fact is not stop evidence."""
+    from .schema import integer, require
+    integer(at_ms)
+    if interval["domain"] != domain:
+        return interval["limit_ms"]
+    require(at_ms >= interval["started_ms"], "Monotonic clock moved backwards")
+    return at_ms - interval["started_ms"]
+
+
+class Watchdog:
+    """One actual dispatched stage; local time excludes bounded network spans.
+
+    This transient timer grants no authority. The owning task interval stays
+    ACTIVE through every network span, including uncertain process termination.
+    A resumed physical attempt uses its persisted deadline, never this constructor.
+    """
+    def __init__(self, kind, seconds, *, deadline=None):
+        from .schema import require
+        require(kind in ("LOCAL", "WORKER", "REQUEST", "CLEANUP")
+                and type(seconds) in (int, float) and math.isfinite(seconds) and 0 < seconds <= 3600,
+                "A finite stage watchdog is required")
+        require(deadline is None or type(deadline) in (int, float) and math.isfinite(deadline),
+                "Invalid absolute task deadline")
+        self.kind, self.started, self.seconds = kind, time.monotonic(), seconds
+        self.end, self.cap_end = self.started + seconds, deadline
+        self.excluded, self._network_started, self._depth = 0.0, None, 0
+
+    def remaining(self):
+        from .schema import require
+        now = time.monotonic()
+        require(now >= self.started, "Monotonic clock moved backwards")
+        if self.cap_end is not None and now >= self.cap_end:
+            raise BudgetRefusal("TASK_TIME_EXHAUSTED", "Cumulative task watchdog exhausted")
+        active_exclusion = now - self._network_started if self._network_started is not None else 0
+        remaining = self.end - now + (self.excluded + active_exclusion if self.kind == "LOCAL" else 0)
+        if remaining <= 0:
+            raise BudgetRefusal(self.kind + "_TIME_EXHAUSTED", "Stage watchdog exhausted")
+        return min(remaining, self.cap_end - now) if self.cap_end is not None else remaining
+
+    @contextmanager
+    def network(self, request):
+        from .schema import require
+        require(self.kind == "LOCAL" and type(request) is Watchdog and request.kind == "REQUEST",
+                "Only an explicitly bounded request can suspend local-only accounting")
+        request.remaining()
+        if self._depth == 0:
+            self.remaining()
+            self._network_started = time.monotonic()
+        self._depth += 1
+        try:
+            yield
+        finally:
+            self._depth -= 1
+            if self._depth == 0:
+                self.excluded += time.monotonic() - self._network_started
+                self._network_started = None
+
+
 @dataclass(frozen=True)
 class Parameter:
     minimum: int
@@ -151,7 +311,8 @@ _CONSENT_CAPS = ContextVar("adp_runtime_consent_caps", default=())
 _MEASUREMENTS = ContextVar("adp_runtime_measurements", default=None)
 _REQUEST = ContextVar("adp_runtime_request_observation", default=None)
 BUDGET_REFUSALS = frozenset({"OPERATION_AND_REQUEST_COUNT_EXHAUSTED", "OPERATION_TIME_EXHAUSTED",
-    "REQUEST_COUNT_EXHAUSTED", "REQUEST_DEADLINE_EXHAUSTED", "CONSENT_EXPIRED"})
+    "REQUEST_COUNT_EXHAUSTED", "REQUEST_DEADLINE_EXHAUSTED", "CONSENT_EXPIRED",
+    "LOCAL_TIME_EXHAUSTED", "WORKER_TIME_EXHAUSTED", "REQUEST_TIME_EXHAUSTED", "CLEANUP_TIME_EXHAUSTED", "TASK_TIME_EXHAUSTED"})
 DIAGNOSTIC_REASONS = BUDGET_REFUSALS | {"REQUEST_INVALID", "RECIPIENT_UNVERIFIED", "AUTHORIZATION_UNVERIFIED",
     "CREDENTIAL_UNAVAILABLE", "TRANSPORT_UNSUPPORTED", "TRANSPORT_LAUNCH_FAILED", "TRANSPORT_STOP_UNCONFIRMED",
     "RESPONSE_UNVERIFIED", "GITHUB_RESPONSE_REFUSED", "GITHUB_CONTROL_UNVERIFIED",

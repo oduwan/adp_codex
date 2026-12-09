@@ -72,6 +72,7 @@ or authority is embedded in a primitive):
 execution_clock = {
     "schema_version": 1, "allowance_ms": int, "charged_ms": int,
     "sequence": int,
+    "last": None,  # or {"id": digest, "elapsed_ms": int}; exact close replay only
     "open": None,  # or {"id": digest, "domain": digest,
                    #     "started_ms": int, "limit_ms": int}
     "waiting": None,  # or {"decision": digest, "checkpoint": oid}
@@ -120,6 +121,26 @@ remaining task/role/resource limits, then atomically links one new physical toke
 to the settled predecessor. Dispatch still belongs to the existing owner and
 one-use claim. Exact settled replay returns the retained decision; conflicting
 replay refuses. Historical reservation charges remain intact.
+
+### B implementation boundary
+
+`runtime_limits.clock_record/new/start/charge/wait/resume/elapsed/domain` now
+implement this data interface. `ProgressGuard.clock_subject/task_clock` binds
+each of the five fixed transitions to actual canonical checkpoint, source,
+generation, task epoch and verified authority, then commits through the existing
+M1 transaction. The optional task field is validated by the existing closed
+bundle schema; it is never auto-added to a historical record. `last` retains
+only exact close replay identity/elapsed usage, preventing duplicate charging.
+It is not a second attempt log.
+
+The transient `Watchdog` separates local preparation, actual Worker dispatch,
+request and cleanup bounds. Only explicit bounded network spans suspend the
+local-only meter; an absolute task fuse still limits it and the cumulative
+canonical interval remains active. Existing historical Budget and UTC consent
+rules are unchanged at this foundation checkpoint. C owns factual attempt
+transitions; D/E wire actual execution/effect boundaries; F wires the personal
+approval/setup/lifecycle consumers. This foundation alone is not a claim that
+ordinary personal entry points already use the prospective clocks.
 
 ### Clock and admission rules
 

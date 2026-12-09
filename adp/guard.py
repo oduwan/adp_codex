@@ -51,6 +51,80 @@ class ProgressGuard:
         integer(now)
         return now
 
+    def clock_subject(self, task_id, operation, operands):
+        """Authenticate a clock transition, never a dispatch capability."""
+        observed = self.memory.observation()
+        require(observed["health"] == "SYNCED" and observed["local_owner"],
+                "Task clock needs its actual synchronized owner")
+        task = self.memory._task(observed["tasks"], task_id)
+        return self._clock_subject(observed["checkpoint"], observed["state"], task, operation, operands)
+
+    def _clock_subject(self, checkpoint, state, task, operation, operands):
+        from .discovery_schema import digest
+        return digest({"checkpoint": checkpoint, "context": self._context(state, task),
+            "clock": task.get("execution_clock"), "operation": operation, "operands": operands})
+
+    def task_clock(self, task_id, operation, operands, evidence):
+        """One fixed canonical clock transition under authenticated ownership.
+
+        Runtime adapters authenticate stop/current material facts through the
+        existing authority. No timer predicate establishes process containment.
+        Legacy tasks are untouched until explicit clock admission.
+        """
+        from .runtime_limits import clock_new, clock_start, clock_charge, clock_wait, clock_resume
+        require(operation in ("admit", "start", "charge", "wait", "resume"), "Unknown task clock operation")
+        with self.memory.transaction():
+            head, state, tasks = self.memory._start()
+            task = self.memory._task(tasks, task_id)
+            self._verify(evidence, "task-clock/" + operation,
+                self._clock_subject(head, state, task, operation, operands))
+            old = task.get("execution_clock")
+            if operation == "admit":
+                from .schema import fields
+                fields(operands, "allowance_ms")
+                require(old is None, "An admitted task allowance cannot be refilled")
+                updated = clock_new(operands["allowance_ms"])
+            else:
+                require(old is not None, "Explicit active-time admission is required")
+                if operation == "start":
+                    from .schema import fields
+                    fields(operands, "identity domain at_ms limit_ms")
+                    updated = clock_start(old, **operands)
+                elif operation == "charge":
+                    from .schema import fields
+                    fields(operands, "identity elapsed_ms")
+                    updated = clock_charge(old, **operands)
+                else:
+                    from .schema import fields
+                    fields(operands, "decision checkpoint")
+                    if operation == "wait":
+                        # The proof authenticates private/runtime boundaries;
+                        # these canonical facts must independently be quiescent.
+                        self._clock_quiescent(state, task)
+                        require(operands["checkpoint"] == head, "Wait names a stale checkpoint")
+                        updated = clock_wait(old, **operands)
+                    else:
+                        updated = clock_resume(old, **operands)
+            if old != updated:
+                task["execution_clock"] = updated
+                self.memory._checkpoint(head, state, tasks)
+            return copy.deepcopy(updated)
+
+    def _clock_quiescent(self, state, task):
+        require(all(a["status"] == "accepted" for a in task["assignments"].values()),
+                "Active or uncertain assignments cannot be paused")
+        require(all(r["active"] is None for r in state["progress_guard"]["requirements"].values()
+                    if task["key"] in r["tasks"]), "Active Guard work cannot be paused")
+        require(not self.memory._inbox(), "Unaccounted delivery cannot be paused")
+        execution = state["execution"]
+        require(all(a["status"] == "OBSERVED" for a in execution["actions"].values()
+                    if a["task_key"] == task["key"]), "Unsettled external effect cannot be paused")
+        current = execution["tasks"].get(task["key"])
+        require(current is None or all(j["status"] == "COMPLETE" and j["validation_stop"] != "RUNNING"
+                    for j in current["jobs"].values()), "Unsettled execution/validation cannot be paused")
+        require(not any(self.memory.control.glob("network-stop-*.json")),
+                "Unconfirmed network context cannot be paused")
+
     @staticmethod
     def _context(state: dict, task: dict) -> dict:
         return {"repository_id": state["repository_id"], "task_key": task["key"], "revision": task["source_revision"],

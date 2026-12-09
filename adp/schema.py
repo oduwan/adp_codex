@@ -112,7 +112,11 @@ def bundle(state: dict, tasks: dict[str, dict], repository_id: str) -> None:
     require(keys == sorted(set(keys)) and set(keys) == set(tasks), "Task registry/tree mismatch")
     jobs: set[str] = set()
     for task_key, task in tasks.items():
-        fields(task, "schema_version key id repository_id iteration phase source_revision assignments blockers last_published_iteration")
+        fields(task, "schema_version key id repository_id iteration phase source_revision assignments blockers last_published_iteration" +
+               (" execution_clock" if "execution_clock" in task else ""))
+        if "execution_clock" in task:
+            from .runtime_limits import clock_record
+            clock_record(task["execution_clock"])
         require(type(task["schema_version"]) is int and task["schema_version"] == 1, "Unsupported task schema")
         require(task["key"] == task_key == key(task["id"]), "Task key/identity mismatch")
         require(task["repository_id"] == repository_id, "Task repository mismatch")
