@@ -51,6 +51,7 @@ class PersonalChoices:
     github_ci: bool | None = None
     governing_labels: tuple[str, ...] = ()
     governing_assignees: bool = False
+    recoverable_execution: bool = False
 
 
 @measured("project.governance")
@@ -232,6 +233,10 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
                     "control": str(directory / "control"), "inbox": str(directory / "inbox"),
                     "private": str(directory / "private"), "marker": str(pointer), "memory_ref": "refs/heads/adp/personal"},
     }
+    require(type(choices.recoverable_execution) is bool, "Explicit clock contract selection is required")
+    if choices.recoverable_execution:
+        proposed["execution_semantics"] = {"version": 1, "task_ms": (expires - issued) * 1000,
+            "attempts": 128, "samples": 128000, "payload_bytes": 134217728}
     assert_public(proposed)
     validate_plan(proposed, directory)
     # No worker receives an incomplete original, policy or governance context.
@@ -301,7 +306,7 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
         seconds=plan["window"]["expires_at"] - plan["window"]["issued_at"],
         use_redundant_copy=plan["backup_repository"] is not None, backup_repository=plan["backup_repository"],
         github_ci=github_ci_required(plan), governing_labels=tuple(plan["contract_policy"]["governing_labels"]),
-        governing_assignees=plan["contract_policy"]["governing_assignees"])
+        governing_assignees=plan["contract_policy"]["governing_assignees"], recoverable_execution="execution_semantics" in plan)
     current, current_original, current_docs = plan_personal(observation, owner, choices,
         approved=approved, ci_transport=ci_transport, clock=read_clock)
     require(approval(current) == approval(plan) and contract_digest(typed(Issue, current_original), **plan["contract_policy"]) == contract_digest(typed(Issue, original), **plan["contract_policy"])

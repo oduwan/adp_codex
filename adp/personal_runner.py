@@ -193,6 +193,44 @@ class PersonalCoordinator:
             self.episode_fence()
         return observed
 
+    def factual(self):
+        """Authenticate the original local owner for accounting, never dispatch."""
+        p = self.personal.admission_plan
+        require(not self.episode, "Accounting episodes retain their original explicit owner contract")
+        require(read_private(self.personal.directory / INTENT) == self.personal.intent
+                and read_private(Path(p["effects"]["marker"])) == {"schema_version": 1,
+                    "directory": str(self.personal.directory), "approval": self.personal.intent["approval"]},
+                "Original personal consent binding changed")
+        observed = self.memory.observation()
+        require(observed["health"] == "SYNCED" and observed["local_owner"]
+                and observed["state"]["execution"].get("personal_grant") == self.personal.grant,
+                "Original synchronized accounting owner/grant required")
+        row = self.record()
+        require(row is not None and row["generation"] == observed["state"]["generation"],
+                "Original accounting generation differs")
+        return observed
+
+    def recoverable(self):
+        return not self.episode and "execution_semantics" in self.personal.plan
+
+    def open_task_clock(self):
+        """One original cumulative interval, reused across nested owners."""
+        require(self.recoverable(), "Explicit prospective active-task contract required")
+        task = self.memory.observation()["tasks"][key(self.task_id)]
+        if "execution_clock" not in task:
+            operands = {"allowance_ms": self.personal.plan["execution_semantics"]["task_ms"]}
+            self.guard.task_clock(self.task_id, "admit", operands, self.authority.task_clock("admit", operands))
+        clock = self.memory.observation()["tasks"][key(self.task_id)]["execution_clock"]
+        require(clock["waiting"] is None, "Resume the exact pending material decision before active work")
+        if clock["open"] is None:
+            from .runtime_limits import clock_domain, clock_identity
+            domain, at = clock_domain(), int(time.monotonic() * 1000)
+            operands = {"identity": clock_identity(clock, domain, at), "domain": domain, "at_ms": at,
+                "limit_ms": clock["allowance_ms"] - clock["charged_ms"]}
+            self.guard.task_clock(self.task_id, "start", operands, self.authority.task_clock("start", operands))
+        else:
+            self.guard._task_remaining(self.memory.observation()["tasks"][key(self.task_id)], require_active=True)
+
     def episode_fence(self):
         """Final nonblocking consent/owner check after full evidence validation."""
         from .accounting_policy import entry
@@ -759,7 +797,7 @@ class PersonalCoordinator:
                 and item["last"]["observation"]["payload_bytes"] == actual.payload_bytes,
                 "Exact accounted logical result is missing")
         result = worker["observation"]["result"]
-        measured_outcome = Outcome.FAIL if worker["purpose"] == "code" and result["outcome"] == Outcome.PASS and not (result["approved"] is True and result["criteria"] == ["code"]) else result["outcome"]
+        measured_outcome = Outcome.FAIL if "attempt" not in worker and worker["purpose"] == "code" and result["outcome"] == Outcome.PASS and not (result["approved"] is True and result["criteria"] == ["code"]) else result["outcome"]
         require(item["last"]["observation"]["outcome"] == measured_outcome, "Original result accounting outcome differs")
         if worker["purpose"] == "code":
             require(worker["context"]["developer"] == row["developer"], "Another Developer owns this Code result")
@@ -991,13 +1029,18 @@ class PersonalCoordinator:
         if self.track is not None:
             require(not self.track.completion_path(typed(Identity, self.track.link["identity"])).exists(),
                     "An accepted original cannot restart development")
-        require(self.clock() < request["deadline"] and request["revision"] == self.revision(), "Worker source/deadline differs")
+        require(("attempt" in row or self.clock() < request["deadline"]) and request["revision"] == self.revision(), "Worker source/deadline differs")
         if row["purpose"] == "original":
             require(Path(request["workspace"]) == Path(self.personal.plan["checkout"]["path"]), "Original review workspace differs")
             return  # Explicitly approved read-only inspection, before interpretation.
         if row["purpose"] == "develop":
             prior = self.record()["developer"]
-            if prior is None:
+            predecessor = row.get("attempt", {}).get("predecessor")
+            if predecessor is not None:
+                previous = self.worker(predecessor)
+                require(self.workers.settled(previous) and source_seal(self.personal.feature) == previous["result_source"]
+                        and admin_seal(self.personal.feature) == previous["result_admin"], "Retained partial Developer output changed")
+            elif prior is None:
                 if self.episode and (self.personal.state / "adoption.json").exists():
                     require(source_seal(self.personal.feature) == self.source_origin()["source"], "Adopted candidate source changed")
                 else:
@@ -1178,7 +1221,11 @@ class PersonalCoordinator:
             permit = Permit(item["active"]["id"], self.guard.inspect(self.task_id, requirement))
         else:
             require(item["sequence"] == coordination["sequence"], "Coordinator guard history advanced without a recoverable permit")
-            permit = self.guard.begin(self.task_id, requirement, typed(Action, coordination["action"]))
+            if self.recoverable() and "resources" in item:
+                logical, proof = self.authority.local_stage(coordination)
+                permit = self.guard.begin(self.task_id, requirement, typed(Action, coordination["action"]), logical_step=logical, stage_evidence=proof)
+            else:
+                permit = self.guard.begin(self.task_id, requirement, typed(Action, coordination["action"]))
         row["coordination"]["permit"] = data(permit)
         self.save(row)
         return permit
@@ -1312,6 +1359,7 @@ class PersonalCoordinator:
         if not all((caps.independent_contexts, caps.workspace_write, caps.observe, caps.cancel)):
             raise PersonalBlocked("UNSUPPORTED_RUNTIME", "Use the supported genuine independent Codex CLI.", status="UNSUPPORTED_RUNTIME")
         row = self.initialize_run()
+        if self.recoverable():self.open_task_clock()
         scope_admission = row["phase"] == "SCOPE"
         if scope_admission:
             review = self.workers.execute("original", self.context("original"), Path(self.personal.plan["checkout"]["path"]))
@@ -1715,7 +1763,8 @@ class PersonalCoordinator:
             accounted = (assigned and retained is not None and worker["phase"] == "ACCOUNTED" and assignment["status"] == "accepted"
                 and assignment["result"] == self.workers.result(worker))
             verified = False
-            if bound and retained is not None and data(actual) == retained:
+            if (bound and retained is not None and data(actual) == retained and actual.status == RuntimeStatus.COMPLETED
+                    and actual.result is not None and worker["phase"] != "SETTLED"):
                 try:
                     self.workers.actual(worker, _historical=True)
                     verified = True
@@ -1756,6 +1805,11 @@ class PersonalCoordinator:
             if projection == "PENDING" and item and worker["guard_context"] != self.guard._context(observed["state"], task):
                 projection = "PENDING_CONTEXT_RECONCILIATION"
             nonexecution = False
+            settled_failure = False
+            if worker["phase"] == "SETTLED":
+                try:settled_failure = self.workers.settled(worker, _observed=observed, _historical=True)
+                except (ADPError, OSError, ValueError, TypeError, KeyError):pass
+                if settled_failure:projection = "NO_JUDGMENT_SETTLED"
             if worker["phase"] == "RETIRED":
                 try:
                     nonexecution = self.workers.settled(worker, _observed=observed, _historical=True)
@@ -1771,12 +1825,13 @@ class PersonalCoordinator:
                 "work_version": worker["context"].get("work_version", "original-witness:" + digest(worker["context"]["original"])),
                 "source": request["revision"], "runtime_status": str(actual.status) if bound else "UNKNOWN",
                 "stopped": actual.stopped if bound else None,
-                "verdict": retained["result"] if verified else None,
-                "retained_outcome": retained["result"]["outcome"] if retained else None,
+                "verdict": retained["result"] if verified and not settled_failure else None,
+                "retained_outcome": retained["result"]["outcome"] if retained and retained["result"] is not None else
+                    worker.get("attempt", {}).get("facts", {}).get("outcome") if worker.get("attempt", {}).get("facts") else None,
                 "observed_outcome": str(actual.result.outcome) if bound and actual.result is not None else None,
                 "delivery_outcome": assignment["result"]["outcome"] if assigned and assignment["status"] == "accepted" else None,
                 "evidence_status": "RUNTIME_VERIFIED" if verified else "RUNTIME_RECORD_CONFLICT" if bound and retained is not None and actual.status == RuntimeStatus.COMPLETED else "RETAINED_UNVERIFIED" if retained else "NOT_RECORDED",
-                "accounting": "ACCOUNTED" if accounted else "SETTLED_NONEXECUTION" if nonexecution else "UNSETTLED", "projection": projection,
+                "accounting": "ACCOUNTED" if accounted else "SETTLED_INFRASTRUCTURE" if settled_failure else "SETTLED_NONEXECUTION" if nonexecution else "UNSETTLED", "projection": projection,
                 "applicability": {"contract": contract, "source": applicable_source, "policy": "NOT_REQUALIFIED_BY_STATUS"},
                 "witness": "workers/" + request["id"] + ".json", "receipt": retained["receipt"] if retained else None,
                 "elapsed_seconds": retained["elapsed_seconds"] if retained else None,

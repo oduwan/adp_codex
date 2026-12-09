@@ -48,7 +48,12 @@ if __name__ == '__main__':
     import json
     import sys
     root = Path(sys.argv[1])
+    admitted = json.loads(sys.argv[2]) if len(sys.argv) > 2 else []
+    from .policy_schema import product_path
+    require(type(admitted) is list and len(admitted) <= 32 and all(type(path) is str for path in admitted)
+            and len(set(admitted)) == len(admitted), 'Bounded snapshot paths required')
+    for path in admitted:product_path(path)
     # Executed only by the existing subreaper, with its separate finite cleanup
     # watchdog. This prints digests/identity, never product bytes or credentials.
     print(json.dumps({"source": source_seal(root), "administration": admin_seal(root),
-        "revision": value(root, 'rev-parse', 'HEAD')}))
+        "revision": value(root, 'rev-parse', 'HEAD'), "outside": source_seal(root, tuple(admitted)), "admitted": admitted}))

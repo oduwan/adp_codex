@@ -215,15 +215,47 @@ class RuntimeDispatchClockTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(self.f.root), *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         (self.f.root / "product").write_text("retained partial output\n")
         request = self.f.request()
-        self.f.runtime.dispatch(request, dispatch_clock=self.bound())
+        self.f.runtime.dispatch(request, dispatch_clock=self.bound(), owned_paths=("product",))
         observed = self.f.runtime.wait(request.id)
         self.assertEqual(observed.status, RuntimeStatus.COMPLETED)
         stop = self.f.runtime._stop_receipt(request.id, self.f.runtime._read(request.id))
         snapshot = stop["capture"]["workspace"]
         self.assertEqual(snapshot, {"source": source_seal(self.f.root), "administration": admin_seal(self.f.root),
-            "revision": value(self.f.root, "rev-parse", "HEAD")})
+            "revision": value(self.f.root, "rev-parse", "HEAD"), "outside": source_seal(self.f.root, ("product",)), "admitted": ["product"]})
         (self.f.root / "product").write_text("subsequent user edit\n")
         self.assertNotEqual(snapshot["source"], source_seal(self.f.root))
+        self.assertEqual(snapshot["outside"], source_seal(self.f.root, ("product",)))
+
+    def test_prepared_dispatch_cannot_drop_owned_scope(self):
+        request, bound = self.f.request(), self.bound()
+        capability = self.f.runtime.prepare_dispatch(request, bound, owned_paths=("product",))
+        with patch("adp.codex_runtime.subprocess.Popen", side_effect=AssertionError("No changed owned scope")):
+            with self.assertRaisesRegex(ADPError, "cannot change owned paths"):
+                self.f.runtime.dispatch(request, dispatch_clock=bound, prepared=capability)
+        self.assertEqual(self.f.runtime.observe(request.id).status, RuntimeStatus.NOT_STARTED)
+
+    def test_settled_nonlaunch_discards_old_capability_without_changing_proof(self):
+        request, bound = self.f.request(), self.bound()
+        capability = self.f.runtime.prepare_dispatch(request, bound)
+        before = self.f.runtime.observe(request.id)
+        self.f.runtime.discard_prepared(request.id)
+        with patch("adp.codex_runtime.subprocess.Popen", side_effect=AssertionError("No retired native launch")):
+            with self.assertRaisesRegex(ADPError, "absent or consumed"):
+                self.f.runtime.dispatch(request, dispatch_clock=bound, prepared=capability)
+        self.assertEqual(self.f.runtime.observe(request.id), before)
+
+    def test_native_output_capture_keeps_original_worker_bound_above_json_record_size(self):
+        source = self.f.command.read_text().replace("prompt=sys.stdin.read()", "prompt=sys.stdin.read()\nprint('x'*200000,flush=True)")
+        self.f.command.write_text(source)
+        request = self.f.request()
+        self.f.runtime.dispatch(request, dispatch_clock=self.bound())
+        self.f.runtime.wait(request.id)
+        capture = {}
+        observed = self.f.runtime.observe(request.id, _capture=capture)
+        self.assertEqual(observed.status, RuntimeStatus.COMPLETED)
+        self.assertGreater(observed.payload_bytes, 131072)
+        self.assertLessEqual(observed.payload_bytes, request.payload_bytes)
+        self.assertEqual(len(capture["paths"]), 3)
 
     def test_expired_actual_bound_refuses_before_native_launch(self):
         bound = self.bound(1000)

@@ -11,7 +11,7 @@ from dataclasses import replace
 from .discovery_schema import digest, typed
 from .errors import ADPError
 from .execution_types import RuntimeObservation
-from .guard_types import Attestation, Observation, Permit, Requirement, data
+from .guard_types import Action, Attestation, Observation, Permit, Requirement, data
 from .personal_storage import LIMIT, create_private, read_private
 from .policy import PolicyProvider
 from .policy_types import Authorization, Effect, Inspection, Operation, Plan, Qualifications, SourceClaim
@@ -65,7 +65,7 @@ class PersonalAuthority:
         capture = _history_capture if _history_capture is not None else ({} if self.c.episode else None)
         observed = _observed
         if observed is None:
-            observed = self.c.live(_history_capture=capture) if capture is not None else self.c.live()
+            observed = self.c.factual() if kind == "worker-settlement" else (self.c.live(_history_capture=capture) if capture is not None else self.c.live())
         body = {"schema_version": 1, "purpose": purpose, "subject": subject, "kind": kind,
             "payload": payload, "principal": principal, "approval": self.c.personal.intent["approval"],
             "generation": observed["state"]["generation"],
@@ -92,7 +92,7 @@ class PersonalAuthority:
     def verify(self, evidence, *, purpose, subject):
         try:
             capture = {} if self.c.episode else None
-            observed = self.c.live(_history_capture=capture) if capture is not None else self.c.live()
+            observed = self.c.factual() if purpose == "settlement" else (self.c.live(_history_capture=capture) if capture is not None else self.c.live())
             return self._verify(evidence, purpose=purpose, subject=subject,
                                 _observed=observed, _history_capture=capture)
         except BudgetRefusal:
@@ -127,6 +127,8 @@ class PersonalAuthority:
         The latter is not an old ALLOW: it must still be the canonical approval
         of this unchanged task context, with its actual original stopped Worker.
         """
+        if body["kind"] == "worker-settlement":
+            return self.c.recoverable() and observed == self.c.factual()
         if not self.c.episode:
             from .personal_continuation import identity
             current = identity(self.c.personal) if self.c.personal.grant is not None else None
@@ -199,7 +201,10 @@ class PersonalAuthority:
             self.c.workers.actual(row, approval=True)
             measured = typed(Observation, payload["observation"])
             _, _, item = self.c.guard._snapshot(self.c.task_id, row["requirement"])
-            if item["active"] is not None and item["active"]["id"] == row["permit"]["token"]:
+            if (item["active"] is not None and item["active"]["id"] == row["permit"]["token"]
+                    or item["active"] is None and item["last"] is not None and "settlement" in item["last"]
+                    and item["last"]["settlement"]["facts"]["attempt"] == row["permit"]["token"]
+                    and not item["last"]["settlement"]["accepted"]):
                 require(subject == self.c.guard.progress_subject(self.c.task_id, row["requirement"], typed(Permit, row["permit"]), measured),
                         "Independent progress subject differs from its active baseline")
             else:
@@ -216,6 +221,40 @@ class PersonalAuthority:
             require(measured.progress.kind == expected and measured.progress.evidence == measured.evidence
                     and measured.progress.fact == ("exact-code-reviewed" if row["purpose"] == "code" else row["purpose"]),
                     "Worker purpose cannot establish another kind of progress")
+        elif kind == "worker-settlement":
+            row = self.c.worker(payload["request_id"])
+            facts = payload["facts"]
+            require(purpose == "settlement" and body["principal"] == "personal:runtime"
+                    and facts == self.c.workers.attempt_facts(row, observed_at=facts["observed_at"])
+                    and subject == self.c.guard.settlement_subject(self.c.task_id, row["requirement"], typed(Permit, row["permit"]), facts),
+                    "Original native Worker settlement facts differ")
+        elif kind == "worker-attempt":
+            require(self.c.recoverable() and body["principal"] == "personal:operator", "Prospective bounded Worker authority required")
+            self.c.workers.validate_attempt_authority(purpose, subject, payload)
+        elif kind == "task-clock":
+            fields(payload, "operation operands")
+            operation, operands = payload["operation"], payload["operands"]
+            require(self.c.recoverable() and operation in ("admit", "start")
+                    and purpose == "task-clock/" + operation and body["principal"] == "personal:operator"
+                    and subject == self.c.guard.clock_subject(self.c.task_id, operation, operands),
+                    "Current prospective clock admission differs")
+            if operation == "admit":
+                require(operands == {"allowance_ms": self.c.personal.plan["execution_semantics"]["task_ms"]},
+                        "Task clock differs from approved original cumulative allowance")
+            else:
+                from .runtime_limits import clock_domain
+                import time
+                require(operands["domain"] == clock_domain() and operands["at_ms"] <= int(time.monotonic() * 1000),
+                        "Task interval cannot start in a different or future clock")
+        elif kind == "local-stage":
+            fields(payload, "label")
+            coordination = self.c.record()["coordination"]
+            require(self.c.recoverable() and coordination is not None and coordination["label"] == payload["label"]
+                    and purpose == "logical-stage" and body["principal"] == "personal:operator"
+                    and subject == self.c.guard.logical_stage_subject(self.c.task_id, coordination["requirement"],
+                        digest({"task": self.c.task_id, "label": payload["label"], "context": coordination["context"]}),
+                        typed(Action, coordination["action"])),
+                    "Current original local stage differs")
         elif kind == "check-policy":
             from .project_validation import policy_subject
             from .project_validation_types import EvidencePolicy
@@ -374,6 +413,23 @@ class PersonalAuthority:
         subject = self.c.guard.progress_subject(self.c.task_id, row["requirement"], typed(Permit, row["permit"]), observation)
         return self._proof("progress", subject, "progress", {"request_id": row["request"]["id"], "observation": data(observation)},
                            "worker:" + row["request"]["id"])
+
+    def worker_attempt(self, purpose, subject, payload):
+        return self._proof(purpose, subject, "worker-attempt", payload, "personal:operator")
+
+    def worker_settlement(self, row, facts):
+        subject = self.c.guard.settlement_subject(self.c.task_id, row["requirement"], typed(Permit, row["permit"]), facts)
+        return self._proof("settlement", subject, "worker-settlement", {"request_id": row["request"]["id"], "facts": facts}, "personal:runtime")
+
+    def task_clock(self, operation, operands):
+        subject = self.c.guard.clock_subject(self.c.task_id, operation, operands)
+        return self._proof("task-clock/" + operation, subject, "task-clock", {"operation": operation, "operands": operands}, "personal:operator")
+
+    def local_stage(self, coordination):
+        from .guard_types import Action
+        logical = digest({"task": self.c.task_id, "label": coordination["label"], "context": coordination["context"]})
+        subject = self.c.guard.logical_stage_subject(self.c.task_id, coordination["requirement"], logical, typed(Action, coordination["action"]))
+        return logical, self._proof("logical-stage", subject, "local-stage", {"label": coordination["label"]}, "personal:operator")
 
     def check_policy(self, plan, policy):
         from .project_validation import policy_subject

@@ -1,7 +1,8 @@
 # Recoverable execution — shared engineering contract (#115)
 
-Status: A integration/interface checkpoint. B–G implementation and composed proof
-remain required. This document does not claim installation, pilot acceptance,
+Status: A completed; B/C have reviewed shared foundations; D adapters are in
+progress. Integrated B–G consumers and composed proof remain required.
+This document does not claim installation, pilot acceptance,
 main-branch acceptance or release qualification.
 
 D runtime checkpoint: prospective `CodexExecRuntime` dispatch accepts the exact
@@ -30,6 +31,52 @@ remains absence. It cannot authorize restoring bytes or overwriting subsequent
 user edits. Stop timing precedes this snapshot and is not reconstructed from the
 parent's later observation. Prepared launch requires its original bound; omitting
 that argument cannot fall back to legacy execution.
+
+## Prospective personal Worker adapter
+
+The explicit `recoverable_execution` plan selection binds the cumulative task
+allowance and finite physical-attempt/IO limits into the original approval. Its
+current engineering default is false; lifecycle/default integration remains F
+work. Older plans, grants and Worker receipts are not upgraded or rewritten.
+
+Each new Worker retains its existing request, assignment, Guard permit and
+private record, with one optional closed `attempt` subrecord: stable logical
+step, predecessor request, original dispatch clock, authentic facts and factual
+checkpoint. SETTLED is a non-judgment completion, distinct from ACCOUNTED
+contributing results. The canonical Guard stores the corresponding original
+permit lineage, persistent resource allocation and settlement; ordinary Git
+checkpoint ancestry retains the predecessors. No parallel recovery ledger is
+introduced.
+
+Only native stopped or positively unlaunched evidence can settle infrastructure
+failure. A claimed result still needs its exact native request/context/stop
+receipts. Runtime ERROR/TIMEOUT/NOTRUN does not become product FAIL. Actual failed
+evaluations retain their semantic failure, finding/review and correction charges.
+Authentic late facts do not revive the original permit, accept a judgment or
+renew its clock. Applicable independent progress is verified separately against
+the current original context.
+
+The supervisor binds admitted paths and an outside-of-scope digest into the
+stopped workspace snapshot. This lets factual accounting finish after a parent
+crash even when the user has subsequently edited the workspace. A successor
+requires the exact retained source/admin snapshot, unchanged original scope and
+remaining authority/resources; subsequent edits are preserved and block it.
+Missing ownership snapshots remain missing and cannot authorize replacement.
+Exact late inbox deliveries and interrupted delivery slots retain their fences.
+
+Physical reservations always remain charged. For this prospective contract,
+positively proven nonlaunch does not spend a genuine Worker role slot; its old
+transient launch capability is discarded without rewriting the native proof.
+A genuinely launched replacement consumes the original role allowance, including
+the existing shared Code/Product allowance. Historical charges retain their old
+meaning. Further sequential successors are finite and each predecessor has at
+most one immediate successor.
+
+This adapter checkpoint is not full D completion: local-stage separation,
+general Conductor/interrupted validation and Product consumers remain required.
+The current task interval admission/start is not a claim that F's durable human
+waiting, closure, acceptance/history or NEXT integration is complete. G's actual
+production first-PR recovery proof remains required.
 
 ## Integrated source and evidence
 

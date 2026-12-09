@@ -140,6 +140,14 @@ class CodexExecRuntime:
     def _save(self, request_id, record):
         atomic(self._path(request_id), encode(record, 32768))
 
+    @staticmethod
+    def _owned_paths(paths):
+        from .policy_schema import product_path
+        require(type(paths) is tuple and len(paths) <= 32 and all(type(path) is str for path in paths)
+                and len(set(paths)) == len(paths), "Bounded owned Worker paths required")
+        for path in paths:product_path(path)
+        return list(paths)
+
     def _reap_launched(self, request_id, process):
         """Bound cleanup from the actual Popen identity even if saving failed."""
         try:os.kill(process.pid, signal.SIGTERM)
@@ -184,10 +192,14 @@ class CodexExecRuntime:
             fields(capture, "sha256 bytes samples cli_started launch_nonce domain started_ms stopped_ms"
                 + (" workspace" if "workspace" in capture else ""))
             if capture.get("workspace") is not None:
-                fields(capture["workspace"], "source administration revision")
+                workspace = capture["workspace"]
+                fields(workspace, "source administration revision" + (" outside admitted" if "outside" in workspace else ""))
                 for name in ("source", "administration"):fingerprint(capture["workspace"][name])
                 from .policy_schema import sha
                 sha(capture["workspace"]["revision"])
+                if "owned_paths" in record:
+                    require(workspace.get("admitted") == record["owned_paths"], "Stopped workspace scope differs from original dispatch")
+                    fingerprint(workspace["outside"])
             from .schema import integer
             for name in ("sha256", "domain"):fingerprint(capture[name])
             for name in ("bytes", "samples", "started_ms", "stopped_ms"):integer(capture[name])
@@ -256,13 +268,13 @@ class CodexExecRuntime:
         # Ordinary/signed observations retain their original read semantics.
         identities = None
         if _capture is not None:
-            from .personal_storage import evidence_identity
+            from .personal_storage import runtime_identity
             _capture.clear()
             paths = (self._path(request_id),)
             if (self.directory / (request_id + ".stop.json")).exists():paths += (self.directory / (request_id + ".stop.json"),)
             if (self.directory / (request_id + ".output")).exists():paths += (self.directory / (request_id + ".output"),)
             if all(path.exists() for path in paths):
-                identities = tuple(evidence_identity(path) for path in paths)
+                identities = tuple(runtime_identity(path) for path in paths)
         record = self._read(request_id)
         stop = None
         if record is not None and "launch_nonce" in record:
@@ -298,12 +310,12 @@ class CodexExecRuntime:
             if observed.status == RuntimeStatus.COMPLETED:
                 require(stop["status"] == "EXITED" and type(stop["cli_exit"]) is int and stop["cli_exit"] == 0,
                         "Completed runtime has no matching successful supervisor stop")
-            require(identities == tuple(evidence_identity(path) for path in paths),
+            require(identities == tuple(runtime_identity(path) for path in paths),
                     "Runtime receipt changed during observation")
             _capture.update(paths=paths, identities=identities, record=record, stop=stop)
         return observed
 
-    def prepare_dispatch(self, request, dispatch_clock):
+    def prepare_dispatch(self, request, dispatch_clock, *, owned_paths=()):
         """Persist positive prelaunch state before the enclosing consumed claim.
 
         Only this process receives the one-use transient launch capability. A
@@ -313,29 +325,40 @@ class CodexExecRuntime:
         from .runtime_limits import attempt_remaining
         forbid_writes()
         require(type(request) is WorkerRequest, "Original typed Worker request required")
+        admitted = self._owned_paths(owned_paths)
         attempt_remaining(dispatch_clock)
         require(dispatch_clock["kind"] == "WORKER" and dispatch_clock["limit_ms"] <= request.seconds * 1000,
                 "Actual Worker dispatch exceeds its original request allowance")
         with locked(self.directory):
             old = self._read(request.id)
             if old is not None:
-                require(old["request_digest"] == digest(request) and old.get("dispatch_clock") == dispatch_clock,
+                require(old["request_digest"] == digest(request) and old.get("dispatch_clock") == dispatch_clock
+                        and old.get("owned_paths", []) == admitted,
                         "Prepared physical Worker identity differs")
                 return None
             require(len(list(self.directory.glob("*.json"))) < 256, "Runtime receipt capacity exhausted")
             record = {"host": self.host, "request_digest": digest(request), "status": "PREPARED", "pid": None,
                 "start_time": None, "context": None, "result": None, "elapsed": 0,
                 "dispatch_clock": dict(dispatch_clock), "launch_nonce": secrets.token_hex(32),
+                "owned_paths": admitted,
                 "output_limits": {"samples": request.samples, "payload_bytes": request.payload_bytes}}
             self._save(request.id, record)
             capability = object()
             self._prepared[request.id] = capability
             return capability
 
-    def dispatch(self, request: WorkerRequest, *, dispatch_clock=None, prepared=None):
+    def discard_prepared(self, request_id):
+        """Revoke a transient prelaunch capability without rewriting its proof."""
+        from .personal_read_frame import forbid_writes
+        forbid_writes()
+        fingerprint(request_id)
+        with locked(self.directory):self._prepared.pop(request_id, None)
+
+    def dispatch(self, request: WorkerRequest, *, dispatch_clock=None, prepared=None, owned_paths=()):
         from .personal_read_frame import forbid_writes
         forbid_writes()
         require(type(request) is WorkerRequest and 1 <= request.seconds <= 300, "Invalid bounded worker request")
+        admitted = self._owned_paths(owned_paths)
         if dispatch_clock is None:
             require(request.deadline is None or type(request.deadline) is int and request.deadline > time.time(),
                     "Worker reservation deadline is absent or expired")
@@ -363,6 +386,7 @@ class CodexExecRuntime:
                 if existing["status"] == "PREPARED" and prepared is not None:
                     require(dispatch_clock == existing.get("dispatch_clock") and dispatch_clock is not None,
                             "Prepared dispatch requires its original actual clock")
+                    require(existing.get("owned_paths", []) == admitted, "Prepared dispatch cannot change owned paths")
                     require(self._prepared.pop(request.id, None) is prepared, "Prepared dispatch capability is absent or consumed")
                     record = existing
                 else:
@@ -380,6 +404,7 @@ class CodexExecRuntime:
             if dispatch_clock is not None and "launch_nonce" not in record:
                 record["dispatch_clock"] = dict(dispatch_clock)
                 record["launch_nonce"] = secrets.token_hex(32)
+                record["owned_paths"] = admitted
                 record["output_limits"] = {"samples": request.samples, "payload_bytes": request.payload_bytes}
             record["status"] = "STARTING"
             self._save(request.id, record)  # Durable before spawning anything.
@@ -395,7 +420,8 @@ class CodexExecRuntime:
             if dispatch_clock is not None:
                 wrapper += ["--monotonic-deadline", str((dispatch_clock["started_ms"] + dispatch_clock["limit_ms"]) / 1000)]
                 wrapper += ["--output", str(self.directory / (request.id + ".output")), "--output-bytes", str(request.payload_bytes),
-                    "--output-samples", str(request.samples), "--launch-nonce", record["launch_nonce"], "--workspace", str(workspace)]
+                    "--output-samples", str(request.samples), "--launch-nonce", record["launch_nonce"], "--workspace", str(workspace),
+                    "--admitted", json.dumps(record.get("owned_paths", []))]
             elif request.deadline is not None:
                 wrapper += ["--deadline", str(request.deadline)]
             process = None

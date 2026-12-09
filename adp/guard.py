@@ -560,13 +560,18 @@ class ProgressGuard:
                 require(all(old[n] in ("UNKNOWN", None) or old[n] == facts[n]
                     for n in ("dispatch", "stop", "result", "effect", "verdict", "outcome", "stopped_at", "stop_clock", "risk")),
                     "Authentic earlier facts cannot be contradicted")
+                require(old.get("finding") is None or old["finding"] == facts.get("finding"), "Known finding cannot be erased")
+                require(all(facts.get("usage", {}).get(n, -1) >= amount for n, amount in old.get("usage", {}).items()),
+                        "Measured original usage cannot be erased")
             if facts["stop"] == "UNKNOWN" or facts["effect"] in ("UNKNOWN", "CONFLICTING"):
                 active["facts"] = copy.deepcopy(facts)
                 item["reason"] = "Original stop/effect fact remains unresolved; no successor dispatch"
                 if facts["risk"] is not None:self._terminal(item, "Authentic safety/authority/containment hazard", unsafe=True)
                 return
             measured = data(Observation(Outcome(facts["outcome"]), tuple(facts["evidence"]), tuple(item["unresolved"]),
-                risk=facts["risk"], elapsed_seconds=(facts["elapsed_ms"] + 999) // 1000))
+                risk=facts["risk"], finding=facts.get("finding"),
+                elapsed_seconds=facts["elapsed_ms"] // 1000 if "usage" in facts else (facts["elapsed_ms"] + 999) // 1000,
+                **facts.get("usage", {})))
             if facts["verdict"] is not None:
                 self._account(item, active["action"], {**measured, "outcome": facts["verdict"]}, False)
             bound, stop_clock = active.get("dispatch_clock"), facts["stop_clock"]

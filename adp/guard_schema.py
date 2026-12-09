@@ -165,7 +165,12 @@ def resource_record(value, repository_id=None):
 
 
 def attempt_facts(value):
-    fields(value, "attempt logical_step predecessor dispatch stop result effect verdict outcome evidence observed_at stopped_at stop_clock elapsed_ms risk")
+    fields(value, "attempt logical_step predecessor dispatch stop result effect verdict outcome evidence observed_at stopped_at stop_clock elapsed_ms risk"
+        + (" usage" if "usage" in value else "") + (" finding" if "finding" in value else ""))
+    if value.get("finding") is not None:string(value["finding"], 128)
+    if "usage" in value:
+        fields(value["usage"], "samples payload_bytes")
+        for amount in value["usage"].values():integer(amount)
     for name in ("attempt", "logical_step"):
         require(type(value[name]) is str and KEY.fullmatch(value[name]), "Invalid exact attempt identity")
     require(value["predecessor"] is None or type(value["predecessor"]) is str and KEY.fullmatch(value["predecessor"]),

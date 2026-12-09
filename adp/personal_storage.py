@@ -110,7 +110,7 @@ def read_private(path: Path, *, optional=False):
     return load_json(path, LIMIT, protected=True)
 
 
-def evidence_identity(path: Path):
+def evidence_identity(path: Path, *, limit=LIMIT):
     """Current protected-file metadata, never an authentication verdict.
 
     Immutable bytes may be reused only in the qualified owning lifetime. The
@@ -123,12 +123,18 @@ def evidence_identity(path: Path):
     directory = stat.S_ISDIR(info.st_mode)
     private_directory(path if directory else path.parent)
     require(directory or stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
-            and not info.st_mode & 0o077 and info.st_nlink == 1 and info.st_size <= LIMIT,
+            and not info.st_mode & 0o077 and info.st_nlink == 1 and info.st_size <= limit,
             "Worker/runtime evidence is not a protected regular file")
     parent = path.parent.stat()
     return (str(path), info.st_dev, info.st_ino, info.st_uid, info.st_mode, info.st_nlink,
             info.st_size, info.st_mtime_ns, info.st_ctime_ns,
             parent.st_dev, parent.st_ino, parent.st_uid, parent.st_mode)
+
+
+def runtime_identity(path: Path):
+    # Native runtime validates the request-bound output size and digest first;
+    # its bounded binary artifact is larger than a personal JSON record.
+    return evidence_identity(path, limit=1048577 if path.suffix == ".output" else LIMIT)
 
 
 def token_parts(token: str, now: int):
@@ -166,6 +172,7 @@ def validate_plan(plan, directory):
         "governance_digest governance native_prerequisites admission feature paths criterion commit_message commit_body "
         "checks check_requirements required_check_names check_identity_status unresolved_check_names accept_native_job_records "
         "branch_rules operations merge_mode publication author window guard effects backup_repository" +
+        (" execution_semantics" if "execution_semantics" in plan else "") +
         (" contract_digest contract_policy" if plan.get("schema_version") == 3 else ""))
     require(type(plan["schema_version"]) is int and plan["schema_version"] in (2, 3) and plan["mode"] == "PERSONAL",
             "Unsupported personal plan")
@@ -193,6 +200,12 @@ def validate_plan(plan, directory):
     integer(window["expires_at"], 1)
     require(60 <= window["expires_at"] - window["issued_at"] <= 3600
             and type(window["nonce"]) is str and re.fullmatch("[0-9a-f]{32}", window["nonce"]), "Invalid personal finite window")
+    if "execution_semantics" in plan:
+        require(plan["schema_version"] == 3 and type(plan["execution_semantics"]) is dict
+            and all(type(amount) is int for amount in plan["execution_semantics"].values()) and plan["execution_semantics"] == {
+            "version": 1, "task_ms": (window["expires_at"] - window["issued_at"]) * 1000,
+            "attempts": 128, "samples": 128000, "payload_bytes": 134217728},
+            "Unsupported prospective active-task/attempt contract")
     # Existing protected grants keep their actual2/3; only fresh ordinary plans
     # issue approved4/4. The episode shadow still uses original ROLE_LIMITS.
     require(all(type(window[name]) is int for name in ROLE_LIMITS)
