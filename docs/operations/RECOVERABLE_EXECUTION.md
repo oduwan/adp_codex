@@ -1,0 +1,203 @@
+# Recoverable execution — shared engineering contract (#115)
+
+Status: A integration/interface checkpoint. B–G implementation and composed proof
+remain required. This document does not claim installation, pilot acceptance,
+main-branch acceptance or release qualification.
+
+## Integrated source and evidence
+
+The integrated repair is `da77383d5b12b61b08b960eeb1c9c572560611bf`, tree
+`a245d8d55f6b8ccb1645364ef2edd87aca9ea00b`. Its four parents after the reviewed
+PR #62 head `4c39065f3d486daca0eb913d42bdd9538f6d7fc4` are b7065e2, b54809f,
+ec6c613 and da77383, in that order. The cumulative `git format-patch --stdout
+4c39065..da77383` digest is
+`d1d830eb6a4fae6dc026e6ea203ea0cb0be03eca2bd1fb7f9d604821b81ba958`, identical
+to the retained four-commit patch. No reconstruction, cherry-pick, reset or
+history rewrite is involved. Both original repair worktrees were left intact.
+Remote main was inspected at `0092a6e159fdad7358996145617f16abd0951c5a`;
+the existing Draft branch was still at 4c39065 when integration began.
+
+The complete retained report has 24 entries, not 23. Its JSON digest is
+`f514a7abc9897d0644f593919e87f623d2488ad4d1698b22f58b5dc644555ac0`.
+The old 80-method Python 3.12.16 result and seven-method independent scoped
+review remain attributed to da77383. They are not new execution at this
+checkpoint, and do not qualify the recovery architecture. The retained final
+test log digest is `225748487d664ca99a290c468819e29f8760ca19a4d5f839ac84a9f714638dc1`.
+Reported review identity is corroborated by the handover; a reported receipt is
+not a new independent review of B–G.
+
+F8 originally errored in setup before product behavior, at unchanged da77383.
+The corrected fixture uses the actual `Memory.observation` interface and
+`checkpoint` subject, a retained consent file, the real write callback,
+PersonalGitHubTransport, GitHubCAS, request accounting and controlled supervised
+HTTP replies. Each negative variant owns a fresh service/control directory;
+an earlier uncertainty marker cannot accidentally satisfy a later fence.
+The positive asserts three object requests and the exact fourth updateRefs CAS
+payload. The existing replan-to-PUSH integration control additionally checks
+the actual disposable native ref CAS. These fixtures are synthetic, with no
+genuine gh credential, Codex Worker or target mutation.
+
+## Minimum interface frozen for B–F
+
+Use the existing canonical task, Guard reservation, Worker assignment/inbox and
+execution action/claim records. No second coordination ref, scheduler, lease
+service, mirror or recovery ledger is introduced. One writer performs transitions
+under the existing transaction/invocation locks and exact expected-old checkpoint.
+
+The following are minimum semantic fields; existing equivalent identities are
+reused instead of copied. Closed validators must explicitly validate every new
+field. Durations use integer milliseconds; audit/real external validity uses UTC.
+
+| Record / interface | Minimum facts and owner |
+| --- | --- |
+| Task execution clock | B, `runtime_limits` primitives with canonical Memory/Guard transactions: original allowance, cumulative charged milliseconds, ACTIVE/WAITING/IDLE disposition, exact open interval identity, monotonic domain/start/bound, and pending material-decision digest/checkpoint. One open aggregate interval per task. |
+| Physical attempt | C, existing Guard/action/assignment: immutable identifier, logical subject digest, predecessor identifier or null, source/ref/tree/contract/owner binding, one-use dispatch binding, finite attempt limit and original charge. Existing Worker request/action IDs remain physical identities. |
+| Dispatch and stop | D/E adapters: positively NOT_DISPATCHED, DISPATCHED or UNKNOWN; STOPPED or UNKNOWN; exact process/request/receipt identity and authentic timing where available. Missing telemetry is never positive nonexecution. |
+| Result and effect | C stores validated adapter facts: result reference or none, effect PRESENT/ABSENT/REJECTED/UNKNOWN/CONFLICTING, and separate genuine verdict or none. A transport timeout supplies no product judgment. |
+| Factual settlement | C, exact original token and authenticated evidence: settled disposition, evidence identity, original charge, observed-at and lateness. Idempotent exact replay, no backdating/refund/old-permit revival. |
+| Successor admission | C, called by D/E: stable logical identity, exact settled predecessor, current material authority and remaining durable limits. Atomic admission reserves at most one immediate successor; further sequential successors remain possible. No overlapping or branching replacements. |
+| Owner projection | D/E/F: selected contributing result separately from retained predecessor history; last committed stage, current blocker, remaining limits and supported next action. |
+
+B implements data-only start/charge/wait/resume clock primitives in
+`runtime_limits`; C exposes their canonical transactional use alongside Guard
+settlement and successor admission. D/E supply authentic execution/effect facts,
+never an arbitrary user-controlled boolean. F composes existing setup, approval,
+CI, acceptance, historical-prerequisite, cancellation and NEXT owners.
+
+### Clock and admission rules
+
+Count the union of admitted active task intervals once. Nested Worker/network
+spans belong to that interval; they are not added a second time. Local preparation,
+Worker runtime, each request/whole transport attempt and cleanup/reconciliation
+have independent finite watchdogs. A Worker watchdog starts at actual dispatch.
+A new physical attempt receives a finite watchdog, never a new task allowance.
+Long external waiting is either active and charged or durably quiescent; no
+guessed silent-process pause and no inferred pause from UI inactivity.
+
+Before WAITING, authenticate stopped/quiescent children and settled effects,
+persist consumed usage and the exact pending decision. A crash before persistence
+leaves ACTIVE, never an inferred free pause. Within a known machine/boot/namespace
+monotonic domain, account actual elapsed time. Across a domain change, require
+authentic bound stop timing or conservatively retain/charge the admitted bound;
+unknown containment remains fenced. Wall-clock rollback cannot increase usage
+or reduce it. No previous boot's monotonic value is treated as current.
+
+Keep approved human intent separate from current machine dispatch permission.
+An unchanged late reply binds the same material decision after fresh source,
+owner, requirements, policy, credential and prerequisite validation. Mint current
+machine authority without asking the same question again. Material change needs
+a changed decision. Credential/policy expiry and revocation are never paused.
+
+Prospectively, admission/reservation charges are durable and never silently
+refunded for nonlaunch; actual elapsed time and reserved resource ceilings are
+separate facts. Existing historical charges/grants/outcomes are immutable.
+Legacy records lacking timing/dispatch proof retain UNKNOWN, not synthetic
+defaults. New semantics must be explicitly selected/validated for new records;
+existing evidence is reusable only after its original contract is authenticated.
+An explicit extension, where supported, adds authority; restart never does.
+
+After execution expiry, allow separately bounded termination, receipt retention
+and factual reconciliation/settlement. These operations cannot launch a target
+mutation, automatically accept a late result or revive old dispatch permission.
+Repeated reconciliation has durable limits too.
+
+### Resource and effect rules
+
+| Resource / boundary | Sole charging / strategy owner |
+| --- | --- |
+| Active task allowance | B clock via canonical task/Guard; nested calls reuse the same interval. |
+| Worker roles and shared Code/Product allowance | Existing Worker admission; every genuine replacement consumes remaining role allowance. |
+| Semantic correction/stall/review limits | Guard; infrastructure/read failures do not invent source correction or independent progress. |
+| Network/read/reconciliation requests | Existing logical action owner and shared Budget; persist admission once; nested calls cannot multiply limits. |
+| NEXT | Existing track intent; separately admitted Issue gets its approved initial allowance once. Resuming the same child cannot allocate/refill another. |
+| Immutable transfer | Reobserve or transfer identical content under fresh current authority; acknowledgements are not ref mutation. |
+| PUSH ref dispatch | Exact expected/new native ref CAS and exact readback; retain original dispatch uncertainty. |
+| PR/REPORT non-idempotent POST | Exact identity/payload/author/source reconciliation; no replay from an absent listing alone. |
+| MERGE | HEAD_ATOMIC_BASE_OBSERVED; never claim base CAS. |
+| Ticket PATCH/native dependencies | Existing observed-version/desired-state reconciliation; no unprovided version CAS or overwrite of intervening edits. |
+
+Clearing one positively proven current-request nonlaunch hazard does not settle
+earlier uploads or an enclosing consumed claim. Generic ADPError/OSError,
+nested uncertain work and missing stop receipts remain fenced. Safe allowlisted
+causal invariant/phase/clock labels are diagnostics, not authority or history.
+
+## Complete finding ownership and focused proof plan
+
+Every entry below is from the actual report. B–G proof entries are requirements,
+not PASS claims at A. R1/R2 here are report IDs, distinct from accepted #107 R1/R2.
+
+| Report | Classification at integrated baseline | Owner / retained change / focused proof |
+| --- | --- | --- |
+| R1 never-launched Code replan | Retained fix; generalized recovery still open | A retains b7065e2; D generalizes. `test_code_replan` same-SHA/retirement/one child. |
+| R2 replanned delivery conflict | Retained fix | A retains b54809f; D/C preserve exact inbox and interrupted-slot negatives. |
+| R3 overwritten credential binding | Retained fix | A retains da77383 `replan_binding`; combined replan-to-PUSH exact-ref integration. |
+| R4 request 60 rejected | Retained fix | A retains ec6c613; runtime-limit validators accept 60, reject 61, defaults unchanged. |
+| R5 cancellation before handlers | Retained prospective fix; no historical stop reconstruction | A/E retain signal masking and bound supervisor controls. |
+| R6 stale post-Popen I/O allowance | Retained fix | A/E retain absolute deadline recheck, detached-child reap and unknown-stop negative. |
+| R7 unmeasured durability span | Retained observability; latency cause unknown | A/E keep durable stop boundary; performance expansion separate. No inferred wire time. |
+| R8 obsolete Guard fixture schema | Retained test fix | A retains real current Memory runtime-limit test, original 120-second permit. |
+| R9 detached PID readiness assumption | Retained fixture fix | A retains actual readiness/controlled clock; no threshold increase. |
+| R10 wrong publication effects list | Retained fixture fix | A checks native feature ref and one expected-old update. |
+| R11 unsafe synthetic umask | Harness disposition | A/G use isolated protected fixtures with umask 077; original ERROR remains. |
+| R12 author identity/unversioned Python | Historical environment choice | A/G use explicit approved identity and versioned lanes; no inferred target result. |
+| R13 unavailable Python 3.11 | Coverage gap to close | G runs focused checks in actual 3.11 and 3.12; old 80-run remains 3.12 only. |
+| R14 broad inventory mismatch | Explicit separate full-qualification gap | G records focused IDs/source; full #58 deferred, no rewritten denominator. |
+| R15 absent original network stop receipt | Historical unresolved fact | E/G preserve marker/UNKNOWN; a prospective fix cannot authenticate the missing receipt. |
+| R16 intermittent installer initialize timeout | Separate #113; historical cause unknown | G prepares exact package; no installation/discovery retry in this assignment. |
+| R17 incomplete original observation | Historical unknown | A/F preserve prior refusal; subsequent complete observation is not a claimed source fix. |
+| R18 missing Skill catalog entry | Separate #113; historical unknown | G distinguishes verified generation handoff from runtime capability. |
+| R19 helper-path warning | Rejected sufficient-cause hypothesis | Separate #113; owned-home control still timed out; no speculative source fix. |
+| R20 authorization exception/no launch | Open actual classification defect | E typed positive nonlaunch, nested uncertainty/stop negatives, durable whole-step recovery. |
+| R21 narrowed publication allowance | Observed shape; failed invariant unknown | B/E separate clocks; reproduce 300→220.674 entry with positive remaining refusal. |
+| R22 missing failed invariant | Open safe attribution gap | E fixed invariant/phase/clock labels and redaction controls; no historical inference. |
+| R23 wrong control exception base | Retained harness correction | A retains original ERROR plus corrected classification-only result; E production controls. |
+| R24 removed history fixture module | A fixture defect | Current observation/consent/transport/CAS and independently isolated named fences. |
+
+Static audit reassessment used actual integrated code, not an assumption that all
+4c39065 findings survived. Only T8 has a substantive partial supersession in the
+private repair; the rest still require the assigned architecture change.
+
+| Audit | Current applicability / owner | Required focused proof |
+| --- | --- | --- |
+| T1 | Open B/F: absolute setup/continuation/Issue windows | Delayed unchanged response, multiple waits, crash/domain/changed material facts. |
+| T2 | Open B/F: publication/product/execution proposals | Intent versus current dispatch, all later owners. |
+| T3 | Open B/E: shrinking shared operation/request budget | Independent preparation/request/cleanup with one cumulative active fuse. |
+| T4 | Open B/D: Worker reservation precedes actual dispatch | Slow preparation cannot spend Worker runtime. |
+| T5 | Open C/D: stopped TIMEOUT still reaches containment path | Stopped operational failure versus unknown stop and actual verdict. |
+| T6 | Open C: late Guard/effect accounting | Exact late factual settlement, immutable charge, no old-permit dispatch. |
+| T7 | Open D: local stage deadlines/recovery | Crash around STAGE/Candidate/COMMIT/source projection; preserve prior stages. |
+| T8 | Code partially repaired; other purposes open D | Retained replan/delivery tests plus all roles and partial Developer artifacts. |
+| T9 | Open C/E: whole-publication consumed claim/PRESENT-only | Claim/SUBMITTED crashes, partial transfer, settled successor, lost CAS. |
+| T10 | Open E: repository-only hazard identity | Exact request/supervisor binding, restart stop recovery, unknown-stop fence. |
+| T11 | Open E: PR/MERGE/REPORT success-only recovery | Positive failure/nonlaunch and exact lost-response adoption; no blind POST. |
+| T12 | Open E/F: CI read charges and review erasure | Unavailable/rate-limited GET versus genuine CI failure; retained applicable review. |
+| T13 | Open B/F: expired partial setup | Each setup persisted boundary; same intent/owner with current authority. |
+| T14 | Open B/F: partial NEXT and old child window | Each handoff boundary; one child and one initial allowance. |
+| T15 | Open C/F: continuation/cancellation/acceptance readers | Settled failures and late factual acceptance under authentic current authority. |
+| T16 | Open C/E: ticket effects | Exact desired-state/observed-version recovery and intervening edits. |
+| T17 | Open F: success-only Worker history/acceptance | Failed predecessor plus authentic selected PASS through prerequisite/NEXT. |
+| T18 | Open B/C/D: general Conductor | Interrupted validation and all stopped/nonlaunch/result recovery under shared API. |
+
+G must demonstrate ordinary first PR, interrupted transfer→settled predecessor→
+one successor→exactly one PR at the unchanged reviewed SHA, lost CAS/PR adoption,
+real unknown-stop/effect refusal, and acceptance/history/NEXT. Assert actual
+launch/mutation counts, retained Developer/review counts, exact attempts and
+durable charges through real production receipt/validation paths. A PASS label,
+seeded high-level acceptance or manual publication-complete edit is insufficient.
+
+## Historical incidents remain distinct
+
+The original raw diagnostic digest was authenticated as
+`f790873446b4f5ee4122348d7221e9b404e1a69f25c0530f7ded7319ee5b2073`:
+actual 150-second exhaustion, 57/128 requests, five objects acknowledged, sixth
+uncertain, target 410b5b3. The later raw diagnostic digest was authenticated as
+`1ef17240ef4fb404568cfbb85db5b3928993797fd3393b25cd510b24e89d37f5`:
+target dca3790, 60/300/128 profile, allowance 220.674278, wall 218.090571,
+58 admissions/57 HTTP supervisor launches, six acknowledgements and positive
+2.583697 final remainder. Exact failed authorization invariant remains UNKNOWN.
+Transport-wrapper entry is not HTTP launch; absent telemetry is not historical
+stop/no-CAS proof. Neither experiment supplies a matched performance comparison.
+Both grants, histories, counters, receipts and unknown effects remain untouched.
+
+Installation/activation, live pilot/Worker/publication, reset/re-enrollment,
+actual target acceptance, merge and release: NOT_RUN. Full #58: DEFERRED.

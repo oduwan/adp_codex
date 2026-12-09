@@ -1,5 +1,9 @@
 # Current local canonical Memory — Issue #76 D2
 
+See the [#115 minimum recovery fields and compatibility rules](operations/RECOVERABLE_EXECUTION.md)
+for the assigned prospective clock/attempt/settlement change. The A checkpoint
+does not yet change the implemented canonical schema or old historical records.
+
 D2 implements the accepted [D1 specification](https://github.com/oduwan/adp_codex/issues/76#issuecomment-7280648094).
 This branch is under review. The previously accepted distributed implementations
 and qualification results remain historical at `2627d57`; they are not a second

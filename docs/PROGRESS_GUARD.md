@@ -1,5 +1,10 @@
 # Progress Guard — mandatory anti-loop contract
 
+The [#115 shared recovery contract](operations/RECOVERABLE_EXECUTION.md) assigns
+clock primitives to B and factual settlement/successor/resource transitions to C.
+At the A integration checkpoint these remain open implementation requirements;
+the existing late-expiry behavior below is not claimed repaired by fixture work.
+
 **Status:** binding contract with the accepted M2 implementation described below (PR #8). Safety and honesty invariants remain mandatory; accepted M5 finite execution calls this boundary before work.
 
 ## Goal

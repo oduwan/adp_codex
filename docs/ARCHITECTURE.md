@@ -1,5 +1,11 @@
 # Architecture and system boundaries
 
+The assigned #115 engineering round uses the
+[recoverable execution interface and owner matrix](operations/RECOVERABLE_EXECUTION.md).
+Its A checkpoint integrates the private repair and executable write-fence fixture;
+B–G remain required before any recovery-completion claim. Existing historical
+grants, receipts and accepted #107 scope are preserved.
+
 The [Worker observation boundary](operations/WORKER_OBSERVATIONS.md) shares
 authenticated immutable stopped inputs only within the existing qualified M1
 owner. Current M1/M2, source/containment and external authority stay live.
