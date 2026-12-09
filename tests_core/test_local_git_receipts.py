@@ -1,0 +1,165 @@
+"""Real finite local Git commands retain native facts across parent recovery."""
+from pathlib import Path
+import os
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from adp.discovery_schema import digest
+from adp.errors import ADPError
+from adp.execution_ports import LocalGitExecution
+from adp.git import git
+from adp.runtime_limits import BudgetRefusal, clock_domain
+from adp.storage import atomic
+from adp.schema import encode
+
+
+class LocalGitReceiptTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='adp-local-git-proof-')
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / 'source';self.root.mkdir()
+        git(self.root, 'init', '--initial-branch=trunk')
+        self.bound = dict(kind='LOCAL', domain=clock_domain(), started_ms=int(time.monotonic() * 1000), limit_ms=30000, limit_source='ATTEMPT')
+        self.directory = Path(self.temp.name) / 'private' / 'local-action'
+        self.owner = digest({'original-action': 1})
+        self.execution = LocalGitExecution(self.directory, self.owner, self.bound, create=True)
+
+    def test_real_git_staging_retains_nonce_bound_native_output_and_stop(self):
+        (self.root / 'product.py').write_text('answer = 42\n')
+        git(self.root, 'add', '--', 'product.py', _execution=self.execution)
+        tree = git(self.root, 'write-tree', _execution=self.execution).decode().strip()
+        self.assertEqual(len(tree), 40)
+        records = self.execution.stopped()
+        self.assertEqual(len(records), 2)
+        self.assertTrue(all(r['stop']['capture']['cli_started'] is True for r in records))
+        self.assertTrue(all(r['stop']['status'] == 'EXITED' and r['stop']['cli_exit'] == 0 for r in records))
+        cold = LocalGitExecution(self.directory, self.owner, self.bound)
+        with patch('adp.execution_ports.subprocess.Popen', side_effect=AssertionError('Factual readback never launches')):
+            self.assertEqual(cold.stopped(), records)
+
+    def test_expired_clock_blocks_new_git_but_keeps_authentic_late_stop(self):
+        git(self.root, 'rev-parse', '--git-dir', _execution=self.execution)
+        records = self.execution.stopped()
+        at = (self.bound['started_ms'] + self.bound['limit_ms']) / 1000 + 1
+        with patch('time.monotonic', return_value=at):
+            with self.assertRaises(BudgetRefusal) as expired:git(self.root, 'status', '--porcelain', _execution=self.execution)
+            self.assertEqual(expired.exception.reason, 'LOCAL_TIME_EXHAUSTED')
+            self.assertEqual(self.execution.stopped(), records)
+        self.assertEqual(len(self.execution.observations()), 1)
+
+    def test_unknown_starting_receipt_cannot_be_inferred_stopped_or_launch_another_command(self):
+        pending = dict(ordinal=0, owner=self.owner, subject='a' * 64, nonce='b' * 32, phase='STARTING', pid=None, output_bytes=1048576)
+        atomic(self.directory / 'command-000.json', encode(pending), replace=False)
+        atomic(self.directory / 'owner.json', encode(dict(self.execution._owner(), commands=1)))
+        with patch('adp.execution_ports.subprocess.Popen', side_effect=AssertionError('Unknown predecessor cannot overlap')):
+            with self.assertRaisesRegex(ADPError, 'missing or unconfirmed'):
+                git(self.root, 'status', '--porcelain', _execution=self.execution)
+        self.assertIsNone(self.execution.observations()[0]['stop'])
+
+    def test_wrong_native_nonce_or_pid_never_supplies_stop(self):
+        git(self.root, 'rev-parse', '--git-dir', _execution=self.execution)
+        records = self.execution.stopped()
+        for field in ('nonce', 'pid'):
+            row = dict(records[0]['intent'])
+            if field == 'nonce':row['nonce'] = 'f' * 32
+            else:row['pid'] += 1
+            atomic(self.directory / 'command-000.json', encode(row))
+            self.assertIsNone(self.execution.observations()[0]['stop'])
+        atomic(self.directory / 'command-000.json', encode(records[0]['intent']))
+        self.assertEqual(self.execution.stopped(), records)
+
+    def test_completed_native_launch_failure_is_positive_nonlaunch_without_fake_supervisor_receipt(self):
+        with patch('adp.execution_ports.sys.executable', str(self.directory / 'nonexistent-python')):
+            with self.assertRaisesRegex(ADPError, 'original stop/result reconciliation'):
+                git(self.root, 'status', '--porcelain', _execution=self.execution)
+        records = self.execution.stopped()
+        self.assertEqual(len(records), 1)
+        self.assertTrue(records[0]['nonlaunch'])
+        self.assertIsNone(records[0]['stop'])
+        self.assertFalse((self.directory / 'stop-000.json').exists())
+        with self.assertRaisesRegex(ADPError, 'settle before a successor'):
+            git(self.root, 'status', '--porcelain', _execution=self.execution)
+        self.assertEqual(self.execution.stopped(), records)
+
+    def test_native_local_deadline_reaps_git_filter_and_detached_descendant(self):
+        script = self.root / 'controlled-filter.py'
+        marker = self.root / 'child.pid'
+        script.write_text('import subprocess,sys,time\nfrom pathlib import Path\n'
+            'child=subprocess.Popen([sys.executable,"-c","import time;time.sleep(30)"],start_new_session=True)\n'
+            + 'Path(' + repr(str(marker)) + ').write_text(str(child.pid))\n'
+            'sys.stdin.read();time.sleep(30)\n')
+        git(self.root, 'config', 'filter.bounded.clean', sys.executable + ' ' + str(script))
+        (self.root / '.gitattributes').write_text('product.py filter=bounded\n')
+        (self.root / 'product.py').write_text('answer = 42\n')
+        bound = dict(self.bound, started_ms=int(time.monotonic() * 1000), limit_ms=800)
+        execution = LocalGitExecution(self.directory / 'finite-filter', self.owner, bound, create=True)
+        started = time.monotonic()
+        with self.assertRaisesRegex(ADPError, 'did not complete successfully'):
+            git(self.root, 'add', '--', 'product.py', _execution=execution)
+        self.assertLess(time.monotonic() - started, 4)
+        records = execution.stopped()
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]['stop']['status'], 'TIMEOUT')
+        self.assertTrue(records[0]['stop']['stopped'])
+        self.assertTrue(marker.exists())
+        with self.assertRaises(ProcessLookupError):os.kill(int(marker.read_text()), 0)
+        with self.assertRaisesRegex(ADPError, 'settle before a successor'):
+            git(self.root, 'status', '--porcelain', _execution=execution)
+
+    def test_failed_running_save_reaps_actual_launched_supervisor_and_keeps_nonce_proof(self):
+        original = atomic
+        def fail(path, raw, **kwargs):
+            if path.name == 'command-000.json' and b'"RUNNING"' in raw:raise OSError('Controlled metadata write failure')
+            return original(path, raw, **kwargs)
+        with patch('adp.execution_ports.atomic', side_effect=fail):
+            with self.assertRaisesRegex(ADPError, 'original stop/result reconciliation'):
+                git(self.root, 'status', '--porcelain', _execution=self.execution)
+        records = self.execution.stopped()
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]['intent']['phase'], 'STARTING')
+        self.assertTrue(records[0]['stop']['stopped'])
+        self.assertEqual(records[0]['stop']['capture']['launch_nonce'], records[0]['intent']['nonce'])
+
+    def test_missing_submitted_intent_or_owner_is_not_empty_nonlaunch_and_cannot_remint(self):
+        git(self.root, 'rev-parse', '--git-dir', _execution=self.execution)
+        (self.directory / 'command-000.json').unlink()
+        with self.assertRaisesRegex(ADPError, 'submitted local command intent is missing'):
+            self.execution.stopped()
+        with self.assertRaisesRegex(ADPError, 'cannot be reminted'):
+            LocalGitExecution(self.directory, self.owner, self.bound, create=True)
+        (self.directory / 'owner.json').unlink()
+        with self.assertRaisesRegex(ADPError, 'owner is unavailable; stop remains unknown'):
+            LocalGitExecution(self.directory, self.owner, self.bound)
+
+    def test_original_pre_submission_command_is_positive_nonlaunch_and_never_blindly_replayed(self):
+        pending = dict(ordinal=0, owner=self.owner, subject='a' * 64, nonce='b' * 32, phase='STARTING', pid=None, output_bytes=1048576)
+        atomic(self.directory / 'command-000.json', encode(pending), replace=False)
+        rows = self.execution.stopped()
+        self.assertTrue(rows[0]['nonlaunch'])
+        self.assertIsNone(rows[0]['stop'])
+        with self.assertRaisesRegex(ADPError, 'settle before a successor'):
+            git(self.root, 'status', '--porcelain', _execution=self.execution)
+
+    def test_existing_policy_and_git_effect_port_use_original_supervised_local_owner(self):
+        import execution_fixtures as fixtures
+        from adp.execution_types import Role
+        from adp.policy_types import Operation, Request
+        f = fixtures.ExecutionFixture('runTest');f.setUp();self.addCleanup(f.doCleanups)
+        c, admission = f.conductor, f.admissions[0]
+        generation = f.memory.observation()['state']['generation']
+        c._admit(admission, f.readiness.observe(), generation)
+        aid, job = c._job(admission, Role.DEVELOPER, generation)
+        result, job = c._worker(admission, aid, job, generation)
+        self.assertEqual(result.outcome, 'PASS')
+        c._project(admission).git_port.execution = self.execution
+        staged = c._action(admission, job, Request(Operation.STAGE, paths=('product.py',)), generation)
+        committed = c._action(admission, job, Request(Operation.COMMIT, summary=admission.summary), generation)
+        self.assertEqual((staged.status, committed.status), ('PRESENT', 'PRESENT'))
+        self.assertNotEqual(committed.revision, admission.expected_revision)
+        self.assertEqual(git(c._project(admission).root, 'rev-parse', 'HEAD').decode().strip(), committed.revision)
+        records = self.execution.stopped()
+        self.assertGreaterEqual(len(records), 8)
+        self.assertTrue(all(r['stop']['stopped'] and r['stop']['capture']['cli_started'] for r in records))

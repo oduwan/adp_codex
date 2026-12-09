@@ -16,7 +16,7 @@ SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 
 @measured("git.native")
 def git(path: Path, *args: str, input: bytes | None = None,
-        limit: int = 8 * 1024 * 1024) -> bytes:
+        limit: int = 8 * 1024 * 1024, _execution=None) -> bytes:
     env = os.environ.copy()
     # Do not inherit an unrelated caller's index, worktree, or repository.
     for key in list(env):
@@ -24,11 +24,14 @@ def git(path: Path, *args: str, input: bytes | None = None,
             del env[key]
     env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0",
                GIT_CONFIG_NOSYSTEM="1")
+    argv = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+        "-c", "protocol.ext.allow=never", "-c", "core.attributesFile=/dev/null",
+        "-c", "commit.gpgsign=false", "-C", str(path), *args]
+    if _execution is not None:
+        return _execution.run(argv, env, input, limit)
     try:
         with subprocess.Popen(
-            ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
-             "-c", "protocol.ext.allow=never", "-c", "core.attributesFile=/dev/null",
-             "-c", "commit.gpgsign=false", "-C", str(path), *args],
+            argv,
             stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
             # Git does not apply sharedRepository permissions to every artifact
             # (notably linked-worktree metadata). Keep creation private in this

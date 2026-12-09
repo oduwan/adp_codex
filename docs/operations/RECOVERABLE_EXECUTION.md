@@ -261,6 +261,19 @@ remains UNKNOWN while cleanup still attempts every independently tracked child.
 Terminal status labels alone do not release ownership. These stop fences do not
 yet establish the remaining general attempt/validation lifecycle integration.
 
+Local Git effects can bind the existing `GitExecutionPort` to their original
+LOCAL attempt through `LocalGitExecution`. This narrow port option uses the
+existing native supervisor, bounded output and descendant reaping. Its private
+action owner retains a command ordinal before launch and nonce-bound stop
+receipts; it does not coordinate attempts or grant policy authority. A missing
+submitted command intent/stop remains UNKNOWN. A positively prepared command
+or completed native launch failure records nonlaunch without fabricating a
+supervisor receipt. Neither stopped failure nor missing output authorizes
+another command under that failed execution owner. Exact facts remain readable
+after expiry; new execution remains bounded by the original monotonic clock.
+Personal stage separation, local factual settlement and bounded readback
+composition remain necessary consumers of this port option.
+
 ### E current-request classification boundary
 
 The personal HTTP owner now produces a typed `RequestNotLaunched` only after a

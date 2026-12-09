@@ -3,25 +3,167 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import selectors
+import secrets
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 from contextlib import contextmanager
+from copy import deepcopy
 from pathlib import Path
 
 from .config import load_json, remote_identity, safe_path
 from .discovery_schema import digest
-from .errors import ADPError
+from .errors import ADPError, GitError
 from .execution_types import ExternalObservation, ValidationResult
 from .git import author, git, value
 from .guard_types import Outcome, data
 from .policy_adapters import working_tree_digest
 from .policy_types import Effect, Operation, OutcomeCount
 from .schema import decode, encode, fields, integer, require
-from .storage import atomic, locked
+from .storage import atomic, locked, mkdir_private
+
+
+class LocalGitExecution:
+    """Finite native commands under one existing local action/Guard owner.
+
+    Private intent-bound process receipts supply facts only. Canonical attempts,
+    settlement and successor admission remain in the original Guard.
+    """
+    def __init__(self, directory, owner, bound, *, create=False):
+        from .guard_schema import attempt_clock
+        from .execution_schema import fingerprint
+        attempt_clock(bound)
+        fingerprint(owner)
+        require(bound['kind'] == 'LOCAL', 'A local operation needs its original LOCAL clock')
+        self.directory, self.owner, self.bound = safe_path(directory), owner, deepcopy(bound)
+        binding = dict(schema_version=1, owner=owner, clock=self.bound)
+        path = self.directory / 'owner.json'
+        if create:
+            require(not self.directory.exists(), 'A local execution owner cannot be reminted')
+            mkdir_private(self.directory, parents=True)
+            atomic(path, encode(dict(binding, commands=0)), replace=False)
+        require(self.directory.exists() and self.directory.stat().st_uid == os.getuid()
+            and self.directory.stat().st_mode & 0o777 == 0o700, 'Retain the protected original local execution directory')
+        self.binding = binding
+        self._owner()
+
+    def _owner(self):
+        try:
+            row = load_json(self.directory / 'owner.json')
+        except OSError:
+            raise ADPError('Original local execution owner is unavailable; stop remains unknown') from None
+        fields(row, 'schema_version owner clock commands')
+        from .guard_schema import attempt_clock
+        attempt_clock(row['clock'])
+        require(type(row['schema_version']) is int and all(row[k] == v for k,v in self.binding.items())
+            and type(row['commands']) is int and 0 <= row['commands'] <= 128,
+            'Original local execution binding changed')
+        return row
+
+    def observations(self):
+        paths = sorted(self.directory.glob('command-*.json'))
+        owner = self._owner()
+        require(owner['commands'] <= len(paths) <= min(128, owner['commands'] + 1), 'Original submitted local command intent is missing')
+        rows = []
+        for index, path in enumerate(paths):
+            row = load_json(path, 8192)
+            fields(row, 'ordinal owner subject nonce phase pid output_bytes' + (' nonlaunch_at_ms' if row.get('phase') == 'NOT_LAUNCHED' else ''))
+            require(path.name == 'command-%03d.json' % index and type(row['ordinal']) is int and row['ordinal'] == index and row['owner'] == self.owner
+                and row['phase'] in ('STARTING', 'RUNNING', 'NOT_LAUNCHED') and type(row['nonce']) is str and len(row['nonce']) == 32,
+                'Original local command binding changed')
+            from .execution_schema import fingerprint
+            fingerprint(row['subject'])
+            require(all(c in '0123456789abcdef' for c in row['nonce'])
+                and (row['pid'] is None if row['phase'] in ('STARTING', 'NOT_LAUNCHED') else type(row['pid']) is int and row['pid'] > 0)
+                and type(row['output_bytes']) is int and 0 < row['output_bytes'] <= 1048576,
+                'Original local command launch identity differs')
+            nonlaunch = row['phase'] == 'NOT_LAUNCHED'
+            if nonlaunch:
+                require(type(row['nonlaunch_at_ms']) is int and row['nonlaunch_at_ms'] >= self.bound['started_ms'],
+                    'Original positively observed local nonlaunch timing differs')
+            stop_path = self.directory / ('stop-%03d.json' % index)
+            stop = load_json(stop_path, 8192) if stop_path.exists() else None
+            prepared = index == owner['commands']
+            if prepared:
+                require(row['phase'] == 'STARTING' and row['pid'] is None and stop is None,
+                    'Unsubmitted local command conflicts with native launch evidence')
+            capture = stop.get('capture', {}) if type(stop) is dict else {}
+            positive = (type(stop) is dict and stop.get('stopped') is True and stop.get('request_digest') == row['subject']
+                and (row['pid'] is None or stop.get('pid') == row['pid']) and capture.get('launch_nonce') == row['nonce']
+                and capture.get('domain') == self.bound['domain'] and type(capture.get('started_ms')) is int
+                and type(capture.get('stopped_ms')) is int and capture['stopped_ms'] >= capture['started_ms'] >= self.bound['started_ms']
+                and type(capture.get('cli_started')) is bool and type(stop.get('pid')) is int and stop['pid'] > 0
+                and type(capture.get('bytes')) is int and 0 <= capture['bytes'] <= row['output_bytes'] + 1
+                and type(capture.get('samples')) is int and 0 <= capture['samples'] <= capture['bytes'])
+            require(not nonlaunch or stop is None, 'Positive local nonlaunch conflicts with a supervisor receipt')
+            rows.append(dict(intent=row, stop=stop if positive else None, nonlaunch=nonlaunch or prepared))
+        return rows
+
+    def stopped(self):
+        rows = self.observations()
+        require(all(row['stop'] is not None or row['nonlaunch'] for row in rows), 'Original local command stop receipt is missing or unconfirmed')
+        return rows
+
+    def run(self, argv, environment, input, limit):
+        from .runtime_limits import attempt_remaining
+        from .execution_supervisor import launch_mask
+        rows = self.stopped()  # A cold unknown command cannot overlap any successor command.
+        require(all(not row['nonlaunch'] and row['stop']['status'] == 'EXITED' and row['stop']['cli_exit'] == 0 for row in rows),
+            'Original local command failed; settle before a successor')
+        require(len(rows) < 128, 'Local command evidence limit exhausted')
+        remaining = attempt_remaining(self.bound) / 1000
+        index, nonce = len(rows), secrets.token_hex(16)
+        cap = min(limit, 1048576)
+        subject = digest(dict(owner=self.owner, ordinal=index, argv=argv, input=hashlib.sha256(input or b'').hexdigest(), nonce=nonce, output_bytes=cap))
+        path = self.directory / ('command-%03d.json' % index)
+        stop_path, output_path = self.directory / ('stop-%03d.json' % index), self.directory / ('output-%03d.bin' % index)
+        row = dict(ordinal=index, owner=self.owner, subject=subject, nonce=nonce, phase='STARTING', pid=None, output_bytes=cap)
+        atomic(path, encode(row), replace=False)
+        owner = self._owner()
+        require(owner['commands'] == index, 'Local command ordinal changed before submission')
+        owner['commands'] += 1
+        atomic(self.directory / 'owner.json', encode(owner))  # Before Popen, independent of the child receipt.
+        command = (sys.executable, str(Path(__file__).with_name('execution_supervisor.py')),
+            '--receipt', str(stop_path), '--request-digest', subject, '--seconds', str(max(1, math.ceil(remaining))),
+            '--monotonic-deadline', str((self.bound['started_ms'] + self.bound['limit_ms']) / 1000),
+            '--output', str(output_path), '--output-bytes', str(min(limit, 1048576)), '--output-samples', '1000',
+            '--launch-nonce', nonce, '--', *argv)
+        process = None
+        try:
+            try:
+                with launch_mask():
+                    process = subprocess.Popen(command, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment, umask=0o077, start_new_session=True)
+            except OSError:
+                if process is None:  # Completed native Popen failure, never a missing receipt inference.
+                    row.update(phase='NOT_LAUNCHED', nonlaunch_at_ms=int(time.monotonic() * 1000));atomic(path, encode(row))
+                raise
+            row.update(phase='RUNNING', pid=process.pid);atomic(path, encode(row))
+            try:
+                process.communicate(input=input, timeout=max(.001, attempt_remaining(self.bound) / 1000) + 6)
+            except BaseException:
+                if process.poll() is None:os.kill(process.pid, signal.SIGTERM)
+                process.wait(timeout=8)
+                raise
+            stopped = self.stopped()[-1]['stop']
+            require(stopped['status'] == 'EXITED' and stopped['cli_exit'] == 0, 'Local Git command did not complete successfully')
+            output = output_path.read_bytes()
+            require(len(output) <= min(limit, 1048576) and hashlib.sha256(output).hexdigest() == stopped['capture']['sha256'],
+                'Local Git output differs from original stopped capture')
+            return output
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise GitError('Local Git execution requires original stop/result reconciliation') from error
+        finally:
+            if process is not None and process.poll() is None:
+                try:
+                    os.kill(process.pid, signal.SIGTERM);process.wait(timeout=8)
+                finally:
+                    self.stopped()
 
 
 class UnconfirmedValidation(ADPError):
@@ -93,9 +235,10 @@ class GitExecutionPort:
     Immutable object transfer is followed by update-ref's exact old-SHA CAS.
     No force/lease option or unadvertised temporary ref is used.
     """
-    def __init__(self, config, *, local_remotes=(), bound_git_directory=None):
+    def __init__(self, config, *, local_remotes=(), bound_git_directory=None, execution=None):
         self.config = config
         self.root = config.root
+        self.execution = execution
         self.bound_git_directory = safe_path(bound_git_directory) if bound_git_directory is not None else None
         if self.bound_git_directory is not None:
             require(value(self.root, "rev-parse", "--absolute-git-dir") == str(self.bound_git_directory),
@@ -114,10 +257,10 @@ class GitExecutionPort:
                     "Pinned product Git administration changed")
         prefix = (("--git-dir", str(self.bound_git_directory), "--work-tree", str(self.root))
                   if self.bound_git_directory is not None else ())
-        return git(self.root, *prefix, *args, **kwargs)
+        return git(self.root, *prefix, *args, _execution=self.execution, **kwargs)
 
     def _value(self, *args):
-        if self.bound_git_directory is None:
+        if self.bound_git_directory is None and self.execution is None:
             return value(self.root, *args)
         return self._git(*args).decode("utf-8", "strict").strip()
 
@@ -129,7 +272,7 @@ class GitExecutionPort:
         return hashlib.sha256(self._git("ls-files", "--stage", "-z")).hexdigest()
 
     def _working_tree_digest(self):
-        if self.bound_git_directory is None:
+        if self.bound_git_directory is None and self.execution is None:
             return working_tree_digest(self.root)
         return working_tree_digest(self.root, git_reader=self._reader)
 
