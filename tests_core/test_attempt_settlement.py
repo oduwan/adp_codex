@@ -460,3 +460,31 @@ class AttemptSettlementTests(unittest.TestCase):
             state["generation"], state["progress_guard"]["task_epochs"][key("legacy")], task["iteration"], ("fixture:coordinator",))
         with self.assertRaisesRegex(ADPError, "Unresolved original attempt cannot dispatch"):
             ReservedSafety(self.guard, permit).observe(claim)
+        self.assert_legacy_transitions_cannot_clear_facts("legacy", identifier, permit, facts)
+
+    def assert_legacy_transitions_cannot_clear_facts(self, task_id, identifier, permit, facts):
+        original_time = self.f.now
+        for at in (original_time, original_time + 10000):
+            self.f.now = at
+            measured = Observation(Outcome.UNKNOWN, ("fixture:caller-only-observation",), ("done",))
+            before = self.memory.observation()
+            for operation in (lambda: self.guard.observe(task_id, identifier, permit, measured),
+                    lambda: self.guard.observe_stage(task_id, identifier, permit, measured),
+                    lambda: self.guard.abandon(task_id, identifier, evidence_reference="fixture:caller-only-abandonment")):
+                with self.assertRaisesRegex(ADPError, "authenticated settlement refinement"):
+                    operation()
+                self.assertEqual(self.memory.observation(), before)
+        refined = dict(facts, dispatch="DISPATCHED", stop="STOPPED", effect="ABSENT", outcome="ERROR",
+            observed_at=self.f.now, evidence=[*facts["evidence"], "fixture:authentic-original-stop"])
+        proof = self.authority.attest(self.guard.settlement_subject(task_id, identifier, permit, refined), "settlement")
+        self.guard.settle(task_id, identifier, permit, refined, proof)
+        item = self.guard._snapshot(task_id, identifier)[2]
+        self.assertIsNone(item["active"])
+        self.assertEqual(item["last"]["settlement"]["facts"], refined)
+        self.f.now = original_time
+
+    def test_retained_lineage_facts_cannot_be_erased_by_observe_stage_or_abandon_even_late(self):
+        facts = self.facts(dispatch="UNKNOWN", stop="UNKNOWN", effect="UNKNOWN", outcome="UNKNOWN",
+            evidence=["fixture:authentic-original-uncertainty"])
+        self.settle(facts)
+        self.assert_legacy_transitions_cannot_clear_facts("task", self.identifier, self.permit, facts)

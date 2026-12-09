@@ -764,6 +764,7 @@ class ProgressGuard:
             active = item["active"]
             if active is None or active["id"] != permit.token:
                 raise Conflict("Attempt token is absent, stale or already terminal")
+            require("facts" not in active, "Retained original facts require authenticated settlement refinement")
             now = self._now()
             risk = measured.risk if isinstance(measured.risk, str) and measured.risk in (
                 "safety", "authority", "contamination", "containment") else None
@@ -839,6 +840,7 @@ class ProgressGuard:
             raise GuardRefusal(self._decision(identifier, state, task, item))
         active = item["active"]
         require(active is not None, "There is no reserved attempt to abandon")
+        require("facts" not in active, "Retained original facts require authenticated settlement refinement")
         expired = self._now() < active["started"] or self._now() > active["deadline"]
         measured = data(Observation(Outcome.UNKNOWN, (evidence_reference,), tuple(item["unresolved"])))
         self._account(item, active["action"], measured, False)
