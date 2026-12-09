@@ -214,6 +214,13 @@ class ProgressGuard:
         if item["active"] is not None:
             kind = DecisionKind.FORENSIC_REQUIRED
             reason = "Finish or explicitly abandon the reserved attempt; replacement workers cannot bypass it"
+        elif item['mode'] == 'forensic' and item['forensic_round'] >= 2 and item['request'] is None:
+            kind = DecisionKind.OPERATOR_DECISION_REQUIRED
+            reason = 'No reassessment allowance remains; retained current independent progress or an operator decision is required'
+        elif (item['mode'] == 'ready' and 'execution_step' not in item['plan']
+                and item['last'] is not None and 'settlement' in item['last']):
+            kind = DecisionKind.OPERATOR_DECISION_REQUIRED
+            reason = 'Original bounded plan execution binding is missing; no implicit dispatch'
         campaign = item["campaign"]
         if campaign and campaign["stopped"] is None and None in campaign["results"]:
             kind = DecisionKind.FORENSIC_REQUIRED
@@ -384,6 +391,14 @@ class ProgressGuard:
             require(resources is not None or item['last'] is None or 'settlement' not in item['last'],
                 'Factual legacy settlement grants no execution; explicit finite resource admission is required')
             logical = logical_step or digest({"context": self._context(state, task), "requirement": identifier})
+            last = item['last']
+            if item['mode'] == 'ready':
+                plan = item['plan']
+                require('execution_step' in plan or last is None or 'settlement' not in last,
+                    'Original bounded plan execution binding is missing; no implicit dispatch')
+                step = plan.get('execution_step')
+                require(step is None or _successor is not None and logical == step,
+                    'The executed bounded plan requires its original logical step and authenticated successor')
             predecessor = None
             if resources is not None:
                 from .guard_schema import lineage
@@ -433,6 +448,7 @@ class ProgressGuard:
                 plan = item["plan"]["report"]["plan"]
                 require(proposal.hypothesis == plan["action"] and proposal.exit_criteria == plan["pass_means"],
                         "Bounded action must match the independently reviewed discriminating plan")
+                item['plan']['execution_step'] = logical
                 require(all(proposed[k] <= plan[k] for k in ("seconds", "samples", "payload_bytes")),
                         "Reviewed action containment cannot be raised")
             elif proposal.kind == ActionKind.DIAGNOSTIC and proposal.exit_criteria is None:
@@ -936,7 +952,7 @@ class ProgressGuard:
             if existing is not None and existing["context"] == context:
                 return copy.deepcopy(existing)
             if existing is None:
-                require(item["forensic_round"] < 2, "No further forensic reassessment is permitted")
+                if item['forensic_round'] >= 2:raise GuardRefusal(self._decision(identifier, state, task, item))
                 item["forensic_round"] += 1
             baseline = digest(item)
             from_campaign = item["last_event"] == "campaign"
@@ -976,7 +992,7 @@ class ProgressGuard:
             self._verify(evidence, "forensic", digest({"request": request, "report": result_data}),
                          authors=item["authors"])
             item["plan"] = {"report": result_data, "reviewer": evidence.reviewer,
-                            "reference": evidence.reference}
+                            "reference": evidence.reference, 'execution_step': None}
             if result.classification in (Classification.SCOPE_MISMATCH, Classification.DEPENDENCY_DEFECT):
                 self._terminal(item, "Independent finding requires the responsible owner/operator; no in-scope execution admitted")
             elif result.plan is None:

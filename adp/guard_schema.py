@@ -352,7 +352,10 @@ def record(value: dict, identifier: str, repository_id: str | None = None) -> No
             string(request["cause"], 128)
         string(request["reason"], 512)
     if value["plan"] is not None:
-        fields(value["plan"], "report reviewer reference")
+        fields(value["plan"], "report reviewer reference" + (' execution_step' if 'execution_step' in value['plan'] else ''))
+        if 'execution_step' in value['plan']:
+            step = value['plan']['execution_step']
+            require(step is None or type(step) is str and KEY.fullmatch(step), 'Original bounded execution step is invalid')
         report(value["plan"]["report"])
         string(value["plan"]["reviewer"], 128)
         string(value["plan"]["reference"])
@@ -410,6 +413,8 @@ def record(value: dict, identifier: str, repository_id: str | None = None) -> No
         and (facts["risk"] is not None or any(amount > active["action"][name] for name, amount in facts.get("usage", {}).items())))
     if active is not None and active["bounded"]:
         require(value["mode"] == "running" or fenced, "Bounded reservation has an inconsistent mode")
+        if value['plan'] is not None and 'execution_step' in value['plan'] and 'lineage' in active:
+            require(value['plan']['execution_step'] == active['lineage']['logical_step'], 'Bounded reservation changed its original execution step')
     if value["mode"] in ("unsafe", "operator"):
         require(active is None or fenced, "Terminal guard cannot retain an actionable reservation")
         require(value["campaign"] is None or value["campaign"]["active_case"] is None,

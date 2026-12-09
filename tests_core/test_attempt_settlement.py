@@ -568,3 +568,62 @@ class AttemptSettlementTests(unittest.TestCase):
         self.assertEqual(exhausted.exception.reason, 'ATTEMPT_LIMIT_EXHAUSTED')
         self.assertEqual(other.memory.observation(), before)
         self.assertEqual(other.item()['resources']['used']['attempts'], 4)
+
+    def test_executed_bounded_plan_cannot_restart_under_an_alternate_logical_label(self):
+        other = self.bounded_attempt()
+        from adp.schema import bundle
+        active = other.memory.observation()
+        changed = deepcopy(active['state'])
+        changed['progress_guard']['requirements'][other.identifier]['plan']['execution_step'] = digest('wrong-active-plan-step')
+        with self.assertRaisesRegex(ADPError, 'changed its original execution step'):
+            bundle(changed, active['tasks'], other.memory.repository_id)
+        other.settle(other.facts(dispatch='DISPATCHED', stop='STOPPED', effect='NONE', outcome='PASS'))
+        before = other.memory.observation()
+        self.assertFalse(other.guard.retryable(other.item()['last']['settlement']['facts']))
+        logical = digest('invented-alternate-label')
+        proof = other.authority.attest(other.guard.logical_stage_subject('task', other.identifier, logical, other.action), 'logical-stage')
+        with self.assertRaisesRegex(ADPError, 'original logical step and authenticated successor'):
+            other.guard.begin('task', other.identifier, other.action, logical_step=logical, stage_evidence=proof)
+        with self.assertRaisesRegex(ADPError, 'not positively settled and eligible'):other.successor()
+        self.assertEqual(other.memory.observation(), before)
+
+    def second_bounded_judgment(self, outcome):
+        other = self.bounded_attempt()
+        other.settle(other.facts(dispatch='DISPATCHED', stop='STOPPED', effect='NONE', outcome='FAIL', verdict='FAIL',
+            result='fixture:first-bounded-failed-judgment'))
+        request = other.guard.request_forensic('task', other.identifier)
+        plan = ForensicPlan(other.action.hypothesis, other.action.exit_criteria, 'actual failure persists',
+            'uncertainty retained', ('safety', 'deadline'), seconds=5, samples=4, payload_bytes=100)
+        report = ForensicReport(request['id'], Classification.UNCLASSIFIED, ('fixture:second-independent-plan',), 'Second bounded review', plan)
+        proof = other.authority.attest(other.guard.forensic_subject('task', other.identifier, report), 'forensic')
+        other.guard.accept_forensic('task', other.identifier, report, proof)
+        logical = digest('new-independently-reviewed-plan-root')
+        proof = other.authority.attest(other.guard.logical_stage_subject('task', other.identifier, logical, other.action), 'logical-stage')
+        other.permit = other.guard.begin('task', other.identifier, other.action, logical_step=logical, stage_evidence=proof)
+        other.bind(other.permit)
+        facts = other.facts(dispatch='DISPATCHED', stop='STOPPED', effect='NONE', outcome=outcome, verdict=outcome,
+            result='fixture:second-authentic-bounded-judgment')
+        other.settle(facts)
+        return other, facts
+
+    def test_second_failed_bounded_judgment_reports_operator_instead_of_unavailable_reassessment(self):
+        other, facts = self.second_bounded_judgment('FAIL')
+        self.assertEqual(other.item()['forensic_round'], 2)
+        self.assertEqual(other.guard.inspect('task', other.identifier).kind, DecisionKind.OPERATOR_DECISION_REQUIRED)
+        before = other.memory.observation()
+        with self.assertRaises(GuardRefusal) as exhausted:other.guard.request_forensic('task', other.identifier)
+        self.assertEqual(exhausted.exception.decision.kind, DecisionKind.OPERATOR_DECISION_REQUIRED)
+        self.assertEqual(other.memory.observation(), before)
+        self.assertFalse(other.guard.retryable(facts))
+
+    def test_second_bounded_pass_still_needs_and_allows_authentic_current_progress(self):
+        other, facts = self.second_bounded_judgment('PASS')
+        self.assertEqual(other.guard.inspect('task', other.identifier).kind, DecisionKind.OPERATOR_DECISION_REQUIRED)
+        self.assertFalse(other.item()['last']['settlement']['accepted'])
+        measured = Observation(Outcome.PASS, tuple(facts['evidence']), ('done',),
+            progress=Progress(ProgressKind.CORRECTION_APPROVED, 'second-current-exact-review', tuple(facts['evidence'])))
+        proof = other.authority.attest(other.guard.progress_subject('task', other.identifier, other.permit, measured), 'progress')
+        other.guard.accept_settled('task', other.identifier, other.permit, measured, evidence=proof)
+        self.assertEqual(other.guard.inspect('task', other.identifier).kind, DecisionKind.ALLOW)
+        self.assertTrue(other.item()['last']['settlement']['accepted'])
+        self.assertEqual(other.item()['resources']['used']['attempts'], 5)

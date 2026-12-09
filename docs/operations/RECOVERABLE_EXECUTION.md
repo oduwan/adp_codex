@@ -259,6 +259,13 @@ independent logical plan, and require an authenticated successor with remaining
 physical, role and resource allowance. Genuine failed judgments require their
 remaining reassessment; retained successful judgments still need fresh current
 independent progress. Unknown stops and genuine hazards keep their fences.
+Each accepted bounded plan binds one execution step at its first reservation;
+an alternate label cannot restart that executed plan. A newly independent plan
+can bind its own first step. After the second bounded judgment, no further
+reassessment is advertised: status requires an operator decision or authentic
+current progress from the retained judgment. Selecting such progress does not
+reset physical, role, task or request usage. Missing old execution binding stays
+missing and grants no implicit dispatch.
 
 The general Conductor durably distinguishes its newly prepared request from a
 submitted request with missing runtime telemetry. Cleanup and handoff authenticate
