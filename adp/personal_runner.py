@@ -1163,7 +1163,7 @@ class PersonalCoordinator:
             read = lambda *args: git(root, *args, _execution=readback).decode('utf-8', 'strict').strip()
             return (read('rev-parse', '--show-toplevel'), read('rev-parse', '--absolute-git-dir'),
                 read('rev-parse', '--path-format=absolute', '--git-common-dir'))
-        self.check_administration(_reader=lambda root: native_administration(root, _paths=paths))
+        self.check_administration(self.record(), _reader=lambda root: native_administration(root, _paths=paths))
 
     def checks(self):
         return tuple(typed(RequiredCheck, row) for row in self.personal.plan["checks"])
