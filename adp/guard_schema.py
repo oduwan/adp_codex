@@ -169,7 +169,7 @@ def attempt_facts(value):
     integer(value["observed_at"])
     integer(value["elapsed_ms"])
     if value["stopped_at"] is not None:integer(value["stopped_at"])
-    require(value["verdict"] is None or value["result"] is not None and value["verdict"] == value["outcome"],
+    require(value["verdict"] is None or value["result"] is not None,
             "A product judgment needs its authentic retained result")
     if value["dispatch"] == "NOT_DISPATCHED":
         require(value["stop"] == "NOT_STARTED" and value["result"] is None and value["verdict"] is None

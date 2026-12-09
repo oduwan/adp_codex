@@ -214,6 +214,22 @@ class AttemptSettlementTests(unittest.TestCase):
             self.settle(facts)
         self.assertIsNotNone(self.item()["active"])
 
+    def test_refinement_preserves_known_timeout_separately_from_late_judgment(self):
+        facts = self.facts(dispatch="DISPATCHED", stop="UNKNOWN", effect="UNKNOWN", outcome="TIMEOUT",
+            evidence=["fixture:actual-timeout"], elapsed_ms=5000)
+        self.settle(facts)
+        positive = {**facts, "stop": "STOPPED", "effect": "ABSENT",
+            "evidence": [*facts["evidence"], "fixture:later-authentic-stop-result"],
+            "result": "runtime:late-pass", "verdict": "PASS"}
+        before = self.memory.observation()
+        with self.assertRaisesRegex(ADPError, "cannot be contradicted"):
+            self.settle({**positive, "outcome": "ERROR"})
+        self.assertEqual(self.memory.observation(), before)
+        self.settle(positive)
+        retained = self.item()["last"]["settlement"]["facts"]
+        self.assertEqual((retained["outcome"], retained["verdict"]), ("TIMEOUT", "PASS"))
+        self.assertIsNone(self.item()["approval"])
+
     def test_crash_before_successor_commit_retains_the_original_charge(self):
         self.settle(self.facts())
         before = self.memory.observation()

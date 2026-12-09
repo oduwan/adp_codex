@@ -469,7 +469,7 @@ class ProgressGuard:
                 require(set(old["evidence"]) <= set(facts["evidence"]) and facts["elapsed_ms"] >= old["elapsed_ms"],
                         "Refinement cannot erase prior evidence or resource usage")
                 require(all(old[n] in ("UNKNOWN", None) or old[n] == facts[n]
-                    for n in ("dispatch", "stop", "result", "effect", "verdict", "stopped_at", "risk")),
+                    for n in ("dispatch", "stop", "result", "effect", "verdict", "outcome", "stopped_at", "risk")),
                     "Authentic earlier facts cannot be contradicted")
             if facts["stop"] == "UNKNOWN" or facts["effect"] in ("UNKNOWN", "CONFLICTING"):
                 active["facts"] = copy.deepcopy(facts)
@@ -479,7 +479,7 @@ class ProgressGuard:
             measured = data(Observation(Outcome(facts["outcome"]), tuple(facts["evidence"]), tuple(item["unresolved"]),
                 risk=facts["risk"], elapsed_seconds=(facts["elapsed_ms"] + 999) // 1000))
             if facts["verdict"] is not None:
-                self._account(item, active["action"], measured, False)
+                self._account(item, active["action"], {**measured, "outcome": facts["verdict"]}, False)
             item["last_event"] = "attempt"
             item["last"] = {"context": active["context"], "action": active["action"], "observation": measured,
                 "counters": copy.deepcopy(item["counters"]), "settlement": {"facts": copy.deepcopy(facts),
