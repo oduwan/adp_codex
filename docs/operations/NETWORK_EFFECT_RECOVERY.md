@@ -188,3 +188,30 @@ six remaining slots and refuses five slots; mandatory policy/ref/credential read
 are still charged by the real operation. That six-slot decision is not a claim that
 the entire operation, including those reads, can finish with only six requests.
 No quota, approval protocol, ledger or recovery framework is added.
+
+## R1a/R4a original observation and handoff ordering
+
+Presence cannot override authenticated native nonexecution, final HTTP nonlaunch
+or documented rejection, even before Guard facts have been projected. The shared
+observer checks the original bound service/claim and native facts before entering
+its canonical transaction; a refusal leaves the owning view usable for factual
+settlement. Canonical negatives are checked again at projection. Native negatives
+precede presence in factual classification. Original personal submit finally paths
+settle known facts even when observation refuses. A stopped uncertain final effect
+can still adopt authentic exact applied-response-loss readback; unknown stop cannot.
+
+Ordinary general publication reconciles an active external token through its exact
+original row and authentic stop before using the retained coordination parent's
+approval path or admitting new work. It never uses the settled parent's permit as
+active external authority. Current approval and fresh policy remain necessary for
+new execution. Observation-only completed effects do not disturb another frontier.
+
+When final REPORT is already successfully settled but its return was lost, its
+exact current frontier and the original nonexecuting coordination facts permit
+completion of the existing delivery/projection only. Original NOT_STARTED/NONE and
+result=None remain intact; no Worker judgment or extra physical attempt is invented.
+The existing idempotent M1 delivery also authenticates an already accepted original
+publication envelope after the old deliver-before-measure gap. Failed/unknown or
+unrelated active frontiers, changed source and unavailable current approval remain
+fenced. This uses the existing owners, with no new persistent field or resource
+policy; F/G composition and live target acceptance are not implied.

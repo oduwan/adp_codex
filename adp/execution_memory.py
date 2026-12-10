@@ -238,7 +238,7 @@ class ExecutionJournal:
                 "Original response belongs to another subject, owner or claim")
         return receipt
 
-    def observe_effect(self, identifier, expected, observation, baseline, *, binding, witness=None, persist=None, actor=None):
+    def observe_effect(self, identifier, expected, observation, baseline, *, binding, witness=None, persist=None, actor=None, service=None):
         """Retain exact authenticated presence before unrelated future checks.
 
         The native observer, not an ACK or caller-supplied diagnostic count,
@@ -300,24 +300,40 @@ class ExecutionJournal:
                         and all(str(ref["repo"]["id"]) == str(target.database_id)
                             and ref["repo"]["node_id"] == target.node_id and ref["repo"]["full_name"] == target.owner + "/" + target.name
                             for ref in (pull["head"], pull["base"])), "Original PR repository/source witness differs")
+        def original_facts(state, action):
+            effect = action.get('effect')
+            if effect is None or effect['permit'] is None:return None
+            token = effect['permit']['token']
+            def at(item):
+                facts = ((item['active'] or {}).get('facts') if (item['active'] or {}).get('id') == token else
+                    (item['last'] or {}).get('settlement', {}).get('facts'))
+                return facts if facts is not None and facts['attempt'] == token else None
+            facts = at(state['progress_guard']['requirements'][effect['seed']['requirement']])
+            if facts is None and effect['facts_checkpoint'] is not None:
+                original, _ = self.memory._read_ref(effect['facts_checkpoint'])
+                facts = at(original['progress_guard']['requirements'][effect['seed']['requirement']])
+            return facts
+        def compatible(facts):
+            require(facts is None or facts['effect'] not in ('NONE','ABSENT','REJECTED'),
+                'Later presence contradicts original settled nonexecution/absence/rejection; requalification required')
+        state = self.inspect()['state']
+        current = state['execution']['actions'].get(identifier,{})
+        if current.get('effect',{}).get('permit') is not None:
+            compatible(original_facts(state,current))
+            require(service is not None and service.target == target and service.journal is not None
+                and service.control == service.journal.memory.control == self.memory.control,
+                'Original native service/journal binding differs')
+            # Refuse native negatives before the canonical transaction, so the
+            # owning view remains available for factual settlement in finally.
+            native = self.effect_facts(identifier,service)
+            require(native['effect'] not in ('NONE','ABSENT','REJECTED'),
+                'Presence contradicts original native nonexecution/absence/rejection; requalification required')
+            require(native['stop'] == 'STOPPED', 'Original native stop is unconfirmed; presence cannot be projected')
         def retain(execution, state, tasks):
             action, _ = self._effect(execution, state, tasks, identifier, expected, baseline)
             self._claim(identifier, action, binding)
             require(action["status"] in ("SUBMITTED", "OBSERVED"), "No submitted original effect to reconcile")
-            effect = action.get('effect')
-            if effect is not None and effect['permit'] is not None:
-                token = effect['permit']['token']
-                item = state['progress_guard']['requirements'][effect['seed']['requirement']]
-                def original_facts(item):
-                    facts = ((item['active'] or {}).get('facts') if (item['active'] or {}).get('id') == token else
-                        (item['last'] or {}).get('settlement', {}).get('facts'))
-                    return facts if facts is not None and facts['attempt'] == token else None
-                facts = original_facts(item)
-                if facts is None and effect['facts_checkpoint'] is not None:
-                    original, _ = self.memory._read_ref(effect['facts_checkpoint'])
-                    facts = original_facts(original['progress_guard']['requirements'][effect['seed']['requirement']])
-                require(facts is None or facts['effect'] not in ('NONE','ABSENT','REJECTED'),
-                    'Later presence contradicts original settled nonexecution/absence/rejection; requalification required')
+            compatible(original_facts(state,action))
             newly = action["status"] != "OBSERVED"
             if not newly:
                 require(action["observation"] == data(observation), "Original observed effect changed")
@@ -589,7 +605,7 @@ class ExecutionJournal:
         final = native['final_request'] if native is not None else None
         safe = native is not None and confirmed and (native['phase'] != 'EFFECT'
             or final is not None and final['status'] == 'NOT_LAUNCHED')
-        rejected=native is not None and confirmed and not safe and not present and service.rejected(identifier)
+        rejected=native is not None and confirmed and not safe and service.rejected(identifier)
         clock = ((native['request'] or {}).get('stop_clock') if native is not None else None)
         elapsed = (max(0, clock['observed_ms'] - bound['started_ms'])
             if clock is not None and bound is not None and clock['domain'] == bound['domain'] else 0)
@@ -599,8 +615,8 @@ class ExecutionJournal:
         return dict(attempt=permit['token'], logical_step=effect['logical_step'], predecessor=effect['predecessor'],
             dispatch='NOT_DISPATCHED' if nonexecution else 'DISPATCHED' if confirmed else 'UNKNOWN',
             stop='NOT_STARTED' if nonexecution else 'STOPPED' if confirmed else 'UNKNOWN',
-            result=None, effect='NONE' if nonexecution else 'PRESENT' if present and confirmed else 'ABSENT' if safe else 'REJECTED' if rejected else 'UNKNOWN',
-            verdict=None, outcome='NOTRUN' if nonexecution else 'PASS' if present and confirmed else 'ERROR' if safe or rejected else 'UNKNOWN',
+            result=None, effect='NONE' if nonexecution else 'ABSENT' if safe else 'REJECTED' if rejected else 'PRESENT' if present and confirmed else 'UNKNOWN',
+            verdict=None, outcome='NOTRUN' if nonexecution else 'ERROR' if safe or rejected else 'PASS' if present and confirmed else 'UNKNOWN',
             evidence=['network:owner:' + digest(native), 'network:observation:' + digest(observation)],
             observed_at=self.clock() if observed_at is None else observed_at, stopped_at=None,
             stop_clock=clock if not nonexecution and confirmed else None, elapsed_ms=elapsed, risk=None)

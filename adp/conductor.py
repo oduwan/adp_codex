@@ -1088,7 +1088,7 @@ class Conductor:
         permit = typed(Permit,action['effect']['permit'])
         if action['operation'] == Operation.PUSH:
             binding = (port.service.target,port._claim_path(identifier),port._claim(identifier,action))
-            callback = lambda observed:self.journal.observe_effect(identifier,action,observed,permit.decision.baseline,binding=binding)
+            callback = lambda observed:self.journal.observe_effect(identifier,action,observed,permit.decision.baseline,binding=binding,service=port.service)
             return callback
         claim = dict(intent=identifier,generation=action['generation'],payload=digest(action['payload']),
             operation=action['operation'],repository=port.repository_id)
@@ -1097,7 +1097,7 @@ class Conductor:
             actor=port.actor_id or port._native_created.get(identifier,{}).get('actor')
             if action['operation'] == Operation.REPORT:witness=dict(comment=witness,actor=actor)
             self.journal.observe_effect(identifier,action,observed,permit.decision.baseline,
-                binding=binding,witness=witness,actor=actor)
+                binding=binding,witness=witness,actor=actor,service=port.service)
         return callback
 
     def _network_observe(self,admission,identifier,action,port):
@@ -2095,8 +2095,33 @@ class Conductor:
                 and value(project.root, "symbolic-ref", "HEAD") == task["source_ref"]
                 and not value(project.root, "status", "--porcelain", "--untracked-files=all"),
                 "Publication source drifted after exact-SHA review")
+        self._settle_network_facts(admission)
         assignment_id, job = self._job(admission, Role.COORDINATION, generation)
-        _, _, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
+        state, memory_task, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
+        if item['active'] is not None and item['active']['id'] != job['permit']['token']:
+            # The external effect owns this active token, not its settled parent.
+            # Read back only that original attempt before any new admission.
+            originals = [(aid,a) for aid,a in self.journal.inspect()['state']['execution']['actions'].items()
+                if (a.get('effect',{}).get('permit') or {}).get('token') == item['active']['id']
+                and a['task_key'] == key(admission.task_id) and a['generation'] == generation
+                and a['revision'] == task['revision'] and a['operation'] in (Operation.PUSH,Operation.PR,Operation.REPORT)
+                and a['effect']['seed']['requirement'] == self._requirement(admission)
+                and a['effect']['seed']['context'] == self.guard._context(state,memory_task)
+                and a['effect']['logical_step'] == self._network_logical(admission,a['operation'])]
+            require(len(originals) == 1,'Active publication effect has no exact original owner')
+            identifier,original = originals[0]
+            port = project.git_port if original['operation'] == Operation.PUSH else project.forge
+            proof = lambda purpose,subject,payload:self._effect_proof(admission,purpose,subject,payload)
+            facts = self.journal.settle_effect(identifier,self.guard,port.service,proof)
+            require(facts['stop'] == 'STOPPED' and facts['risk'] is None,
+                'Original external stop is unresolved; exact native stop evidence required')
+            try:
+                self._network_observe(admission,identifier,original,port)
+            finally:
+                facts = self.journal.settle_effect(identifier,self.guard,port.service,proof)
+            require(facts['stop'] == 'STOPPED' and facts['effect'] == 'PRESENT',
+                'Original external effect remains unresolved; exact reconciliation required')
+            _, _, item = self.guard._snapshot(admission.task_id,self._requirement(admission))
         if item["active"] is not None:
             provider, policy_context = self._policy(admission, typed(Permit, job["permit"]))
             require(provider.safety.observe(policy_context).approval is not None, "Current canonical exact-context M2 code approval is required before publication")
@@ -2147,10 +2172,24 @@ class Conductor:
                 execution["publications"][publication_id] = {"action": matches[0], "body_digest": digest(body), "reference": report.reference}
             self.journal.change(saved)
         assignment_id = next(aid for aid,j in self._task(admission)['jobs'].items() if j['request_id'] == job['request_id'])
+        settled_parent = job.get('facts_checkpoint') is not None
+        if settled_parent:
+            self._effect_parent(admission,job)
+            state,memory_task,item = self.guard._snapshot(admission.task_id,self._requirement(admission))
+            frontier = (item['last'] or {}).get('settlement',{}).get('facts')
+            require(task['kind'] == 'PRODUCT' and item['active'] is None and frontier is not None
+                and frontier['attempt'] == self.journal.effect_row(matches[0])['effect']['permit']['token']
+                and frontier['stop'] == 'STOPPED' and frontier['effect'] == 'PRESENT'
+                and item['last']['context'] == self.guard._context(state,memory_task) and job['result'] is None,
+                'Final publication coordination needs its exact successful REPORT frontier')
         job["receipt"] = "publication:" + job["request_id"]
-        job["result"] = data(WorkerResult(Outcome.PASS, False, (), "Observed product publication"))
+        if not settled_parent:
+            job["result"] = data(WorkerResult(Outcome.PASS, False, (), "Observed product publication"))
+        # A settled nonexecuting parent only projects the exact observed product
+        # outcome. Its original NOT_STARTED facts remain; no Worker judgment or
+        # new physical attempt is manufactured, including an already accepted inbox.
         self._deliver(admission, assignment_id, job, Outcome.PASS)
-        self._measured(admission, job, Outcome.PASS)
+        if not settled_parent:self._measured(admission, job, Outcome.PASS)
         def finish(execution, state, tasks):
             current = execution["tasks"][key(admission.task_id)]
             current["jobs"][assignment_id].update(status="COMPLETE", receipt=job["receipt"], result=job["result"])

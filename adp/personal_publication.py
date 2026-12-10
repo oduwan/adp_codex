@@ -740,7 +740,7 @@ class PersonalPublication:
         action = self.journal.inspect()["state"]["execution"]["actions"][row["action_id"]]
         permit = typed(Permit, row["reservation"]["permit"])
         self.journal.observe_effect(row["action_id"], action, observation, permit.decision.baseline,
-            binding=self.effect_binding(row, action))
+            binding=self.effect_binding(row, action), service=self.service)
 
     def reconcile(self, row):
         """Original effect only; no live consent, policy, reservation or dispatch."""
@@ -896,6 +896,7 @@ class PersonalPublication:
             finally:
                 self._dispatching = False
                 self._write_basis = None
+                if prospective:self.journal.settle_effect(row['action_id'],self.guard,self.service,self.attempt_proof)
             with self.service.bounded():
                 if result is None:
                     result = self.port.observe(action)

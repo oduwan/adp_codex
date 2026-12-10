@@ -273,7 +273,7 @@ class PersonalReport(PersonalProduct):
             atomic(self.report_path, encode(row, LIMIT))
         self.journal.observe_effect(row["action"], action, observed, permit.decision.baseline,
             binding=self.effect_binding(row, action), witness={"comment": comment, "actor": self.personal.plan["owner"]["account_id"]},
-            persist=persist)
+            persist=persist, service=self.service)
         self.active = row
 
     @network_operation("product.report")

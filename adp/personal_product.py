@@ -1124,6 +1124,7 @@ class PersonalProduct:
                 observation = None
             finally:
                 self._writing = None
+                if 'effect' in action:self.journal.settle_effect(old['action'],self.guard,self.service,self.attempt_proof)
             with self.service.bounded():
                 if observation is None:
                     observation = self.forge.observe(old["action"], operation, payload, attempted=True, on_observation=self.retain_observation)
@@ -1189,7 +1190,7 @@ class PersonalProduct:
             atomic(self.path, encode(row, LIMIT))
         self.journal.observe_effect(intent["action"], action, observation, permit.decision.baseline,
             binding=self.effect_binding(intent, action), witness=witness, persist=persist,
-            actor=self.personal.plan['owner']['account_id'])
+            actor=self.personal.plan['owner']['account_id'], service=self.service)
         self.active = selected
 
     def account_coordination(self, intent, action, observation, permit, receipt, reference):
