@@ -2188,6 +2188,7 @@ class PersonalCoordinator:
                     if operation == 'resume' and self.pending_local_check():
                         if self.record()['phase'] == 'CHECKS':self.check_stage()
                         else:self.finish_transition()
+                        self.close_task_clock()
                         return {'status':self.record()['phase'], 'execution':'NOT_STARTED',
                             'next_action':'PROPOSE_CURRENT_CONTINUATION', 'accounting':'RECONCILED_ORIGINAL_CHECK'}
                     if operation in ("cancel", "supersede"):

@@ -485,6 +485,11 @@ class CIConsumers(TrackFixture):
         self.assertIsNone(cold.record()['coordination'])
         self.assertEqual(cold.record()['gates'][-1]['status'],'UNKNOWN')
         self.assertEqual(cold.workers.records(),workers)
+        stopped = cold.memory.observation()['tasks'][key(cold.task_id)]['execution_clock']
+        self.assertIsNone(stopped['open'])
+        self.now += 10000
+        self.assertEqual(cold.status()['remaining']['task_ms'],max(0,stopped['allowance_ms'] - stopped['charged_ms']))
+        self.assertEqual(cold.memory.observation()['tasks'][key(cold.task_id)]['execution_clock'],stopped)
 
     def test_ordinary_ci_cli_wait_is_durable_and_late_unchanged_answer_reuses_reviews(self):
         import time
