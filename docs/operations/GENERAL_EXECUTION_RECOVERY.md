@@ -69,6 +69,8 @@ when a retained older matrix also contains a later stopped interruption; only
 unfinished operational work can have a successor. Unknown stop still blocks
 continuation. Original matrix evidence and settled outcomes are not rewritten.
 A captured source/admin violation retains STOP_UNSAFE without a product verdict.
+If an unknown-stop record already has a known physical TIMEOUT, stop refinement
+retains that outcome and records the authentic FAIL in the existing verdict field.
 
 Ordinary Worker predecessor selection excludes only canonical closed,
 unadmitted seeds: no permit, result or factual checkpoint, original PREPARED

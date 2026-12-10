@@ -1652,9 +1652,12 @@ class Conductor:
             evidence=[reference,'validation:stops:' + digest(stops)], observed_at=self.clock(), stopped_at=None,
             stop_clock={'domain':bound['domain'],'observed_ms':stop_at} if launched and not unknown else None,
             elapsed_ms=stop_at-bound['started_ms'] if bound is not None else 0,risk=risk)
+        prior = self._stage_prior(admission, aid)
+        if prior is not None and prior['stop'] == 'UNKNOWN' and prior['outcome'] != Outcome.UNKNOWN:
+            facts['outcome'] = prior['outcome']  # Refine stop/verdict without rewriting the physical outcome.
         facts = self._settle_stage(admission, aid, facts)
         if not unknown and self.journal.inspect()['state']['execution']['actions'][aid]['status'] != 'OBSERVED':
-            self._save_action(aid, ExternalObservation('PRESENT' if facts['outcome'] in ('PASS','FAIL') else 'ABSENT',
+            self._save_action(aid, ExternalObservation('PRESENT' if facts['verdict'] == Outcome.FAIL or facts['outcome'] in ('PASS','FAIL') else 'ABSENT',
                 facts['result'] or facts['evidence'][0],job['revision']))
         return facts
 
