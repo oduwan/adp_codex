@@ -419,6 +419,13 @@ class ForensicJournalTests(ExecutionFixture):
         self.assertIsNotNone(pointer_job['facts_checkpoint'])
         self.assertEqual(pointer_job['receipt'], 'runtime:pending')
         self.assertEqual(self.item()['last']['settlement'], original_settlement)
+        missing = RuntimeObservation(original_job['request_id'], self.runtime.host,
+            RuntimeStatus.NOT_STARTED, None, None, 'fixture:not-started', 0)
+        with patch.object(self.runtime, 'observe', return_value=missing):absent = self.drive()
+        self.assertEqual(absent['status'], 'UNKNOWN', absent)
+        self.assertEqual(self.jobs()[assignment_id], pointer_job)
+        self.assertEqual(self.task()['assignments'][assignment_id]['status'], 'pending')
+        self.assertEqual(self.item()['last']['settlement'], original_settlement)
         self.now += 10
         with patch.object(self.authority, 'grant', wraps=self.authority.grant) as grants:
             restored = self.drive()

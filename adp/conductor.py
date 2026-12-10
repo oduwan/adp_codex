@@ -1232,6 +1232,8 @@ class Conductor:
         facts = self._forensic_facts(admission, job)
         if facts['stop'] == 'UNKNOWN' or facts['effect'] in ('UNKNOWN', 'CONFLICTING'):
             return dict(status='UNKNOWN', reason='Original Forensic stop/effect remains unconfirmed; reconcile that attempt')
+        require(job['receipt'] in facts['evidence'],
+            'Original Forensic failure receipt metadata is missing; restore its native evidence before delivery')
         self._deliver(admission, assignment_id, job, Outcome.UNKNOWN,
             summary='Original Forensic operational outcome retained; no semantic report accepted')
         self.journal.change(lambda execution, state, tasks:

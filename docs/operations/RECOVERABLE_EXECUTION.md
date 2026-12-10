@@ -508,8 +508,9 @@ without another charge or time rewrite. Restored native evidence completes the
 original receipt/elapsed/usage/context projection independently of an already
 recovered fact pointer. Exact projection replay preserves completed bookkeeping
 and creates no checkpoint, settlement charge or dispatch. Missing current runtime
-evidence cannot
-erase a known canonical stop, but it cannot supply a missing authentic report
+evidence cannot erase a known canonical stop. A missing original failure receipt
+keeps assignment delivery pending until its native metadata can be projected;
+the fact pointer alone cannot supply that receipt or a missing authentic report
 or authorize another execution. Existing result, inbox and source fences still
 apply. C supplies this representative shared consumer; it does not automatically
 admit a clock for the general runner, implement all-role/native D adapters or
