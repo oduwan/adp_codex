@@ -304,6 +304,20 @@ class ExecutionJournal:
             action, _ = self._effect(execution, state, tasks, identifier, expected, baseline)
             self._claim(identifier, action, binding)
             require(action["status"] in ("SUBMITTED", "OBSERVED"), "No submitted original effect to reconcile")
+            effect = action.get('effect')
+            if effect is not None and effect['permit'] is not None:
+                token = effect['permit']['token']
+                item = state['progress_guard']['requirements'][effect['seed']['requirement']]
+                def original_facts(item):
+                    facts = ((item['active'] or {}).get('facts') if (item['active'] or {}).get('id') == token else
+                        (item['last'] or {}).get('settlement', {}).get('facts'))
+                    return facts if facts is not None and facts['attempt'] == token else None
+                facts = original_facts(item)
+                if facts is None and effect['facts_checkpoint'] is not None:
+                    original, _ = self.memory._read_ref(effect['facts_checkpoint'])
+                    facts = original_facts(original['progress_guard']['requirements'][effect['seed']['requirement']])
+                require(facts is None or facts['effect'] not in ('NONE','ABSENT','REJECTED'),
+                    'Later presence contradicts original settled nonexecution/absence/rejection; requalification required')
             newly = action["status"] != "OBSERVED"
             if not newly:
                 require(action["observation"] == data(observation), "Original observed effect changed")

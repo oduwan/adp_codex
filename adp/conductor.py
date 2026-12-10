@@ -157,6 +157,16 @@ class Conductor:
                     return
                 for action_id, action in execution["actions"].items():
                     if action["task_key"] == key(admission.task_id) and action["operation"] in (Operation.PUSH, Operation.PR, Operation.REPORT):
+                        if 'effect' in action:
+                            facts = self.journal.effect_prior(action_id,self.guard)
+                            if facts is not None and self.guard.retryable(facts):
+                                require(any(child.get('effect',{}).get('predecessor') == facts['attempt']
+                                    and child['effect']['logical_step'] == facts['logical_step']
+                                    and child['effect']['permit'] is not None for child in execution['actions'].values()),
+                                    'Completed publication has an unsuccessful external leaf; reconcile its original attempt')
+                                continue  # Immutable failed predecessor, never its successor's presence.
+                            require(facts is not None and facts['stop'] == 'STOPPED' and facts['effect'] == 'PRESENT',
+                                'Completed publication lacks original stopped/present external facts')
                         effect = self._observe_action(project, action_id, action)
                         require(effect.status == "PRESENT" and effect.revision == existing["revision"],
                                 "Completed external source/PR drifted or is UNKNOWN; exact-SHA re-review is required")
@@ -1112,6 +1122,12 @@ class Conductor:
                 self.journal.settle_effect(identifier,self.guard,port.service,
                     lambda purpose,subject,payload:self._effect_proof(admission,purpose,subject,payload))
 
+    def _network_logical(self, admission, operation):
+        task = self._task(admission)
+        return digest({'repository':self.memory.repository_id,'task':admission.task_id,
+            'iteration':task['product_iteration'],'revision':task['revision'],
+            'attempt':'publication','operation':operation})
+
     def _network_action(self, admission, job, request, generation, *, payload_extra=None, qualifications=Qualifications()):
         """Existing external action owner using B/C instead of its parent's permit."""
         self._settle_network_facts(admission)
@@ -1120,16 +1136,13 @@ class Conductor:
         if project.product_flow is not None:
             project.product_flow.authorize_scope(admission,self._refresh_issue(admission),self._task(admission)['revision'])
         self._active_clock(admission);self._ownership(generation)
-        self._effect_parent(admission,job)
-        logical = digest({'repository':self.memory.repository_id,'task':admission.task_id,
-            'iteration':self._task(admission)['product_iteration'],
-            'revision':self._task(admission)['revision'], 'attempt':'publication',
-            'operation':request.operation})
+        logical = self._network_logical(admission,request.operation)
         actions = self.journal.inspect()['state']['execution']['actions']
         rows = [(aid,a) for aid,a in actions.items() if a.get('effect',{}).get('logical_step') == logical]
         port = project.forge if request.operation in (Operation.PR,Operation.REPORT,Operation.MERGE) else project.git_port
         proof = lambda purpose,subject,payload:self._effect_proof(admission,purpose,subject,payload)
         predecessor = None;prepared = None
+        bound = [row for _,row in rows if row['payload']]
         if rows:
             parents = {a['effect']['predecessor'] for _,a in rows}
             leaves = [(aid,a) for aid,a in rows if a['effect']['permit'] is None or a['effect']['permit']['token'] not in parents]
@@ -1141,17 +1154,22 @@ class Conductor:
                 prepared = identifier,prior
             else:
                 if (port.service.effect_path(identifier)/'owner.json').exists():port.service.recover_request(identifier)
-                if prior['status'] != 'PREPARED':
+                facts = self.journal.settle_effect(identifier,self.guard,port.service,proof)
+                if prior['status'] != 'PREPARED' and facts['effect'] not in ('NONE','ABSENT','REJECTED'):
                     observed = self._network_observe(admission,identifier,prior,port)
                     if observed.status == 'PRESENT':
-                        self.journal.settle_effect(identifier,self.guard,port.service,proof)
-                        self._effect_return(admission,job,generation)
+                        facts = self.journal.settle_effect(identifier,self.guard,port.service,proof)
+                        require(facts['stop'] == 'STOPPED' and facts['effect'] == 'PRESENT',
+                            'Original external presence lacks compatible stopped settlement')
                         return observed
                 facts = self.journal.settle_effect(identifier,self.guard,port.service,proof)
                 require(self.guard.retryable(facts),'Original external stop/effect remains unresolved; exact reconciliation required')
                 predecessor = prior['effect']['permit']['token']
         else:
             require(logical not in actions,'Historical external effect lacks prospective recovery authority; reconcile its original record')
+        # Observation-only reuse neither yields nor replaces coordination. In
+        # particular it must not overwrite another effect's retry frontier.
+        self._effect_parent(admission,job)
         identifier = prepared[0] if prepared else logical if predecessor is None else digest(dict(logical_step=logical,predecessor=predecessor))
         if prepared is None:
             row = dict(task_key=key(admission.task_id),generation=generation,operation=request.operation,
@@ -1161,26 +1179,37 @@ class Conductor:
                 'One exact independently authorized external effect',seconds=min(admission.seconds,port.service.limits.operation_timeout_seconds))
             self.journal.declare_effect(identifier,row,self.guard,admission.task_id,self._requirement(admission),logical,proposal,predecessor=predecessor)
         permit = self.journal.reserve_effect(identifier,self.guard,proof)
-        provider,plan,authorization = self._authorize_policy(admission,permit,request,qualifications=qualifications)
-        payload = data(plan.payload)
-        if payload_extra:payload.update(payload_extra)
-        self.journal.change(lambda e,s,t:e['actions'][identifier].update(payload=payload,target=plan.target_ref,
-            expected_target=plan.expected_target,plan_digest=digest(plan)))
-        action = self.journal.inspect()['state']['execution']['actions'][identifier]
-        dispatch = port.prepare_dispatch(identifier,action)
-        self.journal.change(lambda e,s,t:e['actions'][identifier].update(status='SUBMITTED'))
-        def validate():
-            self._ownership(generation)
-            fresh_provider,fresh,fresh_auth = self._authorize_policy(admission,permit,request,qualifications=qualifications)
-            require(data(fresh.payload) == data(plan.payload) and fresh.policy_digest == plan.policy_digest
-                and fresh.expected_target == plan.expected_target and fresh.remote_fingerprint == plan.remote_fingerprint,
-                'Original external operands/policy changed at dispatch')
-            if project.product_flow is not None:
-                project.product_flow.authorize_scope(admission,self._refresh_issue(admission),self._task(admission)['revision'])
-                project.product_flow.authorize_effect(admission,dict(job,permit=data(permit)),generation,fresh_provider,fresh)
-            return fresh_provider,fresh,fresh_auth
         observed = None
         try:
+            provider,plan,authorization = self._authorize_policy(admission,permit,request,qualifications=qualifications)
+            payload = data(plan.payload)
+            if payload_extra:payload.update(payload_extra)
+            material = dict(task_key=key(admission.task_id),generation=generation,operation=request.operation,
+                revision=plan.task.revision,source_ref=plan.task.source_ref,target=plan.target_ref,
+                expected_target=plan.expected_target,payload=payload)
+            # Stable logical material, not the changing M1/M2 safety checkpoint.
+            # Old full-Plan digests remain historical and cannot supply missing proof.
+            material_digest = digest(dict(kind='conductor-effect-material:v1',target=data(port.service.target),
+                action=material,policy=plan.policy_digest,review=self._task(admission)['review']))
+            current = self.journal.effect_row(identifier)
+            for original in (*bound, current if current['payload'] else None):
+                if original is not None:
+                    require(all(original[k] == v for k,v in material.items()) and original['plan_digest'] == material_digest,
+                        'Original logical effect operands/policy changed; requalification required')
+            self.journal.change(lambda e,s,t:e['actions'][identifier].update(**material,plan_digest=material_digest))
+            action = self.journal.inspect()['state']['execution']['actions'][identifier]
+            dispatch = port.prepare_dispatch(identifier,action)
+            self.journal.change(lambda e,s,t:e['actions'][identifier].update(status='SUBMITTED'))
+            def validate():
+                self._ownership(generation)
+                fresh_provider,fresh,fresh_auth = self._authorize_policy(admission,permit,request,qualifications=qualifications)
+                require(data(fresh.payload) == data(plan.payload) and fresh.policy_digest == plan.policy_digest
+                    and fresh.expected_target == plan.expected_target and fresh.remote_fingerprint == plan.remote_fingerprint,
+                    'Original external operands/policy changed at dispatch')
+                if project.product_flow is not None:
+                    project.product_flow.authorize_scope(admission,self._refresh_issue(admission),self._task(admission)['revision'])
+                    project.product_flow.authorize_effect(admission,dict(job,permit=data(permit)),generation,fresh_provider,fresh)
+                return fresh_provider,fresh,fresh_auth
             provider,fresh,authorization = validate()
             callback=self._network_observer(admission,identifier,action,port)
             if request.operation == Operation.PUSH:
@@ -1191,8 +1220,10 @@ class Conductor:
                 observed = port.submit(identifier,request.operation,payload,authorization=effect,plan_digest=digest(fresh),dispatch=dispatch,
                     validate=lambda:validate(),baseline=permit.decision.baseline,on_observation=callback)
         finally:
-            self.journal.settle_effect(identifier,self.guard,port.service,proof)
-        require(observed is not None and observed.status == 'PRESENT','External effect is not confirmed; preserve original facts and claim')
+            facts = self.journal.settle_effect(identifier,self.guard,port.service,proof)
+        require(observed is not None and observed.status == 'PRESENT'
+            and facts['stop'] == 'STOPPED' and facts['effect'] == 'PRESENT',
+            'External effect is not confirmed; preserve original facts and claim')
         self._effect_return(admission,job,generation)
         return observed
 
@@ -2066,14 +2097,12 @@ class Conductor:
                 "Publication source drifted after exact-SHA review")
         assignment_id, job = self._job(admission, Role.COORDINATION, generation)
         _, _, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
-        from .network_git import GitHubGitExecutionPort
-        from .github_product import GitHubProductForge
-        native_effects = type(project.git_port) is GitHubGitExecutionPort and type(project.forge) is GitHubProductForge
-        if native_effects:
-            self.guard.require_approval(admission.task_id,self._requirement(admission))
-        elif item["active"] is not None:
+        if item["active"] is not None:
             provider, policy_context = self._policy(admission, typed(Permit, job["permit"]))
             require(provider.safety.observe(policy_context).approval is not None, "Current canonical exact-context M2 code approval is required before publication")
+        elif job.get('facts_checkpoint') is not None:
+            self._effect_parent(admission,job)
+            self.guard.require_approval(admission.task_id,self._requirement(admission))
         else:
             self.guard.require_approval(admission.task_id, self._requirement(admission))
             require(item["last"] is not None and "publication:" + job["request_id"] in item["last"]["observation"]["evidence"],
@@ -2101,9 +2130,21 @@ class Conductor:
                 payload_extra={"revision": task["revision"]},
                 qualifications=qualifications)
             publication_id = digest({"repository": self.memory.repository_id, "task": admission.task_id, "iteration": task["product_iteration"]})
+            matches = []
+            for identifier, action in self.journal.inspect()['state']['execution']['actions'].items():
+                if (action['operation'] != Operation.REPORT or action['task_key'] != key(admission.task_id)
+                        or action['generation'] != generation or action['revision'] != task['revision']
+                        or action['payload'].get('target') != target or action['payload'].get('body') != body
+                        or action['observation'] != data(report)):
+                    continue
+                if 'effect' in action:
+                    if action.get('effect',{}).get('logical_step') != self._network_logical(admission,Operation.REPORT):continue
+                    facts = self.journal.effect_prior(identifier,self.guard)
+                    if facts is None or facts['stop'] != 'STOPPED' or facts['effect'] != 'PRESENT':continue
+                matches.append(identifier)
+            require(len(matches) == 1,'Publication needs the exact successfully settled REPORT attempt')
             def saved(execution, state, tasks):
-                matching = next(k for k, a in execution["actions"].items() if a["operation"] == Operation.REPORT and a["task_key"] == key(admission.task_id))
-                execution["publications"][publication_id] = {"action": matching, "body_digest": digest(body), "reference": report.reference}
+                execution["publications"][publication_id] = {"action": matches[0], "body_digest": digest(body), "reference": report.reference}
             self.journal.change(saved)
         assignment_id = next(aid for aid,j in self._task(admission)['jobs'].items() if j['request_id'] == job['request_id'])
         job["receipt"] = "publication:" + job["request_id"]

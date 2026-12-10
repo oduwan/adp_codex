@@ -710,12 +710,20 @@ def request_remaining(deadline, *, no_transport=False):
         deadline = min(deadline, budget.end,
             budget.started + row["deadline_seconds"] if row is not None and row["deadline_seconds"] is not None else deadline)
     now = time.monotonic()
-    if budget is not None:
-        budget.check_request(deadline, now=now, transport_stopped=True if no_transport else None)
-    if now >= deadline:
-        error = BudgetRefusal("REQUEST_DEADLINE_EXHAUSTED", "Original request allowance exhausted before launch")
-        if no_transport:error.transport_stopped = True
-        raise error
+    try:
+        if budget is not None:
+            budget.check_request(deadline, now=now, transport_stopped=True if no_transport else None)
+        if now >= deadline:
+            error = BudgetRefusal("REQUEST_DEADLINE_EXHAUSTED", "Original request allowance exhausted before launch")
+            if no_transport:error.transport_stopped = True
+            raise error
+    except BudgetRefusal as error:
+        if no_transport:
+            # Completed pre-HTTP check on this exact boundary. Keep the original
+            # budget refusal; the existing typed proof cannot clear nested uncertainty.
+            raise error from AuthorizationPredicate('Original allowance refused before HTTP launch',
+                'REQUEST_BOUNDARY', phase='HTTP_LAUNCH', clock='OPERATION_MONOTONIC')
+        raise
     return deadline - now
 
 

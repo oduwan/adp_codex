@@ -235,7 +235,7 @@ class GitHubCAS:
 
     def recover_request(self, identifier):
         """Settle only this exact native request; never replay it or renew its budget."""
-        from .network_http import native_request_facts
+        from .network_http import native_request_facts, native_nonlaunch
         row = self._effect_record(identifier,canonical=True)
         request = row['request']
         if request is None or request['status'] in ('STOPPED', 'NOT_LAUNCHED'):
@@ -248,12 +248,22 @@ class GitHubCAS:
             if confirmed:
                 # Credential completion alone does not establish HTTP nonlaunch;
                 # it establishes whole-process stop, while effect stays UNKNOWN.
-                http = native[-1][0]
-                request['status'] = 'NOT_LAUNCHED' if http is not None and http['phase'] == 'NOT_LAUNCHED' else 'STOPPED'
+                request['status'] = 'NOT_LAUNCHED' if native_nonlaunch(*native[-1]) else 'STOPPED'
                 request['stop_clock'] = next((dict(domain=s['capture']['domain'], observed_ms=s['capture']['stopped_ms'])
                     for _,s in reversed(present) if s is not None and 'capture' in s), None)
                 if request['final']:row['final_request'] = dict(request)
                 self._save_effect(row, identifier)
+        refined = False
+        for original in (row['request'],row['final_request']):
+            if original is not None and original['status'] == 'STOPPED':
+                # Older normal-return projection conflated supervisor/HTTP launch.
+                # Final mutation proof survives later readback in the current slot.
+                directory = self.effect_path(identifier) / original['nonce']
+                native = [native_request_facts(directory,role) for role in ('credential','http')]
+                if native_nonlaunch(*native[-1]) and all(stop is not None or intent['phase'] == 'NOT_LAUNCHED'
+                        for intent,stop in native if intent is not None):
+                    original['status'] = 'NOT_LAUNCHED';refined = True
+        if refined:self._save_effect(row,identifier)
         if confirmed:
             path = self._hazard_path()
             if path is not None and path.exists():
@@ -359,18 +369,15 @@ class GitHubCAS:
     def _confirmed_stop(self, *, nonlaunch=False):
         owner = self._effect_owner.get()
         if owner is not None:
-            from .network_http import native_request_facts
+            from .network_http import native_request_facts, native_nonlaunch
             row = self._effect_record()
             current = row['request']
             if current is not None:
                 current['status'] = 'NOT_LAUNCHED' if nonlaunch else 'STOPPED'
                 native, stop = native_request_facts(self.effect_path(owner) / current['nonce'])
-                if native is not None and native['phase'] == 'NOT_LAUNCHED':current['status'] = 'NOT_LAUNCHED'
+                if native_nonlaunch(native,stop):current['status'] = 'NOT_LAUNCHED'
                 if stop is not None:
                     current['stop_clock'] = dict(domain=stop['capture']['domain'], observed_ms=stop['capture']['stopped_ms'])
-                elif not nonlaunch:
-                    from .runtime_limits import clock_domain
-                    current['stop_clock'] = dict(domain=clock_domain(),observed_ms=int(time.monotonic()*1000))
                 row['operation']['observed_ms'] = int(time.monotonic()*1000)
                 if current['final']:row['final_request'] = dict(current)
                 self._save_effect(row)
@@ -463,8 +470,16 @@ class GitHubCAS:
                 with native_request_owner(self._request_directory):
                     response = self.transport.request(method, path, payload, seconds=remaining)
         except BudgetRefusal as error:
-            if budget.transport_calls == transports or getattr(error, "transport_stopped", False) is True:
-                self._confirmed_stop(nonlaunch=budget.transport_calls == transports)  # Exact current request only.
+            from .runtime_limits import AuthorizationPredicate, request_boundary
+            nonlaunch = budget.transport_calls == transports
+            typed_preflight = type(error.__cause__) is AuthorizationPredicate
+            if typed_preflight:
+                try:nonlaunch = RequestNotLaunched(error.__cause__).current()
+                except ADPError:pass
+            boundary = request_boundary()
+            if (boundary is None or not boundary['uncertain']) and (nonlaunch
+                    or not typed_preflight and getattr(error, "transport_stopped", False) is True):
+                self._confirmed_stop(nonlaunch=nonlaunch)  # Exact current request only.
             else:
                 uncertain_request()
                 reached("transport.stop_unconfirmed")
@@ -628,6 +643,11 @@ class GitHubCAS:
             return False
         require(type(result) is dict and result.get("sha") == sha, "UNKNOWN: remote object identity mismatch")
         return True
+
+    def remaining_objects(self, objects):
+        row = self._effect_record()
+        acknowledged = set(row['objects']) if row is not None else set()
+        return tuple(item for item in objects if item.oid not in acknowledged)
 
     @network_operation("network.upload", service=lambda self, *a, **k: self)
     def upload(self, objects):
@@ -867,9 +887,10 @@ class GitHubGitExecutionPort(GitExecutionPort):
             objects = closure(self.root, action["revision"], self.service.known_commit,
                 git_reader=self._git if self.bound_git_directory is not None else None, check=budget.check)
             require(self._authorize(action, provider, plan, authorization) == action_id, "Network intent changed before upload")
+            remaining = self.service.remaining_objects(objects)
             if admit_objects is not None:
-                admit_objects(objects, budget)
-            self.service.upload(objects)
+                admit_objects(remaining, budget)
+            self.service.upload(remaining)
             # Upload latency/source/ownership/policy drift cannot authorize late CAS.
             require(self._authorize(action, provider, plan, authorization) == action_id, "Network intent changed before CAS")
             checked_ref()

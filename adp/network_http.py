@@ -141,6 +141,12 @@ def native_response(directory):
     return raw
 
 
+def native_nonlaunch(intent, stop):
+    """Use authenticated HTTP facts, including a supervisor unable to start HTTP."""
+    return intent is not None and (intent['phase'] == 'NOT_LAUNCHED'
+        or stop is not None and stop['capture'].get('cli_started') is False)
+
+
 @contextmanager
 def _http_supervision(child_argv, seconds, deadline, payload, role):
     directory = _native_owner.get()

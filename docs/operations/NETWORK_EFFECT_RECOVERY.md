@@ -146,3 +146,45 @@ canonical permit/facts plus original response/claim/stop; the optional legacy
 observe-era response Guard field may remain absent after C clock binding.
 Its original stop time remains the CI-at-merge witness; missing original timing
 is not replaced with the later accounting time.
+
+## R1–R4 correction boundaries
+
+General native effects prospectively use their existing `plan_digest` as a tagged
+`conductor-effect-material:v1` fingerprint of exact repository identity, source,
+operation, target, old/new operands, payload, governing policy and retained review.
+Fresh M3/effect grants still bind the full current Plan. Every already-qualified
+ancestor remains binding even across a refused, unplanned successor. A pre-plan
+empty-payload stub may obtain its first exact plan; it supplies no historical
+operands. Older full-Plan digests remain literal historical evidence: applied
+original effects can reconcile, but missing original material/policy proof cannot
+be invented to authorize a successor. Changed policy observations (including their
+validity) require requalification. A comparison refusal after admission is factual
+nonexecution and retains its attempt charge.
+
+At the shared presence boundary, current canonical original facts take precedence
+over a stale/missing journal pointer. Settled NONE/ABSENT/REJECTED cannot become
+that attempt's PRESENT merely because an independent actor later supplied matching
+state. General success and its exact current REPORT publication link require the
+original STOPPED/PRESENT settlement. Failed historical rows remain unchanged. Observation-only reuse of completed effects
+does not yield/replace coordination or overwrite the unfinished effect's retry
+frontier. An already settled nonexecuting coordination parent uses its authentic
+original facts plus current approval, rather than the obsolete enclosing-publication
+completion gate. On cold completed admission, a safely settled negative
+predecessor is historical only when its admitted sequential successor exists;
+the final contributing attempt still needs authentic STOPPED/PRESENT facts and
+fresh exact readback. A failed or unknown leaf cannot pass that check.
+
+Authenticated native `capture.cli_started=False` establishes HTTP nonlaunch even
+when its supervisor started, including cold refinement of the older STOPPED
+projection. A completed current pre-HTTP deadline refusal retains its BudgetRefusal
+and uses the existing typed request-boundary proof. A stale proof, nested uncertainty,
+missing HTTP evidence after parent loss, or arbitrary verifier error supplies no
+nonlaunch authority. No parent-now stop timestamp is substituted for native timing.
+
+Object admission and transfer share one tuple of authenticated remaining OIDs.
+The seven-object control retains two acknowledgements and transfers the five missing
+objects. Its separate negative-only decision control fits five POSTs plus CAS in
+six remaining slots and refuses five slots; mandatory policy/ref/credential reads
+are still charged by the real operation. That six-slot decision is not a claim that
+the entire operation, including those reads, can finish with only six requests.
+No quota, approval protocol, ledger or recovery framework is added.

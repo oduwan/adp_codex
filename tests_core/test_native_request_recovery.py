@@ -52,6 +52,145 @@ class NativeRequestRecoveryTests(unittest.TestCase):
         with patch('adp.network_http.subprocess.Popen',side_effect=AssertionError('No new request')):
             self.assertTrue(restarted.recover_request(self.identifier)[0])
 
+    def test_supervisor_started_but_http_did_not_launch_in_live_and_cold_projection(self):
+        for cold in (False, True):
+            with self.subTest(cold=cold):
+                with patch('adp.network_http._supported',return_value=True), \
+                        patch('adp.network_http._child_argv',return_value=('/nonexistent/controlled-http-child',)):
+                    if cold:
+                        with patch.object(self.service,'_confirmed_stop',side_effect=OSError('Controlled lost projection')):
+                            with self.assertRaises(OSError):self.request()
+                    else:
+                        with self.assertRaises(NetworkUncertain):self.request()
+                original=self.service._effect_record(self.identifier)
+                directory=self.service.effect_path(self.identifier)/original['request']['nonce']
+                intent,stop=native_request_facts(directory)
+                self.assertEqual(intent['phase'],'RUNNING')
+                self.assertGreater(intent['pid'],0);self.assertIs(stop['capture']['cli_started'],False)
+                if cold:self.assertEqual(original['final_request']['status'],'STARTING')
+                restarted=GitHubCAS(self.target,native.make_transport());restarted.bind_control(self.control)
+                if cold:
+                    path=directory/'http-stop.json';authentic=path.read_bytes()
+                    path.unlink()
+                    self.assertFalse(restarted.recover_request(self.identifier)[0])
+                    changed=deepcopy(stop);changed['capture']['launch_nonce']='substituted'
+                    atomic(path,encode(changed),replace=False)
+                    self.assertFalse(restarted.recover_request(self.identifier)[0])
+                    atomic(path,authentic)
+                with patch('adp.network_http.subprocess.Popen',side_effect=AssertionError('No recovery launch')):
+                    confirmed,row=restarted.recover_request(self.identifier)
+                self.assertTrue(confirmed);self.assertEqual(row['final_request']['status'],'NOT_LAUNCHED')
+                self.assertEqual(row['final_request']['stop_clock'],dict(domain=stop['capture']['domain'],
+                    observed_ms=stop['capture']['stopped_ms']))
+                self.assertFalse(restarted.unconfirmed_contexts())
+
+    def test_cold_original_stopped_final_projection_survives_later_current_read(self):
+        # Reproduce the old normal-return classifier, retaining original native proof.
+        with patch('adp.network_http._supported',return_value=True), \
+                patch('adp.network_http._child_argv',return_value=('/nonexistent/controlled-http-child',)), \
+                patch('adp.network_http.native_nonlaunch',return_value=False):
+            with self.assertRaises(NetworkUncertain):self.request()
+        original=self.service._effect_record(self.identifier)
+        self.assertEqual(original['final_request']['status'],'STOPPED')
+        with patch('adp.network_http._supported',return_value=True), \
+                patch('adp.network_http._child_argv',return_value=native.response_child()):
+            with self.service.effect(self.identifier,self.claim,bound=self.bound),self.service.bounded():
+                self.service.request('GET',self.target.api)
+        current=self.service._effect_record(self.identifier)
+        self.assertNotEqual(current['request']['nonce'],current['final_request']['nonce'])
+        restarted=GitHubCAS(self.target,native.make_transport());restarted.bind_control(self.control)
+        with patch('adp.network_http.subprocess.Popen',side_effect=AssertionError('No recovery launch')):
+            confirmed,row=restarted.recover_request(self.identifier)
+        self.assertTrue(confirmed);self.assertEqual(row['final_request']['status'],'NOT_LAUNCHED')
+        self.assertEqual(row['final_request']['stop_clock'],original['final_request']['stop_clock'])
+        self.assertEqual(row['operation'],current['operation'])
+        self.assertEqual(row['binding'],original['binding'])
+
+    def test_cold_completed_personal_credential_alone_cannot_prove_http_nonlaunch(self):
+        from adp.personal_network import PersonalGitHubTransport
+        transport=PersonalGitHubTransport(self.target)
+        self.service=GitHubCAS(self.target,transport,personal=True);self.service.bind_control(self.control)
+        actor={'controlled':'credential-context'}
+        reply=json.dumps(dict(context=actor,token='controlled-fixture-token',version='2.0.0')).encode()
+        child=(sys.executable,'-I','-B','-c','import sys;sys.stdin.buffer.read();sys.stdout.buffer.write('+repr(reply)+')')
+        credential=transport._credential
+        def parent_lost(seconds):
+            credential(seconds);raise KeyboardInterrupt('Controlled credential/HTTP gap')
+        with patch.object(transport,'_actor',return_value=actor), \
+                patch.object(transport,'_credential',side_effect=parent_lost), \
+                patch('adp.personal_network._supported',return_value=True), \
+                patch('adp.network_http._child_argv',return_value=child):
+            with self.service.effect(self.identifier,self.claim,bound=self.bound),self.service.bounded():
+                with self.assertRaises(KeyboardInterrupt):self.service.request('GET',self.target.api)
+        original=self.service._effect_record(self.identifier)
+        directory=self.service.effect_path(self.identifier)/original['request']['nonce']
+        self.assertIsNotNone(native_request_facts(directory,'credential')[1])
+        self.assertEqual(native_request_facts(directory),(None,None))
+        restarted=GitHubCAS(self.target,PersonalGitHubTransport(self.target),personal=True);restarted.bind_control(self.control)
+        with patch('adp.network_http.subprocess.Popen',side_effect=AssertionError('No recovery launch')):
+            confirmed,row=restarted.recover_request(self.identifier)
+        self.assertFalse(confirmed);self.assertEqual(row,original);self.assertTrue(restarted.unconfirmed_contexts())
+
+    def test_completed_credential_then_original_deadline_refusal_has_no_http_stop_clock(self):
+        from adp.runtime_limits import BudgetRefusal
+        clock=time.monotonic;offset=[0]
+        verify=self.service.transport._authority.verify
+        def verified(*a,**k):
+            result=verify(*a,**k);offset[0]=6
+            return result
+        with patch('adp.network_http._supported',return_value=True), \
+                patch.object(self.service.transport._authority,'verify',side_effect=verified), \
+                patch('time.monotonic',side_effect=lambda:clock()+offset[0]), \
+                patch('adp.network_http.subprocess.Popen',side_effect=AssertionError('Zero HTTP launches')):
+            with self.assertRaises(BudgetRefusal) as refused:self.request()
+        self.assertEqual(refused.exception.reason,'OPERATION_TIME_EXHAUSTED')
+        row=self.service._effect_record(self.identifier)
+        self.assertEqual(row['final_request']['status'],'NOT_LAUNCHED')
+        self.assertIsNone(row['final_request']['stop_clock'])
+        self.assertEqual(row['operation']['calls'],1)
+        self.assertFalse(self.service.unconfirmed_contexts())
+        confirmed,recovered=self.service.recover_request(self.identifier)
+        self.assertTrue(confirmed);self.assertEqual(recovered,row)
+
+    def test_replayed_or_nested_uncertain_pre_http_deadline_cannot_clear_current_request(self):
+        from adp.runtime_limits import BudgetRefusal, request_remaining
+        clock=time.monotonic
+        saved=[]
+        def expired(*a,**k):
+            with patch('time.monotonic',return_value=clock()+6):request_remaining(clock()+5,no_transport=True)
+        with patch('adp.network_http._supported',return_value=True), \
+                patch.object(self.service.transport._authority,'verify',side_effect=expired):
+            with self.assertRaises(BudgetRefusal) as first:self.request()
+        saved.append(first.exception)
+        self.assertEqual(self.service._effect_record(self.identifier)['final_request']['status'],'NOT_LAUNCHED')
+        with patch('adp.network_http._supported',return_value=True), \
+                patch.object(self.service.transport._authority,'verify',side_effect=saved[0]), \
+                patch('adp.network_http.subprocess.Popen',side_effect=AssertionError('No HTTP child')):
+            with self.assertRaises(BudgetRefusal):self.request()
+        self.assertTrue(self.service.unconfirmed_contexts())
+        confirmed,row=self.service.recover_request(self.identifier)
+        self.assertFalse(confirmed);self.assertEqual(row['final_request']['status'],'STARTING')
+        self.assertIsNone(row['final_request']['stop_clock'])
+
+    def test_nested_uncertainty_remains_after_completed_current_deadline_check(self):
+        from types import SimpleNamespace
+        from adp.runtime_limits import BudgetRefusal, current_budget, request_remaining
+        inner=GitHubCAS(self.target,SimpleNamespace(bind_repository=lambda *a:None,
+            request=lambda *a,**k:(_ for _ in ()).throw(OSError('Controlled unknown child'))))
+        control=self.control/'inner';control.mkdir(mode=0o700);inner.bind_control(control)
+        def verified(*a,**k):
+            try:inner.request('GET','/user')
+            except NetworkUncertain:pass
+            with patch('time.monotonic',return_value=current_budget().end+1):
+                request_remaining(current_budget().end,no_transport=True)
+        with patch('adp.network_http._supported',return_value=True), \
+                patch.object(self.service.transport._authority,'verify',side_effect=verified), \
+                patch('adp.network_http.subprocess.Popen',side_effect=AssertionError('No HTTP child')):
+            with self.assertRaises(BudgetRefusal):self.request()
+        self.assertTrue(inner.unconfirmed_contexts());self.assertTrue(self.service.unconfirmed_contexts())
+        confirmed,row=self.service.recover_request(self.identifier)
+        self.assertFalse(confirmed);self.assertEqual(row['final_request']['status'],'STARTING')
+
     def test_cold_capture_rejects_fifo_and_original_owner_substitution(self):
         with patch('adp.network_http._supported',return_value=True),patch('adp.network_http._child_argv',return_value=native.response_child()):self.request()
         row=self.service._effect_record(self.identifier);directory=self.service.effect_path(self.identifier)/row['final_request']['nonce']
