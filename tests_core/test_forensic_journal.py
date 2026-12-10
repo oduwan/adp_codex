@@ -345,3 +345,111 @@ class ForensicJournalTests(ExecutionFixture):
         self.assertEqual(third['tasks'][self.admission.task_id]['status'], 'FORENSIC_REVIEWED', third)
         self.assertEqual(self.item()['last']['settlement'], original)
         self.assertEqual(self.runtime.dispatch_count, 1)
+        assignment_id, completed = next(iter(self.jobs().items()))
+        before = self.memory.observation()
+        with invocation_lock(self.memory.control):self.conductor._settle_forensic(self.admission, assignment_id, completed)
+        self.assertEqual(self.memory.observation(), before)
+
+    def test_submitted_missing_runtime_binding_stays_unknown_until_original_stop_is_proven(self):
+        self.runtime.unknown = True
+        dispatch = self.runtime.dispatch
+        def missing_after_submission(request, **kwargs):
+            job = next(j for j in self.jobs().values() if j['request_id'] == request.id)
+            self.assertEqual((job['status'], job['dispatch_state']), ('RUNNING', 'SUBMITTED'))
+            dispatch(request, **kwargs)
+            del self.runtime.observations[request.id]
+            return self.runtime.observe(request.id)  # Actual absent-record shape: no digest or stop proof.
+        with patch.object(self.runtime, 'dispatch', side_effect=missing_after_submission):first = self.drive()
+        self.assertEqual(first['status'], 'UNKNOWN', first)
+        assignment_id, job = next(iter(self.jobs().items()))
+        active = deepcopy(self.item()['active'])
+        self.assertIsNotNone(active)
+        self.assertEqual((active['facts']['dispatch'], active['facts']['stop'], active['facts']['outcome']),
+            ('UNKNOWN', 'UNKNOWN', 'UNKNOWN'))
+        self.assertEqual(active['id'], job['permit']['token'])
+        self.assertEqual(active['lineage']['ordinal'], 1)
+        self.assertEqual(job['status'], 'RUNNING')
+        self.assertEqual(self.task()['assignments'][assignment_id]['status'], 'pending')
+        request = deepcopy(self.item()['request'])
+        before = self.memory.observation()
+        self.now += 10
+        second = self.drive()
+        self.assertEqual(second['status'], 'UNKNOWN', second)
+        self.assertEqual(self.memory.observation(), before)
+        self.assertEqual((self.runtime.dispatch_count, len(self.jobs()), self.item()['forensic_round']), (1, 1, 1))
+        self.runtime.observations[job['request_id']] = RuntimeObservation(job['request_id'], self.runtime.host,
+            RuntimeStatus.TIMEOUT, 'fixture-context:' + job['request_id'], None,
+            'fixture:original-stopped:' + job['request_id'], 1, job['request_digest'], stopped=True)
+        third = self.drive()
+        self.assertEqual(third['tasks'][self.admission.task_id]['status'], 'FORENSIC_INTERRUPTED', third)
+        settled = self.item()['last']['settlement']
+        self.assertEqual(settled['facts']['attempt'], active['id'])
+        self.assertEqual((settled['facts']['dispatch'], settled['facts']['stop'], settled['facts']['outcome']),
+            ('DISPATCHED', 'STOPPED', 'TIMEOUT'))
+        self.assertEqual(settled['lineage'], active['lineage'])
+        self.assertEqual(self.item()['request'], request)
+        self.assertEqual(self.item()['counters'], self.before_counters)
+        self.assertEqual(self.jobs()[assignment_id]['receipt'], 'fixture:original-stopped:' + job['request_id'])
+        self.assertEqual((self.runtime.dispatch_count, len(self.jobs()), self.item()['forensic_round']), (1, 1, 1))
+
+    def test_recovered_pointer_still_projects_original_stopped_failure_metadata_before_delivery(self):
+        self.runtime.failures = 1
+        dispatch, change = self.runtime.dispatch, self.conductor.journal.change
+        def measured_failure(request, **kwargs):
+            observed = replace(dispatch(request, **kwargs), samples=3, payload_bytes=271)
+            self.runtime.observations[request.id] = observed
+            return observed
+        def interrupted(callback):
+            if callback.__name__ == 'project_fact':raise OSError('Controlled original failure projection loss')
+            return change(callback)
+        with patch.object(self.runtime, 'dispatch', side_effect=measured_failure), \
+                patch.object(self.conductor.journal, 'change', side_effect=interrupted):self.drive()
+        assignment_id, original_job = next(iter(self.jobs().items()))
+        self.assertIsNone(original_job['facts_checkpoint'])
+        self.assertEqual(original_job['receipt'], 'runtime:pending')
+        original_settlement = deepcopy(self.item()['last']['settlement'])
+        observation = self.runtime.observe(original_job['request_id'])
+        self.assertEqual((observation.status, observation.result, observation.stopped), (RuntimeStatus.TIMEOUT, None, True))
+        request = deepcopy(self.item()['request'])
+        allowance = self.task()['execution_clock']['allowance_ms']
+        with patch.object(self.runtime, 'observe', side_effect=OSError('Controlled native reader unavailable')):
+            unavailable = self.drive()
+        self.assertEqual(unavailable['status'], 'UNKNOWN', unavailable)
+        pointer_job = self.jobs()[assignment_id]
+        self.assertIsNotNone(pointer_job['facts_checkpoint'])
+        self.assertEqual(pointer_job['receipt'], 'runtime:pending')
+        self.assertEqual(self.item()['last']['settlement'], original_settlement)
+        self.now += 10
+        with patch.object(self.authority, 'grant', wraps=self.authority.grant) as grants:
+            restored = self.drive()
+            self.assertEqual(restored['tasks'][self.admission.task_id]['status'], 'FORENSIC_INTERRUPTED', restored)
+            job = self.jobs()[assignment_id]
+            self.assertEqual((job['status'], job['result']), ('COMPLETE', None))
+            self.assertEqual((job['receipt'], job['elapsed'], job['used_samples'], job['used_bytes'], job['context']),
+                (observation.receipt, observation.elapsed_seconds, observation.samples, observation.payload_bytes, observation.context_id))
+            self.assertEqual(job['facts_checkpoint'], pointer_job['facts_checkpoint'])
+            assignment = self.task()['assignments'][assignment_id]
+            self.assertEqual(assignment['status'], 'accepted')
+            self.assertEqual(assignment['result']['evidence'], [observation.receipt])
+            self.assertEqual(assignment['result']['outcome'], 'UNKNOWN')
+            self.assertEqual(self.item()['last']['settlement'], original_settlement)
+            self.assertEqual(self.item()['request'], request)
+            self.assertEqual(self.item()['counters'], self.before_counters)
+            self.assertEqual((self.runtime.dispatch_count, len(self.jobs()), self.item()['forensic_round']), (1, 1, 1))
+            before = self.memory.observation()
+            with invocation_lock(self.memory.control):
+                self.conductor._settle_forensic(self.admission, assignment_id, job)
+                self.conductor._finish_forensic_failure(self.admission, assignment_id, job)
+            self.assertEqual(self.memory.observation(), before)
+        self.assertFalse(any(c.kwargs['purpose'] == 'settlement' for c in grants.call_args_list))
+        successor = self.drive()
+        self.assertEqual(successor['tasks'][self.admission.task_id]['status'], 'FORENSIC_REVIEWED', successor)
+        self.assertEqual((self.runtime.dispatch_count, len(self.jobs()), self.item()['forensic_round']), (2, 2, 1))
+        self.assertEqual(self.jobs()[assignment_id], job)
+        self.assertEqual(self.conductor._forensic_facts(self.admission, job), original_settlement['facts'])
+        child = next(j for aid, j in self.jobs().items() if aid != assignment_id)
+        self.assertEqual(child['seed']['predecessor'], original_job['permit']['token'])
+        self.assertEqual(self.item()['last']['settlement']['lineage']['ordinal'], 2)
+        self.assertEqual(self.item()['request'], request)
+        self.assertEqual(self.item()['counters'], self.before_counters)
+        self.assertEqual(self.task()['execution_clock']['allowance_ms'], allowance)

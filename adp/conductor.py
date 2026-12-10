@@ -497,6 +497,10 @@ class Conductor:
     def _settle_forensic(self, admission, assignment_id, job, *, risk=None):
         """Factual closure only; report acceptance and future dispatch stay separate."""
         from .codex_runtime import CodexExecRuntime
+        current = self._task(admission)['jobs'][assignment_id]
+        require(current['request_id'] == job['request_id'] and current['permit'] == job['permit'],
+            'Original Forensic job or permit differs')
+        job = current  # Only canonical dispatch intent can prove PREPARED nonexecution.
         permit = typed(Permit, job['permit'])
         _, _, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
         active = item['active']
@@ -569,18 +573,19 @@ class Conductor:
             proof = self._grant('settlement', self.guard.settlement_subject(admission.task_id,
                 self._requirement(admission), permit, facts), context={'request_id': job['request_id'], 'facts': facts})
             self.guard.settle(admission.task_id, self._requirement(admission), permit, facts, proof)
-        if prior != facts or job.get('facts_checkpoint') is None:
-            checkpoint = self.memory.observation()['checkpoint']
-            def project_fact(execution, state, tasks):
-                current = execution['tasks'][key(admission.task_id)]['jobs'][assignment_id]
+        checkpoint = self.memory.observation()['checkpoint']
+        def project_fact(execution, state, tasks):
+            current = execution['tasks'][key(admission.task_id)]['jobs'][assignment_id]
+            if prior != facts or current.get('facts_checkpoint') is None:
                 current['facts_checkpoint'] = checkpoint
-                if nonlaunch or stopped:
-                    current.update(receipt=observed.receipt, elapsed=observed.elapsed_seconds,
-                        used_samples=observed.samples, used_bytes=observed.payload_bytes,
-                        context=observed.context_id if observed.context_id is not None else job['context'])
-                if payload is not None and facts['risk'] is None and observed.context_id is not None:
-                    current.update(result=payload, result_digest=job['outside_digest'], status='OBSERVED')
-            self.journal.change(project_fact)
+            if nonlaunch or stopped:
+                current.update(receipt=observed.receipt, elapsed=observed.elapsed_seconds,
+                    used_samples=observed.samples, used_bytes=observed.payload_bytes,
+                    context=observed.context_id if observed.context_id is not None else job['context'])
+            if payload is not None and facts['risk'] is None and observed.context_id is not None:
+                current.update(result=payload, result_digest=job['outside_digest'],
+                    status='COMPLETE' if current['status'] == 'COMPLETE' else 'OBSERVED')
+        self.journal.change(project_fact)  # Existing journal suppresses identical projection replays.
         return facts
 
     def _policy(self, admission, permit, *, forensic=None):

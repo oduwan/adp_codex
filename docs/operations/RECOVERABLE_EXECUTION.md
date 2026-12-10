@@ -487,6 +487,9 @@ separate current independent acceptance: a factual PASS result alone cannot
 install a plan. ERROR/TIMEOUT/NOTRUN envelopes cannot supply semantic success.
 Current grant refusal preserves a valid stopped report for later adoption.
 Unknown stop or uncertain SUBMITTED without native evidence stays fenced.
+Nonexecution classification reads the current canonical job and verifies its
+original permit, never the caller's pre-dispatch PREPARED snapshot. Missing
+runtime binding after SUBMITTED remains UNKNOWN on that same attempt.
 Native receipts retain authentic elapsed/stop-clock/workspace observations;
 current source drift is an applicability conflict, not invented Worker
 contamination. Missing historical stop timing remains missing.
@@ -501,7 +504,11 @@ an admitted permit or interrupted delivery refuses that cancellation. No new
 cancellation marker or runtime-absence inference is used.
 
 Canonical factual settlement can be adopted after a lost owner projection
-without another charge or time rewrite. Missing current runtime evidence cannot
+without another charge or time rewrite. Restored native evidence completes the
+original receipt/elapsed/usage/context projection independently of an already
+recovered fact pointer. Exact projection replay preserves completed bookkeeping
+and creates no checkpoint, settlement charge or dispatch. Missing current runtime
+evidence cannot
 erase a known canonical stop, but it cannot supply a missing authentic report
 or authorize another execution. Existing result, inbox and source fences still
 apply. C supplies this representative shared consumer; it does not automatically
