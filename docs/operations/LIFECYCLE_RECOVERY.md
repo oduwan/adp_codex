@@ -110,3 +110,35 @@ Plan/permit context. Finite correction uses the ordinary preflight path; the
 unnecessary CORRECT-only shortcut was removed. Focused controls retain these
 negative/admission/stop cases and the completed REPORT exception's stop and
 non-clock-change fences.
+
+## Exact engineering evidence and operator gate
+
+The production checkpoint is `006ee6ce39f2cd58dd97035ed98fc2d883a08db9`,
+tree `a049de4dbe776e47de133192e887749c2ce90bb7`. Its final local-CI
+factual resume return also closes the original quiescent task interval before
+asking for a current continuation decision; later human idle/status cannot spend
+more allowance. This reuses the same reviewed clock close, stop and authority
+mechanisms and grants no execution.
+
+[The portable evidence manifest](LIFECYCLE_RECOVERY_EVIDENCE.json) records
+**51 distinct focused checks per interpreter** (Python 3.11.18 and 3.12.16),
+each with its actual committed source. Evidence is selected from frozen
+checkpoints and targeted corrected-case reruns; it is not a claim that every raw
+lane was green. The earlier raw runs retain the missing charge-authority
+failures, a corrected exhaustion-fixture expectation, and one general effect run
+that reached its original physical watchdog. The same general control passes in
+both later exact-source runs without a watchdog increase; timing variance is
+not attributed. Every selected final assertion passes, with no SKIP. Editing-
+checkout development runs are excluded. Both scaffold lanes pass.
+
+Three independent actual-source/assertion reviews approve the production
+checkpoint against all four acceptance criteria. The manifest retains their
+receipt digests and explicitly distinguishes static review from dynamic checks
+and operator acceptance. A documentation-only descendant may carry this summary;
+its production sources are identical to the named checkpoint. Raw private logs,
+runtime evidence and host paths are not public artifacts.
+
+Implementation is **REVIEW_READY for #121 only**. Keep the issue open and stop
+for independent operator architectural/source review. Operator acceptance and a
+separate explicit assignment are prerequisites for any #122 work. No main-branch,
+release, live pilot or target acceptance follows from this engineering evidence.

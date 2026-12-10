@@ -1,0 +1,654 @@
+{
+  "accepted_entry": "2241934f1ecaf5b9703a68b8ac23418fdc69ec8e",
+  "boundaries": {
+    "actual_target_acceptance": "NOT_RUN",
+    "full_58": "DEFERRED",
+    "installation_activation": "NOT_RUN",
+    "issue_121": "OPEN, stop for independent operator review",
+    "issue_122": "NOT_STARTED",
+    "live_pilot_model_worker_publication": "NOT_RUN",
+    "merge_release": "NOT_RUN",
+    "package_qualification": "Owned by #122, NOT_RUN",
+    "reset_reenrollment": "NOT_RUN"
+  },
+  "case_evidence": {
+    "311": {
+      "test_effect_owner_boundaries.GeneralBoundaryTests.test_original_unknown_read_is_visible_to_actual_quiescence_and_task_clock": {
+        "source": "7213e23dabcd6a94fa91972e0a9d8b4e0eb80603",
+        "status": "PASS"
+      },
+      "test_effect_owner_boundaries.PersonalReadBoundaryTests.test_lost_pre_pr_check_delivery_cannot_conclude_or_pause_without_original_native_stop": {
+        "source": "7213e23dabcd6a94fa91972e0a9d8b4e0eb80603",
+        "status": "PASS"
+      },
+      "test_effect_owner_boundaries.TicketBoundaryTests.test_ticket_three_admitted_nonlaunches_keep_predecessors_and_exhaust": {
+        "source": "7213e23dabcd6a94fa91972e0a9d8b4e0eb80603",
+        "status": "PASS"
+      },
+      "test_general_attempts.GeneralAttemptTests.test_three_admitted_attempts_return_operator_decision_without_fourth_execution": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_general_attempts.GeneralAttemptTests.test_unknown_ordinary_stop_keeps_original_attempt_and_never_redispatches": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_general_effect_corrections.GeneralOperandCorrections.test_changed_fast_forward_ancestor_cannot_rebind_original_effect": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_general_effect_corrections.GeneralOperandCorrections.test_identical_operands_successor_and_applied_lost_response": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_general_effect_corrections.GeneralOperandCorrections.test_later_external_presence_cannot_become_negative_original_success": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_general_effect_corrections.GeneralReportCorrection.test_actual_no_productflow_publish_links_only_successful_report_successor": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.CIConsumers.test_interrupted_local_check_reconciles_original_charge_without_another_query": {
+        "source": "006ee6ce39f2cd58dd97035ed98fc2d883a08db9",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.CIConsumers.test_lost_ci_result_projection_reconciles_late_once_without_new_gets_or_semantic_charges": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.CIConsumers.test_native_ci_failure_threshold_retains_complete_observation_and_allows_factual_cancel": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.CIConsumers.test_ordinary_ci_cli_wait_is_durable_and_late_unchanged_answer_reuses_reviews": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.CIConsumers.test_unavailable_ci_retains_review_and_fresh_same_material_reuses_it_until_finite_exhaustion": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.CorrectionConsumers.test_nonlaunch_does_not_spend_role_in_direct_and_finite_correction": {
+        "source": "7213e23dabcd6a94fa91972e0a9d8b4e0eb80603",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.GeneralConsumers.test_accepted_review_survives_bounded_availability_polls_without_semantic_stalls": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.GeneralConsumers.test_exhausted_stopped_worker_history_can_handoff_without_success_or_refill": {
+        "source": "bfaa2fced7e5829dfd0b6f1e7d814ac3403bf02d",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.GeneralConsumers.test_existing_productflow_settled_parents_and_all_effect_predecessors_complete_once": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.GeneralConsumers.test_pure_coordination_handoff_settles_nonexecution_and_original_clock": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.GeneralConsumers.test_seed_and_lost_admission_reply_handoff_recovers_only_original_token": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.LocalHistoryConsumers.test_safe_local_predecessor_survives_wait_status_and_expired_cancel": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.LocalHistoryConsumers.test_safely_absent_pr_can_release_owner_without_repeating_completed_work": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.SetupConsumers.test_exact_admitted_setup_resumes_each_boundary_after_expiry_without_execution": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.SetupConsumers.test_expired_unstarted_cancel_cli_is_factual_and_status_remains_observation_only": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.TrackHistoryConsumers.test_authentic_unsuccessful_roster_survives_acceptance_history_and_interrupted_next": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_personal_ci_stage.CIStageTests.test_actual_ci_hazard_refuses_neutral_stage_without_clearing_stop": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_ci_stage.CIStageTests.test_actual_expired_ci_reservation_keeps_unsafe_accounting": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_ci_stage.CIStageTests.test_actual_pending_unknown_and_unqualified_pass_keep_ordinary_accounting": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_ci_stage.CIStageTests.test_actual_qualified_ci_preserves_counters_authenticates_receipt_and_reconciles_once": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.NativeQuiescenceTests.test_extra_incomplete_assignment_cannot_borrow_a_settled_worker_identity": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.NativeQuiescenceTests.test_missing_native_stop_cannot_pause_even_after_domain_change": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.PersonalClockWaitTests.test_cached_admission_cannot_enter_executor_after_original_preparation_expires": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.PersonalClockWaitTests.test_changed_execution_operands_refuse_old_approval_without_overwriting_user_bytes": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.PersonalClockWaitTests.test_current_requirement_policy_or_credentials_cannot_be_frozen_by_wait": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.PersonalClockWaitTests.test_delayed_unchanged_cli_answer_pauses_durably_and_revalidates_current_access": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.PersonalClockWaitTests.test_domain_change_charges_recorded_preparation_bound_and_preserves_known_total": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.PersonalClockWaitTests.test_lost_current_machine_admission_reuses_same_preparation_and_grant": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.PersonalClockWaitTests.test_owning_transport_unknown_stop_fences_continuation_without_another_marker": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.PersonalClockWaitTests.test_response_admission_crash_keeps_exact_active_decision_and_watchdog": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.PersonalClockWaitTests.test_task_exhaustion_cannot_become_fresh_allowance": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_personal_local_stages.PersonalLocalStageTests.test_missing_original_local_stop_blocks_readback_and_replacement_until_restored": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_local_stages.PersonalLocalStageTests.test_user_edit_after_candidate_is_preserved_and_prevents_commit": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_product_attempts.PersonalProductAttemptTests.test_native_stopped_product_failure_resumes_one_physical_successor_with_current_consent": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_personal_product_ci.PersonalProductCITests.test_actual_opaque_pr_identity_and_unknown_counts_qualify": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_product_ci.PersonalProductCITests.test_all_native_nonpass_outcomes_remain_nonpass": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_product_ci.PersonalProductCITests.test_foreign_repository_and_rest_id_as_node_id_refuse": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_product_ci.PersonalProductCITests.test_missing_and_duplicate_checks_cannot_be_pass": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_product_ci.PersonalProductCITests.test_missing_attempt_is_not_manufactured_without_project_assent": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_product_ci.PersonalProductCITests.test_permission_failure_and_stale_native_record_remain_unknown": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_product_ci.PersonalProductCITests.test_previous_sha_and_foreign_app_cannot_be_pass": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_product_ci.PersonalProductCITests.test_readonly_outsider_approval_does_not_satisfy_native_review": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      }
+    },
+    "312": {
+      "test_effect_owner_boundaries.GeneralBoundaryTests.test_original_unknown_read_is_visible_to_actual_quiescence_and_task_clock": {
+        "source": "7213e23dabcd6a94fa91972e0a9d8b4e0eb80603",
+        "status": "PASS"
+      },
+      "test_effect_owner_boundaries.PersonalReadBoundaryTests.test_lost_pre_pr_check_delivery_cannot_conclude_or_pause_without_original_native_stop": {
+        "source": "7213e23dabcd6a94fa91972e0a9d8b4e0eb80603",
+        "status": "PASS"
+      },
+      "test_effect_owner_boundaries.TicketBoundaryTests.test_ticket_three_admitted_nonlaunches_keep_predecessors_and_exhaust": {
+        "source": "7213e23dabcd6a94fa91972e0a9d8b4e0eb80603",
+        "status": "PASS"
+      },
+      "test_general_attempts.GeneralAttemptTests.test_three_admitted_attempts_return_operator_decision_without_fourth_execution": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_general_attempts.GeneralAttemptTests.test_unknown_ordinary_stop_keeps_original_attempt_and_never_redispatches": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_general_effect_corrections.GeneralOperandCorrections.test_changed_fast_forward_ancestor_cannot_rebind_original_effect": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_general_effect_corrections.GeneralOperandCorrections.test_identical_operands_successor_and_applied_lost_response": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_general_effect_corrections.GeneralOperandCorrections.test_later_external_presence_cannot_become_negative_original_success": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_general_effect_corrections.GeneralReportCorrection.test_actual_no_productflow_publish_links_only_successful_report_successor": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.CIConsumers.test_interrupted_local_check_reconciles_original_charge_without_another_query": {
+        "source": "006ee6ce39f2cd58dd97035ed98fc2d883a08db9",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.CIConsumers.test_lost_ci_result_projection_reconciles_late_once_without_new_gets_or_semantic_charges": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.CIConsumers.test_native_ci_failure_threshold_retains_complete_observation_and_allows_factual_cancel": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.CIConsumers.test_ordinary_ci_cli_wait_is_durable_and_late_unchanged_answer_reuses_reviews": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.CIConsumers.test_unavailable_ci_retains_review_and_fresh_same_material_reuses_it_until_finite_exhaustion": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.CorrectionConsumers.test_nonlaunch_does_not_spend_role_in_direct_and_finite_correction": {
+        "source": "7213e23dabcd6a94fa91972e0a9d8b4e0eb80603",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.GeneralConsumers.test_accepted_review_survives_bounded_availability_polls_without_semantic_stalls": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.GeneralConsumers.test_exhausted_stopped_worker_history_can_handoff_without_success_or_refill": {
+        "source": "bfaa2fced7e5829dfd0b6f1e7d814ac3403bf02d",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.GeneralConsumers.test_existing_productflow_settled_parents_and_all_effect_predecessors_complete_once": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.GeneralConsumers.test_pure_coordination_handoff_settles_nonexecution_and_original_clock": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.GeneralConsumers.test_seed_and_lost_admission_reply_handoff_recovers_only_original_token": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.LocalHistoryConsumers.test_safe_local_predecessor_survives_wait_status_and_expired_cancel": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.LocalHistoryConsumers.test_safely_absent_pr_can_release_owner_without_repeating_completed_work": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.SetupConsumers.test_exact_admitted_setup_resumes_each_boundary_after_expiry_without_execution": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.SetupConsumers.test_expired_unstarted_cancel_cli_is_factual_and_status_remains_observation_only": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.TrackHistoryConsumers.test_authentic_unsuccessful_roster_survives_acceptance_history_and_interrupted_next": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_personal_ci_stage.CIStageTests.test_actual_ci_hazard_refuses_neutral_stage_without_clearing_stop": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_ci_stage.CIStageTests.test_actual_expired_ci_reservation_keeps_unsafe_accounting": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_ci_stage.CIStageTests.test_actual_pending_unknown_and_unqualified_pass_keep_ordinary_accounting": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_ci_stage.CIStageTests.test_actual_qualified_ci_preserves_counters_authenticates_receipt_and_reconciles_once": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.NativeQuiescenceTests.test_extra_incomplete_assignment_cannot_borrow_a_settled_worker_identity": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.NativeQuiescenceTests.test_missing_native_stop_cannot_pause_even_after_domain_change": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.PersonalClockWaitTests.test_cached_admission_cannot_enter_executor_after_original_preparation_expires": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.PersonalClockWaitTests.test_changed_execution_operands_refuse_old_approval_without_overwriting_user_bytes": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.PersonalClockWaitTests.test_current_requirement_policy_or_credentials_cannot_be_frozen_by_wait": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.PersonalClockWaitTests.test_delayed_unchanged_cli_answer_pauses_durably_and_revalidates_current_access": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.PersonalClockWaitTests.test_domain_change_charges_recorded_preparation_bound_and_preserves_known_total": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.PersonalClockWaitTests.test_lost_current_machine_admission_reuses_same_preparation_and_grant": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.PersonalClockWaitTests.test_owning_transport_unknown_stop_fences_continuation_without_another_marker": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.PersonalClockWaitTests.test_response_admission_crash_keeps_exact_active_decision_and_watchdog": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_clock_wait.PersonalClockWaitTests.test_task_exhaustion_cannot_become_fresh_allowance": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_personal_local_stages.PersonalLocalStageTests.test_missing_original_local_stop_blocks_readback_and_replacement_until_restored": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_local_stages.PersonalLocalStageTests.test_user_edit_after_candidate_is_preserved_and_prevents_commit": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_product_attempts.PersonalProductAttemptTests.test_native_stopped_product_failure_resumes_one_physical_successor_with_current_consent": {
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_personal_product_ci.PersonalProductCITests.test_actual_opaque_pr_identity_and_unknown_counts_qualify": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_product_ci.PersonalProductCITests.test_all_native_nonpass_outcomes_remain_nonpass": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_product_ci.PersonalProductCITests.test_foreign_repository_and_rest_id_as_node_id_refuse": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_product_ci.PersonalProductCITests.test_missing_and_duplicate_checks_cannot_be_pass": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_product_ci.PersonalProductCITests.test_missing_attempt_is_not_manufactured_without_project_assent": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_product_ci.PersonalProductCITests.test_permission_failure_and_stale_native_record_remain_unknown": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_product_ci.PersonalProductCITests.test_previous_sha_and_foreign_app_cannot_be_pass": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_personal_product_ci.PersonalProductCITests.test_readonly_outsider_approval_does_not_satisfy_native_review": {
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      }
+    }
+  },
+  "code_revision": "006ee6ce39f2cd58dd97035ed98fc2d883a08db9",
+  "code_tree": "a049de4dbe776e47de133192e887749c2ce90bb7",
+  "independent_source_review": {
+    "authority": "Internal review is not operator acceptance; original issue remains OPEN.",
+    "criteria": [
+      "completeness",
+      "correctness",
+      "no excessive or unrequested implementation",
+      "architecture and approach conformity"
+    ],
+    "receipts": [
+      {
+        "outcome": "SOURCE/ASSERTION_REVIEW_PASS",
+        "scope": "setup, stop, NEXT and final effects",
+        "sha256": "b127a4dc06af09937f3dc9e8b73916683c05b52ee9f479941809a6df2b92b5f3"
+      },
+      {
+        "outcome": "APPROVE_SCOPED_SOURCE",
+        "scope": "personal/general CI and continuation",
+        "sha256": "1145b5999c3653bd3eba197a40e90a2c1f76e392ba09756b4b15814e31daf1a0"
+      },
+      {
+        "outcome": "APPROVE_SCOPED_SOURCE_AND_ASSERTIONS",
+        "scope": "role, history, REPORT and NEXT",
+        "sha256": "b1707e216d8b0f7ec368ca634cf1554a66de6f0d16bc143eff4353c1e8d9426a"
+      }
+    ],
+    "review_type": "Independent actual-code and assertion review; reviewers did not execute tests.",
+    "revision": "006ee6ce39f2cd58dd97035ed98fc2d883a08db9",
+    "tree": "a049de4dbe776e47de133192e887749c2ce90bb7"
+  },
+  "issue": 121,
+  "lanes": {
+    "311": {
+      "engine_python": "3.11.18",
+      "raw_runs": [
+        {
+          "error": 4,
+          "fail": 1,
+          "nonpass_cases": {
+            "test_lifecycle_consumers.CIConsumers.test_native_ci_failure_threshold_retains_complete_observation_and_allows_factual_cancel": "ERROR",
+            "test_lifecycle_consumers.GeneralConsumers.test_exhausted_stopped_worker_history_can_handoff_without_success_or_refill": "FAIL",
+            "test_lifecycle_consumers.GeneralConsumers.test_existing_productflow_settled_parents_and_all_effect_predecessors_complete_once": "ERROR",
+            "test_lifecycle_consumers.LocalHistoryConsumers.test_safely_absent_pr_can_release_owner_without_repeating_completed_work": "ERROR",
+            "test_lifecycle_consumers.TrackHistoryConsumers.test_authentic_unsuccessful_roster_survives_acceptance_history_and_interrupted_next": "ERROR"
+          },
+          "outcome": "FAILED",
+          "pass": 43,
+          "sha256": "a595b0afb94de80d9339432cd32da0406d61fe3bee93e3fcb458a12d47315e99",
+          "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+          "total": 48
+        },
+        {
+          "error": 0,
+          "fail": 1,
+          "nonpass_cases": {
+            "test_lifecycle_consumers.GeneralConsumers.test_exhausted_stopped_worker_history_can_handoff_without_success_or_refill": "FAIL"
+          },
+          "outcome": "FAILED",
+          "pass": 19,
+          "sha256": "15b850c16bd47a6dbc9ccdf209b4cd44075135d16e6d6bbbfd2e7f0b2928524e",
+          "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+          "total": 20
+        },
+        {
+          "error": 0,
+          "fail": 0,
+          "nonpass_cases": {},
+          "outcome": "PASS",
+          "pass": 1,
+          "sha256": "b69c15f1dcbb10843ad10c852474d84ffcb31d754b356c9b45e72887f685873c",
+          "source": "bfaa2fced7e5829dfd0b6f1e7d814ac3403bf02d",
+          "total": 1
+        },
+        {
+          "error": 0,
+          "fail": 0,
+          "nonpass_cases": {},
+          "outcome": "PASS",
+          "pass": 1,
+          "sha256": "326d77289a038509085e6ca6ba1bbf7e9304be5444c168a2e41c21af33f4f2ae",
+          "source": "7213e23dabcd6a94fa91972e0a9d8b4e0eb80603",
+          "total": 1
+        },
+        {
+          "error": 0,
+          "fail": 0,
+          "nonpass_cases": {},
+          "outcome": "PASS",
+          "pass": 3,
+          "sha256": "5c22ae2813463dda4c901c70a0538e98cc67fb2dd4ed8f8fd75376a272e5fef8",
+          "source": "7213e23dabcd6a94fa91972e0a9d8b4e0eb80603",
+          "total": 3
+        },
+        {
+          "error": 0,
+          "fail": 0,
+          "nonpass_cases": {},
+          "outcome": "PASS",
+          "pass": 1,
+          "sha256": "411b9ba862131b089270546f7eb42b649f0df5b128e94d2dfcbb16372d018b1c",
+          "source": "006ee6ce39f2cd58dd97035ed98fc2d883a08db9",
+          "total": 1
+        }
+      ],
+      "skip": 0,
+      "unique_pass": 51
+    },
+    "312": {
+      "engine_python": "3.12.16",
+      "raw_runs": [
+        {
+          "error": 4,
+          "fail": 1,
+          "nonpass_cases": {
+            "test_lifecycle_consumers.CIConsumers.test_native_ci_failure_threshold_retains_complete_observation_and_allows_factual_cancel": "ERROR",
+            "test_lifecycle_consumers.GeneralConsumers.test_exhausted_stopped_worker_history_can_handoff_without_success_or_refill": "FAIL",
+            "test_lifecycle_consumers.GeneralConsumers.test_existing_productflow_settled_parents_and_all_effect_predecessors_complete_once": "ERROR",
+            "test_lifecycle_consumers.LocalHistoryConsumers.test_safely_absent_pr_can_release_owner_without_repeating_completed_work": "ERROR",
+            "test_lifecycle_consumers.TrackHistoryConsumers.test_authentic_unsuccessful_roster_survives_acceptance_history_and_interrupted_next": "ERROR"
+          },
+          "outcome": "FAILED",
+          "pass": 43,
+          "sha256": "9a2d9ac5aaa50c2a2c8dff3e106d7635db2d34fedbc4f3f3f6079506f666b239",
+          "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+          "total": 48
+        },
+        {
+          "error": 0,
+          "fail": 1,
+          "nonpass_cases": {
+            "test_lifecycle_consumers.GeneralConsumers.test_exhausted_stopped_worker_history_can_handoff_without_success_or_refill": "FAIL"
+          },
+          "outcome": "FAILED",
+          "pass": 19,
+          "sha256": "e3b842baeb7ed1ceefda85a229003d6c012efc465697204a0cf619d5203a96f1",
+          "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+          "total": 20
+        },
+        {
+          "error": 0,
+          "fail": 0,
+          "nonpass_cases": {},
+          "outcome": "PASS",
+          "pass": 1,
+          "sha256": "d61b7c69d22eb2125caaf6f110dd9c5f7a7dd0edbc11513619ac5b2ee3bd9dd7",
+          "source": "bfaa2fced7e5829dfd0b6f1e7d814ac3403bf02d",
+          "total": 1
+        },
+        {
+          "error": 0,
+          "fail": 0,
+          "nonpass_cases": {},
+          "outcome": "PASS",
+          "pass": 1,
+          "sha256": "8180b011dfbccf945a515f635e5faf516671500e0f35a1a3e4665187d4dd621e",
+          "source": "7213e23dabcd6a94fa91972e0a9d8b4e0eb80603",
+          "total": 1
+        },
+        {
+          "error": 0,
+          "fail": 0,
+          "nonpass_cases": {},
+          "outcome": "PASS",
+          "pass": 3,
+          "sha256": "107dcc4b5f8440d7e1a52304ebdbbb27c18659d3d718ef7cd263671481281f15",
+          "source": "7213e23dabcd6a94fa91972e0a9d8b4e0eb80603",
+          "total": 3
+        },
+        {
+          "error": 0,
+          "fail": 0,
+          "nonpass_cases": {},
+          "outcome": "PASS",
+          "pass": 1,
+          "sha256": "440495811e4601c2490071ed067c7a25dcd917e88888c7536ce5bd1656dad331",
+          "source": "006ee6ce39f2cd58dd97035ed98fc2d883a08db9",
+          "total": 1
+        }
+      ],
+      "skip": 0,
+      "unique_pass": 51
+    }
+  },
+  "preserved_baseline_expectations": [
+    {
+      "disposition": "Separate documented preexisting NOT_REQUIRED-versus-UNKNOWN expectation; not counted PASS.",
+      "source": "82f4af0bd2f9f10a97823d02d1ee3fed37aebc1c",
+      "test": "test_personal_product.PersonalProductTests.test_one_pr_lost_ack_independent_review_manual_default_and_verified_merge"
+    },
+    {
+      "disposition": "Separate documented preexisting incidental original_issue refusal expectation; not counted PASS.",
+      "source": "82f4af0bd2f9f10a97823d02d1ee3fed37aebc1c",
+      "test": "test_personal_report.PersonalReportFlowTests.test_one_lost_response_report_reconciles_exact_original_without_duplicate_or_budget_reset"
+    }
+  ],
+  "production_tree": "bc999e24098c3072c3dc77caeab91a48834891c5",
+  "retained_failure_dispositions": [
+    {
+      "disposition": "Missing personal charge authority caused three stop/next failures. The owning charge/recover correction and affected final cases pass on both interpreters.",
+      "source": "ea8fff3"
+    },
+    {
+      "disposition": "The exhaustion fixture omitted the legitimate fourth unadmitted declaration. The corrected bfaa2fc test retains it, proves three admitted permits/launches and immutable predecessors, and passes on both interpreters.",
+      "sources": [
+        "ea8fff3",
+        "e5541d5"
+      ]
+    },
+    {
+      "disposition": "One earlier general effect control reached its original physical watchdog and remains ERROR. The later exact e5541d5 general-owner code, unchanged in this area, passes the same control on both interpreters. No watchdog was increased and no timing-variance cause or matched performance conclusion is claimed.",
+      "source": "ea8fff3"
+    }
+  ],
+  "scaffold": {
+    "3.11": "PASS",
+    "3.12": "PASS"
+  },
+  "schema_version": 1,
+  "source_attribution": [
+    "Production is byte-identical at e5541d5, bfaa2fc and 7213e23. Their later descendants strengthen only the exhaustion and role assertions, whose affected cases pass on both interpreters. 006ee6c adds only the existing clock-close call at the factual local-CI human return; its complete affected case passes on both interpreters with an idle-clock assertion.",
+    "ea8fff3 to e5541d5 changes only PersonalAuthority task-clock charge/recover composition. All lifecycle controls and three directly affected B clock controls are rerun at e5541d5; unchanged relevant CI/native/local/general-effect regression evidence is reused at its exact ea8fff3 source.",
+    "Every selected assertion passes; old frozen raw-lane failures remain recorded above and are superseded only by the specific corrected-case evidence. Development runs from the editing checkout are excluded."
+  ],
+  "source_manifest_sha256": "ea88532a44102ae2d2a1446cb9d4ee309ceca15204b1b83646269ecc6ca00d06",
+  "status": "REVIEW_READY"
+}
