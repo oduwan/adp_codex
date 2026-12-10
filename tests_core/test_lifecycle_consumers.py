@@ -107,13 +107,19 @@ class LocalHistoryConsumers(unittest.TestCase):
         actions = deepcopy(f.c.memory.observation()['state']['execution']['actions'])
         self.assertTrue(f.c.quiescent())
         _,token = f.c.invocation('handoff')
-        result = f.c.run(reviewed=token,authorized=True,operation='handoff')
+        interrupted = f.c.memory.observation()['tasks'][key(f.c.task_id)]['execution_clock']
+        with patch('adp.runtime_limits.clock_domain',return_value='e' * 64):
+            result = f.c.run(reviewed=token,authorized=True,operation='handoff')
         self.assertEqual(result['status'],'HANDED_OFF')
         self.assertIsNone(f.c.memory.observation()['state']['owner'])
         self.assertEqual(f.c.workers.records(),workers)
         self.assertEqual(f.c.memory.observation()['state']['execution']['actions'],actions)
         stopped = f.c.memory.observation()['tasks'][key(f.c.task_id)]['execution_clock']
         self.assertIsNone(stopped['open'])
+        self.assertEqual(stopped['charged_ms'],interrupted['charged_ms']
+            + interrupted['open']['observed_ms'] + interrupted['open']['recovery_ms'])
+        self.assertEqual(stopped['last']['basis'],'INTERRUPTED_BOUND')
+        self.assertLess(stopped['charged_ms'],stopped['allowance_ms'])
         f.now += 10000
         self.assertEqual(f.c.status()['remaining']['task_ms'],max(0,stopped['allowance_ms'] - stopped['charged_ms']))
         self.assertEqual(f.c.memory.observation()['tasks'][key(f.c.task_id)]['execution_clock'],stopped)
