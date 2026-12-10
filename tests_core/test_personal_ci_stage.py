@@ -85,11 +85,12 @@ class CIStageTests(ProductFixture):
         self.assertFalse(any(m=='PUT' for m,_,_ in self.http.effects))
         self.assertEqual(self.execute_product('CI',accept_native=True)['status'],'PASS')
         self.assertEqual(self.c.record()['observations'],4)
-        fourth=f.record();fifth=f.execution_preview('CI',accept_native=True)
-        with self.assertRaisesRegex(ADPError,'observation charge'):
-            f.execute('CI',reviewed=fifth['approval'],authorized=True,accept_native=True)
+        fourth=f.record();exhausted=self.c.memory.observation()
+        with self.assertRaisesRegex(ADPError,'observation allowance exhausted'):
+            f.execution_preview('CI',accept_native=True)
         self.assertEqual(self.c.record()['observations'],4)
-        self.assertEqual(f.record()['gates'],fourth['gates'])
+        self.assertEqual(f.record(),fourth)
+        self.assertEqual(self.c.memory.observation(),exhausted)
         print('CI_STAGE_EVIDENCE',json.dumps({'counters':item['counters'],'charges':charge,'rejections':rejections,
             'gate':result,'reservation':entry['reservation'],'replay':'SAME_ORIGINAL_NO_CHARGE'},sort_keys=True),flush=True)
 

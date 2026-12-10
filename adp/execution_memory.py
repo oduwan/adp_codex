@@ -863,7 +863,7 @@ class ExecutionJournal:
             job = state['execution']['tasks'][key(task_id)]['jobs'][assignment_id]
             item = ProgressGuard._get(state, task, identifier)
             require(job == expected and ('forensic_request' in job.get('seed', {}) or 'logical_step' in job.get('seed', {}))
-                and job['permit'] is None and job['result'] is None and job['facts_checkpoint'] is None
+                and job['permit'] is None and job['result'] is None and job.get('facts_checkpoint') is None
                 and job['status'] == job['dispatch_state'] == 'PREPARED'
                 and job['generation'] == state['generation']
                 and job['seed']['context'] == ProgressGuard._context(state, task)

@@ -500,12 +500,6 @@ class ProductCoordinator(PersonalCoordinator):
             f.predecessors()
             if through == 2:
                 return stop("PR_PRESENT")
-            if choices.operations == ('CORRECT',):
-                proposal = f.execution_preview('CORRECT')
-                self._advance_stage(proposal['result'], choices, view['external'], binding, f.transport, revision, old)
-                result = f.execute('CORRECT', reviewed=proposal['approval'], authorized=True, _lease=lease)
-                reached_stage('CORRECT', result)
-                return stop(result['status'], result)
             merge_status = None
             merged = any(a["task_key"] == key(self.task_id) and a["operation"] == Operation.MERGE and a["status"] == "OBSERVED"
                 for a in self.memory.observation()["state"]["execution"]["actions"].values())

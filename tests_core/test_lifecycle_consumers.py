@@ -112,6 +112,11 @@ class LocalHistoryConsumers(unittest.TestCase):
         self.assertIsNone(f.c.memory.observation()['state']['owner'])
         self.assertEqual(f.c.workers.records(),workers)
         self.assertEqual(f.c.memory.observation()['state']['execution']['actions'],actions)
+        stopped = f.c.memory.observation()['tasks'][key(f.c.task_id)]['execution_clock']
+        self.assertIsNone(stopped['open'])
+        f.now += 10000
+        self.assertEqual(f.c.status()['remaining']['task_ms'],max(0,stopped['allowance_ms'] - stopped['charged_ms']))
+        self.assertEqual(f.c.memory.observation()['tasks'][key(f.c.task_id)]['execution_clock'],stopped)
         self.assertEqual(len(f.all_pulls),0);self.assertEqual(len(f.requests),4)
 
     def test_safe_local_predecessor_survives_wait_status_and_expired_cancel(self):
@@ -263,6 +268,29 @@ class TrackHistoryConsumers(TrackFixture):
             with self.assertRaisesRegex(ADPError,'Completed REPORT projection'):
                 self.c.track.accepted(identity,transport=self.http,runtime=self.runtime)
         finally:atomic(report.report_path,original_bytes)
+        response_path = report.journal._response_path(report.report_record()['action'])
+        response_bytes = response_path.read_bytes();bad = json.loads(response_bytes)
+        bad['stop']['confirmed'] = False;atomic(response_path,encode(bad,LIMIT))
+        unchanged = self.c.memory.observation()['checkpoint'];effects = deepcopy(self.http.effects)
+        try:
+            with self.assertRaises(ADPError):self.c.track.accepted(identity,transport=self.http,runtime=self.runtime)
+            self.assertEqual(self.c.memory.observation()['checkpoint'],unchanged)
+        finally:atomic(response_path,response_bytes)
+        # A real canonical change outside the clock is not covered by REPORT.
+        with self.c.memory.transaction():
+            head,state,tasks = self.c.memory._start()
+            tasks[key(self.c.task_id)]['blockers'] = ['Controlled changed non-clock task material']
+            changed = self.c.memory._checkpoint(head,state,tasks)['checkpoint']
+        try:
+            with self.assertRaisesRegex(ADPError,'Accepted task changed outside exact REPORT clock accounting'):
+                self.c.track.accepted(identity,transport=self.http,runtime=self.runtime)
+            self.assertEqual(self.c.memory.observation()['checkpoint'],changed)
+        finally:
+            with self.c.memory.transaction():
+                head,state,tasks = self.c.memory._start()
+                tasks[key(self.c.task_id)]['blockers'] = []
+                self.c.memory._checkpoint(head,state,tasks)
+        self.assertEqual(self.http.effects,effects);self.assertEqual(self.c.workers.records(),workers)
         self.synchronize(receipt['merge'])
         choices = replace(self.next_choices(2),github_ci=False,checks=(),accept_native_job_records=False)
         proposed = self.c.track.next_preview(report, choices)
@@ -331,11 +359,16 @@ class CorrectionConsumers(unittest.TestCase):
                     f.command.write_text(participant.replace('original ticket implemented', 'corrected original ticket'))
                     before = f.c.revision()
                     if finite:
-                        choices = AdvanceSelection(operations=('CORRECT',),stop_after='REVIEW')
+                        choices = AdvanceSelection(operations=('REVIEW','CORRECT'),stop_after='REVIEW')
                         proposal = f.c.advance_preview(choices,transport=f.http)
                         result = f.c.advance(choices,reviewed=proposal['approval'],authorized=True,transport=f.http)
                     else:result = f.execute_product('CORRECT')
-                    self.assertEqual(result['status'],'CORRECTED_REQUIRES_NEW_PUBLICATION',result)
+                    if finite:
+                        self.assertEqual(result['status'],'NOT_DELEGATED',result)
+                        self.assertEqual(result['result'],'PUSH')
+                        self.assertTrue(any(s['stage'] == 'CORRECT' and s['status'] == 'CORRECTED_REQUIRES_NEW_PUBLICATION'
+                            for s in result['stages']),result)
+                    else:self.assertEqual(result['status'],'CORRECTED_REQUIRES_NEW_PUBLICATION',result)
                     self.assertNotEqual(f.c.revision(),before)
                     self.assertEqual(f.c.workers.role_usage()['developers'],2)
                     self.assertEqual(f.c.worker(lost[0]),predecessor)
@@ -362,6 +395,29 @@ class CIConsumers(TrackFixture):
         self.assertEqual(self.execute_product('REVIEW')['status'],'PRODUCT_REVIEWED')
         return deepcopy(self.c.workers.records()), self.product.record()['review']
 
+    def test_native_ci_failure_threshold_retains_complete_observation_and_allows_factual_cancel(self):
+        self.native_track();self.local_and_publish();self.create_pr()
+        workers = deepcopy(self.c.workers.records());self.http.conclusion = 'failure'
+        count = self.c.record()['observations']
+        for ordinal in range(3):
+            proposal = self.product.execution_preview('CI',accept_native=True)
+            if ordinal < 2:
+                self.assertEqual(self.product.execute('CI',reviewed=proposal['approval'],authorized=True,accept_native=True)['status'],'FAIL')
+            else:
+                with self.assertRaises(ADPError):self.product.execute('CI',reviewed=proposal['approval'],authorized=True,accept_native=True)
+            self.assertEqual(self.product.record()['execution'][-1]['phase'],'COMPLETE')
+        self.assertEqual(self.c.record()['observations'],count + 3)
+        with patch.object(self.http,'request',side_effect=AssertionError('Original completed observation must not query again')):
+            replay = self.product.execute('CI',reviewed=proposal['approval'],authorized=True,accept_native=True)
+        self.assertEqual((replay['status'],replay['execution']),('RETAINED_OBSERVATION','NOT_REPEATED'))
+        self.assertEqual(replay['observation']['status'],'FAIL')
+        self.assertEqual(self.c.record()['observations'],count + 3)
+        _,token = self.c.invocation('cancel')
+        result = self.c.run(reviewed=token,authorized=True,operation='cancel')
+        self.assertEqual((result['status'],result['completion']),('CANCELLED','NOT_ACCEPTED'))
+        self.assertEqual(self.c.workers.records(),workers)
+        self.assertIsNone(self.c.memory.observation()['tasks'][key(self.c.task_id)]['execution_clock']['open'])
+
     def test_interrupted_local_check_reconciles_original_charge_without_another_query(self):
         from adp.personal_runner import PersonalCoordinator
         from adp.personal_storage import atomic, LIMIT
@@ -381,6 +437,31 @@ class CIConsumers(TrackFixture):
         cold = PersonalCoordinator(load_state(self.personal.directory),self.transport,self.c.ci_transport,
             runtime=self.runtime,clock=lambda:self.now)
         _,token = cold.invocation('resume')
+        from adp.discovery_schema import digest
+        receipt_path = next((self.personal.state/'checks').glob('*.json'))
+        receipt_bytes = receipt_path.read_bytes()
+        before = cold.memory.observation();run_bytes = cold.path.read_bytes()
+        for field in ('generation','source_ref'):
+            bad = json.loads(receipt_bytes)
+            bad['original_request'][field] = (bad['original_request'][field] + 1 if field == 'generation' else 'refs/heads/foreign')
+            bad['request'] = digest(bad['original_request'])
+            other = receipt_path.parent/(bad['request'] + '.json')
+            receipt_path.unlink();atomic(other,encode(bad,LIMIT))
+            try:
+                with self.assertRaises(ADPError):cold.run(reviewed=token,authorized=True,operation='resume')
+                self.assertEqual(cold.memory.observation(),before)
+                self.assertEqual(cold.path.read_bytes(),run_bytes)
+            finally:other.unlink();atomic(receipt_path,receipt_bytes)
+        proof_path = next(path for path in cold.authority.directory.glob('*.json')
+            if json.loads(path.read_bytes()).get('kind') == 'check-policy')
+        proof_bytes = proof_path.read_bytes();bad = json.loads(proof_bytes)
+        bad['payload']['plan']['task']['requirement_id'] = 'foreign-requirement'
+        other = proof_path.parent/(digest(bad) + '.json')
+        proof_path.unlink();atomic(other,encode(bad,LIMIT))
+        try:
+            with self.assertRaises(ADPError):cold.run(reviewed=token,authorized=True,operation='resume')
+            self.assertEqual(cold.memory.observation(),before);self.assertEqual(cold.path.read_bytes(),run_bytes)
+        finally:other.unlink();atomic(proof_path,proof_bytes)
         with patch.object(cold,'observe_checks',side_effect=AssertionError('Original reconciliation must not query again')):
             result = cold.run(reviewed=token,authorized=True,operation='resume')
         self.assertEqual(result['accounting'],'RECONCILED_ORIGINAL_CHECK')
@@ -481,6 +562,40 @@ class CIConsumers(TrackFixture):
 
 
 class GeneralConsumers(unittest.TestCase):
+    def test_seed_and_lost_admission_reply_handoff_recovers_only_original_token(self):
+        from types import SimpleNamespace
+        from test_general_attempts import GeneralAttemptTests
+        from adp.execution_types import Role
+        from adp.git import git
+        class Interrupted(BaseException):pass
+        helper = GeneralAttemptTests('runTest');self.addCleanup(helper.doCleanups)
+        for role in (Role.DEVELOPER,Role.COORDINATION):
+            for admitted in (False,True):
+                with self.subTest(role=role,admitted=admitted):
+                    f = helper.fixture(task_ms=300000)
+                    begin = f.guard.begin
+                    def lost(*a,**kw):
+                        begin(*a,**kw);raise Interrupted('Controlled lost original admission reply')
+                    target = patch.object(f.guard,'begin',lost) if admitted else patch.object(f.conductor,'_reserve_seed',side_effect=Interrupted('Controlled retained seed gap'))
+                    with target,self.assertRaises(Interrupted):f.conductor._job(f.admission,role,f.generation)
+                    assignment,job = next(iter(f.conductor._task(f.admission)['jobs'].items()))
+                    item = f.guard._snapshot(f.admission.task_id,f.identifier)[2]
+                    token = item['active']['id'] if admitted else None
+                    self.assertIsNone(job['permit'])
+                    project = f.projects['one']
+                    git(project.root,'push',project.git_port.config.remote,job['revision'] + ':' + job['source_ref'])
+                    f.projects['one'] = replace(project,lifecycle=SimpleNamespace(_admission=f.admission,before_handoff=lambda:None))
+                    f.conductor.projects = f.projects;f.now += 1000
+                    f.conductor.handoff(authorized=True)
+                    current = f.memory.observation()
+                    retained = current['state']['execution']['tasks'][key(f.admission.task_id)]['jobs'][assignment]
+                    self.assertIn(retained['status'],('COMPLETE','CANCELLED'));self.assertIsNone(retained['result'])
+                    self.assertEqual(retained['permit']['token'] if retained['permit'] else None,token)
+                    self.assertEqual(current['tasks'][key(f.admission.task_id)]['assignments'][assignment]['status'],'incomplete')
+                    self.assertIsNone(current['tasks'][key(f.admission.task_id)]['execution_clock']['open'])
+                    self.assertEqual(f.runtime.dispatch_count,0)
+                    self.assertIsNone(current['state']['owner'])
+
     def test_exhausted_stopped_worker_history_can_handoff_without_success_or_refill(self):
         from types import SimpleNamespace
         from test_general_attempts import GeneralAttemptTests, InterruptedRuntime

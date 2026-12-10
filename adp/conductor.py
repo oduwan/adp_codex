@@ -2302,6 +2302,19 @@ class Conductor:
             for assignment_id, job in task["jobs"].items():
                 require(job["validation_stop"] not in ("RUNNING", "UNKNOWN"), "Unconfirmed validation descendants refuse handoff")
                 if job["status"] in ("PREPARED", "RUNNING", "UNKNOWN"):
+                    if job['permit'] is None and 'seed' in job:
+                        project = self.projects[task['workspace_key']]
+                        admission = getattr(project.lifecycle, '_admission', None)
+                        require(admission is not None and admission.task_id == task['task_id'],
+                            'Resume the original Admission to reconcile its seed before handoff')
+                        _, _, item = self.guard._snapshot(admission.task_id,self._requirement(admission))
+                        if item['active'] is None:
+                            self.journal.cancel_unadmitted_job(admission.task_id,self._requirement(admission),assignment_id,job)
+                            continue
+                        # Recover only a token already admitted by this seed.
+                        # _reserve_seed verifies the exact original active row;
+                        # its new-admission branch is unreachable here.
+                        job = self._reserve_seed(admission,assignment_id,job)
                     if job['role'] == Role.COORDINATION and observed['tasks'][key(task['task_id'])].get('execution_clock') is not None:
                         project = self.projects[task['workspace_key']]
                         admission = getattr(project.lifecycle, '_admission', None)

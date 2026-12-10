@@ -97,3 +97,16 @@ from a status observation is supported.
 first-PR/package/private operator handoff. Installation, live pilot/model Worker
 and publication, reset/re-enrollment, actual target acceptance, merge and release
 are NOT_RUN. Full #58 is DEFERRED.
+
+Exact internal review of checkpoint `9ae214d` requested owning-transition
+corrections before delivery. Safe personal cancellation/handoff now settle the
+original open task clock before stopping/releasing ownership. General handoff
+adopts only an already applied exact seed token after a lost admission reply;
+a genuinely unadmitted seed closes without creating a permit. Completed adverse
+CI disposition is persisted before enforcing forward Guard ALLOW, so authentic
+terminal failure can still cancel without new reads, execution or allowance.
+Legacy local charge recovery compares the complete original request and
+Plan/permit context. Finite correction uses the ordinary preflight path; the
+unnecessary CORRECT-only shortcut was removed. Focused controls retain these
+negative/admission/stop cases and the completed REPORT exception's stop and
+non-clock-change fences.

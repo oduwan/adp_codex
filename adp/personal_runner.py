@@ -255,6 +255,20 @@ class PersonalCoordinator:
         seconds = profile.get("runtime_limits", LEGACY.values())["operation_timeout_seconds"]
         return min(remaining, seconds * 1000)
 
+    def close_task_clock(self):
+        if not self.recoverable():return
+        observed = self.factual()
+        task = observed['tasks'].get(key(self.task_id))
+        clock = task.get('execution_clock') if task is not None else None
+        if clock is None or clock['open'] is None:return
+        self.quiescent(_observed=observed)
+        from .runtime_limits import clock_domain, clock_elapsed
+        interval = clock['open'];domain = clock_domain()
+        operation = 'charge' if interval['domain'] == domain else 'recover'
+        operands = (dict(identity=interval['id'],elapsed_ms=clock_elapsed(interval,domain,int(time.monotonic()*1000)))
+            if operation == 'charge' else dict(identity=interval['id'],domain=domain))
+        self.guard.task_clock(self.task_id,operation,operands,self.authority.task_clock(operation,operands))
+
     def episode_fence(self):
         """Final nonblocking consent/owner check after full evidence validation."""
         from .accounting_policy import entry
@@ -1319,6 +1333,7 @@ class PersonalCoordinator:
                 # that actual receipt and the original permit-bound plan.
                 from .policy_types import Plan
                 from .project_validation import policy_subject
+                from .project_validation_types import EvidenceRequest, Phase
                 found = False
                 for path in self.authority.directory.glob('*.json'):
                     proof = read_private(path)
@@ -1331,15 +1346,18 @@ class PersonalCoordinator:
                     active = (original or {}).get('active')
                     if active is None or active['id'] != permit.token:continue
                     require(active['action'] == reservation['action'] and active['context'] == reservation['context']
-                        and plan.task.revision == row['revision'] and plan.task.task_id == self.task_id,
+                        and plan.task.revision == row['revision'] and plan.task.task_id == self.task_id
+                        and plan.task.requirement_id == reservation['requirement']
+                        and data(plan.safety.guard.baseline) == data(permit.decision.baseline),
                         'Original check plan/permit differs')
                     subject = digest({'m3':plan.policy_digest, 'project':policy_subject(plan,policy)})
+                    expected = data(EvidenceRequest(plan.task.repository_id,plan.task.source_ref,plan.task.revision,
+                        subject,Phase.BEFORE_PR,plan.task.task_id,plan.task.generation,plan.task.task_epoch,plan.task.iteration))
                     for receipt_path in (self.personal.state / 'checks').glob('*.json'):
                         receipt = read_private(receipt_path);ProjectValidation._validate_state(receipt)
                         request = receipt.get('original_request', {})
                         if request.get('policy_digest') != subject:continue
-                        require(receipt_path.stem == receipt['request'] and request['revision'] == row['revision']
-                            and request['task_id'] == self.task_id and request['phase'] == 'BEFORE_PR'
+                        require(receipt_path.stem == receipt['request'] and request == expected
                             and receipt['observations'] == 1 and row['observations'] > 0,
                             'Original consumed check receipt differs')
                         found = True
@@ -2182,6 +2200,7 @@ class PersonalCoordinator:
                                 "Reconcile the original Product execution before explicit cancellation")
                         state = self.memory.observation()["state"]
                         self.quiescent()
+                        self.close_task_clock()
                         row = self.initialize_run(_factual=self.recoverable())
                         if "disposition" not in row:
                             row["disposition"] = {"kind": "CANCELLED" if operation == "cancel" else "SUPERSEDED",
@@ -2216,6 +2235,7 @@ class PersonalCoordinator:
                                 and (self.record() is None or all(self.local_settled(a) for a in self.record()["actions"].values()))
                                 and all(item["active"] is None for item in self.memory.observation()["state"]["progress_guard"]["requirements"].values()),
                                 "Reconcile worker/operation intents before handoff")
+                        self.close_task_clock()
                         self.memory.handoff()
                         return {"status": "HANDED_OFF", "execution": "STOPPED", "authority": "REVOKED"}
                     return self._run(_work=_work, replan_code=replan_code)

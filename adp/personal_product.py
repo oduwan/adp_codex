@@ -1360,6 +1360,7 @@ class PersonalProduct:
                 row = self.record()
                 retained = next(e for e in row['execution'] if e['approval'] == reviewed)
                 retained.update(phase='COMPLETE', result=result);self.save(row)
+                if retained['reservation'] is not None:self.c.allowed(retained['reservation']['requirement'])
                 return result
             self.predecessors()
             self.history_binding(view=entry["view"])
@@ -1420,6 +1421,7 @@ class PersonalProduct:
         row = self.record()
         retained = next(r for r in row["execution"] if r["approval"] == reviewed)
         retained.update(phase="COMPLETE", result=result); self.save(row)
+        if operation == 'CI' and retained['reservation'] is not None:self.c.allowed(retained['reservation']['requirement'])
         return result
 
     def validation_context(self, entry, permit, *, _observation=None):
@@ -1523,7 +1525,6 @@ class PersonalProduct:
             observe(self.c.task_id, reservation["requirement"], typed(Permit, reservation["permit"]), typed(Observation, reservation["observation"]), **({"factual":True} if neutral else {}))
         else:
             require(item["last"] is not None and item["last"]["observation"] == reservation["observation"], "Original CI accounting missing")
-        self.c.allowed(reservation["requirement"])
 
     def observe_ci(self, entry):
         v = entry["view"]
