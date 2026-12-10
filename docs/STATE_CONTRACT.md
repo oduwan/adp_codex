@@ -45,7 +45,19 @@ The #118 prospective Forensic consumer adds the optional seed operands
 `forensic_request` and `predecessor` plus one optional job `facts_checkpoint`
 pointing to the original canonical Guard settlement. General jobs reuse the
 existing global M1 assignment capacity instead of an overlapping eight-job cap.
-This is not completion of #119/#120 adapters.
+D generalizes this same facts pointer to ordinary Workers. Their seeds add
+`logical_step`, `predecessor` and original source digest; pure coordination jobs
+retain their own existing request identity and carry no Worker facts pointer.
+Existing action rows optionally bind local stage permit/clock/logical/predecessor,
+source/administration and canonical facts pointer, plus the same append-only
+readback references used by the personal owner. Validation uses those action
+rows and the existing job check matrix; no separate attempt or result ledger.
+Its declared PREPARED units may have clock=None until final current policy
+validation and original dispatch-clock attachment. SUBMITTED at the action level
+is a consumed claim, not launch evidence; each unit must bind its clock before
+its own SUBMITTED/PID/native execution. Missing unit evidence remains UNKNOWN.
+See [D owner coverage](operations/GENERAL_EXECUTION_RECOVERY.md).
+External-effect adapters remain #120.
 
 Prospective Guard `resources.schema_version=2` contains only the existing `root`
 and `roots` consumed-step fence. `active.lineage.ordinal` and the identical

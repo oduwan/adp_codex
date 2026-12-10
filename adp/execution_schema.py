@@ -1,7 +1,7 @@
 """Explicit v3 wrapper for M1 checkpoints; guard and task schemas stay closed."""
 from __future__ import annotations
 
-from .discovery_schema import typed
+from .discovery_schema import digest, typed
 from .execution_types import Role, ValidationResult, WorkerResult
 from .guard_types import Permit, data
 from .guard_types import Outcome
@@ -40,6 +40,19 @@ def validation_result(raw):
     return result
 
 
+def local_readbacks(rows, owner):
+    from .guard_schema import attempt_clock
+    require(type(rows) is list and len(rows) <= 128, 'Original finite local readback inventory differs')
+    for index, readback in enumerate(rows):
+        fields(readback, 'id phase clock')
+        if readback['clock'] is not None:attempt_clock(readback['clock'])
+        require(readback['id'] == digest({'local-readback': owner, 'ordinal': index})
+            and readback['phase'] in ('PREPARED', 'SUBMITTED')
+            and (readback['clock'] is None and readback['phase'] == 'PREPARED' or readback['clock'] is not None
+                and readback['clock']['kind'] == 'CLEANUP' and readback['clock']['limit_ms'] <= 5000 and readback['clock']['limit_source'] == 'ATTEMPT'),
+            'Original bounded local readback binding differs')
+
+
 def job_schema(job):
     fields(job, "request_id role generation revision source_ref host context status permit result receipt checks validation_stop seconds deadline samples payload_bytes elapsed used_samples used_bytes started request_digest outside_digest admin_digest result_digest"
         + (" dispatch_state" if "dispatch_state" in job else "") + (' seed' if 'seed' in job else '')
@@ -47,7 +60,8 @@ def job_schema(job):
     if 'seed' in job:
         from .guard_schema import action, context
         fields(job['seed'], 'action context guard_sequence' +
-            (' forensic_request predecessor' if 'forensic_request' in job['seed'] else ''))
+            (' forensic_request predecessor' if 'forensic_request' in job['seed'] else '') +
+            (' logical_step predecessor source' if 'logical_step' in job['seed'] else ''))
         context(job['seed']['context']);integer(job['seed']['guard_sequence'])
         if job['seed']['action'] is not None:action(job['seed']['action'])
         require(job['seed']['context']['generation'] == job['generation']
@@ -58,8 +72,11 @@ def job_schema(job):
                     'Physical Forensic seed needs its exact read-only action')
             fingerprint(job['seed']['forensic_request'])
             if job['seed']['predecessor'] is not None:fingerprint(job['seed']['predecessor'])
+        if 'logical_step' in job['seed']:
+            fingerprint(job['seed']['logical_step']);fingerprint(job['seed']['source'])
+            if job['seed']['predecessor'] is not None:fingerprint(job['seed']['predecessor'])
     if 'facts_checkpoint' in job:
-        require('forensic_request' in job.get('seed', {}), 'Factual checkpoint needs its original Forensic seed')
+        require('seed' in job, 'Factual checkpoint needs its original Worker seed')
         if job['facts_checkpoint'] is not None:sha(job['facts_checkpoint'])
     if "dispatch_state" in job:
         require(job["dispatch_state"] in ("PREPARED", "SUBMITTED"), "Invalid durable Worker dispatch phase")
@@ -177,13 +194,44 @@ def execution_schema(value, repository_id):
     require(type(value["actions"]) is dict and len(value["actions"]) <= MAX_ACTIONS, "External action capacity exhausted")
     for action_id, action in value["actions"].items():
         fingerprint(action_id)
-        fields(action, "task_key generation operation revision source_ref target expected_target payload status observation plan_digest")
+        fields(action, "task_key generation operation revision source_ref target expected_target payload status observation plan_digest"
+            + (' local' if 'local' in action else ''))
+        if 'local' in action:
+            from .guard_schema import attempt_clock
+            local = action['local']
+            fields(local, 'permit clock logical_step predecessor source administration facts_checkpoint'
+                + (' author' if action['operation'] in (Operation.STAGE, Operation.COMMIT) else '')
+                + (' seed' if 'seed' in local else '') + (' readbacks' if 'readbacks' in local else ''))
+            if 'author' in local:
+                from .git import validate_author
+                require(type(local['author']) is list and len(local['author']) == 2, 'Original local author is missing')
+                validate_author(*local['author'])
+            if 'readbacks' in local:
+                require(local['permit'] is not None, 'Readback needs its original admitted stage')
+                local_readbacks(local['readbacks'], local['permit']['token'])
+            if 'seed' in local:
+                from .guard_schema import action as guard_action, context
+                fields(local['seed'],'action context guard_sequence request_digest')
+                guard_action(local['seed']['action']);context(local['seed']['context'])
+                integer(local['seed']['guard_sequence']);fingerprint(local['seed']['request_digest'])
+            require(local['permit'] is not None or 'seed' in local and (action['status'] == 'PREPARED'
+                or action['status'] == 'OBSERVED' and (action['observation'] or {}).get('reference') == 'local:unadmitted'),
+                'Original stage seed is required')
+            if local['permit'] is not None:typed(Permit, local['permit'])
+            if local['clock'] is not None:attempt_clock(local['clock'])
+            require(local['clock'] is not None or action['status'] in ('PREPARED','OBSERVED')
+                or action['operation'] == Operation.VALIDATE, 'Submitted mutation stage clock is required')
+            fingerprint(local['logical_step']);fingerprint(local['source'])
+            if local['predecessor'] is not None:fingerprint(local['predecessor'])
+            if local['facts_checkpoint'] is not None:sha(local['facts_checkpoint'])
+            require(action['operation'] in (Operation.STAGE, Operation.COMMIT, Operation.VALIDATE) and type(local['administration']) is dict,
+                'Only original local stages carry native ownership')
         fingerprint(action["task_key"])
         require(action["task_key"] in value["tasks"], "Action references an unknown admitted task")
         integer(action["generation"], 1)
         sha(action["revision"])
         string(action["source_ref"])
-        require(action["operation"] in (Operation.STAGE, Operation.COMMIT, Operation.BRANCH, Operation.PUSH, Operation.PR, Operation.REPORT)
+        require(action["operation"] in (Operation.STAGE, Operation.COMMIT, Operation.VALIDATE, Operation.BRANCH, Operation.PUSH, Operation.PR, Operation.REPORT)
                 or action["operation"] == Operation.MERGE,
                 "Unsupported external execution operation")
         string(action["target"], 512)
@@ -195,7 +243,9 @@ def execution_schema(value, repository_id):
         if action["observation"] is not None:
             from .execution_types import ExternalObservation
             typed(ExternalObservation, action["observation"])
-        encode(action, 8192)
+        # The canonical M1 document supplies the existing storage bound. A
+        # second per-action byte cap rejects supported 32-path plans once their
+        # original stage/authority operands are retained.
     require(type(value["publications"]) is dict and len(value["publications"]) <= 8, "Publication capacity exhausted")
     for pub_id, publication in value["publications"].items():
         fingerprint(pub_id)

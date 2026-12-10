@@ -1,7 +1,8 @@
-"""One fixed read-only local effect observation under the native subreaper.
+"""One fixed local Git stage or effect observation under the native subreaper.
 
-No mutation entry, shell, project Python, credential or execution authority.
-The parent supplies an original bounded CLEANUP clock and authenticates output.
+No shell, project Python, credential or execution authority. The parent supplies
+the exact M3-authorized STAGE/COMMIT operands or read-only CLEANUP packet; the
+existing native owner authenticates the single bounded stage's input and output.
 """
 from pathlib import Path
 import sys
@@ -16,13 +17,12 @@ from .execution_ports import GitExecutionPort
 from .execution_types import ExternalObservation
 from .errors import ADPError
 from .guard_types import data
-from .git import read_allowance
 from .personal_git import administration
 from .policy_schema import fingerprint, product_path, ref, sha
 from .schema import decode, encode, fields, require
 
 
-def observe(packet):
+def observe(packet, *, execute=False):
     fields(packet, 'root remote repository author administrations action')
     root = safe_path(Path(packet['root']))
     action = packet['action']
@@ -52,23 +52,20 @@ def observe(packet):
     feature = [entry['expected'] for entry in originals if entry['root'] == str(root)]
     require(bool(feature) and all(expected == feature[0] for expected in feature), 'Original feature administration is missing')
     port = GitExecutionPort(Config(root, packet['remote'], packet['repository']),
-        bound_git_directory=Path(feature[0]['directory']['path']), expected_author=packet['author'])
-    result = port.observe(action)
+        bound_git_directory=Path(feature[0]['directory']['path']), expected_author=packet['author'],
+        expected_administration=feature[0])
+    result = port._submit_local(action) if execute else port.observe(action)
     if not unchanged():return dict(observation=None, refusal='ORIGINAL_ADMINISTRATION_CHANGED')
     typed(ExternalObservation, data(result))
     return dict(observation=data(result), refusal=None)
 
 
 def main():
-    # Reserve the bounded control envelope within the original 64KiB/128-line
-    # capture. Every inner Git admission, launch and stdout/stderr byte counts.
-    with read_allowance(calls=128, samples=96, payload_bytes=57344) as usage:
-        try:
-            result = observe(decode(sys.stdin.buffer.read(65537), 65536))
-        except (ADPError, OSError, ValueError, TypeError, KeyError):
-            exhausted = (usage['admitted'] > 128 or usage['samples'] >= 96 or usage['payload_bytes'] >= 57344)
-            result = dict(observation=None, refusal='RESOURCE_LIMIT_EXHAUSTED' if exhausted else 'LOCAL_EFFECT_UNVERIFIED')
-    result['usage'] = {k:v for k,v in usage.items() if k != 'limits'}
+    require(sys.argv[1:] in ([], ['--execute-local']), 'Unsupported local stage entry')
+    try:
+        result = observe(decode(sys.stdin.buffer.read(65537), 65536), execute=bool(sys.argv[1:]))
+    except (ADPError, OSError, ValueError, TypeError, KeyError):
+        result = dict(observation=None, refusal='LOCAL_EFFECT_UNVERIFIED')
     sys.stdout.buffer.write(encode(result, 8192))
 
 

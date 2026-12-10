@@ -606,6 +606,35 @@ class ProductCoordinator(PersonalCoordinator):
                 "Current original M1/M2 canonical approval required")
 
     def resume_product_review(self, entry):
+        if self.recoverable() and entry['reservation'] is not None:
+            # The physical owner reconciles the original attempt and admits
+            # an eligible successor. Its expired request watchdog is never
+            # reused as a consumer or approval deadline.
+            self.live()
+            self.workers.fence()
+            worker = self.worker(entry['reservation']['request_id'])
+            view = entry['view']
+            current = self.memory.observation()
+            require(worker['purpose'] == 'product' and entry['phase'] == 'PREPARED'
+                and entry['reservation'] == self.product.review_binding(worker)
+                and view['operation'] == 'REVIEW' and self.record()['coordination'] is None
+                and view['generation'] == current['state']['generation']
+                and view['revision'] == worker['request']['revision'] == self.revision()
+                == current['tasks'][key(self.task_id)]['source_revision']
+                and view['administration'] == digest(administration(self.personal.feature))
+                and view['source_tree'] == self.product.port._value('rev-parse','HEAD^{tree}')
+                and view['review_binding'] == self.product.review_seal(review_worker=worker),
+                'Original Product review source/ownership binding changed')
+            self.local()
+            with self.product.service.bounded(name='product.review_admission'):
+                self.product.original()
+            self.original_approval()
+            self.workers.actual(self.worker(self.record()['code_review']), approval=True, accounted=True)
+            context = self.product.review_context(_worker=worker)
+            require(context == worker['context'] and context.get('reassessment') == view.get('reassessment'),
+                'Original Product review context/selection changed')
+            return self.workers.execute('product',context,self.personal.feature,
+                **({'execution':entry['approval']} if not self.episode else {}))
         requirement = self.requirement("product")
         state, task, item = self.guard._snapshot(self.task_id, requirement)
         if item["active"] is None:
@@ -773,11 +802,20 @@ class ProductAuthority(PersonalAuthority):
                     and measured.progress.fact == self.c.personal.plan["criterion"]
                     and measured.progress.evidence == measured.evidence == (row["observation"]["receipt"],)
                     and measured.unresolved == (), "Actual product acceptance proof differs")
-            if item["active"] is not None and item["active"]["id"] == row["permit"]["token"]:
+            if (item['active'] is not None and item['active']['id'] == row['permit']['token']
+                    or item['active'] is None and item['last'] is not None and 'settlement' in item['last']
+                    and item['last']['settlement']['facts']['attempt'] == row['permit']['token']
+                    and not item['last']['settlement']['accepted']):
                 require(body["subject"] == self.c.guard.progress_subject(self.c.task_id, row["requirement"], typed(Permit, row["permit"]), measured), "Product progress subject differs")
             else:
-                require(item["approval"] is not None and item["approval"]["context"] == row["guard_context"]
-                        and item["approval"]["subject"] == body["subject"], "Current canonical product approval missing")
+                last = item['last']
+                settled = (last or {}).get('settlement')
+                require((settled is not None and settled['accepted']
+                        and settled['facts']['attempt'] == row['permit']['token']
+                        and last['context'] == row['guard_context'] and last['observation'] == data(measured)
+                        and settled['acceptance']['subject'] == body['subject'])
+                    or (item['approval'] is not None and item['approval']['context'] == row['guard_context']
+                        and item['approval']['subject'] == body['subject']), 'Current canonical product approval missing')
             return
         if not kind.startswith("product-"):
             return super()._validate(body, _observed=_observed, _history_capture=_history_capture)

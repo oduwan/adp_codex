@@ -9,7 +9,7 @@ from dataclasses import asdict
 from typing import TypeVar
 
 from .errors import ADPError, AuthorityError, Conflict
-from .guard_schema import (COUNTERS, MAX_FACTS, action, campaign_spec, digest,
+from .guard_schema import (COUNTERS, MAX_FACTS, action, campaign_spec, digest, followup_action,
                            limits, observation, record, report, requirement_id,
                            strings)
 from .guard_types import (Action, ActionKind, Attestation, Baseline, Campaign, CasePermit,
@@ -150,7 +150,29 @@ class ProgressGuard:
         # An incomplete assignment can be a positively settled failure or
         # nonexecution. The authenticated clock proof must verify those native
         # facts; neither incomplete nor accepted status alone proves a stop.
-        require(all(a["status"] in ("accepted", "incomplete") for a in task["assignments"].values()),
+        current = state['execution']['tasks'].get(task['key'])
+        stopped_jobs = set()
+        for assignment, job in (current or {}).get('jobs',{}).items():
+            if job.get('permit') is None or 'facts_checkpoint' not in job:continue
+            permit = job['permit']
+            baseline = permit['decision']['baseline']
+            assigned = task['assignments'].get(assignment)
+            if (baseline['repository_id'] != state['repository_id'] or baseline['task_key'] != task['key']
+                    or assigned is None or assigned['worker'] != 'worker:' + job['request_id']
+                    or assigned['generation'] != job['generation']
+                    or assigned['source_revision'] != job['revision']):continue
+            original = state
+            if job['facts_checkpoint'] is not None:original, _ = self.memory._read_ref(job['facts_checkpoint'])
+            item = original['progress_guard']['requirements'][permit['decision']['baseline']['requirement_id']]
+            facts = (item.get('last') or {}).get('settlement',{}).get('facts')
+            seed = job['seed']
+            logical = (seed['logical_step'] if 'logical_step' in seed else digest(dict(
+                forensic_request=seed['forensic_request'],task_key=task['key'],requirement=baseline['requirement_id'])))
+            if (facts is not None and facts['attempt'] == permit['token'] and facts['logical_step'] == logical
+                    and facts['stop'] in ('STOPPED','NOT_STARTED')):
+                stopped_jobs.add(assignment)
+        require(all(a["status"] in ("accepted", "incomplete") or identifier in stopped_jobs
+                    for identifier,a in task["assignments"].items()),
                 "Active or uncertain assignments cannot be paused")
         require(all(r["active"] is None for r in state["progress_guard"]["requirements"].values()
                     if task["key"] in r["tasks"]), "Active Guard work cannot be paused")
@@ -158,9 +180,9 @@ class ProgressGuard:
         execution = state["execution"]
         require(all(a["status"] == "OBSERVED" for a in execution["actions"].values()
                     if a["task_key"] == task["key"]), "Unsettled external effect cannot be paused")
-        current = execution["tasks"].get(task["key"])
-        require(current is None or all(j["status"] == "COMPLETE" and j["validation_stop"] in ("CONFIRMED", "NOT_STARTED")
-                    for j in current["jobs"].values()), "Unsettled execution/validation cannot be paused")
+        require(current is None or all((j["status"] == "COMPLETE" or identifier in stopped_jobs)
+                    and j["validation_stop"] in ("CONFIRMED", "NOT_STARTED")
+                    for identifier,j in current["jobs"].items()), "Unsettled execution/validation cannot be paused")
         require(not any(self.memory.control.glob("network-stop-*.json")),
                 "Unconfirmed network context cannot be paused")
 
@@ -366,6 +388,80 @@ class ProgressGuard:
                 item["reason"] = f"{name} threshold reached without independently established progress"
                 return
 
+    def _d_followup(self, state, task, identifier, item, proposed, logical):
+        """Only actual bounded Developer output may feed existing D consumers."""
+        plan = item['plan']
+        if (logical is None or plan is None or plan.get('execution_step') in (None, logical)
+                or not followup_action(proposed)):
+            return False
+        execution = state['execution']['tasks'].get(task['key'])
+        if execution is None:return False
+        step = plan['execution_step']
+        candidates = []
+        for assignment, job in execution['jobs'].items():
+            if (job['role'] != 'DEVELOPER' or job.get('seed', {}).get('logical_step') != step
+                    or job.get('facts_checkpoint') is None or job['result'] is None
+                    or job['result']['outcome'] != 'PASS' or job['result']['approved']
+                    or job['status'] != 'COMPLETE'):
+                continue
+            assigned = task['assignments'].get(assignment)
+            if (assigned is None or assigned['status'] != 'accepted' or assigned['result']['outcome'] != 'PASS'
+                    or job['receipt'] not in assigned['result']['evidence']
+                    or assigned['worker'] != 'worker:' + job['request_id']
+                    or assigned['generation'] != job['generation'] or assigned['source_revision'] != job['revision']):
+                continue
+            original, _ = self.memory._read_ref(job['facts_checkpoint'])
+            record = original['progress_guard']['requirements'][identifier]
+            last = record['last'];settlement = (last or {}).get('settlement')
+            facts = (settlement or {}).get('facts')
+            if (facts is None or facts['attempt'] != job['permit']['token'] or facts['logical_step'] != step
+                    or facts['stop'] != 'STOPPED' or facts['risk'] is not None or facts['outcome'] != 'PASS'
+                    or facts['result'] != job['receipt'] or facts['effect'] != 'NONE'
+                    or record['plan'] != plan or record['request'] != item['request']
+                    or last['action'] != job['seed']['action'] or last['context'] != job['seed']['context']
+                    or last['action']['kind'] != ActionKind.CORRECTION or last['action']['actor'] != 'worker:' + job['request_id']
+                    or last['action']['hypothesis'] != plan['report']['plan']['action']
+                    or last['action']['exit_criteria'] != plan['report']['plan']['pass_means']):
+                continue
+            context = self._context(state, task)
+            if context != last['context']:
+                previous = last['context']
+                if (any(context[n] != previous[n] for n in ('repository_id','task_key','generation','task_epoch'))
+                        or context['iteration'] != previous['iteration'] + 1):continue
+                commits = [a for a in state['execution']['actions'].values()
+                    if a.get('local', {}).get('logical_step') == digest(dict(worker=job['request_id'],operation='COMMIT'))
+                    and a['status'] == 'OBSERVED' and a['observation']['status'] == 'PRESENT'
+                    and a['observation']['revision'] == context['revision'] and a['revision'] == previous['revision']
+                    and a['source_ref'] == job['source_ref'] == execution['source_ref']
+                    and a['generation'] == context['generation'] and a['local']['seed']['context'] == previous
+                    and a['local']['facts_checkpoint'] is not None]
+                if len(commits) != 1:continue
+                commit = commits[0]
+                committed, _ = self.memory._read_ref(commit['local']['facts_checkpoint'])
+                effect = committed['progress_guard']['requirements'][identifier]['last']['settlement']['facts']
+                if (effect['attempt'] != commit['local']['permit']['token'] or effect['stop'] != 'STOPPED'
+                        or effect['effect'] != 'PRESENT' or effect['risk'] is not None):continue
+            candidates.append((assignment, job))
+        if len(candidates) != 1:return False
+        assignment, developer = candidates[0]
+        life = state['execution']['lifecycles'].get(task['key'])
+        sources = [developer['result_digest']]
+        if life is not None and life['job'] == assignment and life['gate'] is not None and life['workspace'] is not None:
+            sources.append(life['workspace'])
+        if proposed['actor'] == 'conductor:local-stage':
+            return any(a['operation'] in ('STAGE','COMMIT') and a['task_key'] == task['key']
+                and a.get('local', {}).get('logical_step') == logical
+                and logical == digest(dict(worker=developer['request_id'],operation=a['operation']))
+                and a['local']['source'] in sources
+                and a['local']['seed']['action'] == proposed and a['local']['seed']['context'] == self._context(state,task)
+                for a in state['execution']['actions'].values())
+        if proposed['actor'] == 'conductor:project-observation':
+            return (life is not None and proposed['hypothesis'] == 'project-check:' + developer['request_id'] + ':' + logical)
+        return any(j['role'] in ('REVIEWER','COORDINATION') and j['seed'].get('logical_step') == logical
+            and j['seed']['action'] == proposed and j['seed']['context'] == self._context(state,task)
+            and (j['role'] == 'REVIEWER' or life is not None and life['phase'] in ('COMMITTED_CHECKS','PENDING_VALIDATION','CHECKING'))
+            for j in execution['jobs'].values())
+
     def begin(self, task_id: str, identifier: str, proposal: Action, *, logical_step=None, stage_evidence=None,
               preparation_seconds=None, _successor=None, _forensic=None) -> Permit:
         proposed = data(proposal)
@@ -408,12 +504,13 @@ class ProgressGuard:
                 'Factual legacy settlement grants no execution or new attempt allowance')
             logical = logical_step or digest({"context": self._context(state, task), "requirement": identifier})
             last = item['last']
+            followup = item['mode'] == 'ready' and self._d_followup(state, task, identifier, item, proposed, logical)
             if item['mode'] == 'ready':
                 plan = item['plan']
                 require('execution_step' in plan or last is None or 'settlement' not in last,
                     'Original bounded plan execution binding is missing; no implicit dispatch')
                 step = plan.get('execution_step')
-                require(step is None or _successor is not None and logical == step,
+                require(step is None or _successor is not None and logical == step or followup,
                     'The executed bounded plan requires its original logical step and authenticated successor')
             predecessor, ordinal = None, 1
             if resources is not None:
@@ -448,7 +545,7 @@ class ProgressGuard:
                     require(last["settlement"]["facts"]["logical_step"] != logical,
                             "Use an authenticated successor; a consumed logical step cannot restart")
                 self._task_remaining(task, require_active=True)
-            bounded = item["mode"] == "ready"
+            bounded = item["mode"] == "ready" and not followup
             if bounded:
                 if item["request"]["context"] != self._context(state, task):
                     item["mode"] = "forensic"
@@ -484,7 +581,7 @@ class ProgressGuard:
                         "started_ms": int(time.monotonic() * 1000), "limit_ms": preparation * 1000,
                         "limit_source": "PREPARATION"}, dispatch_clock=None)
                 self._sample_task_clock(task, item["active"]["preparation_clock"])
-            if bounded:
+            if bounded or followup:
                 item["mode"] = "running"
             return token
         token, decision = self._change(task_id, identifier, transition, _admission=True)
@@ -677,6 +774,12 @@ class ProgressGuard:
                     self._sample_task_clock(task, {**active["preparation_clock"], "kind": "LOCAL", "started_ms": known})
             if facts["risk"] is not None or usage_overrun:
                 self._terminal(item, "Authentic safety/authority/containment hazard", unsafe=True)
+            elif (not active['bounded'] and item['mode'] == 'running' and item['plan'] is not None):
+                if facts['verdict'] is None:
+                    item.update(mode='ready', reason='Original bounded Developer followup retained; current independent progress is required')
+                else:
+                    item.update(mode='forensic', request=None, plan=None,
+                        reason='Bounded Developer followup judgment retained; current independent reassessment is required')
             elif active['bounded']:
                 if facts['verdict'] is None:
                     # Preserve the same independently admitted logical plan.
@@ -856,7 +959,13 @@ class ProgressGuard:
             exceeded = any(type(getattr(measured, name)) is int and getattr(measured, name) > active["action"][budget]
                            for name, budget in (("elapsed_seconds", "seconds"), ("samples", "samples"),
                                                 ("payload_bytes", "payload_bytes")))
-            unsafe = risk is not None or now < active["started"] or now > active["deadline"] or exceeded
+            if 'lineage' in active:
+                # This entry is pure current-authorized bookkeeping. Actual
+                # dispatched work must first use factual B/C settlement.
+                require(active['dispatch_clock'] is None, 'Dispatched work requires factual settlement')
+                expired = False
+            else:expired = now < active['started'] or now > active['deadline']
+            unsafe = risk is not None or expired or exceeded
             if unsafe:
                 # A reported hazard takes precedence over inadmissible progress
                 # or ancillary malformed fields. Never leave a reusable permit.
@@ -884,7 +993,7 @@ class ProgressGuard:
                             "Internal stage lacks exact prospective authority and observed completion")
                     # Qualification is observational but may take time. The
                     # original permit must still be live when it finishes.
-                    if not active["started"] <= self._now() <= active["deadline"]:
+                    if 'lineage' not in active and not active["started"] <= self._now() <= active["deadline"]:
                         unsafe = True
                         measured_data = {**measured_data, "outcome": Outcome.UNKNOWN, "risk": "containment"}
                     meaningful = False
@@ -898,6 +1007,12 @@ class ProgressGuard:
             item["active"] = None
             if unsafe:
                 self._terminal(item, "Safety, authority, contamination or containment violation; operator disposition required", unsafe=True)
+            elif not active['bounded'] and item['mode'] == 'running' and item['plan'] is not None and not meaningful:
+                if stage:
+                    item.update(mode='ready', reason='Original bounded Developer followup observation retained')
+                else:
+                    item.update(mode='forensic', request=None, plan=None,
+                        reason='Bounded Developer followup judgment retained; current independent reassessment is required')
             elif active["bounded"] and not meaningful:
                 if item["forensic_round"] >= 2:
                     self._terminal(item, "Both bounded proofs failed without narrowing; further exploration requires an operator decision")

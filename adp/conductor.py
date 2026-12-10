@@ -17,6 +17,7 @@ from .execution_containment import source_seal, admin_seal
 from .execution_privacy import credential_shaped, require_clean_execution
 from .execution_policy import M4ReadinessService, ReservedSafety, policy_task
 from .execution_schema import worker_result
+from .execution_types import ValidationResult
 from .execution_types import Admission, ExternalObservation, GitEffectPort, Role, RuntimeObservation, RuntimeStatus, WorkerRequest, WorkerResult
 from .git import git, value
 from .guard_types import (Action, ActionKind, Attestation, DecisionKind, Observation, Outcome,
@@ -253,11 +254,13 @@ class Conductor:
             final_status = "UNSUPPORTED_RUNTIME"
         if unconfirmed:
             final_status = "UNKNOWN"
+        if not unconfirmed:
+            for admission in admissions:self._close_clock(admission)
         return {"status": final_status,
                 "tasks": outcomes, "generation": generation,
                 "background_work": "UNKNOWN" if unconfirmed else False, "unconfirmed_contexts": unconfirmed}
 
-    def _quiesce(self, admissions):
+    def _quiesce(self, admissions, *, cancel=True):
         unconfirmed, requests = set(self._validation_unknown), set(self._launched)
         prepared, bindings = set(), {}
         for identity, project in self.projects.items():
@@ -305,18 +308,48 @@ class Conductor:
                 bindings[job["request_id"]] = job
                 if job.get("dispatch_state") == "PREPARED" and job["request_id"] not in self._launched:
                     prepared.add(job["request_id"])
+        try:
+            for aid,action in self.journal.inspect()['state']['execution']['actions'].items():
+                if 'local' in action and action['status'] != 'OBSERVED':
+                    unconfirmed.add('local:' + aid)
+                if 'local' in action and action['local']['permit'] is not None and action['operation'] in (Operation.STAGE,Operation.COMMIT):
+                    from .execution_ports import local_readback_facts
+                    base=self.memory.control/'local-actions'/action['local']['permit']['token']/'readbacks'
+                    try:local_readback_facts(base,action['local'].get('readbacks',[]))
+                    except (ADPError,OSError):unconfirmed.add('local-cleanup:'+aid)
+        except Exception:unconfirmed.add('execution:unreadable-local-stage')
         for request_id in sorted(requests):
+            job = bindings.get(request_id)
+            known_stop = False
+            if job is not None and 'facts_checkpoint' in job and job['permit'] is not None:
+                try:
+                    permit=typed(Permit,job['permit'])
+                    identifier=permit.decision.baseline.requirement_id
+                    if job['facts_checkpoint'] is not None:
+                        facts=self._fact_record(identifier,job['facts_checkpoint'],permit.token)
+                    else:
+                        item=self.journal.inspect()['state']['progress_guard']['requirements'][identifier]
+                        facts=(item.get('last') or {}).get('settlement',{}).get('facts')
+                    logical=(job['seed']['logical_step'] if 'logical_step' in job['seed'] else
+                        digest(dict(forensic_request=job['seed']['forensic_request'],task_key=permit.decision.baseline.task_key,
+                            requirement=permit.decision.baseline.requirement_id)))
+                    known_stop=(facts is not None and facts['attempt']==permit.token
+                        and facts['logical_step']==logical and facts['stop'] in ('STOPPED','NOT_STARTED'))
+                except (ADPError,OSError) as exc:
+                    if getattr(exc,'stop_unknown',False):unconfirmed.add('memory:fact-reader-stop')
             try:
                 observed_runtime = self.runtime.observe(request_id)
                 require(type(observed_runtime) is RuntimeObservation, "Typed original runtime stop observation required")
-                if observed_runtime.status == RuntimeStatus.RUNNING:
+                if known_stop:
+                    if observed_runtime.status == RuntimeStatus.RUNNING:unconfirmed.add(request_id)
+                    continue  # An unavailable later reader cannot erase an authenticated original stop.
+                if observed_runtime.status == RuntimeStatus.RUNNING and cancel:
                     observed_runtime = self.runtime.cancel(request_id)
                     require(type(observed_runtime) is RuntimeObservation, "Typed original cancellation observation required")
             except Exception:
-                unconfirmed.add(request_id)
+                if not known_stop:unconfirmed.add(request_id)
                 continue
             not_launched = request_id in prepared and observed_runtime.status == RuntimeStatus.NOT_STARTED
-            job = bindings.get(request_id)
             if (observed_runtime.request_id != request_id
                     or observed_runtime.host != (job["host"] if job else self.runtime.capabilities().host)
                     or not not_launched and (observed_runtime.stopped is not True
@@ -349,8 +382,73 @@ class Conductor:
         from .guard_schema import requirement_id
         return requirement_id(admission.requirement.contract, admission.requirement.gate)
 
+    def _active_clock(self, admission):
+        """Use the already approved task allowance, never a new retry budget."""
+        from .runtime_limits import clock_domain, clock_identity, settings_for
+        task = self.memory.observation()['tasks'][key(admission.task_id)]
+        def transition(operation, operands):
+            with _MUTEX:
+                subject = self.guard.clock_subject(admission.task_id, operation, operands)
+                proof = self._grant('task-clock/' + operation, subject,
+                    context={'task_id': admission.task_id, 'operands': operands})
+                return self.guard.task_clock(admission.task_id, operation, operands, proof)
+        clock = task.get('execution_clock')
+        if clock is None:
+            # Installed execution already has a finite approved window. Advanced
+            # callers supply the finite task allowance in Admission.seconds.
+            track = self.journal.inspect()['state']['execution'].get('track')
+            seconds = track['expires'] - track['issued_at'] if track is not None else admission.seconds
+            clock = transition('admit', dict(allowance_ms=seconds * 1000))
+        require(clock['waiting'] is None, 'Resume the pending operator decision before executing')
+        domain = clock_domain()
+        if clock['open'] is not None and clock['open']['domain'] != domain:
+            clock = transition('recover', dict(identity=clock['open']['id'], domain=domain))
+        if clock['open'] is None:
+            at = int(time.monotonic() * 1000)
+            transition('start', dict(identity=clock_identity(clock, domain, at), domain=domain, at_ms=at,
+                limit_ms=clock['allowance_ms'] - clock['charged_ms'],
+                recovery_ms=min(settings_for().limits.operation_timeout_seconds * 1000,
+                    clock['allowance_ms'] - clock['charged_ms'])))
+
+    def _close_clock(self, admission):
+        """Stop charging foreground time only after the actual quiescence gate."""
+        from .runtime_limits import clock_domain, clock_elapsed
+        with _MUTEX:
+            observed = self.memory.observation()
+            state, task = observed['state'],observed['tasks'][key(admission.task_id)]
+            clock = task.get('execution_clock')
+            if clock is None or clock['open'] is None:return
+            try:self.guard._clock_quiescent(state,task)
+            except ADPError:return  # An uncertain child/effect must stay active.
+            domain = clock_domain();interval = clock['open']
+            operation = 'charge' if interval['domain'] == domain else 'recover'
+            operands = (dict(identity=interval['id'],elapsed_ms=clock_elapsed(interval,domain,int(time.monotonic()*1000)))
+                if operation == 'charge' else dict(identity=interval['id'],domain=domain))
+            subject = self.guard.clock_subject(admission.task_id,operation,operands)
+            proof = self._grant('task-clock/'+operation,subject,context={'task_id':admission.task_id,'operands':operands})
+            self.guard.task_clock(admission.task_id,operation,operands,proof)
+
+    def _begin_stage(self, admission, logical, action, *, predecessor=None):
+        """One existing Guard admission, including exact interrupted admission."""
+        self._active_clock(admission)
+        state, task, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
+        if item['active'] is not None:
+            active = item['active']
+            require(active.get('lineage', {}).get('logical_step') == logical
+                and active['action'] == data(action) and active['context'] == self.guard._context(state, task),
+                'Another unfinished stage must be settled first')
+            return Permit(active['id'], self.guard.inspect(admission.task_id, self._requirement(admission)))
+        if predecessor is not None:
+            subject = self.guard.successor_subject(admission.task_id, self._requirement(admission), predecessor, action)
+            proof = self._grant('successor', subject, context={'task_id': admission.task_id, 'requirement':self._requirement(admission),
+                'predecessor': predecessor,'action':data(action)})
+            return self.guard.successor(admission.task_id, self._requirement(admission), predecessor, action, proof)
+        subject = self.guard.logical_stage_subject(admission.task_id, self._requirement(admission), logical, action)
+        proof = self._grant('logical-stage', subject, context={'task_id': admission.task_id,'requirement':self._requirement(admission), 'logical_step': logical, 'action': data(action)})
+        return self.guard.begin(admission.task_id, self._requirement(admission), action, logical_step=logical, stage_evidence=proof)
+
     def _prompt(self, admission, role, revision, forensic=None, *, physical=False):
-        if physical:
+        if physical and forensic is not None:
             forensic = decode(encode(forensic))  # Stable nested order across canonical reconnect.
         lifecycle = self._project(admission).lifecycle
         if lifecycle is not None:
@@ -366,6 +464,24 @@ class Conductor:
             "Never claim a test passed without evidence. Approved means an independent exact-SHA verdict; criteria must name actually verified admitted IDs.\n"
             + str(contract) + ("\nForensic request: " + str(forensic) if forensic else ""))
 
+    def _worker_step(self, admission, role, task):
+        """One stable identity, based only on applicable semantic judgments."""
+        failures = []
+        for _, j in sorted(task['jobs'].items(),key=lambda pair:int(pair[0].split('-')[1]),reverse=True):
+            result = j['result']
+            if result is None or not (result['outcome'] == Outcome.FAIL
+                    or j['role'] == Role.REVIEWER and result['outcome'] == Outcome.PASS and not result['approved']):continue
+            if 'facts_checkpoint' in j:
+                if j['facts_checkpoint'] is None:continue
+                facts = self._worker_facts(admission,j)
+                if facts['risk'] is not None or facts['stop'] != 'STOPPED' or facts['verdict'] is None:continue
+            if j['status'] == 'COMPLETE':
+                failures.append(j['receipt']);break
+        lifecycle = self._project(admission).lifecycle
+        return digest(dict(task=admission.task_id,role=role,revision=task['revision'],iteration=task['product_iteration'],
+            failure=((lifecycle.record(admission).get('failure') if lifecycle is not None else None)
+                or (failures[-1] if failures else None))))
+
     def _job(self, admission, role, generation, *, forensic=None):
         project, task = self._project(admission), self._task(admission)
         for assignment_id, job in sorted(task["jobs"].items(), key=lambda p: int(p[0].split("-")[1]), reverse=True):
@@ -374,6 +490,9 @@ class Conductor:
                 if 'seed' in job and job['permit'] is None:
                     job = self._reserve_seed(admission, assignment_id, job)
                 return assignment_id, job
+        assignments = self.memory.observation()['tasks'][key(admission.task_id)]['assignments']
+        require(not any(a['status'] == 'pending' for a in assignments.values()),
+            'An unfinished original assignment needs reconciliation before another seed')
         request_id = digest({"nonce": uuid.uuid4().hex, "task": admission.task_id, "generation": generation})
         worker = "worker:" + request_id
         permit, action = None, None
@@ -382,24 +501,24 @@ class Conductor:
         if self._project(admission).lifecycle is not None:
             seconds = min(seconds, self._project(admission).lifecycle.seconds_left())
         state, mem_task, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
-        physical_forensic = forensic is not None and 'execution_clock' in mem_task
+        physical_forensic = forensic is not None
+        logical = None
         predecessor = None
         if physical_forensic:
             prior = [j for _, j in sorted(task['jobs'].items(), key=lambda pair: int(pair[0].split('-')[1]))
                 if j.get('seed', {}).get('forensic_request') == forensic['id'] and j['permit'] is not None]
             if prior and prior[-1].get('result') is not None and prior[-1].get('facts_checkpoint') is not None:
                 previous = prior[-1]
-                facts = self._forensic_facts(admission, previous)
+                facts = self._worker_facts(admission, previous)
                 result = typed(WorkerResult, previous['result'])
                 if (facts['risk'] is None and facts['stop'] == 'STOPPED' and facts['outcome'] == Outcome.PASS
                         and self._forensic_report(forensic['id'], result)):
                     return next((aid, j) for aid, j in task['jobs'].items() if j == previous)
             decision = self.guard.inspect(admission.task_id, self._requirement(admission))
             require(decision.kind == DecisionKind.FORENSIC_REQUIRED, decision.reason)
-            self.guard._task_remaining(mem_task, require_active=True)
             if prior:
                 previous = prior[-1]
-                require(previous['status'] == 'COMPLETE' and self.guard.retryable(self._forensic_facts(admission, previous)),
+                require(previous['status'] == 'COMPLETE' and self.guard.retryable(self._worker_facts(admission, previous)),
                         'Original Forensic predecessor is not positively settled and eligible')
                 predecessor = previous['permit']['token']
                 require(value(project.root, 'rev-parse', 'HEAD') == previous['revision']
@@ -411,7 +530,36 @@ class Conductor:
                 'forensic:' + forensic['id'], 'One authentic independent forensic report', seconds=seconds,
                 samples=samples, payload_bytes=payload_bytes)
         if forensic is None:
-            hypothesis, exit_criteria = "worker:" + request_id, "One bounded worker result and observed validation"
+            logical = self._worker_step(admission,role,task)
+            if role == Role.COORDINATION:
+                # This existing M1 observation unit launches no Worker. Its
+                # retained seed is recovered above; later CI observations do
+                # not spend a physical Worker's successor allowance.
+                logical = digest(dict(task=admission.task_id, coordination=request_id))
+            prior = [(aid, j) for aid, j in sorted(task['jobs'].items(),key=lambda pair:int(pair[0].split('-')[1]))
+                if j.get('seed', {}).get('logical_step') == logical]
+            if prior and role != Role.COORDINATION:
+                aid, previous = prior[-1]
+                original_facts = self._worker_facts(admission,previous)
+                if (previous['result'] is not None and previous['result']['outcome'] in (Outcome.PASS,Outcome.FAIL)
+                        and original_facts['outcome'] in (Outcome.PASS,Outcome.FAIL) and original_facts['risk'] is None):return aid,previous
+                require(previous['status'] == 'COMPLETE' and self.guard.retryable(self._worker_facts(admission, previous)),
+                    'Original Worker predecessor is not positively settled and eligible')
+                require(value(project.root, 'rev-parse', 'HEAD') == previous['revision']
+                    and value(project.root, 'symbolic-ref', 'HEAD') == previous['source_ref']
+                    and admin_seal(project.root) == previous['admin_digest']
+                    and source_seal(project.root) == (previous['result_digest'] or previous['seed']['source']),
+                    'Original stopped Worker output/source/admin changed; preserve it for operator disposition')
+                predecessor = previous['permit']['token']
+            if role == Role.DEVELOPER and predecessor is None:
+                retained = [(aid,j) for aid,j in sorted(task['jobs'].items(),key=lambda pair:int(pair[0].split('-')[1]))
+                    if j['role'] != Role.COORDINATION and j['result'] is not None]
+                if retained:
+                    # A genuine correction is a new semantic step, but cannot
+                    # rebaseline user edits over the previous owned output.
+                    aid, previous = retained[-1]
+                    self._run_worker(admission,aid,previous,generation)
+            hypothesis, exit_criteria = "worker-step:" + logical, "One bounded worker result"
             seconds = min(seconds, admission.seconds)
             if item["mode"] == "ready":
                 plan = item["plan"]["report"]["plan"]
@@ -422,7 +570,8 @@ class Conductor:
                 worker if role == Role.DEVELOPER else "conductor:independent-observation",
                 ActionKind.CORRECTION if role == Role.DEVELOPER else ActionKind.REVIEW, hypothesis, exit_criteria,
                 seconds=seconds, samples=samples, payload_bytes=payload_bytes)
-            deadline = started + seconds  # Immutable legacy request bound; preparation cannot renew it.
+            deadline = None  # The native Worker watchdog binds at actual dispatch.
+        self._active_clock(admission)
         project = self._project(admission)
         request = WorkerRequest(request_id, admission.task_id, generation, role, task["revision"], str(project.root),
             self._prompt(admission, role, task["revision"], forensic, physical=physical_forensic), seconds, deadline, samples, payload_bytes)
@@ -435,6 +584,9 @@ class Conductor:
             "admin_digest": admin_seal(project.root), "result_digest": None, "dispatch_state": "PREPARED",
             'seed': dict(action=data(action) if action is not None else None,
                 context=self.guard._context(state, mem_task), guard_sequence=item['sequence'])}
+        if forensic is None:
+            job['seed'].update(logical_step=logical, predecessor=predecessor, source=source_seal(project.root))
+            if role != Role.COORDINATION:job['facts_checkpoint'] = None
         if physical_forensic:
             job['seed'].update(forensic_request=forensic['id'], predecessor=predecessor)
             job['facts_checkpoint'] = None
@@ -460,14 +612,20 @@ class Conductor:
             if 'forensic_request' in seed:
                 try:
                     proof = self._grant('forensic-attempt', self.guard.forensic_attempt_subject(admission.task_id,
-                        self._requirement(admission), seed['forensic_request'], action, predecessor=seed['predecessor']))
+                        self._requirement(admission), seed['forensic_request'], action, predecessor=seed['predecessor']),
+                        context={'task_id':admission.task_id,'requirement':self._requirement(admission),
+                            'request_id':seed['forensic_request'],'action':seed['action'],'predecessor':seed['predecessor']})
                     permit = self.guard.begin_forensic(admission.task_id, self._requirement(admission),
                         seed['forensic_request'], action, proof, predecessor=seed['predecessor'])
                 except ADPError:
-                    self.journal.cancel_unadmitted_forensic(admission.task_id, self._requirement(admission), assignment_id, job)
+                    self.journal.cancel_unadmitted_job(admission.task_id, self._requirement(admission), assignment_id, job)
                     raise
             else:
-                permit = self.guard.begin(admission.task_id, self._requirement(admission), action)
+                try:
+                    permit = self._begin_stage(admission, seed['logical_step'], action, predecessor=seed['predecessor'])
+                except ADPError:
+                    self.journal.cancel_unadmitted_job(admission.task_id, self._requirement(admission), assignment_id, job)
+                    raise
         def bind(execution, state, tasks):
             current = execution['tasks'][key(admission.task_id)]['jobs'][assignment_id]
             require(current == job and current['permit'] is None, 'Original Worker seed changed before permit binding')
@@ -475,18 +633,25 @@ class Conductor:
         self.journal.change(bind)
         return self._task(admission)['jobs'][assignment_id]
 
-    def _forensic_facts(self, admission, job):
+    def _worker_facts(self, admission, job):
         """Read the original shared Guard fact through the existing job pointer."""
         require(job.get('facts_checkpoint') is not None, 'Original Forensic factual checkpoint is missing')
-        state, _ = self.memory._read_ref(job['facts_checkpoint'])
-        item = state['progress_guard']['requirements'][self._requirement(admission)]
+        facts = self._facts_at(admission, job['facts_checkpoint'], job['permit']['token'])
+        require(facts['logical_step'] == (job['seed']['logical_step'] if 'logical_step' in job['seed'] else
+                digest(dict(forensic_request=job['seed']['forensic_request'], task_key=key(admission.task_id),
+                    requirement=self._requirement(admission)))), 'Original Worker logical step differs')
+        return facts
+
+    def _facts_at(self, admission, checkpoint, token):
+        return self._fact_record(self._requirement(admission),checkpoint,token)
+
+    def _fact_record(self, identifier, checkpoint, token):
+        state, _ = self.memory._read_ref(checkpoint)
+        item = state['progress_guard']['requirements'][identifier]
         active = item['active']
-        facts = (active.get('facts') if active is not None and active['id'] == job['permit']['token']
+        facts = (active.get('facts') if active is not None and active['id'] == token
                  else (item['last'] or {}).get('settlement', {}).get('facts'))
-        require(facts is not None and facts['attempt'] == job['permit']['token']
-            and facts['logical_step'] == digest(dict(forensic_request=job['seed']['forensic_request'],
-                task_key=key(admission.task_id), requirement=self._requirement(admission))),
-            'Original Forensic facts belong to another physical attempt')
+        require(facts is not None and facts['attempt'] == token, 'Original facts belong to another physical attempt')
         return facts
 
     @staticmethod
@@ -494,7 +659,7 @@ class Conductor:
         return (result is not None and result.outcome == Outcome.PASS and result.approved is False
             and result.forensic is not None and result.forensic.request_id == request_id)
 
-    def _settle_forensic(self, admission, assignment_id, job, *, risk=None):
+    def _settle_worker(self, admission, assignment_id, job, *, risk=None):
         """Factual closure only; report acceptance and future dispatch stay separate."""
         from .codex_runtime import CodexExecRuntime
         current = self._task(admission)['jobs'][assignment_id]
@@ -506,10 +671,10 @@ class Conductor:
         active = item['active']
         lineage = (active['lineage'] if active is not None and active['id'] == permit.token else
                    (item['last'] or {}).get('settlement', {}).get('lineage'))
-        require(lineage is not None, 'Original physical Forensic lineage is missing')
-        prior = (self._forensic_facts(admission, job) if job.get('facts_checkpoint') is not None else
+        prior = (self._worker_facts(admission, job) if job.get('facts_checkpoint') is not None else
             active.get('facts') if active is not None and active['id'] == permit.token else
             (item['last'] or {}).get('settlement', {}).get('facts'))
+        require(prior is not None or lineage is not None, 'Original physical Worker lineage is missing')
         require(prior is None or prior['attempt'] == permit.token, 'Another canonical settlement cannot be adopted')
         if prior is not None and job.get('facts_checkpoint') is None:
             # Project already-authenticated canonical facts before any new
@@ -534,23 +699,35 @@ class Conductor:
         stopped = observed.stopped is True and observed.request_digest == job['request_digest']
         if type(self.runtime) is CodexExecRuntime and not capture and not nonlaunch:stopped = False
         retained = stopped and observed.result is not None
-        applicable_report = retained and observed.status == RuntimeStatus.COMPLETED and self._forensic_report(job['seed']['forensic_request'], observed.result)
+        forensic = 'forensic_request' in job.get('seed', {})
+        applicable_report = retained and observed.status == RuntimeStatus.COMPLETED and (
+            self._forensic_report(job['seed']['forensic_request'], observed.result) if forensic else
+            observed.result.outcome in (Outcome.PASS, Outcome.FAIL))
         payload = data(observed.result) if retained else None
         if payload is not None:
             worker_result(observed.result)
             if credential_shaped(payload):risk = 'contamination'
+            if (job['role'] != Role.REVIEWER and observed.result.approved
+                    or not forensic and observed.result.outcome in (Outcome.ERROR,Outcome.TIMEOUT,Outcome.NOTRUN)
+                    and (observed.result.approved or observed.result.criteria or observed.result.forensic is not None)):
+                risk = 'authority'
         native_record = capture.get('record') or {}
         workspace = (native_stop or {}).get('capture', {}).get('workspace')
         if not nonlaunch and workspace is not None and 'outside' in workspace:
-            require(workspace['admitted'] == [], 'Forensic native capture has an unexpected editing scope')
+            require(workspace['admitted'] == (list(admission.allowed_paths) if job['role'] == Role.DEVELOPER else []),
+                'Worker native capture has an unexpected editing scope')
             if (workspace['outside'] != job['outside_digest'] or workspace['administration'] != job['admin_digest']
                     or workspace['revision'] != job['revision']):risk = 'contamination'
-        facts = dict(attempt=permit.token, logical_step=lineage['logical_step'], predecessor=lineage['predecessor'],
+        facts = dict(attempt=permit.token, logical_step=(prior or lineage)['logical_step'], predecessor=(prior or lineage)['predecessor'],
             dispatch='NOT_DISPATCHED' if nonlaunch else 'DISPATCHED' if stopped else 'UNKNOWN',
             stop='NOT_STARTED' if nonlaunch else 'STOPPED' if stopped else 'UNKNOWN',
-            result=observed.receipt if retained else None, effect='NONE', verdict=None,
-            outcome=(observed.result.outcome if retained and (applicable_report or observed.result.outcome != Outcome.PASS)
-                else 'NOTRUN' if nonlaunch else 'TIMEOUT' if stopped and observed.status == RuntimeStatus.TIMEOUT
+            result=observed.receipt if retained else None, effect='NONE',
+            verdict=(observed.result.outcome if applicable_report and not forensic
+                and (job['role'] == Role.REVIEWER or observed.result.outcome == Outcome.FAIL) else None),
+            outcome=('TIMEOUT' if stopped and observed.status == RuntimeStatus.TIMEOUT else
+                observed.result.outcome if retained and observed.status == RuntimeStatus.COMPLETED
+                    and (applicable_report or observed.result.outcome != Outcome.PASS)
+                else 'NOTRUN' if nonlaunch
                 else 'ERROR' if stopped else 'UNKNOWN'),
             evidence=[observed.receipt], observed_at=self.clock(), stopped_at=None, stop_clock=None,
             elapsed_ms=native_record.get('elapsed_ms', observed.elapsed_seconds * 1000), risk=risk,
@@ -571,7 +748,8 @@ class Conductor:
             facts = prior
         else:
             proof = self._grant('settlement', self.guard.settlement_subject(admission.task_id,
-                self._requirement(admission), permit, facts), context={'request_id': job['request_id'], 'facts': facts})
+                self._requirement(admission), permit, facts), context={'task_id':admission.task_id,'requirement':self._requirement(admission),
+                    'request_id': job['request_id'], 'facts': facts})
             self.guard.settle(admission.task_id, self._requirement(admission), permit, facts, proof)
         checkpoint = self.memory.observation()['checkpoint']
         def project_fact(execution, state, tasks):
@@ -582,8 +760,11 @@ class Conductor:
                 current.update(receipt=observed.receipt, elapsed=observed.elapsed_seconds,
                     used_samples=observed.samples, used_bytes=observed.payload_bytes,
                     context=observed.context_id if observed.context_id is not None else job['context'])
+            if stopped and workspace is not None and facts['risk'] is None:
+                current['result_digest'] = workspace['source']
             if payload is not None and facts['risk'] is None and observed.context_id is not None:
-                current.update(result=payload, result_digest=job['outside_digest'],
+                current.update(result=payload, result_digest=(workspace['source'] if workspace is not None else
+                    None if type(self.runtime) is CodexExecRuntime else source_seal(self._project(admission).root)),
                     status='COMPLETE' if current['status'] == 'COMPLETE' else 'OBSERVED')
         self.journal.change(project_fact)  # Existing journal suppresses identical projection replays.
         return facts
@@ -609,11 +790,11 @@ class Conductor:
                     + "; ".join((*decision.reasons, *decision.operator_decisions))[:1024])
             return provider, plan, authorization
 
-    def _worker(self, admission, assignment_id, job, generation, *, forensic=None):
+    def _run_worker(self, admission, assignment_id, job, generation, *, forensic=None):
         self._refresh_issue(admission)
         self._ownership(generation)
         project = self._project(admission)
-        physical_forensic = 'forensic_request' in job.get('seed', {})
+        physical_forensic = 'facts_checkpoint' in job
         if job["result"] is not None:
             actual = self.runtime.observe(job["request_id"])
             require(type(actual) is RuntimeObservation and actual.request_id == job["request_id"] and actual.request_digest == job["request_digest"]
@@ -625,18 +806,33 @@ class Conductor:
             head = value(project.root, "rev-parse", "HEAD")
             allowed_head = head == job["revision"]
             if job["role"] == Role.DEVELOPER and not allowed_head:
-                action_id = digest({"repository": self.memory.repository_id, "task": admission.task_id,
-                    "iteration": self._task(admission)["product_iteration"], "attempt": job["request_id"], "operation": Operation.COMMIT})
-                action = self.journal.inspect()["state"]["execution"]["actions"].get(action_id)
+                action = self._job_action(admission, job, Operation.COMMIT)
                 observed_commit = project.git_port.observe(action) if action else None
                 allowed_head = observed_commit is not None and observed_commit.status == "PRESENT" and observed_commit.revision == head
             same_workspace = source_seal(project.root) == job["result_digest"]
             if not same_workspace and job["role"] == Role.DEVELOPER and project.lifecycle is not None:
                 same_workspace = project.lifecycle.checked_worker_workspace(admission, assignment_id, job)
+            if not same_workspace and job['role'] == Role.REVIEWER:
+                logical = digest(dict(worker=job['request_id'], operation=Operation.VALIDATE))
+                rows = [a for a in self.journal.inspect()['state']['execution']['actions'].values()
+                    if a.get('local',{}).get('logical_step') == logical]
+                if rows:
+                    parents = {a['local']['predecessor'] for a in rows}
+                    leaves = [a for a in rows if a['local']['permit'] is not None and a['local']['permit']['token'] not in parents]
+                    require(len(leaves) == 1, 'Original validation owner is missing or branches')
+                    local = leaves[0]['local']
+                    stops = project.validation.stop_facts(self.memory.control/'validation'/local['permit']['token'],
+                        project.root,job['revision'],local['clock'])
+                    require(stops, 'Original validation workspace stop is missing')
+                    snapshot = stops[-1]['capture'].get('workspace')
+                    same_workspace = snapshot is not None and snapshot['source'] == source_seal(project.root)
             require(allowed_head and value(project.root, "symbolic-ref", "HEAD") == job["source_ref"]
                     and same_workspace, "Cached worker evidence differs from actual source")
             if job["role"] != Role.DEVELOPER:
                 require(admin_seal(project.root) == job["admin_digest"], "Cached independent context has changed Git administration")
+            else:
+                require(admin_seal(project.root) == self._developer_admin(admission, job),
+                    'Developer output has changed index or administration; preserve user changes')
             return typed(WorkerResult, job["result"]), job
         require(value(project.root, "rev-parse", "HEAD") == job["revision"], "Source SHA changed before worker execution")
         permit = typed(Permit, job["permit"]) if job["permit"] else None
@@ -650,7 +846,9 @@ class Conductor:
             require(job.get("dispatch_state") == "PREPARED", "Submitted or historical missing Worker telemetry cannot authorize redispatch")
             if physical_forensic:
                 require(value(project.root, 'symbolic-ref', 'HEAD') == job['source_ref']
-                    and source_seal(project.root) == job['outside_digest'] and admin_seal(project.root) == job['admin_digest'],
+                    and source_seal(project.root, admission.allowed_paths if request.role == Role.DEVELOPER else ()) == job['outside_digest']
+                    and source_seal(project.root) == job.get('seed', {}).get('source', job['outside_digest'])
+                    and admin_seal(project.root) == job['admin_digest'],
                     'Current Forensic source/admin subject differs; preserve the undispatched original')
             operation = (Request(Operation.EDIT if request.role == Role.DEVELOPER else Operation.INSPECT,
                          summary=request.id, paths=admission.allowed_paths) if request.role in (Role.DEVELOPER, Role.FORENSIC)
@@ -659,18 +857,24 @@ class Conductor:
                 self._authorize_policy(admission, permit, operation, forensic=forensic["id"] if forensic else None)
                 if project.lifecycle is not None:
                     project.lifecycle.authorize_worker(admission, request)
-                self._grant("execution/dispatch", digest(request), context={"role": request.role, "host": job["host"], "request": data(request)})
                 bound = None
                 if physical_forensic:
                     subject = self.guard.dispatch_clock_subject(admission.task_id, self._requirement(admission),
                         permit, 'WORKER', request.seconds)
-                    proof = self._grant('dispatch-clock', subject, context={'request_id': request.id})
+                    proof = self._grant('dispatch-clock', subject, context={'task_id':admission.task_id,
+                        'permit':data(permit),'kind':'WORKER','seconds':request.seconds,'request_id':request.id})
                     bound = self.guard.bind_dispatch_clock(admission.task_id, self._requirement(admission),
                         permit, 'WORKER', request.seconds, proof)
+                prepared = (self.runtime.prepare_dispatch(request, bound,
+                    owned_paths=admission.allowed_paths if request.role == Role.DEVELOPER else ())
+                    if bound is not None and hasattr(self.runtime, 'prepare_dispatch') else None)
                 self.journal.change(lambda execution, state, tasks: execution["tasks"][key(admission.task_id)]["jobs"][assignment_id].update(
                     status="RUNNING", dispatch_state="SUBMITTED"))
+                self._grant('execution/dispatch', digest(request), context={'role':request.role,'host':job['host'],'request':data(request)})
                 self._launched.add(request.id)
-                observed = (self.runtime.dispatch(request, dispatch_clock=bound)
+                observed = (self.runtime.dispatch(request, dispatch_clock=bound, **(dict(prepared=prepared,
+                        owned_paths=admission.allowed_paths if request.role == Role.DEVELOPER else ())
+                        if hasattr(self.runtime, 'prepare_dispatch') else {}))
                     if physical_forensic else self.runtime.dispatch(request))
         if observed.status == RuntimeStatus.RUNNING:
             self._launched.add(request.id)
@@ -699,11 +903,50 @@ class Conductor:
         if not unchanged:
             if not physical_forensic:self._hazard(admission, job, "contamination", observed.receipt)
             raise Conflict("Current source or Git administration differs from the original Worker subject; retain its result for operator disposition")
+        if physical_forensic:return observed.result, job  # Native factual owner projects original output, not current user bytes.
         self.journal.change(lambda execution, state, tasks: execution["tasks"][key(admission.task_id)]["jobs"][assignment_id].update(
             status="OBSERVED", context=observed.context_id, result=data(observed.result), receipt=observed.receipt,
             elapsed=observed.elapsed_seconds, used_samples=observed.samples, used_bytes=observed.payload_bytes,
             result_digest=source_seal(project.root)))
         return observed.result, self._task(admission)["jobs"][assignment_id]
+
+    def _worker(self, admission, assignment_id, job, generation, *, forensic=None):
+        if 'forensic_request' in job.get('seed', {}):
+            return self._run_worker(admission, assignment_id, job, generation, forensic=forensic)
+        if job['role'] == Role.DEVELOPER:
+            for operation in (Operation.STAGE, Operation.COMMIT):
+                action = self._job_action(admission, job, operation)
+                if action is not None and 'local' in action:
+                    identifier = self._stage_id(action['local'])
+                    self._stage_prior(admission, identifier)
+        try:
+            result, _ = self._run_worker(admission, assignment_id, job, generation)
+        except (ADPError, OSError):
+            if job.get('facts_checkpoint') is None or job['result'] is None:
+                self._settle_worker(admission, assignment_id, job)
+                current = self._task(admission)['jobs'][assignment_id]
+                if current['result'] is None:self._finish_worker_failure(admission, assignment_id, current)
+            raise
+        facts = (self._worker_facts(admission, job) if job.get('facts_checkpoint') is not None
+            and job['result'] is not None else self._settle_worker(admission, assignment_id, job))
+        current = self._task(admission)['jobs'][assignment_id]
+        if result is None or result.outcome not in (Outcome.PASS, Outcome.FAIL):
+            self._finish_worker_failure(admission, assignment_id, current)
+            raise Conflict('Worker operational interruption; reconcile the original stop/output or admit its eligible successor')
+        require(facts['stop'] == 'STOPPED' and facts['risk'] is None, 'Original Worker result is not safely applicable')
+        self._deliver(admission, assignment_id, current, result.outcome)
+        self.journal.change(lambda execution,state,tasks:
+            execution['tasks'][key(admission.task_id)]['jobs'][assignment_id].update(status='COMPLETE'))
+        return result, self._task(admission)['jobs'][assignment_id]
+
+    def _finish_worker_failure(self, admission, assignment_id, job):
+        facts = self._worker_facts(admission, job)
+        if facts['stop'] == 'UNKNOWN' or facts['effect'] in ('UNKNOWN', 'CONFLICTING'):return
+        require(job['receipt'] in facts['evidence'], 'Original failure metadata requires its native receipt')
+        self._deliver(admission, assignment_id, job, Outcome.UNKNOWN,
+            summary='Original Worker operational outcome retained; no semantic judgment')
+        self.journal.change(lambda execution, state, tasks:
+            execution['tasks'][key(admission.task_id)]['jobs'][assignment_id].update(status='COMPLETE'))
 
     def _privacy_preflight(self):
         # A legacy tainted checkpoint/journal needs operator remediation. Any
@@ -731,7 +974,7 @@ class Conductor:
             if 'forensic_request' in job.get('seed', {}):
                 assignment_id = next(aid for aid, current in self._task(admission)['jobs'].items()
                     if current['request_id'] == job['request_id'])
-                self._settle_forensic(admission, assignment_id, job, risk=risk)
+                self._settle_worker(admission, assignment_id, job, risk=risk)
                 return
             _, _, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
             if item["active"] is not None:
@@ -767,6 +1010,15 @@ class Conductor:
     def _measured(self, admission, job, outcome, *, proof=None, principal=None):
         permit = typed(Permit, job["permit"])
         state, task, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
+        if job.get('facts_checkpoint') is not None:
+            facts = self._worker_facts(admission, job)
+            require(facts['stop'] == 'STOPPED' and facts['risk'] is None, 'Original Worker judgment is not applicable')
+            if proof is None:return self.guard.inspect(admission.task_id, self._requirement(admission))
+            measured = Observation(outcome, (job['receipt'],), tuple(item['unresolved']), progress=proof)
+            subject = self.guard.progress_subject(admission.task_id, self._requirement(admission), permit, measured)
+            evidence = self._grant('progress', subject,
+                context={'receipt':job['receipt'], 'principal':principal, 'proof':data(proof)}, principal=principal)
+            return self.guard.accept_settled(admission.task_id, self._requirement(admission), permit, measured, evidence=evidence)
         if item["active"] is None:
             last = item["last"]
             require(last is not None and job["receipt"] in last["observation"]["evidence"]
@@ -785,6 +1037,8 @@ class Conductor:
         return self.guard.observe(admission.task_id, self._requirement(admission), permit, observation, evidence=evidence)
 
     def _action(self, admission, job, request, generation, *, payload_extra=None, qualifications=Qualifications()):
+        if request.operation in (Operation.STAGE, Operation.COMMIT):
+            return self._local_action(admission, job, request, generation)
         candidate = self._refresh_issue(admission, report=request.operation == Operation.REPORT)
         project = self._project(admission)
         if project.product_flow is not None:
@@ -868,10 +1122,531 @@ class Conductor:
         self._save_action(action_id, observation)
         return observation
 
+    def _local_action(self, admission, job, request, generation):
+        """Existing action journal owns one supervised Git stage per attempt."""
+        import os
+        from .execution_ports import GitExecutionPort, LocalGitExecution
+        from .personal_git import administration
+        project = self._project(admission)
+        for operation in (Operation.STAGE,Operation.COMMIT):
+            previous = self._job_action(admission,job,operation)
+            if previous is not None and 'local' in previous:self._stage_prior(admission,self._stage_id(previous['local']))
+        self._refresh_issue(admission);self._ownership(generation)
+        source_ok = source_seal(project.root) == job['result_digest']
+        if not source_ok and project.lifecycle is not None:
+            assignment = next(aid for aid,j in self._task(admission)['jobs'].items() if j['request_id'] == job['request_id'])
+            source_ok = project.lifecycle.checked_worker_workspace(admission,assignment,job)
+        require(source_ok,'Local admission cannot replace changed Developer output; preserve user edits')
+        require(admin_seal(project.root) == self._developer_admin(admission, job),
+            'Local admission cannot overwrite an index or administration changed after owned development')
+        logical = digest(dict(worker=job['request_id'], operation=request.operation))
+        actions = self.journal.inspect()['state']['execution']['actions']
+        rows = [(aid, a) for aid, a in actions.items() if a.get('local', {}).get('logical_step') == logical]
+        predecessor, prepared = None, None
+        if rows:
+            parents = {a['local']['predecessor'] for _, a in rows}
+            leaves = [(aid, a) for aid, a in rows if a['local']['permit'] is None or a['local']['permit']['token'] not in parents]
+            require(len(leaves) == 1, 'Original local stage has no unique attempt')
+            aid, previous = leaves[0]
+            if previous['local']['permit'] is None:
+                previous = self._recover_stage_binding(admission, aid)
+                if previous['local']['permit'] is None:prepared = (aid,previous)
+            if prepared is None:
+                observed, facts = self._settle_local(admission, aid, previous)
+                if observed.status == 'PRESENT':return observed
+                require(self.guard.retryable(facts), 'Original local stop/effect is not positively retryable')
+                predecessor = previous['local']['permit']['token']
+        aid, row = prepared or self._declare_stage(admission, job, request, logical, predecessor)
+        try:
+            row = self._reserve_stage(admission, aid, request)
+            local = row['local'];permit = typed(Permit, local['permit'])
+            provider, plan, authorization = self._authorize_policy(admission, permit, request)
+            self.journal.change(lambda execution,state,tasks:execution['actions'][aid].update(
+                payload=data(plan.payload), target=plan.target_ref, expected_target=plan.expected_target, plan_digest=digest(plan)))
+            row = self.journal.inspect()['state']['execution']['actions'][aid]
+            directory = self.memory.control/'local-actions'/permit.token
+            native = LocalGitExecution(directory, permit.token, local['clock'], create=not directory.exists())
+            port = GitExecutionPort(project.git_port.config, execution=native,
+                bound_git_directory=Path(local['administration']['directory']['path']),
+                expected_administration=local['administration'], expected_author=local['author'])
+            if request.operation == Operation.COMMIT and project.lifecycle is not None:
+                project.lifecycle.before_commit(admission, dict(job, permit=data(permit)), generation)
+            self.journal.change(lambda execution, state, tasks: execution['actions'][aid].update(status='SUBMITTED'))
+            with _MUTEX:
+                provider, fresh, authorization = self._authorize_policy(admission, permit, request)
+                require(data(fresh.payload) == row['payload'] and fresh.policy_digest == plan.policy_digest,
+                    'Local stage operands or policy changed at dispatch')
+                self._grant('execution/effect', digest(dict(id=aid, plan=digest(fresh), payload=row['payload'])),
+                    context={'id':aid,'plan':data(fresh),'payload':row['payload']})
+                port.submit(row, provider, fresh, authorization)
+        finally:
+            self._recover_stage_binding(admission, aid)
+            current = self.journal.inspect()['state']['execution']['actions'][aid]
+            if current['local']['permit'] is not None:
+                observed, _ = self._settle_local(admission, aid, current)
+        require(observed.status == 'PRESENT', 'Local effect is absent; the stopped original retains its successor eligibility')
+        return observed
+
+    @staticmethod
+    def _stage_id(local):
+        return digest(dict(logical_step=local['logical_step'], predecessor=local['predecessor']))
+
+    def _declare_stage(self, admission, job, request, logical, predecessor):
+        from .personal_git import administration
+        from .git import author
+        self._active_clock(admission)
+        state, task, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
+        project = self._project(admission)
+        action = Action('conductor:local-stage', ActionKind.CHECK, request.operation + ':' + logical,
+            'One bounded declared local stage', seconds=admission.seconds)
+        local = dict(permit=None, clock=None, logical_step=logical, predecessor=predecessor,
+            source=source_seal(project.root), administration=administration(project.root), facts_checkpoint=None,
+            seed=dict(action=data(action), context=self.guard._context(state, task), guard_sequence=item['sequence'], request_digest=digest(request)))
+        if request.operation in (Operation.STAGE,Operation.COMMIT):local['author'] = list(author(project.root))
+        aid = self._stage_id(local)
+        row = dict(task_key=key(admission.task_id), generation=job['generation'], operation=request.operation,
+            revision=job['revision'], source_ref=job['source_ref'], target=job['source_ref'], expected_target=None,
+            payload={}, status='PREPARED', observation=None, plan_digest=digest(request), local=local)
+        self.journal.change(lambda execution,state,tasks:execution['actions'].update({aid:row}))
+        return aid, row
+
+    def _recover_stage_binding(self, admission, aid):
+        row = self.journal.inspect()['state']['execution']['actions'][aid]
+        local, seed = row['local'], row['local']['seed']
+        state, task, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
+        active = item['active']
+        if active is not None:
+            require(active.get('lineage',{}).get('logical_step') == local['logical_step']
+                and active['action'] == seed['action'] and active['context'] == seed['context']
+                and (local['permit'] is not None or item['sequence'] == seed['guard_sequence']+1),
+                'Another admission cannot supply this original stage')
+            permit = typed(Permit,local['permit']) if local['permit'] is not None else Permit(
+                active['id'],self.guard.inspect(admission.task_id,self._requirement(admission)))
+            require(permit.token == active['id'], 'Original stage permit changed')
+            def bind(execution,state,tasks):
+                original = execution['actions'][aid]
+                current = original['local']
+                require(current['permit'] in (None,data(permit)) and current['clock'] in (None,active['dispatch_clock']),
+                    'Original stage permit or clock changed')
+                if current['permit'] is None:original.update(status='PREPARED',observation=None)
+                current.update(permit=data(permit), clock=active['dispatch_clock'])
+            self.journal.change(bind)
+        elif local['permit'] is None:
+            require(item['sequence'] == seed['guard_sequence'] and row['status'] in ('PREPARED','OBSERVED'),
+                'Original unadmitted stage history changed')
+        return self.journal.inspect()['state']['execution']['actions'][aid]
+
+    def _reserve_stage(self, admission, aid, request, *, bind=True):
+        row = self._recover_stage_binding(admission, aid)
+        local, seed = row['local'], row['local']['seed']
+        state, task, item = self.guard._snapshot(admission.task_id,self._requirement(admission))
+        require(seed['request_digest'] == digest(request) and seed['context'] == self.guard._context(state,task),
+            'Original stage operands or source/owner changed')
+        if local['permit'] is None:
+            require(item['sequence'] == seed['guard_sequence'], 'Original stage admission history changed')
+            try:self._begin_stage(admission,local['logical_step'],typed(Action,seed['action']),predecessor=local['predecessor'])
+            except ADPError:
+                _, _, current = self.guard._snapshot(admission.task_id,self._requirement(admission))
+                if current['active'] is None and current['sequence'] == seed['guard_sequence']:
+                    self._save_action(aid,ExternalObservation('UNKNOWN','local:unadmitted',row['revision']))
+                raise
+            row = self._recover_stage_binding(admission,aid);local = row['local']
+        permit = typed(Permit,local['permit'])
+        if bind and local['clock'] is None:
+            seconds = seed['action']['seconds']
+            subject = self.guard.dispatch_clock_subject(admission.task_id,self._requirement(admission),permit,'LOCAL',seconds)
+            proof = self._grant('dispatch-clock',subject,context={'task_id':admission.task_id,'permit':data(permit),'kind':'LOCAL','seconds':seconds})
+            self.guard.bind_dispatch_clock(admission.task_id,self._requirement(admission),permit,'LOCAL',seconds,proof)
+            row = self._recover_stage_binding(admission,aid)
+        return row
+
+    def _settle_local(self, admission, aid, action):
+        """Authentic native stop, exact readback, then shared factual settlement."""
+        import os
+        from .execution_ports import LocalGitExecution
+        from .execution_ports import local_observer_result
+        from .runtime_limits import clock_domain
+        prior = self._stage_prior(admission, aid)
+        current = self.journal.inspect()['state']['execution']['actions'][aid]
+        require(all(current[n] == action[n] for n in ('task_key','generation','operation','revision','source_ref'))
+            and current['local']['logical_step'] == action['local']['logical_step']
+            and current['local']['predecessor'] == action['local']['predecessor'], 'Original local action differs')
+        action = current  # Only the current canonical claim proves PREPARED nonexecution.
+        local = action['local'];permit = typed(Permit, local['permit'])
+        if prior is not None and prior['dispatch'] == 'NOT_DISPATCHED' and prior['stop'] == 'NOT_STARTED':
+            from .execution_ports import local_readback_facts
+            local_readback_facts(self.memory.control/'local-actions'/permit.token/'readbacks',local.get('readbacks',[]))
+            observed = (typed(ExternalObservation,action['observation']) if action['observation'] is not None else
+                ExternalObservation('UNKNOWN','local:positively-nonexecuted',action['revision']))
+            if action['observation'] is None:self._save_action(aid,observed)
+            return observed,prior
+        project = self._project(admission)
+        directory = self.memory.control/'local-actions'/permit.token
+        if action['status'] == 'PREPARED' and not directory.exists():
+            # The original typed canonical declaration precedes ALL dispatch.
+            # A missing SUBMITTED owner never enters this positive branch.
+            facts = dict(attempt=permit.token,logical_step=local['logical_step'],predecessor=local['predecessor'],
+                dispatch='NOT_DISPATCHED',stop='NOT_STARTED',result=None,effect='NONE',verdict=None,outcome='NOTRUN',
+                evidence=['m1:prepared-local:' + aid],observed_at=self.clock(),stopped_at=None,stop_clock=None,elapsed_ms=0,risk=None)
+            facts = self._settle_stage(admission,aid,facts)
+            observed = ExternalObservation('UNKNOWN','local:positively-nonexecuted',action['revision'])
+            self._save_action(aid,observed)
+            return observed,facts
+        require(local['clock'] is not None, 'Original local dispatch clock is missing')
+        native_error = None
+        try:
+            native = LocalGitExecution(directory, permit.token, local['clock'])
+            records = native.observations()
+        except (ADPError,OSError) as exc:
+            native_error = exc;records = []
+        unknown = native_error is not None or any(r['stop'] is None and not r['nonlaunch'] for r in records)
+        stops = [r['stop'] for r in records if r['stop'] is not None]
+        launched = any(s['capture']['cli_started'] for s in stops)
+        observed = typed(ExternalObservation, action['observation']) if action['observation'] is not None else ExternalObservation('UNKNOWN')
+        readback_error = native_error
+        try:
+            from .execution_ports import local_readback_facts, retained_local_readback
+            base=directory/'readbacks';entries=local.get('readbacks',[])
+            local_readback_facts(base,entries)
+            for record in records:
+                if record['stop'] is not None:native.captured(record, within_limits=False)
+            if not unknown and launched and action['observation'] is None:
+                argv, packet = project.git_port.local_packet(action, local['administration'], expected_author=local['author'])
+                if records and stops and stops[0]['status'] == 'EXITED' and stops[0]['cli_exit'] == 0:
+                    try:observed = local_observer_result(native.output(0, (*argv, '--execute-local'), packet))
+                    except ADPError:pass  # Original capture still must authenticate below.
+                if observed.status == 'UNKNOWN':
+                    observed=retained_local_readback(base,entries,argv,packet) or ExternalObservation('UNKNOWN')
+                    if observed.status == 'UNKNOWN':
+                        readback=self._local_readback(admission,aid)
+                        env = {n:os.environ[n] for n in ('PATH','LANG','LC_ALL','TMPDIR','HOME','TZ') if n in os.environ}
+                        output = readback.run(argv, env, packet, 8192)
+                        observed = local_observer_result(output)
+        except (ADPError, OSError) as exc:
+            readback_error = exc
+            observed = ExternalObservation('UNKNOWN')
+        stop_at = max([local['clock']['started_ms'], *[s['capture']['stopped_ms'] for s in stops],
+            *[r['intent'].get('nonlaunch_at_ms', local['clock']['started_ms']) for r in records]])
+        risk = None
+        snapshots = [s['capture'].get('workspace') for s in stops if s['capture']['cli_started']]
+        native_timeout = any(s['status'] == 'TIMEOUT' for s in stops)
+        native_failure = any(s['status'] != 'EXITED' or s['cli_exit'] != 0 for s in stops)
+        facts = dict(attempt=permit.token, logical_step=local['logical_step'], predecessor=local['predecessor'],
+            dispatch='UNKNOWN' if unknown else 'DISPATCHED' if launched else 'NOT_DISPATCHED',
+            stop='UNKNOWN' if unknown else 'STOPPED' if launched else 'NOT_STARTED', result=None,
+            effect='NONE' if not unknown and not launched else 'PRESENT' if observed.status == 'PRESENT' else 'ABSENT' if observed.status == 'ABSENT' else 'UNKNOWN',
+            verdict=None, outcome='UNKNOWN' if unknown else 'NOTRUN' if not launched else 'TIMEOUT' if native_timeout else 'ERROR' if native_failure
+                else 'UNKNOWN' if observed.status == 'UNKNOWN' else 'PASS' if observed.status == 'PRESENT' else 'ERROR',
+            evidence=['local:commands:' + digest(records), 'local:effect:' + digest(data(observed))],
+            observed_at=self.clock(), stopped_at=None,
+            stop_clock={'domain':local['clock']['domain'], 'observed_ms':stop_at} if launched else None,
+            elapsed_ms=stop_at-local['clock']['started_ms'], risk=risk,
+            usage=dict(samples=sum(s['capture']['samples'] for s in stops), payload_bytes=sum(s['capture']['bytes'] for s in stops)))
+        facts = self._settle_stage(admission, aid, facts)
+        if readback_error is not None:
+            raise Conflict('Original local result/readback is unavailable; retained stop facts grant no successor') from readback_error
+        if not unknown and not launched:
+            observed=ExternalObservation('UNKNOWN','local:positively-nonexecuted',action['revision'])
+            self._save_action(aid,observed)
+        if not unknown and observed.status in ('PRESENT', 'ABSENT'):
+            self._save_action(aid, observed)
+            # Historical facts precede current adoption. Later edits cannot
+            # blame the stopped child or erase its already authentic effect.
+            require(not launched or snapshots and snapshots[-1] is not None, 'Original local stopped workspace snapshot is missing')
+            expected_source = snapshots[-1]['source'] if snapshots and snapshots[-1] is not None else local['source']
+            require(source_seal(project.root) == expected_source, 'Local output changed after its authentic stop; preserve user edits')
+            require(not snapshots or admin_seal(project.root) == snapshots[-1]['administration'],
+                'Administration changed after the original local stop; retain its facts')
+        return observed, facts
+
+    def _local_readback(self,admission,aid):
+        """Existing action-owned cleanup inventory, separate from execution attempts."""
+        from .execution_ports import LocalGitExecution, local_readback_facts
+        from .runtime_limits import clock_domain
+        action=self.journal.inspect()['state']['execution']['actions'][aid]
+        local=action['local'];owner=local['permit']['token']
+        base=self.memory.control/'local-actions'/owner/'readbacks'
+        rows=copy.deepcopy(local.get('readbacks',[]))
+        local_readback_facts(base,rows)
+        entry=dict(id=digest({'local-readback':owner,'ordinal':len(rows)}),phase='PREPARED',clock=None)
+        rows.append(entry)
+        self.journal.change(lambda execution,state,tasks:execution['actions'][aid]['local'].update(readbacks=rows))
+        entry['clock']=dict(kind='CLEANUP',domain=clock_domain(),started_ms=int(time.monotonic()*1000),limit_ms=5000,limit_source='ATTEMPT')
+        self.journal.change(lambda execution,state,tasks:execution['actions'][aid]['local']['readbacks'][-1].update(clock=entry['clock']))
+        native=LocalGitExecution(base/entry['id'],entry['id'],entry['clock'],create=True,samples=128,payload_bytes=65536)
+        self.journal.change(lambda execution,state,tasks:execution['actions'][aid]['local']['readbacks'][-1].update(phase='SUBMITTED'))
+        return native
+
+    def _stage_prior(self, admission, aid):
+        row = self.journal.inspect()['state']['execution']['actions'][aid]['local']
+        if row['permit'] is None:return None
+        token = row['permit']['token']
+        if row['facts_checkpoint'] is not None:return self._facts_at(admission, row['facts_checkpoint'], token)
+        _, _, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
+        facts = ((item['active'] or {}).get('facts') if (item['active'] or {}).get('id') == token else
+            (item['last'] or {}).get('settlement', {}).get('facts'))
+        if facts is None or facts['attempt'] != token:return None
+        checkpoint = self.memory.observation()['checkpoint']
+        self.journal.change(lambda execution,state,tasks:execution['actions'][aid]['local'].update(facts_checkpoint=checkpoint))
+        return facts
+
+    def _settle_stage(self, admission, aid, facts):
+        action = self.journal.inspect()['state']['execution']['actions'][aid]
+        local = action['local'];permit = typed(Permit, local['permit'])
+        prior = self._stage_prior(admission, aid)
+        if prior is not None:
+            if prior['stop'] != 'UNKNOWN' and prior['effect'] not in ('UNKNOWN','CONFLICTING'):return prior
+            facts['evidence'] = list(dict.fromkeys([*prior['evidence'], *facts['evidence']]))
+            if all(prior[n] == v for n,v in facts.items() if n != 'observed_at'):return prior
+        if prior != facts:
+            proof = self._grant('settlement', self.guard.settlement_subject(admission.task_id, self._requirement(admission), permit, facts),
+                context={'task_id':admission.task_id, 'action_id':aid, 'facts':facts})
+            self.guard.settle(admission.task_id, self._requirement(admission), permit, facts, proof)
+            checkpoint = self.memory.observation()['checkpoint']
+            self.journal.change(lambda execution, state, tasks: execution['actions'][aid]['local'].update(facts_checkpoint=checkpoint))
+        return facts
+
     def _observe_action(self, project, action_id, action):
         if action["operation"] in (Operation.PR, Operation.REPORT, Operation.MERGE):
             return project.forge.observe(action_id, action["operation"], action["payload"], attempted=action["status"] != "PREPARED")
         return project.git_port.observe(action)
+
+    def _job_action(self, admission, job, operation):
+        actions = self.journal.inspect()['state']['execution']['actions']
+        logical = digest(dict(worker=job['request_id'], operation=operation))
+        rows = [a for a in actions.values() if a.get('local', {}).get('logical_step') == logical]
+        if rows:
+            parents = {a['local']['predecessor'] for a in rows}
+            leaves = [a for a in rows if a['local']['permit'] is None or a['local']['permit']['token'] not in parents]
+            require(len(leaves) == 1, 'Original local stage has no unique leaf')
+            return leaves[0]
+        identifier = digest({'repository':self.memory.repository_id, 'task':admission.task_id,
+            'iteration':self._task(admission)['product_iteration'], 'attempt':job['request_id'], 'operation':operation})
+        return actions.get(identifier)
+
+    def _developer_admin(self, admission, job):
+        from .execution_ports import LocalGitExecution, local_readback_facts
+        # A newer unresolved observer can outlive a previously observed stage.
+        # Authenticate every owned cleanup before returning any cached snapshot.
+        for action in self.journal.inspect()['state']['execution']['actions'].values():
+            native = action.get('local')
+            if (action['task_key'] == key(admission.task_id) and native is not None
+                    and native['permit'] is not None and action['operation'] in (Operation.STAGE,Operation.COMMIT)):
+                local_readback_facts(self.memory.control/'local-actions'/native['permit']['token']/'readbacks',
+                    native.get('readbacks',[]))
+        for operation in (Operation.COMMIT, Operation.STAGE):
+            action = self._job_action(admission, job, operation)
+            if action is None or 'local' not in action:continue
+            native = action['local']
+            if native['permit'] is None:continue
+            owner = native['permit']['token']
+            prior = self._stage_prior(admission, self._stage_id(native))
+            if prior is not None and prior['dispatch'] == 'NOT_DISPATCHED' and prior['stop'] == 'NOT_STARTED':continue
+            directory = self.memory.control/'local-actions'/owner
+            if action['status'] == 'PREPARED' and not directory.exists():continue
+            execution = LocalGitExecution(directory, owner, native['clock'])
+            records = execution.stopped()
+            for record in reversed(records):
+                if record['stop'] is not None and record['stop']['capture']['cli_started']:
+                    execution.captured(record)
+                    snapshot = record['stop']['capture'].get('workspace')
+                    require(snapshot is not None, 'Original stopped local administration snapshot is missing')
+                    return snapshot['administration']
+        return job['admin_digest']
+
+    def _validation(self, admission, assignment, job):
+        """One shared logical stage; a retry resumes only its unfinished prefix."""
+        from .execution_ports import UnconfirmedValidation
+        from .personal_git import administration
+        project = self._project(admission)
+        validator = project.validation
+        logical = digest(dict(worker=job['request_id'], operation=Operation.VALIDATE))
+        inventory = digest([data(c) for c in validator.commands])
+        actions = self.journal.inspect()['state']['execution']['actions']
+        rows = [(aid,a) for aid,a in actions.items() if a.get('local', {}).get('logical_step') == logical]
+        ordered, predecessor, checks, pending = [], None, (), None
+        while rows:
+            next_rows = [(aid,a) for aid,a in rows if a['local']['predecessor'] == predecessor]
+            require(len(next_rows) == 1, 'Original validation attempts branch or lose their predecessor')
+            aid, row = next_rows[0];rows.remove((aid,row));ordered.append((aid,row))
+            predecessor = row['local']['permit']['token'] if row['local']['permit'] is not None else predecessor
+        prefix = ()
+        all_stops = []
+        for position,(aid,row) in enumerate(ordered):
+            row = self.journal.inspect()['state']['execution']['actions'][aid]
+            if row['local']['permit'] is None:
+                row = self._recover_stage_binding(admission,aid)
+                if row['local']['permit'] is None:
+                    require(position == len(ordered)-1,'An unadmitted stage cannot have a successor')
+                    pending = (aid,row);break
+            predecessor = row['local']['permit']['token']
+            prior = self._stage_prior(admission, aid)
+            require(row['status'] == 'PREPARED' and not row['payload'] or row['payload']['inventory'] == inventory, 'Original validation command inventory changed')
+            try:
+                directory = self.memory.control/'validation'/row['local']['permit']['token']
+                if row['status'] == 'PREPARED':
+                    # The current canonical claim precedes every launch. Partial
+                    # private preparation is retained, never rewritten as old telemetry.
+                    validator.undispatched(directory, project.root, job['revision'], row['local']['clock'])
+                    observed = tuple(validator._result(c, job['revision'], Outcome.NOTRUN,
+                        'm1:prepared-validation:' + aid) for c in validator.commands)
+                    stops = []
+                else:
+                    observed, stops = validator.observe(project.root, job['revision'], row['payload']['required'],
+                        directory=directory, bound=row['local']['clock'])
+                checks = self._validation_outcomes(admission, assignment, aid, prior, (*prefix, *observed[len(prefix):]))
+            except UnconfirmedValidation as exc:
+                checks = self._validation_outcomes(admission,assignment,aid,prior,(*prefix,*exc.results[len(prefix):]))
+                self._record_validation_interruption(admission, assignment, job, aid, row, checks)
+                raise
+            self._save_checks(admission, assignment, checks, 'CONFIRMED')
+            facts = self._validation_facts(admission, aid, row, checks, stops)
+            self._validation_unknown.discard('validation:' + job['request_id'])
+            require(facts['risk'] is None, 'Original validation changed source or administration')
+            all_stops.extend(stops)
+            if position == len(ordered)-1:self._validation_applicable(admission,job,all_stops)
+            if all(c.outcome in (Outcome.PASS, Outcome.FAIL) for c in checks):
+                require(position == len(ordered)-1,'A complete judgment cannot have a physical successor')
+                return tuple(checks)
+            require(self.guard.retryable(facts), 'Original validation outcome requires operator disposition')
+            prefix = tuple(checks[:next((i for i,c in enumerate(checks) if c.outcome != Outcome.PASS),len(checks))])
+        aid, row = pending or self._declare_stage(admission,job,Request(Operation.VALIDATE),logical,predecessor)
+        try:
+            row = self._reserve_stage(admission,aid,Request(Operation.VALIDATE),bind=False)
+            local = row['local'];permit = typed(Permit,local['permit'])
+            provider, plan, authorization = self._authorize_policy(admission,permit,Request(Operation.VALIDATE))
+            self.journal.change(lambda execution,state,tasks:execution['actions'][aid].update(
+                payload={'inventory':inventory,'required':list(plan.required_checks)},target=plan.target_ref,
+                expected_target=plan.expected_target,plan_digest=digest(plan)))
+            directory = self.memory.control/'validation'/permit.token
+            validator.prepare(directory,project.root,job['revision'],None)
+        except BaseException:
+            self._recover_stage_binding(admission,aid)
+            row = self.journal.inspect()['state']['execution']['actions'][aid]
+            if row['local']['permit'] is not None:
+                observed = tuple(validator._result(c,job['revision'],Outcome.NOTRUN,'m1:prepared-validation:'+aid) for c in validator.commands)
+                self._save_checks(admission,assignment,(*prefix,*observed[len(prefix):]),'CONFIRMED')
+                self._validation_facts(admission,aid,row,(*prefix,*observed[len(prefix):]),[])
+            raise
+        row = self.journal.inspect()['state']['execution']['actions'][aid]
+        self.journal.change(lambda execution,state,tasks:execution['actions'][aid].update(status='SUBMITTED'))
+        self._save_checks(admission, assignment, prefix, 'RUNNING')
+        self._validation_unknown.add('validation:' + job['request_id'])
+        try:
+            # Observe current policy after the durable declaration/claim, while
+            # preparation still owns its time. No execution watchdog is spent
+            # obtaining the final policy decision.
+            provider,fresh,authorization = self._authorize_policy(admission,permit,Request(Operation.VALIDATE))
+            require(fresh.policy_digest == plan.policy_digest and fresh.required_checks == plan.required_checks,
+                'Validation policy or inventory changed before dispatch')
+            plan = fresh
+            row = self._reserve_stage(admission,aid,Request(Operation.VALIDATE))
+            bound = row['local']['clock']
+            validator.bind(directory,project.root,job['revision'],bound)
+            self._grant('execution/validate',digest({'plan':digest(plan),'commands':[data(c) for c in validator.commands]}),
+                context={'task_id':admission.task_id,'plan':data(plan),'inventory':inventory})
+            checks = validator.run(project.root, job['revision'], plan.required_checks, seconds=bound['limit_ms']/1000,
+                directory=directory, bound=bound, retained=prefix,
+                on_result=lambda results:self._save_checks(admission, assignment, results, 'RUNNING'))
+        except UnconfirmedValidation as exc:
+            self._record_validation_interruption(admission, assignment, job, aid, row, exc.results)
+            raise
+        except (ADPError,OSError):
+            saved = tuple(typed(ValidationResult,c) for c in self._task(admission)['jobs'][assignment]['checks'])
+            remaining = tuple(validator._result(c,job['revision'],Outcome.UNKNOWN if i == len(saved) else Outcome.NOTRUN,
+                'validation:owner-interrupted') for i,c in enumerate(validator.commands) if i >= len(saved))
+            self._record_validation_interruption(admission,assignment,job,aid,row,(*saved,*remaining))
+            raise
+        # Persist the owning call's result before re-observation. A parent
+        # timeout remains a timeout even if the native child finished later.
+        self._save_checks(admission, assignment, checks, 'RUNNING')
+        try:
+            observed, stops = validator.observe(project.root, job['revision'], plan.required_checks, directory=directory, bound=bound)
+        except UnconfirmedValidation:
+            self._record_validation_interruption(admission, assignment, job, aid, row, checks)
+            raise
+        observed = (*prefix,*observed[len(prefix):])
+        checks = tuple(old if old.outcome == Outcome.TIMEOUT else new for old,new in zip(checks,observed))
+        self._save_checks(admission, assignment, checks, 'CONFIRMED')
+        self._validation_facts(admission, aid, row, checks, stops)
+        self._validation_unknown.discard('validation:' + job['request_id'])
+        self._validation_applicable(admission, job, stops)
+        if any(c.outcome not in (Outcome.PASS,Outcome.FAIL) for c in checks):
+            raise Conflict('Validation operational interruption; original review and completed checks retained for the eligible successor')
+        return tuple(checks)
+
+    def _validation_outcomes(self, admission, assignment, aid, prior, observed):
+        if prior is None:return tuple(observed)
+        local = self.journal.inspect()['state']['execution']['actions'][aid]['local']
+        state, _ = self.memory._read_ref(local['facts_checkpoint'])
+        saved = state['execution']['tasks'][key(admission.task_id)]['jobs'][assignment]['checks']
+        # Only the matrix bound into the original settlement can preserve a
+        # parent timeout; current mutable job metadata cannot replace evidence.
+        if 'validation:matrix:' + digest(saved) not in prior['evidence']:return tuple(observed)
+        original = tuple(typed(ValidationResult,c) for c in saved)
+        return tuple(old if old.outcome in (Outcome.ERROR,Outcome.TIMEOUT,Outcome.UNKNOWN) else new
+            for old,new in zip(original,observed))
+
+    def _record_validation_interruption(self, admission, assignment, job, aid, row, checks):
+        project = self._project(admission)
+        row = self._recover_stage_binding(admission,aid)
+        directory = self.memory.control/'validation'/row['local']['permit']['token']
+        stops, unknown = [], False
+        try:stops = project.validation.stop_facts(directory,project.root,job['revision'],row['local']['clock'])
+        except (ADPError,OSError):unknown = True
+        risk = None
+        if not unknown:
+            try:project.validation.observe(project.root,job['revision'],row['payload']['required'],
+                directory=directory,bound=row['local']['clock'])
+            except ADPError:risk = 'contamination'  # Actual capture mismatch, not a parent delivery error.
+            except OSError:pass  # A missing result is not proof of source contamination.
+        prior = self._stage_prior(admission,aid)
+        if prior is not None and prior['stop'] == 'STOPPED':unknown = False
+        self._save_checks(admission,assignment,checks,'UNKNOWN' if unknown else 'CONFIRMED')
+        self._validation_facts(admission,aid,row,checks,stops,unknown=unknown,risk=risk)
+        if unknown:self._validation_unknown.add('validation:' + job['request_id'])
+        else:self._validation_unknown.discard('validation:' + job['request_id'])
+
+    def _save_checks(self, admission, assignment, checks, stop):
+        self.journal.change(lambda execution,state,tasks:execution['tasks'][key(admission.task_id)]['jobs'][assignment].update(
+            checks=[data(c) for c in checks], validation_stop=stop))
+
+    def _validation_applicable(self, admission, job, stops):
+        root = self._project(admission).root
+        require(value(root,'rev-parse','HEAD') == job['revision'] and value(root,'symbolic-ref','HEAD') == job['source_ref']
+            and admin_seal(root) == job['admin_digest']
+            and not value(root,'status','--porcelain','--untracked-files=all'), 'Validation source/admin changed; preserve review and user edits')
+        if stops:
+            snapshot = stops[-1]['capture'].get('workspace')
+            require(snapshot is not None and snapshot['source'] == source_seal(root), 'Original validation stopped workspace is unavailable or changed')
+
+    def _validation_facts(self, admission, aid, row, checks, stops, *, unknown=False, risk=None):
+        local = row['local'];bound = local['clock'];permit = typed(Permit, local['permit'])
+        launched = any(s['capture']['cli_started'] for s in stops)
+        stop_at = max([bound['started_ms'], *[s['capture']['stopped_ms'] for s in stops]]) if bound is not None else None
+        genuine = not unknown and risk is None and all(c.outcome in (Outcome.PASS,Outcome.FAIL) for c in checks)
+        verdict = Outcome.FAIL if genuine and any(c.outcome == Outcome.FAIL for c in checks) else None
+        reference = 'validation:matrix:' + digest([data(c) for c in checks])
+        task = self._task(admission)
+        job = next(j for j in task['jobs'].values() if digest(dict(worker=j['request_id'],operation=Operation.VALIDATE)) == local['logical_step'])
+        for stop in stops:
+            snapshot = stop['capture'].get('workspace')
+            if snapshot is not None and (snapshot['revision'] != job['revision'] or snapshot['administration'] != job['admin_digest']):risk = 'contamination'
+        facts = dict(attempt=permit.token, logical_step=local['logical_step'], predecessor=local['predecessor'],
+            dispatch='UNKNOWN' if unknown else 'DISPATCHED' if launched else 'NOT_DISPATCHED',
+            stop='UNKNOWN' if unknown else 'STOPPED' if launched else 'NOT_STARTED',
+            result=reference if launched and not unknown else None, effect='NONE', verdict=verdict,
+            outcome=('FAIL' if verdict else 'PASS' if genuine else 'TIMEOUT' if any(c.outcome == Outcome.TIMEOUT for c in checks)
+                else 'UNKNOWN' if unknown or any(c.outcome == Outcome.UNKNOWN for c in checks)
+                else 'NOTRUN' if all(c.outcome == Outcome.NOTRUN for c in checks) else 'ERROR'),
+            evidence=[reference,'validation:stops:' + digest(stops)], observed_at=self.clock(), stopped_at=None,
+            stop_clock={'domain':bound['domain'],'observed_ms':stop_at} if launched and not unknown else None,
+            elapsed_ms=stop_at-bound['started_ms'] if bound is not None else 0,risk=risk)
+        facts = self._settle_stage(admission, aid, facts)
+        if not unknown and self.journal.inspect()['state']['execution']['actions'][aid]['status'] != 'OBSERVED':
+            self._save_action(aid, ExternalObservation('PRESENT' if facts['outcome'] in ('PASS','FAIL') else 'ABSENT',
+                facts['result'] or facts['evidence'][0],job['revision']))
+        return facts
 
     def _save_action(self, action_id, observed):
         self.journal.change(lambda execution, state, tasks: execution["actions"][action_id].update(status="OBSERVED", observation=data(observed)))
@@ -892,10 +1667,23 @@ class Conductor:
                 for j in self._task(admission)['jobs'].values()):
             return self._forensic(admission, generation)
         decision = self.guard.inspect(admission.task_id, self._requirement(admission))
-        if decision.kind in (DecisionKind.STOP_UNSAFE, DecisionKind.OPERATOR_DECISION_REQUIRED):
+        _, _, guard_item = self.guard._snapshot(admission.task_id, self._requirement(admission))
+        task = self._task(admission)
+        retained_review = False
+        if stage == 'REVIEW' and guard_item['mode'] not in ('unsafe','operator'):
+            logical = self._worker_step(admission,Role.REVIEWER,task)
+            matches = [j for _,j in sorted(task['jobs'].items(),key=lambda pair:int(pair[0].split('-')[1]))
+                if j.get('seed',{}).get('logical_step') == logical]
+            if matches:
+                job = matches[-1]
+                if (job.get('facts_checkpoint') is not None and job['result'] is not None
+                        and job['result']['approved'] and job['result']['outcome'] == Outcome.PASS):
+                    facts = self._worker_facts(admission,job)
+                    retained_review = facts['verdict'] == Outcome.PASS and facts['stop'] == 'STOPPED' and facts['risk'] is None
+        if decision.kind in (DecisionKind.STOP_UNSAFE, DecisionKind.OPERATOR_DECISION_REQUIRED) and not retained_review:
             return {"status": "BLOCKED", "reason": decision.reason}
-        active_jobs = [j for j in self._task(admission)["jobs"].values() if j["status"] not in ("COMPLETE", "CANCELLED")]
-        if decision.kind == DecisionKind.FORENSIC_REQUIRED and not active_jobs:
+        active_jobs = [j for j in task["jobs"].values() if j["status"] not in ("COMPLETE", "CANCELLED")]
+        if decision.kind == DecisionKind.FORENSIC_REQUIRED and not active_jobs and guard_item['active'] is None and not retained_review:
             return self._forensic(admission, generation)
         if stage == "DEVELOP":
             self._develop(admission, generation)
@@ -905,9 +1693,9 @@ class Conductor:
             if decision.kind in (DecisionKind.STOP_UNSAFE, DecisionKind.OPERATOR_DECISION_REQUIRED):
                 return {"status": "BLOCKED", "reason": decision.reason}
         if self._task(admission)["stage"] == "REVIEW":
-            if lifecycle is not None and not lifecycle.before_review(admission, generation):
+            if lifecycle is not None and not retained_review and not lifecycle.before_review(admission, generation):
                 return {"status": lifecycle.record(admission)["phase"], "revision": self._task(admission)["revision"]}
-            if lifecycle is not None:
+            if lifecycle is not None and not retained_review:
                 current = self.guard.inspect(admission.task_id, self._requirement(admission))
                 if current.kind == DecisionKind.FORENSIC_REQUIRED:
                     return self._forensic(admission, generation)
@@ -977,7 +1765,7 @@ class Conductor:
         revision = job["revision"]
         commit_id = digest({"repository": self.memory.repository_id, "task": admission.task_id,
             "iteration": self._task(admission)["product_iteration"], "attempt": job["request_id"], "operation": Operation.COMMIT})
-        committed = self.journal.inspect()["state"]["execution"]["actions"].get(commit_id)
+        committed = self._job_action(admission, job, Operation.COMMIT)
         if committed is not None:
             revision = self._action(admission, job, Request(Operation.COMMIT, summary=admission.summary), generation).revision
         elif result.outcome == Outcome.PASS and paths:
@@ -1005,15 +1793,7 @@ class Conductor:
             # was launched, so retain NOT_STARTED and leave every M2 criterion.
             approved = result.approved and result.outcome == Outcome.PASS
             self._deliver(admission, assignment_id, job, result.outcome)
-            if approved:
-                _, _, reserved = self.guard._snapshot(admission.task_id, self._requirement(admission))
-                if reserved["active"] is not None:
-                    project.product_flow.bind(admission, job, generation)
-                else:
-                    # A cached actual result and matching M2 last observation
-                    # finish the same transition; no replacement reservation.
-                    project.product_flow.authorize_scope(admission, self._refresh_issue(admission), job["revision"])
-                    require(project.product_flow._flow(admission)["revision"] == job["revision"], "Pending code review source changed")
+            if approved:project.product_flow.bind(admission, job, generation)
             # Exact independent code approval is real progress, while every
             # acceptance criterion remains unresolved until project evidence.
             proof = Progress(ProgressKind.CORRECTION_APPROVED, "exact-source-code-reviewed", (job["receipt"],)) if approved else None
@@ -1038,46 +1818,16 @@ class Conductor:
             self.journal.change(code_review)
             return
         state, memory_task, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
-        interrupted_criterion = item["active"] is not None and item["active"]["id"] != permit.token
-        current_permit = permit
-        if interrupted_criterion:
-            require(item["active"]["action"]["actor"] == "conductor:criterion-observation"
-                    and item["approval"] is not None and item["approval"]["context"] == self.guard._context(state, memory_task),
-                    "Unexpected active reservation during review recovery")
-            current_permit = Permit(item["active"]["id"], self.guard._decision(self._requirement(admission), state, memory_task, item))
-        from .execution_types import ValidationResult
-        if job["checks"]:
-            require(job["validation_stop"] == "CONFIRMED", "Validation liveness is unconfirmed; no result reuse")
-            checks = tuple(typed(ValidationResult, c) for c in job["checks"])
-        else:
-            provider, plan, authorization = self._authorize_policy(admission, current_permit, Request(Operation.VALIDATE))
-            self._grant("execution/validate", digest({"plan": digest(plan), "commands": [data(c) for c in project.validation.commands]}))
-            remaining = item["active"]["deadline"] - self.guard._now() if item["active"] else job["deadline"] - self.guard._now()
-            require(remaining > 0, "Review exhausted its M2 containment budget before validation")
-            require(job["validation_stop"] == "NOT_STARTED", "Interrupted validation delivery is UNKNOWN; no blind retry")
-            self.journal.change(lambda execution, state, tasks: execution["tasks"][key(admission.task_id)]["jobs"][assignment_id].update(validation_stop="RUNNING"))
-            reference = "validation:" + job["request_id"]
-            self._validation_unknown.add(reference)
-            try:
-                checks = project.validation.run(project.root, job["revision"], plan.required_checks, seconds=remaining)
-                self.journal.change(lambda execution, state, tasks: execution["tasks"][key(admission.task_id)]["jobs"][assignment_id].update(
-                    checks=[data(c) for c in checks], validation_stop="CONFIRMED"))
-                self._validation_unknown.discard(reference)
-            except BaseException as exc:
-                measured = getattr(exc, "results", ())
-                self.journal.change(lambda execution, state, tasks: execution["tasks"][key(admission.task_id)]["jobs"][assignment_id].update(
-                    checks=[data(c) for c in measured], validation_stop="UNKNOWN"))
-                self._hazard(admission, job, "containment", reference)
-                raise
-        require(not value(project.root, "status", "--porcelain", "--untracked-files=all"), "Review/validation changed the product worktree")
-        approved = result.approved and result.outcome == Outcome.PASS and all(c.outcome == Outcome.PASS for c in checks)
-        principal = "worker:" + job["request_id"]
-        proof = Progress(ProgressKind.CORRECTION_APPROVED, "exact-source-reviewed", (job["receipt"],)) if approved else None
-        self._deliver(admission, assignment_id, job, Outcome.PASS if approved else Outcome.FAIL)
-        if not interrupted_criterion:
-            self._measured(admission, job, Outcome.PASS if approved else Outcome.FAIL, proof=proof, principal=principal)
-        else:
-            require(approved, "Recovered criterion requires current PASS checks and the original independent verdict")
+        from .guard_schema import digest as guard_digest
+        reviewed = result.approved and result.outcome == Outcome.PASS
+        seen = guard_digest({'kind':ProgressKind.CORRECTION_APPROVED, 'identity':job['revision']}) in item['seen_facts']
+        if reviewed and not seen:
+            self._measured(admission, job, Outcome.PASS,
+                proof=Progress(ProgressKind.CORRECTION_APPROVED, 'exact-source-reviewed', (job['receipt'],)),
+                principal='worker:' + job['request_id'])
+        checks = self._validation(admission, assignment_id, job) if reviewed else ()
+        approved = reviewed and all(c.outcome == Outcome.PASS for c in checks)
+        principal = 'worker:' + job['request_id']
         if approved:
             for criterion in admission.requirement.acceptance:
                 if criterion not in result.criteria:
@@ -1089,7 +1839,8 @@ class Conductor:
                     require(item["active"]["action"]["hypothesis"] == "criterion:" + criterion, "Interrupted criterion differs")
                     criterion_permit = Permit(item["active"]["id"], self.guard._decision(self._requirement(admission), state, task, item))
                 else:
-                    criterion_permit = self.guard.begin(admission.task_id, self._requirement(admission), Action(
+                    criterion_permit = self._begin_stage(admission,
+                        digest(dict(task=admission.task_id, revision=job['revision'], criterion=criterion)), Action(
                         "conductor:criterion-observation", ActionKind.CHECK, "criterion:" + criterion, "Independent exact-source criterion evidence"))
                 measured = Observation(Outcome.PASS, (job["receipt"],), tuple(c for c in item["unresolved"] if c != criterion),
                     progress=Progress(ProgressKind.REQUIREMENT_VERIFIED, criterion, (job["receipt"],)))
@@ -1105,6 +1856,8 @@ class Conductor:
                 current["stage"] = "PUBLISH" if not state["progress_guard"]["requirements"][self._requirement(admission)]["unresolved"] else "BLOCKED"
             else:
                 current["stage"] = "DEVELOP"
+                if result.outcome == Outcome.FAIL or any(c.outcome == Outcome.FAIL for c in checks):
+                    current['product_iteration'] += 1  # Genuine new correction, never an infrastructure retry.
         self.journal.change(finish)
 
     def _qualifications(self, provider, plan, review):
@@ -1200,7 +1953,7 @@ class Conductor:
         except (ADPError, OSError):
             if physical:
                 job = self._task(admission)['jobs'][assignment_id]
-                self._settle_forensic(admission, assignment_id, job)
+                self._settle_worker(admission, assignment_id, job)
                 job = self._task(admission)['jobs'][assignment_id]
                 if not self._forensic_report(request['id'], typed(WorkerResult, job['result']) if job['result'] is not None else None):
                     self._finish_forensic_failure(admission, assignment_id, job)
@@ -1208,7 +1961,7 @@ class Conductor:
                     self._account_forensic_result(admission, assignment_id, job)
             raise
         if physical:
-            self._settle_forensic(admission, assignment_id, job)
+            self._settle_worker(admission, assignment_id, job)
             job = self._task(admission)['jobs'][assignment_id]
             decision = self.guard.inspect(admission.task_id, self._requirement(admission))
             if (not self._forensic_report(request['id'], result)
@@ -1229,7 +1982,7 @@ class Conductor:
         return {"status": "FORENSIC_REVIEWED", "revision": self._task(admission)["revision"]}
 
     def _finish_forensic_failure(self, admission, assignment_id, job):
-        facts = self._forensic_facts(admission, job)
+        facts = self._worker_facts(admission, job)
         if facts['stop'] == 'UNKNOWN' or facts['effect'] in ('UNKNOWN', 'CONFLICTING'):
             return dict(status='UNKNOWN', reason='Original Forensic stop/effect remains unconfirmed; reconcile that attempt')
         require(job['receipt'] in facts['evidence'],

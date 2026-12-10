@@ -71,7 +71,7 @@ class FixtureRuntime:
     def capabilities(self):
         return Capabilities("fixture-runtime", self.host, "synthetic", True, True, True, True, 4)
 
-    def dispatch(self, request):
+    def dispatch(self, request, *, dispatch_clock=None):
         if request.id in self.observations:
             return self.observations[request.id]
         self.dispatch_count += 1

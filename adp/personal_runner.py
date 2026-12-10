@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 import time
 
+from .execution_ports import local_observer_result
 from .personal_read_frame import qualified as historical_operation
 from .codex_runtime import CodexExecRuntime
 from .config import Config
@@ -1184,42 +1185,15 @@ class PersonalCoordinator:
     def observe_local_action(self, action, readback):
         import os
         argv, packet = self.local_observer_input(action)
-        environment = {name:os.environ[name] for name in ('PATH', 'LANG', 'LC_ALL', 'TMPDIR', 'HOME') if name in os.environ}
+        environment = {name:os.environ[name] for name in ('PATH', 'LANG', 'LC_ALL', 'TMPDIR', 'HOME', 'TZ') if name in os.environ}
         output = readback.run(argv, environment, packet, 8192)
-        return self.local_observer_result(output)
-
-    @staticmethod
-    def local_observer_result(output, *, allow_refused=False):
-        from .schema import decode
-        reply = decode(output, 8192);fields(reply, 'observation refusal usage')
-        fields(reply['usage'], 'admitted launched samples payload_bytes')
-        require(all(type(v) is int and v >= 0 for v in reply['usage'].values())
-            and reply['usage']['launched'] <= min(128, reply['usage']['admitted']) and reply['usage']['admitted'] <= 129
-            and reply['usage']['samples'] <= reply['usage']['payload_bytes'] <= 57345, 'Malformed native inner Git accounting')
-        require(reply['refusal'] in (None, 'ORIGINAL_ADMINISTRATION_CHANGED', 'LOCAL_EFFECT_UNVERIFIED', 'RESOURCE_LIMIT_EXHAUSTED'), 'Malformed native local observer result')
-        if reply['refusal'] == 'RESOURCE_LIMIT_EXHAUSTED':
-            from .runtime_limits import BudgetRefusal
-            raise BudgetRefusal('RESOURCE_LIMIT_EXHAUSTED', 'Original cleanup Git IO allowance exhausted; retain native facts')
-        require(reply['usage']['samples'] <= 96 and reply['usage']['payload_bytes'] <= 57344
-            and reply['usage']['admitted'] <= 128, 'Native Git observer exceeded its original read allowance')
-        if allow_refused and reply['refusal'] in ('ORIGINAL_ADMINISTRATION_CHANGED', 'LOCAL_EFFECT_UNVERIFIED'):
-            require(reply['observation'] is None, 'A refused observer cannot claim an effect')
-            return None
-        require(reply['refusal'] is None, 'Original local observation refused: ' + str(reply['refusal']))
-        return typed(ExternalObservation, reply['observation'])
+        return local_observer_result(output)
 
     def retained_local_observation(self, action):
-        from .execution_ports import LocalGitExecution
-        self.local_readback_facts(action)  # A newer unknown child cannot be ignored.
-        entries = action.get('readbacks', [])
-        if not entries or entries[-1]['phase'] != 'SUBMITTED':return None
-        entry = entries[-1]
-        native = LocalGitExecution(self.personal.state / 'local-actions' / action['local_attempt'] / 'readbacks' / entry['id'],
-            entry['id'], entry['clock'], samples=128, payload_bytes=65536)
-        records = native.stopped()
-        if len(records) != 1 or records[0]['stop'] is None or records[0]['stop']['status'] != 'EXITED' or records[0]['stop']['cli_exit'] != 0:return None
-        argv, packet = self.local_observer_input(action)
-        return self.local_observer_result(native.output(0, argv, packet), allow_refused=True)
+        from .execution_ports import retained_local_readback
+        argv,packet=self.local_observer_input(action)
+        return retained_local_readback(self.personal.state/'local-actions'/action['local_attempt']/'readbacks',
+            action.get('readbacks',[]),argv,packet)
 
     def checks(self):
         return tuple(typed(RequiredCheck, row) for row in self.personal.plan["checks"])
@@ -1435,20 +1409,9 @@ class PersonalCoordinator:
         return execution
 
     def local_readback_facts(self, action):
-        from .execution_ports import LocalGitExecution
-        observations = []
-        for entry in action.get('readbacks', []):
-            directory = self.personal.state / 'local-actions' / action['local_attempt'] / 'readbacks' / entry['id']
-            if entry['phase'] == 'PREPARED' and not directory.exists():
-                observations.append(dict(id=entry['id'], commands=[]));continue
-            require(entry['clock'] is not None, 'Readback owner exists before its original dispatch clock')
-            native = LocalGitExecution(directory, entry['id'], entry['clock'], samples=128, payload_bytes=65536)
-            records = native.stopped()
-            for record in records:
-                if record['stop'] is not None:native.captured(record, within_limits=False)
-            require(entry['phase'] == 'SUBMITTED' or not records, 'Unsubmitted readback has conflicting native execution')
-            observations.append(dict(id=entry['id'], commands=records))
-        return observations
+        from .execution_ports import local_readback_facts
+        return local_readback_facts(self.personal.state/'local-actions'/action['local_attempt']/'readbacks',
+            action.get('readbacks',[]))
 
     def local_attempt_facts(self, coordination, *, observed_at):
         require(coordination.get("local_execution") == coordination["permit"]["token"]

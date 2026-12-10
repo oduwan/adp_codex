@@ -116,39 +116,55 @@ def capture_candidate(root: Path) -> CandidateSource:
     import hashlib
     from .git import git
     from .policy_adapters import working_tree_digest
-    return CandidateSource(candidate_content_seal(root), hashlib.sha256(git(root, "ls-files", "--stage", "-z")).hexdigest(),
+    index = hashlib.sha256()
+    git(root, 'ls-files', '--stage', '-z', _stream=index.update)
+    return CandidateSource(candidate_content_seal(root), index.hexdigest(),
                            working_tree_digest(root))
 
 
 def candidate_content_seal(root: Path) -> str:
-    """Seal committable source, independent of staging and ignored check output.
-
-    This is distinct from the unchanged full-filesystem worker containment seal.
-    Tracked files stay included even when ignored; force-adding an ignored file
-    makes it newly visible and invalidates a previously checked candidate.
-    """
+    """Seal Git-visible content with the original v1 domain, order and modes."""
     import hashlib
     from .git import git
     from .policy_schema import product_path
-    names = sorted(set(filter(None, git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z").split(b"\0"))))
-    require(len(names) <= 4096, "Candidate source inventory exceeds bounds")
-    rows, total = [], 0
-    for name in names:
-        relative = os.fsdecode(name)
-        product_path(relative)
-        path = root / relative
+    from .runtime_limits import Watchdog, settings_for
+    watchdog = Watchdog('LOCAL', settings_for().limits.operation_timeout_seconds)
+    names, pending = set(), bytearray()
+    def collect(block):
+        watchdog.remaining();pending.extend(block)
+        while b'\0' in pending:
+            end = pending.index(0);name = bytes(pending[:end]);del pending[:end + 1]
+            if name:product_path(os.fsdecode(name));names.add(name)
+        require(len(pending) <= 4 * 240, 'Unsafe product path')  # Existing character bound, bounded UTF-8 fragments.
+    git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", _stream=collect)
+    require(not pending, 'Incomplete candidate source listing')
+    result, first = hashlib.sha256(), True
+    result.update(b'{"domain":"project-validation/git-visible-candidate-v1","files":[')
+    for name in sorted(names):  # Retain only names for the original sorted/deduplicated order.
+        watchdog.remaining()
+        relative = os.fsdecode(name);path = root / relative
         safe_path(path.parent)
         try:
             info = path.lstat()
         except FileNotFoundError:
             continue  # A checked deletion stays absent after staging.
         require(stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode), "Unsupported candidate source entry")
-        total += info.st_size
-        require(total <= 32 * 1024 * 1024, "Candidate source bytes exceed bounds")
-        content = os.fsencode(os.readlink(path)) if stat.S_ISLNK(info.st_mode) else path.read_bytes()
+        content = hashlib.sha256()
+        if stat.S_ISLNK(info.st_mode):content.update(os.fsencode(os.readlink(path)))
+        else:
+            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(descriptor, 'rb', buffering=0) as source:
+                opened = os.fstat(source.fileno())
+                require(stat.S_ISREG(opened.st_mode) and (opened.st_dev, opened.st_ino, opened.st_mode)
+                    == (info.st_dev, info.st_ino, info.st_mode), 'Candidate source entry changed during observation')
+                while block := source.read(65536):
+                    watchdog.remaining();content.update(block)
         mode = "120000" if stat.S_ISLNK(info.st_mode) else "100755" if info.st_mode & stat.S_IXUSR else "100644"
-        rows.append((relative, mode, hashlib.sha256(content).hexdigest()))
-    return digest({"domain": "project-validation/git-visible-candidate-v1", "files": rows})
+        if not first:result.update(b',')
+        result.update(encode((relative, mode, content.hexdigest()))[:-1]);first = False
+    result.update(b']}\n')
+    watchdog.remaining()
+    return result.hexdigest()
 
 
 class ReportedEvidence:

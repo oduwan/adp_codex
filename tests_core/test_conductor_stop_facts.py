@@ -36,7 +36,7 @@ class ConductorStopFactTests(unittest.TestCase):
 
     def test_completed_worker_without_positive_stop_never_delivers_or_dispatches_again(self):
         native_dispatch = self.runtime.dispatch
-        def missing_stop(request):
+        def missing_stop(request, **kwargs):
             observed = replace(native_dispatch(request), stopped=None)
             self.runtime.observations[request.id] = observed
             return observed
@@ -53,7 +53,7 @@ class ConductorStopFactTests(unittest.TestCase):
 
     def test_submitted_missing_telemetry_never_becomes_prepared_nonlaunch(self):
         native_dispatch = self.runtime.dispatch
-        def lost_receipt(request):
+        def lost_receipt(request, **kwargs):
             native_dispatch(request)
             del self.runtime.observations[request.id]
             raise OSError("Controlled loss of submitted runtime telemetry")

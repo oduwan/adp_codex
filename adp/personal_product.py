@@ -256,8 +256,17 @@ class PersonalProduct:
             require(policy["native_policy"] == view["facts"]["policy"]
                     and policy["base"] == {"ref": view["facts"]["base_ref"], "sha": view["facts"]["base_sha"]},
                     "Original Product stage policy/base changed")
-        require(entry["reservation"] in (None, binding), "Original Product request binding changed")
-        if entry["reservation"] is None:
+        previous = entry['reservation']
+        if previous not in (None, binding):
+            predecessor = self.c.worker(previous['request_id'])
+            require(self.c.recoverable() and worker['phase'] == 'SEED'
+                and worker.get('attempt',{}).get('predecessor') == predecessor['request']['id']
+                and predecessor['phase'] == 'SETTLED' and self.c.workers.settled(predecessor)
+                and self.c.guard.retryable(predecessor['attempt']['facts'])
+                and self.review_binding(predecessor) == previous
+                and worker['context'] == predecessor['context'],
+                'Original Product request can select only its eligible physical successor')
+        if previous != binding:
             entry["reservation"] = binding
             self.save(row)
 

@@ -143,6 +143,10 @@ class GitHubProductFlow:
         provider, context = c._policy(admission, permit)
         if reserved:
             ReservedSafety(c.guard, permit).observe(context)  # actual reservation, owner and deadline
+        elif job.get("facts_checkpoint") is not None:
+            facts = c._worker_facts(admission, canonical[0])
+            require(facts["stop"] == "STOPPED" and facts["risk"] is None
+                and facts["result"] == job["receipt"], "Original stopped product review is unavailable")
         state = c.journal.inspect()["state"]["execution"]
         require(state["schema_version"] in (2, 3), "Explicit product-flow upgrade required")
         return task, project, packet, provider, context, permit
@@ -155,7 +159,7 @@ class GitHubProductFlow:
             execution["product_flows"][key(admission.task_id)].update(changes))
 
     def bind(self, admission, job, generation):
-        task, project, packet, provider, context, permit = self._context(admission, job, generation)
+        task, project, packet, provider, context, permit = self._context(admission, job, generation, reserved=job.get("facts_checkpoint") is None)
         subject = digest({"original": packet.original_reference, "preparation": packet.preparation_reference,
                           "goal": packet.goal, "clauses": [data(clause) for clause in packet.clauses],
                           "paths": packet.allowed_paths, "checks": packet.checks})
@@ -217,10 +221,13 @@ class GitHubProductFlow:
             identity = PullIdentity(pull["id"], pull["number"], pull["repository_id"])
         else:
             identity = None
-        _, _, reserved = self.conductor.guard._snapshot(admission.task_id, self.conductor._requirement(admission))
-        remaining = reserved["active"]["deadline"] - self.conductor.clock()
+        _, memory_task, reserved = self.conductor.guard._snapshot(admission.task_id, self.conductor._requirement(admission))
+        active = reserved["active"]
+        remaining = min(self.conductor.guard._attempt_remaining(active["dispatch_clock"] or active["preparation_clock"]) / 1000
+            if "lineage" in active else active["deadline"] - self.conductor.clock(),
+            self.conductor.guard._task_remaining(memory_task, require_active=True) / 1000)
         require(remaining > 0, "Project observation exceeded actual M2 deadline")
-        gate = validation.observe(phase, authorization=authorization, pull=identity, budget_ms=min(300000, remaining * 1000))
+        gate = validation.observe(phase, authorization=authorization, pull=identity, budget_ms=min(300000, int(remaining * 1000)))
         phases = [g for g in self._flow(admission)["gates"] if g["request"]["phase"] != phase]
         phases.append(data(gate))
         status = "VALIDATED" if gate.qualified else "REQUIRES_CORRECTION" if gate.reason == "ACTIONABLE_PROJECT_FAILURE" else "PENDING_VALIDATION"
@@ -394,8 +401,11 @@ class GitHubProductFlow:
                         "Interrupted criterion differs")
                 reserved = Permit(item["active"]["id"], c.guard._decision(c._requirement(admission), state, memory_task, item))
             else:
-                reserved = c.guard.begin(admission.task_id, c._requirement(admission), Action("conductor:criterion-observation", ActionKind.CHECK,
-                    "criterion:" + criterion, "Actual project gates plus independent exact-SHA review"))
+                action = Action("conductor:criterion-observation", ActionKind.CHECK,
+                    "criterion:" + criterion, "Actual project gates plus independent exact-SHA review", seconds=admission.seconds)
+                reserved = c._begin_stage(admission, digest({"task": admission.task_id,
+                    "criterion": criterion, "revision": task["revision"], "review": reviewed["receipt"],
+                    "gates": pending["gates"]}), action)
             measured = Observation(Outcome.PASS, (reviewed["receipt"], receipt), tuple(x for x in item["unresolved"] if x != criterion),
                 progress=Progress(ProgressKind.REQUIREMENT_VERIFIED, criterion, (reviewed["receipt"],)))
             evidence = c._grant("progress", c.guard.progress_subject(admission.task_id, c._requirement(admission), reserved, measured),

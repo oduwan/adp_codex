@@ -352,7 +352,7 @@ class PersonalWorkers:
                 return deepcopy(witness["observed"]), None, scope
             capture = {}
             observe = self.c.runtime.observe
-            if scope is not None and getattr(observe, "__func__", None) is CodexExecRuntime.observe:
+            if getattr(observe, "__func__", None) is CodexExecRuntime.observe:
                 observed = observe(row["request"]["id"], _capture=capture)
             else:
                 observed = observe(row["request"]["id"])

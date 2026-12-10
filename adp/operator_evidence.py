@@ -104,7 +104,9 @@ class OperatorEvidence:
 
     def verify(self, evidence, *, purpose, subject):
         try:
-            self.profile.live()
+            if purpose == 'settlement' or purpose in ('task-clock/charge','task-clock/recover','task-clock/wait'):
+                self.profile.factual()
+            else:self.profile.live()
             require(type(evidence) is Attestation and evidence.subject==subject,'Operator proof subject differs')
             body=self.read(evidence.reference)
             fields(body,'schema_version repository_id profile_id profile_digest issuer principal purpose subject provenance binding signature')

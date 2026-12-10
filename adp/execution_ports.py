@@ -17,7 +17,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from .config import load_json, remote_identity, safe_path
-from .discovery_schema import digest
+from .discovery_schema import digest, typed
 from .errors import ADPError, GitError
 from .execution_types import ExternalObservation, ValidationResult
 from .git import author, git, value
@@ -26,6 +26,29 @@ from .policy_adapters import working_tree_digest
 from .policy_types import Effect, Operation, OutcomeCount
 from .schema import decode, encode, fields, integer, require
 from .storage import atomic, locked, mkdir_private
+
+
+
+def local_observer_result(output, *, allow_refused=False):
+    from .schema import decode
+    reply = decode(output, 8192);fields(reply, 'observation refusal' + (' usage' if 'usage' in reply else ''))
+    if 'usage' in reply:  # Literal retained replies; fresh stages have only compact result/stop evidence.
+        fields(reply['usage'], 'admitted launched samples payload_bytes')
+        require(all(type(v) is int and v >= 0 for v in reply['usage'].values())
+            and reply['usage']['launched'] <= min(128, reply['usage']['admitted']) and reply['usage']['admitted'] <= 129
+            and reply['usage']['samples'] <= reply['usage']['payload_bytes'] <= 57345, 'Malformed native inner Git accounting')
+    require(reply['refusal'] in (None, 'ORIGINAL_ADMINISTRATION_CHANGED', 'LOCAL_EFFECT_UNVERIFIED', 'RESOURCE_LIMIT_EXHAUSTED'), 'Malformed native local observer result')
+    if reply['refusal'] == 'RESOURCE_LIMIT_EXHAUSTED':
+        from .runtime_limits import BudgetRefusal
+        raise BudgetRefusal('RESOURCE_LIMIT_EXHAUSTED', 'Original cleanup Git IO allowance exhausted; retain native facts')
+    if 'usage' in reply:
+        require(reply['usage']['samples'] <= 96 and reply['usage']['payload_bytes'] <= 57344
+            and reply['usage']['admitted'] <= 128, 'Native Git observer exceeded its original read allowance')
+    if allow_refused and reply['refusal'] in ('ORIGINAL_ADMINISTRATION_CHANGED', 'LOCAL_EFFECT_UNVERIFIED'):
+        require(reply['observation'] is None, 'A refused observer cannot claim an effect')
+        return None
+    require(reply['refusal'] is None, 'Original local observation refused: ' + str(reply['refusal']))
+    return typed(ExternalObservation, reply['observation'])
 
 
 class LocalGitExecution:
@@ -157,20 +180,17 @@ class LocalGitExecution:
     def run(self, argv, environment, input, limit):
         from .runtime_limits import attempt_remaining
         from .execution_supervisor import launch_mask
-        rows = self.stopped()  # A cold unknown command cannot overlap any successor command.
+        rows = self.stopped()  # A cold unknown stage cannot overlap its replacement.
         if self.bound['kind'] == 'CLEANUP':
             self._readback_argv(argv, input)
-        require(all(not row['nonlaunch'] and row['stop']['status'] == 'EXITED' and row['stop']['cli_exit'] == 0 for row in rows),
-            'Original local command failed; settle before a successor')
-        for row in rows:self.captured(row)  # Corrupt metrics cannot create quota for another command.
-        require(len(rows) < 128, 'Local command evidence limit exhausted')
+        else:
+            expected = (sys.executable, '-I', '-B', str(Path(__file__).with_name('execution_local_observer.py')), '--execute-local')
+            require(tuple(argv) == expected and type(input) is bytes and 0 < len(input) <= 65536,
+                'Local execution admits one fixed original Git stage')
+        require(not rows, 'Original local stage already has a dispatch; reconcile its facts before a successor')
         remaining = attempt_remaining(self.bound) / 1000
-        caps = {name: maximum - sum(row['stop']['capture'][field] for row in rows) for name,field,maximum in
-            (('samples', 'samples', self.binding['limits']['samples']), ('payload_bytes', 'bytes', self.binding['limits']['payload_bytes']))}
-        if any(amount <= 0 for amount in caps.values()):
-            from .runtime_limits import BudgetRefusal
-            raise BudgetRefusal('RESOURCE_LIMIT_EXHAUSTED', 'Original local action output allowance exhausted')
-        index, nonce = len(rows), secrets.token_hex(16)
+        caps = self.binding['limits']
+        index, nonce = 0, secrets.token_hex(16)
         cap = min(limit, caps['payload_bytes'])
         subject = digest(dict(owner=self.owner, ordinal=index, argv=argv, input=hashlib.sha256(input or b'').hexdigest(), nonce=nonce,
             output_bytes=cap, output_samples=caps['samples']))
@@ -187,13 +207,15 @@ class LocalGitExecution:
             '--receipt', str(stop_path), '--request-digest', subject, '--seconds', str(max(1, math.ceil(remaining))),
             '--monotonic-deadline', str((self.bound['started_ms'] + self.bound['limit_ms']) / 1000),
             '--output', str(output_path), '--output-bytes', str(cap), '--output-samples', str(caps['samples']),
-            '--launch-nonce', nonce, '--', *argv)
+            '--launch-nonce', nonce,
+            '--workspace', decode(input, 65536)['root'], '--admitted', '[]', '--', *argv)
         process = None
         try:
             try:
                 with launch_mask():
                     process = subprocess.Popen(command, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment, umask=0o077, start_new_session=True)
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment, umask=0o077,
+                        start_new_session=True, bufsize=0)
             except OSError:
                 if process is None:  # Completed native Popen failure, never a missing receipt inference.
                     row.update(phase='NOT_LAUNCHED', nonlaunch_at_ms=int(time.monotonic() * 1000));atomic(path, encode(row))
@@ -212,6 +234,7 @@ class LocalGitExecution:
         except (OSError, subprocess.TimeoutExpired) as error:
             raise GitError('Local Git execution requires original stop/result reconciliation') from error
         finally:
+            if process is not None and process.stdin is not None:process.stdin.close()
             if process is not None and process.poll() is None:
                 try:
                     os.kill(process.pid, signal.SIGTERM);process.wait(timeout=8)
@@ -225,34 +248,34 @@ class LocalGitExecution:
         if tuple(argv) == observer:
             require(type(input) is bytes and 0 < len(input) <= 65536, 'Bounded local observer input required')
             return
-        require(input is None and argv[0] == 'git' and '-C' in argv, 'Factual Git readback cannot carry input or another executable')
-        args = list(argv[argv.index('-C') + 2:])
-        for option in ('--git-dir', '--work-tree'):
-            if args[:1] == [option]:
-                require(len(args) >= 2, 'Original Git readback prefix is incomplete')
-                args = args[2:]
-        from .policy_schema import sha, ref
-        require(bool(args), 'Missing factual Git readback command')
-        verb, rest = args[0], args[1:]
-        safe = False
-        if verb == 'rev-parse' and len(rest) == 1:
-            operand = rest[0]
-            if operand in ('HEAD', 'HEAD^', '--absolute-git-dir', '--show-toplevel'):safe = True
-            else:
-                sha(operand.removesuffix('^'));safe = True
-        elif verb == 'rev-parse':safe = rest == ['--path-format=absolute', '--git-common-dir']
-        elif verb == 'symbolic-ref':safe = rest == ['HEAD']
-        elif verb == 'diff':
-            safe = rest == ['--no-ext-diff', '--no-textconv', '--binary'] or rest[:4] == ['--no-ext-diff', '--no-textconv', '--name-only', '--']
-        elif verb == 'ls-files':
-            safe = rest in (['--stage', '-z'], ['--others', '--exclude-standard', '-z']) or rest[:3] == ['--others', '--exclude-standard', '--']
-        elif verb == 'ls-tree' and len(rest) == 2 and rest[0] == '-rz':
-            sha(rest[1]);safe = True
-        elif verb == 'log' and len(rest) == 3 and rest[0] == '-1' and rest[1] in ('--format=%B', '--format=%an%x00%ae%x00%cn%x00%ce'):
-            sha(rest[2]);safe = True
-        elif verb == 'for-each-ref' and len(rest) == 2 and rest[0] == '--format=%(objectname)':
-            ref(rest[1]);safe = True
-        require(safe, 'Factual Git cleanup permits only exact local observation commands')
+        raise ADPError('Factual cleanup admits only the fixed local effect observer')
+
+
+def local_readback_facts(base, entries):
+    """The existing owners share native cleanup authentication, not a ledger."""
+    observations=[]
+    for entry in entries:
+        directory=base/entry['id']
+        if entry['phase']=='PREPARED' and not directory.exists():
+            observations.append(dict(id=entry['id'],commands=[]));continue
+        require(entry['clock'] is not None,'Readback owner exists before its original dispatch clock')
+        native=LocalGitExecution(directory,entry['id'],entry['clock'],samples=128,payload_bytes=65536)
+        records=native.stopped()
+        for record in records:
+            if record['stop'] is not None:native.captured(record,within_limits=False)
+        require(entry['phase']=='SUBMITTED' or not records,'Unsubmitted readback has conflicting native execution')
+        observations.append(dict(id=entry['id'],commands=records))
+    return observations
+
+
+def retained_local_readback(base, entries, argv, packet):
+    local_readback_facts(base,entries)  # A newer uncertain child fences every cached result.
+    if not entries or entries[-1]['phase']!='SUBMITTED':return None
+    entry=entries[-1]
+    native=LocalGitExecution(base/entry['id'],entry['id'],entry['clock'],samples=128,payload_bytes=65536)
+    records=native.stopped()
+    if len(records)!=1 or records[0]['stop'] is None or records[0]['stop']['status']!='EXITED' or records[0]['stop']['cli_exit']!=0:return None
+    return local_observer_result(native.output(0,argv,packet),allow_refused=True)
 
 
 class UnconfirmedValidation(ADPError):
@@ -302,19 +325,65 @@ def validation_stopped(path, subject, pid):
     return observed
 
 
+def validation_capture(directory, index, intent):
+    """Authenticate the original check's native stop, separately from output."""
+    fields(intent,'root revision command argv clock nonce phase pid')
+    from .guard_schema import attempt_clock
+    if intent['clock'] is None:
+        require(intent['phase'] == 'PREPARED' and intent['pid'] is None,
+            'Only an unlaunched declaration may lack its dispatch clock')
+    else:attempt_clock(intent['clock'])
+    require(intent['phase'] in ('PREPARED','SUBMITTED','NOT_LAUNCHED')
+        and type(intent['nonce']) is str and len(intent['nonce']) == 32
+        and all(c in '0123456789abcdef' for c in intent['nonce'])
+        and (intent['pid'] is None or type(intent['pid']) is int and intent['pid'] > 0), 'Original validation launch binding differs')
+    path = directory/('stop-%03d.json'%index)
+    if intent['phase'] != 'SUBMITTED':
+        require(intent['pid'] is None and not path.exists(), 'Original validation nonlaunch conflicts with native evidence')
+        return None
+    subject = digest({k:v for k,v in intent.items() if k not in ('phase','pid')})
+    native_pid = load_json(path,8192,protected=True).get('pid') if path.exists() else None
+    require(type(native_pid) is int and native_pid > 0 and intent['pid'] in (None,native_pid), 'Original validation PID differs')
+    stop = validation_stopped(path,subject,native_pid)
+    capture = stop.get('capture',{})
+    require(capture.get('launch_nonce') == intent['nonce'] and capture.get('domain') == intent['clock']['domain']
+        and type(capture.get('cli_started')) is bool
+        and type(capture.get('started_ms')) is int and type(capture.get('stopped_ms')) is int
+        and capture['stopped_ms'] >= capture['started_ms'] >= intent['clock']['started_ms'],
+        'Original validation native capture identity differs')
+    return stop
+
+
 def index_digest(root):
-    return hashlib.sha256(git(root, "ls-files", "--stage", "-z")).hexdigest()
+    result = hashlib.sha256()
+    git(root, "ls-files", "--stage", "-z", _stream=result.update)
+    return result.hexdigest()
 
 
 def tree_index_digest(root, revision, *, git_reader=None):
     git_reader = git_reader or git
-    entries = []
-    for entry in filter(None, git_reader(root, "ls-tree", "-rz", revision).split(b"\0")):
-        metadata, path = entry.split(b"\t", 1)
-        mode, kind, sha = metadata.split()
-        require(kind in (b"blob", b"commit"), "Unsupported tree entry")
-        entries.append((path, mode + b" " + sha + b" 0\t" + path + b"\0"))
-    return hashlib.sha256(b"".join(raw for _, raw in sorted(entries))).hexdigest()
+    path_max = os.pathconf(root, 'PC_PATH_MAX')
+    name_max = os.pathconf(root, 'PC_NAME_MAX')
+    result, pending, previous = hashlib.sha256(), bytearray(), None
+    def consume(block):
+        nonlocal previous
+        pending.extend(block)
+        while b'\0' in pending:
+            end = pending.index(0)
+            require(end <= path_max + 80, 'Native tree path cannot be represented in the selected workspace')
+            entry = bytes(pending[:end]);del pending[:end + 1]
+            metadata, path = entry.split(b"\t", 1)
+            mode, kind, sha = metadata.split()
+            require(kind in (b"blob", b"commit") and (previous is None or previous < path),
+                "Unsupported or unordered tree entry")
+            require(0 < len(path) < path_max and all(0 < len(part) <= name_max for part in path.split(b'/')),
+                'Native tree path cannot be represented in the selected workspace')
+            result.update(mode + b" " + sha + b" 0\t" + path + b"\0")
+            previous = path
+        require(len(pending) <= path_max + 80, 'Native tree path cannot be represented in the selected workspace')
+    git_reader(root, "ls-tree", "-rz", revision, _stream=consume)
+    require(not pending, 'Incomplete native tree listing')
+    return result.hexdigest()
 
 
 class GitExecutionPort:
@@ -324,27 +393,45 @@ class GitExecutionPort:
     Immutable object transfer is followed by update-ref's exact old-SHA CAS.
     No force/lease option or unadvertised temporary ref is used.
     """
-    def __init__(self, config, *, local_remotes=(), bound_git_directory=None, execution=None, expected_author=None):
+    def __init__(self, config, *, local_remotes=(), bound_git_directory=None, execution=None, expected_author=None,
+                 expected_administration=None):
         self.config = config
         self.root = config.root
         self.execution = execution
         from .git import validate_author
         self.expected_author = validate_author(*expected_author) if expected_author is not None else None
         self.bound_git_directory = safe_path(bound_git_directory) if bound_git_directory is not None else None
+        if self.execution is not None or expected_administration is not None:
+            from .personal_git import administration
+            observed = administration(self.root)
+            require(expected_administration is None or observed == expected_administration,
+                'Original pinned product administration changed')
+            self._original_administration = deepcopy(expected_administration or observed)
         if self.bound_git_directory is not None:
-            initial = self._indirections() if self.execution is not None else None
+            initial = self._indirections()
+            if self.execution is not None or expected_administration is not None:
+                marker = self._original_administration['marker']
+                require(initial[0] == (marker['device'], marker['inode'], marker['mode'], marker.get('content')),
+                    'Original pinned product administration changed')
             require(self._pin_value('rev-parse', '--absolute-git-dir') == str(self.bound_git_directory),
                     "Explicit product Git directory differs from the selected checkout")
             self._bound_common = safe_path(Path(self._pin_value('rev-parse', '--path-format=absolute', '--git-common-dir')))
             self._bound_identities = tuple((p.stat().st_dev, p.stat().st_ino) for p in
                 (self.root, self.bound_git_directory, self._bound_common))
-            if self.execution is not None:
-                require(initial == self._indirections(), 'Product Git indirection changed during bounded pinning')
-                self._bound_indirections = initial
+            if self.execution is not None or expected_administration is not None:
+                original = self._original_administration
+                require(str(self.bound_git_directory) == original['directory']['path']
+                    and str(self._bound_common) == original['common']['path']
+                    and self._bound_identities == tuple((original[n]['device'], original[n]['inode'])
+                        for n in ('root', 'directory', 'common')), 'Original pinned product administration changed')
+                self._bound_identities = tuple((original[n]['device'], original[n]['inode'])
+                    for n in ('root', 'directory', 'common'))
+            require(initial == self._indirections(), 'Product Git indirection changed during bounded pinning')
+            self._bound_indirections = initial
         self.local_remotes = tuple(safe_path(Path(p)) for p in local_remotes)
 
     def _pin_value(self, *args):
-        return git(self.root, *args, _execution=self.execution).decode('utf-8', 'strict').strip()
+        return git(self.root, *args).decode('utf-8', 'strict').strip()
 
     def _indirections(self):
         import stat
@@ -366,14 +453,12 @@ class GitExecutionPort:
         if self.bound_git_directory is not None:
             require(tuple((safe_path(p).stat().st_dev, p.stat().st_ino) for p in
                     (self.root, self.bound_git_directory, self._bound_common)) == self._bound_identities
-                    and (self._indirections() == self._bound_indirections if self.execution is not None else
-                        self._pin_value('rev-parse', '--absolute-git-dir') == str(self.bound_git_directory)
-                        and self._pin_value('rev-parse', '--path-format=absolute', '--git-common-dir') == str(self._bound_common)),
+                    and self._indirections() == self._bound_indirections,
                     "Pinned product Git administration changed")
         prefix = (("--git-dir", str(self.bound_git_directory), "--work-tree", str(self.root))
                   if self.bound_git_directory is not None else ())
-        output = git(self.root, *prefix, *args, _execution=self.execution, **kwargs)
-        if self.execution is not None and self.bound_git_directory is not None:
+        output = git(self.root, *prefix, *args, **kwargs)
+        if self.bound_git_directory is not None:
             require(tuple((safe_path(p).stat().st_dev, p.stat().st_ino) for p in
                 (self.root, self.bound_git_directory, self._bound_common)) == self._bound_identities
                 and self._indirections() == self._bound_indirections, 'Pinned Git administration changed during native command')
@@ -389,12 +474,22 @@ class GitExecutionPort:
         return self._git(*args, **kwargs)
 
     def _index_digest(self):
-        return hashlib.sha256(self._git("ls-files", "--stage", "-z")).hexdigest()
+        result = hashlib.sha256()
+        self._git("ls-files", "--stage", "-z", _stream=result.update)
+        return result.hexdigest()
 
     def _working_tree_digest(self):
         if self.bound_git_directory is None and self.execution is None:
             return working_tree_digest(self.root)
         return working_tree_digest(self.root, git_reader=self._reader)
+
+    def local_packet(self, action, administration, *, expected_author=None):
+        packet = dict(root=str(self.root), remote=self.config.remote, repository=self.config.identity,
+            author=list(expected_author or self.expected_author or author(self.root)),
+            administrations=[dict(root=str(self.root), expected=administration)],
+            action={k:action[k] for k in ('operation', 'revision', 'source_ref', 'target', 'expected_target', 'payload')})
+        argv = (sys.executable, '-I', '-B', str(Path(__file__).with_name('execution_local_observer.py')))
+        return argv, encode(packet, 65536)
 
     def _remote(self):
         endpoint = self._value("remote", "get-url", self.config.remote)
@@ -457,6 +552,21 @@ class GitExecutionPort:
                 "Execution effect differs from the exact authorized plan")
         require(self._value("rev-parse", "HEAD") == action["revision"]
                 and self._value("symbolic-ref", "HEAD") == action["source_ref"], "Source drift before Git mutation")
+        if self.execution is not None:
+            require(action['operation'] in (Operation.STAGE, Operation.COMMIT), 'Owned local stages admit only STAGE/COMMIT')
+            argv, packet = self.local_packet(action, self._original_administration)
+            environment = {name:os.environ[name] for name in ('PATH', 'LANG', 'LC_ALL', 'TMPDIR', 'HOME', 'TZ') if name in os.environ}
+            reply = decode(self.execution.run((*argv, '--execute-local'), environment, packet, 8192), 8192)
+            fields(reply, 'observation refusal')
+            require(reply['refusal'] is None, 'Original local stage requires effect reconciliation')
+            from .discovery_schema import typed
+            return typed(ExternalObservation, reply['observation'])
+        return self._submit_local(action)
+
+    def _submit_local(self, action):
+        """Fixed local operation body, entered only after the parent M3 grant."""
+        require(self._value('rev-parse', 'HEAD') == action['revision']
+            and self._value('symbolic-ref', 'HEAD') == action['source_ref'], 'Source drift before Git mutation')
         payload, operation = action["payload"], action["operation"]
         if operation == Operation.STAGE:
             require(self._index_digest() == payload["index_digest"]
@@ -534,85 +644,215 @@ class SubprocessValidation:
         self.trusted_disposable = trusted_disposable
         self.sandbox_prefix = sandbox_prefix
 
-    def run(self, root, revision, required, *, seconds):
+    def _inventory(self, required):
         require(self.trusted_disposable or self.sandbox_prefix,
                 "UNSUPPORTED_VALIDATION_RUNTIME: explicitly select a qualified sandbox or trusted disposable project")
-        require(set(required) == {c.name for c in self.commands}, "Validation matrix must match every required project check")
-        results = []
-        deadline = time.monotonic() + seconds
+        require(len(self.commands) == len(set(required)) and set(required) == {c.name for c in self.commands},
+                "Validation matrix must match each unique required project check exactly once")
+        for command in self.commands:
+            require(command.argv and command.denominator > 0 and 0 < command.seconds <= 300,
+                "Invalid explicit validation budget")
+
+    def prepare(self, directory, root, revision, bound):
+        """Original declared units, before the owning canonical SUBMITTED claim."""
+        self._inventory(tuple(c.name for c in self.commands))
+        mkdir_private(directory, parents=True)
         for index, command in enumerate(self.commands):
-            require(command.argv and command.denominator > 0 and 0 < command.seconds <= 300, "Invalid explicit validation budget")
-            if time.monotonic() >= deadline:
-                counts = tuple(OutcomeCount(name, command.denominator if name == Outcome.NOTRUN else 0) for name in Outcome)
-                results.append(ValidationResult(command.name, revision, Outcome.NOTRUN, command.denominator, 0,
-                    "validation:budget-exhausted", counts, 0))
-                continue
-            counts, quarantined, passed = (), 0, 0
+            intent = dict(root=str(root), revision=revision, command=data(command), argv=[*self.sandbox_prefix, *command.argv], clock=bound,
+                nonce=secrets.token_hex(16), phase='PREPARED', pid=None)
+            atomic(directory / ('check-%03d.json' % index), encode(intent), replace=False)
+
+    def bind(self, directory, root, revision, bound):
+        """Attach the actual clock to original, still-unlaunched declarations."""
+        from .guard_schema import attempt_clock
+        attempt_clock(bound)
+        for index in range(len(self.commands)):
+            intent = self._intent(directory,root,revision,None,index)
+            require(intent['phase'] == 'PREPARED' and intent['pid'] is None
+                and not (directory/('stop-%03d.json'%index)).exists(), 'Validation declaration already consumed')
+            intent['clock'] = bound
+            atomic(directory/('check-%03d.json'%index),encode(intent))
+
+    def undispatched(self, directory, root, revision, bound):
+        """The owner has canonical PREPARED authority, never SUBMITTED."""
+        for index, _ in enumerate(self.commands):
+            path = directory / ('check-%03d.json' % index)
+            if not path.exists():continue
+            intent = self._intent(directory, root, revision, bound, index, allow_unbound=True)
+            require(intent['phase'] == 'PREPARED' and intent['pid'] is None
+                and not (directory / ('stop-%03d.json' % index)).exists(),
+                'Canonical prepared validation conflicts with native dispatch evidence')
+
+    @staticmethod
+    def _result(command, revision, outcome, reference, *, counts=None, quarantined=0):
+        counts = counts or {name:command.denominator if name == outcome else 0 for name in Outcome}
+        return ValidationResult(command.name, revision, outcome, command.denominator, counts[Outcome.PASS],
+            reference, tuple(OutcomeCount(name, counts[name]) for name in Outcome), quarantined)
+
+    def _intent(self, directory, root, revision, bound, index, *, allow_unbound=False):
+        command = self.commands[index]
+        intent = load_json(directory / ('check-%03d.json' % index), 65536, protected=True)
+        fields(intent, 'root revision command argv clock nonce phase pid')
+        from .guard_schema import attempt_clock
+        if bound is not None:attempt_clock(bound)
+        require(intent['root'] == str(root) and intent['revision'] == revision
+            and intent['command'] == data(command) and (intent['clock'] == bound
+                or allow_unbound and intent['clock'] is None and intent['phase'] == 'PREPARED' and intent['pid'] is None)
+            and intent['argv'] == [*self.sandbox_prefix, *command.argv]
+            and type(intent['nonce']) is str and len(intent['nonce']) == 32
+            and all(c in '0123456789abcdef' for c in intent['nonce'])
+            and intent['phase'] in ('PREPARED', 'SUBMITTED', 'NOT_LAUNCHED')
+            and (intent['pid'] is None or type(intent['pid']) is int and intent['pid'] > 0), 'Original validation unit changed')
+        return intent
+
+    def _observed(self, directory, root, revision, bound, index):
+        """One original native receipt; direct-child exit is never stop proof."""
+        command = self.commands[index]
+        intent = self._intent(directory, root, revision, bound, index, allow_unbound=True)
+        subject = digest({k:v for k,v in intent.items() if k not in ('phase', 'pid')})
+        reference = 'validation:' + subject
+        stop = validation_capture(directory,index,intent)
+        if stop is None:
+            return self._result(command,revision,Outcome.ERROR if intent['phase']=='NOT_LAUNCHED' else Outcome.NOTRUN,reference),None
+        capture = stop['capture']
+        import stat
+        descriptor = os.open(directory / ('output-%03d.bin' % index), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, 'rb', buffering=0) as source:
+            require(stat.S_ISREG(os.fstat(source.fileno()).st_mode), 'Original validation output is not regular')
+            raw = source.read(65538)
+        require(len(raw) <= 65537 and capture.get('bytes') == len(raw)
+            and capture.get('sha256') == hashlib.sha256(raw).hexdigest(), 'Original validation output capture differs')
+        outcome, counts, quarantined = Outcome.UNKNOWN, None, 0
+        if stop['status'] == 'TIMEOUT':outcome = Outcome.TIMEOUT
+        elif stop['status'] == 'EXITED' and len(raw) <= 65536:
             try:
-                # No forge/ADP credentials or arbitrary parent variables in test code.
-                environment = {name: os.environ[name] for name in ("PATH", "LANG", "LC_ALL", "TMPDIR") if name in os.environ}
-                with supervised_validation((*self.sandbox_prefix, *command.argv), command.seconds) as (argv, stop_path, subject), subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL, env=environment,
-                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True) as process:
-                    raw = bytearray()
-                    end = min(deadline, time.monotonic() + command.seconds)
-                    try:
-                        with selectors.DefaultSelector() as selector:
-                            selector.register(process.stdout, selectors.EVENT_READ)
-                            while True:
-                                left = end - time.monotonic()
-                                if left <= 0 or not selector.select(left):
-                                    raise subprocess.TimeoutExpired(command.argv, command.seconds)
-                                block = os.read(process.stdout.fileno(), 65536)
-                                if not block:
-                                    break
-                                raw.extend(block)
-                                require(len(raw) <= 65536, "Validation receipt exceeds bounds")
-                        code = process.wait(timeout=max(0.01, end - time.monotonic()))
-                        stop = validation_stopped(stop_path, subject, process.pid)
-                        if stop["status"] == "TIMEOUT":
-                            raise subprocess.TimeoutExpired(command.argv, command.seconds)
-                    except BaseException:
-                        import signal
-                        try:
-                            if process.poll() is None:
-                                os.kill(process.pid, signal.SIGTERM)
-                        except ProcessLookupError:
-                            pass
-                        process.wait(timeout=8)
-                        validation_stopped(stop_path, subject, process.pid)
-                        raise
-                payload = decode(bytes(raw))
-                fields(payload, "denominator counts quarantined")
-                require(type(payload["denominator"]) is int and payload["denominator"] == command.denominator,
-                        "Original check denominator changed")
-                require(type(payload["counts"]) is dict and set(payload["counts"]) == set(Outcome), "Complete outcome accounting is required")
-                for count in payload["counts"].values():
-                    integer(count)
-                integer(payload["quarantined"])
-                require(sum(payload["counts"].values()) == command.denominator
-                        and payload["quarantined"] <= command.denominator, "Incomplete validation coverage")
-                counts = tuple(OutcomeCount(name, payload["counts"][name]) for name in sorted(payload["counts"]))
-                quarantined = payload["quarantined"]
-                passed = payload["counts"]["PASS"]
-                outcome = Outcome.PASS if code == 0 and passed == command.denominator and quarantined == 0 else Outcome.FAIL
-            except UnconfirmedValidation as exc:
-                counts = tuple(OutcomeCount(name, command.denominator if name == Outcome.UNKNOWN else 0) for name in Outcome)
-                results.append(ValidationResult(command.name, revision, Outcome.UNKNOWN, command.denominator, 0, exc.reference, counts, 0))
-                for later in self.commands[index + 1:]:
-                    counts = tuple(OutcomeCount(name, later.denominator if name == Outcome.NOTRUN else 0) for name in Outcome)
-                    results.append(ValidationResult(later.name, revision, Outcome.NOTRUN, later.denominator, 0,
-                        "validation:unconfirmed-prior-stop", counts, 0))
-                exc.results = tuple(results)
+                payload = decode(raw, 65536)
+                fields(payload, 'denominator counts quarantined')
+                require(type(payload['denominator']) is int and payload['denominator'] == command.denominator,
+                    'Original check denominator changed')
+                require(type(payload['counts']) is dict and set(payload['counts']) == set(Outcome), 'Complete outcome accounting required')
+                for amount in payload['counts'].values():integer(amount)
+                integer(payload['quarantined'])
+                require(sum(payload['counts'].values()) == command.denominator
+                    and payload['quarantined'] <= command.denominator, 'Incomplete validation coverage')
+                counts, quarantined = payload['counts'], payload['quarantined']
+                outcome = Outcome.PASS if stop['cli_exit'] == 0 and counts['PASS'] == command.denominator and quarantined == 0 else Outcome.FAIL
+            except ADPError:pass
+        return self._result(command, revision, outcome, reference, counts=counts, quarantined=quarantined), stop
+
+    def stop_facts(self, directory, root, revision, bound):
+        stops = []
+        for index in range(len(self.commands)):
+            intent = self._intent(directory, root, revision, bound, index, allow_unbound=True)
+            stop = validation_capture(directory, index, intent)
+            if stop is not None:stops.append(stop)
+        return stops
+
+    def observe(self, root, revision, required, *, directory, bound):
+        """Read factual prefix after interruption; never launch a check."""
+        self._inventory(required)
+        results, stops = [], []
+        for index, command in enumerate(self.commands):
+            try:
+                result, stop = self._observed(directory, root, revision, bound, index)
+            except (ADPError, OSError) as exc:
+                reference = getattr(exc, 'reference', 'validation:original-unit-unavailable')
+                error = UnconfirmedValidation(reference, str(directory))
+                error.results = tuple([*results, self._result(command, revision, Outcome.UNKNOWN, reference),
+                    *[self._result(c, revision, Outcome.NOTRUN, 'validation:unconfirmed-prior-stop') for c in self.commands[index+1:]]])
+                raise error from exc
+            results.append(result)
+            if stop is not None:stops.append(stop)
+        return tuple(results), stops
+
+    def run(self, root, revision, required, *, seconds, directory=None, bound=None, retained=(), on_result=None):
+        self._inventory(required)
+        if directory is None:
+            temporary = tempfile.TemporaryDirectory(prefix='adp-validation-supervisor-')
+            directory = Path(temporary.name) / 'attempt'
+            from .runtime_limits import clock_domain
+            bound = dict(kind='LOCAL', domain=clock_domain(), started_ms=int(time.monotonic()*1000),
+                limit_ms=max(1, int(seconds*1000)), limit_source='ATTEMPT')
+            self.prepare(directory, root, revision, bound)
+            try:
+                return self.run(root, revision, required, seconds=seconds, directory=directory, bound=bound,
+                    retained=retained, on_result=on_result)
+            except BaseException:
+                temporary._finalizer.detach()
                 raise
-            except subprocess.TimeoutExpired:
-                outcome = Outcome.TIMEOUT
-            except OSError:
-                outcome = Outcome.ERROR
-            except ADPError:
-                outcome = Outcome.UNKNOWN
-            if not counts:
-                counts = tuple(OutcomeCount(name, command.denominator if name == outcome else 0) for name in Outcome)
-            require(value(root, "rev-parse", "HEAD") == revision, "Validation changed source HEAD")
-            results.append(ValidationResult(command.name, revision, outcome, command.denominator,
-                passed, "validation:" + digest({"argv": command.argv, "revision": revision, "counts": [c.__dict__ for c in counts]}), counts, quarantined))
+            finally:
+                if temporary._finalizer.alive:temporary.cleanup()
+        require(tuple(r.name for r in retained) == tuple(c.name for c in self.commands[:len(retained)])
+            and all(r.outcome == Outcome.PASS and r.revision == revision for r in retained),
+            'Only an authentic applicable completed validation prefix may be reused')
+        results = list(retained)
+        deadline = min(time.monotonic()+seconds, (bound['started_ms']+bound['limit_ms'])/1000)
+        for index, command in enumerate(self.commands[len(retained):], len(retained)):
+            if time.monotonic() >= deadline:
+                results.extend(self._result(c, revision, Outcome.NOTRUN, 'validation:budget-exhausted') for c in self.commands[index:])
+                break
+            intent_path = directory / ('check-%03d.json' % index)
+            intent = self._intent(directory, root, revision, bound, index)
+            require(intent['phase'] == 'PREPARED' and intent['pid'] is None, 'Original validation unit already consumed; reconcile its facts')
+            from .runtime_limits import attempt_remaining
+            attempt_remaining(bound)
+            subject = digest({k:v for k,v in intent.items() if k not in ('phase','pid')})
+            end = min(deadline, time.monotonic()+command.seconds)
+            argv = (sys.executable, '-I', '-B', str(Path(__file__).with_name('execution_supervisor.py')),
+                '--receipt', str(directory / ('stop-%03d.json' % index)), '--request-digest', subject,
+                '--seconds', str(command.seconds), '--monotonic-deadline', str(end),
+                '--launch-nonce', intent['nonce'], '--output', str(directory / ('output-%03d.bin' % index)),
+                '--output-bytes', '65536', '--output-samples', '1000', '--workspace', str(root), '--admitted', '[]',
+                '--', *self.sandbox_prefix, *command.argv)
+            environment = {n:os.environ[n] for n in ('PATH','LANG','LC_ALL','TMPDIR','HOME','TZ') if n in os.environ}
+            intent['phase'] = 'SUBMITTED';atomic(intent_path, encode(intent))
+            process, timed_out, cleaned = None, False, False
+            try:
+                from .execution_supervisor import launch_mask
+                with launch_mask():
+                    process = subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL, env=environment,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                intent['pid'] = process.pid;atomic(intent_path, encode(intent))
+                try:process.wait(timeout=max(.001, end-time.monotonic())+6)
+                except BaseException as interrupted:
+                    timed_out = isinstance(interrupted, subprocess.TimeoutExpired)
+                    cleaned = True
+                    try:os.kill(process.pid, signal.SIGTERM)
+                    except ProcessLookupError:pass
+                    try:process.wait(timeout=8)
+                    except subprocess.TimeoutExpired:pass
+                    # Always authenticate the original whole-tree stop, even
+                    # after a second wait timeout or eventual direct-child exit.
+                    validation_stopped(directory / ('stop-%03d.json' % index), subject, process.pid)
+                    if not timed_out:raise
+                result, stop = self._observed(directory, root, revision, bound, index)
+                if timed_out:result = self._result(command, revision, Outcome.TIMEOUT, result.evidence)
+            except OSError as exc:
+                if process is not None:
+                    error = UnconfirmedValidation('validation:' + subject, str(directory))
+                    error.results = tuple([*results, self._result(command, revision, Outcome.UNKNOWN, error.reference),
+                        *[self._result(c, revision, Outcome.NOTRUN, 'validation:unconfirmed-prior-stop') for c in self.commands[index+1:]]])
+                    raise error from exc
+                intent.update(phase='NOT_LAUNCHED', pid=None);atomic(intent_path, encode(intent))
+                result = self._result(command, revision, Outcome.ERROR, 'validation:' + subject)
+            except (ADPError, subprocess.TimeoutExpired) as exc:
+                result = self._result(command, revision, Outcome.TIMEOUT if timed_out else Outcome.UNKNOWN,
+                    getattr(exc, 'reference', 'validation:original-stop-unconfirmed'))
+                error = UnconfirmedValidation(result.evidence, str(directory))
+                error.results = tuple([*results, result, *[self._result(c, revision, Outcome.NOTRUN,
+                    'validation:unconfirmed-prior-stop') for c in self.commands[index+1:]]])
+                raise error from exc
+            finally:
+                # No Popen context manager or unbounded implicit reap.
+                if process is not None and not cleaned and process.poll() is None:
+                    try:os.kill(process.pid, signal.SIGTERM)
+                    except ProcessLookupError:pass
+                    try:process.wait(timeout=8)
+                    except subprocess.TimeoutExpired:pass
+            require(value(root, 'rev-parse', 'HEAD') == revision, 'Validation changed source HEAD')
+            results.append(result)
+            if on_result is not None:on_result(tuple(results))
+            if result.outcome in (Outcome.TIMEOUT, Outcome.ERROR, Outcome.UNKNOWN):
+                results.extend(self._result(c, revision, Outcome.NOTRUN, 'validation:interrupted-prior-unit') for c in self.commands[index+1:])
+                break
         return tuple(results)

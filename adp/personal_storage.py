@@ -16,6 +16,7 @@ from .config import load_json, safe_path
 from .discovery_schema import digest
 from .errors import ADPError
 from .execution_privacy import credential_shaped
+from .execution_schema import local_readbacks
 from .git import value
 from .schema import encode, fields, require
 from .storage import atomic, locked, mkdir_private
@@ -217,18 +218,6 @@ def local_execution_record(row):
             matches = [a for a in row['actions'].values() if a.get('local_attempt') == coordination['permit']['token']]
             require(len(matches) == 1 and matches[0].get('readbacks') == readbacks, 'Original local readback projection differs')
 
-
-def local_readbacks(rows, owner):
-    from .guard_schema import attempt_clock
-    require(type(rows) is list and len(rows) <= 128, 'Original finite local readback inventory differs')
-    for index, readback in enumerate(rows):
-        fields(readback, 'id phase clock')
-        if readback['clock'] is not None:attempt_clock(readback['clock'])
-        require(readback['id'] == digest({'local-readback': owner, 'ordinal': index})
-            and readback['phase'] in ('PREPARED', 'SUBMITTED')
-            and (readback['clock'] is None and readback['phase'] == 'PREPARED' or readback['clock'] is not None
-                and readback['clock']['kind'] == 'CLEANUP' and readback['clock']['limit_ms'] <= 5000 and readback['clock']['limit_source'] == 'ATTEMPT'),
-            'Original bounded local readback binding differs')
 
 
 def validate_plan(plan, directory):

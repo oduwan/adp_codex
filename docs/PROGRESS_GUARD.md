@@ -15,9 +15,11 @@ Clock quiescence is independent of judgment acceptance. An `incomplete`
 assignment can be a safely stopped unsuccessful or positively nonexecuted
 predecessor. The clock authority must authenticate every assignment against its
 original native settled row and canonical ancestry; an incomplete status alone
-proves nothing. Pending assignments, active Guard work, unsettled external
-effects/validation, inbox deliveries and network-stop hazards still refuse a
-pause. Factual clock accounting grants no execution ALLOW or product acceptance.
+proves nothing. General pending parent bookkeeping may pause only when its exact task/repository,
+assignment/request/generation/source and logical step map to an authenticated
+canonical C stop. This neither completes that bookkeeping nor accepts a result.
+Unproven pending assignments, active Guard work, unsettled external effects/
+validation, inbox deliveries and network-stop hazards still refuse a pause. Factual clock accounting grants no execution ALLOW or product acceptance.
 
 Prospective factual reconciliation may retain an original active record under
 STOP_UNSAFE only when authenticated risk and unresolved stop/effect facts fence
@@ -35,6 +37,17 @@ role slot. Settlement/reconciliation does not consume another admission or a
 semantic Forensic round. Exhaustion preserves progress for an operator decision.
 There is no new configuration, extension mechanism or separate retry counter.
 See the [shared attempt and compatibility contract](operations/RECOVERABLE_EXECUTION.md#shared-physical-attempt-policy-118).
+
+D also admits the existing synchronous ProjectValidation bookkeeping boundary
+under its exact lifecycle/private receipt and current authority. It uses no Worker
+dispatch clock or invented process-stop fact. Native Workers/local validation
+settle through C; their old UTC metadata does not become a consumer watchdog.
+Closed D followup ownership can carry an authenticated completed bounded
+Developer through its declared local/check stages and current Reviewer. The
+original execution-step binding and counters remain; only an exact observed owned
+COMMIT may bridge source context. Another Developer cannot reuse that exception.
+A genuine judgment consumes the old plan and current independent progress alone
+resets counters. See [D owner coverage](operations/GENERAL_EXECUTION_RECOVERY.md).
 
 **Status:** binding contract with the accepted M2 implementation described below (PR #8). Safety and honesty invariants remain mandatory; accepted M5 finite execution calls this boundary before work.
 

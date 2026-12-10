@@ -104,18 +104,47 @@ class PersonalLocalStageTests(unittest.TestCase):
         self.assertFalse(any(a['operation'] == 'COMMIT' for a in self.c.record()['actions'].values()))
 
     def test_index_race_before_write_tree_never_dispatches_ref_cas(self):
-        native, mutations, raced = GitExecutionPort._git, [], []
+        import json
+        import os
+        import shutil
+        import sys
+        from adp.execution_ports import tree_index_digest
+        from adp.schema import decode
+        native, run, mutations = GitExecutionPort._git, LocalGitExecution.run, []
+        base = self.f.f.base
+        directory = base / 'controlled-git';directory.mkdir()
+        raced, written, dispatched = (base / name for name in ('index-raced', 'written-tree', 'commit-cas'))
+        real_git = shutil.which('git')
+        wrapper = directory / 'git'
+        wrapper.write_text('#!' + sys.executable + '\nimport json,os,subprocess,sys\nfrom pathlib import Path\n'
+            + 'args=sys.argv[1:];real=' + repr(real_git) + '\n'
+            + 'race=Path(' + repr(str(raced)) + ');written=Path(' + repr(str(written)) + ')\n'
+            'root=Path(args[args.index("-C")+1])\n'
+            'if args[-1:]==["write-tree"] and not race.exists():\n'
+            ' race.write_text("actual child index race")\n (root/"product").write_text("answer = 99\\n")\n'
+            ' subprocess.run([real,"-C",str(root),"add","--","product"],check=True)\n'
+            ' result=subprocess.run([real,*args],stdout=subprocess.PIPE)\n written.write_bytes(result.stdout)\n'
+            ' sys.stdout.buffer.write(result.stdout);sys.exit(result.returncode)\n'
+            'if "update-ref" in args:\n'
+            + ' with Path(' + repr(str(dispatched)) + ').open("a") as output:output.write(json.dumps(args)+"\\n")\n'
+            'os.execv(real,[real,*args])\n')
+        wrapper.chmod(0o700)
         def command(port, *args, **kwargs):
-            if args[:1] == ('write-tree',) and not raced:
-                raced.append(True)
-                path = port.root / 'product';path.write_text('answer = 99\n')
-                git(port.root, 'add', '--', 'product')
             if args[:1] == ('update-ref',):mutations.append(args)
             return native(port, *args, **kwargs)
-        with patch.object(GitExecutionPort, '_git', command):
-            with self.assertRaisesRegex(ADPError, 'Written commit tree differs'):
+        def child(execution, argv, environment, packet, limit):
+            if '--execute-local' in argv and decode(packet)['action']['operation'] == 'COMMIT':
+                environment = dict(environment, PATH=str(directory) + os.pathsep + environment['PATH'])
+            return run(execution, argv, environment, packet, limit)
+        with patch.object(GitExecutionPort, '_git', command), patch.object(LocalGitExecution, 'run', child):
+            with self.assertRaises(ADPError):
                 self.f.run_personal()
-        self.assertEqual(raced, [True])
+        self.assertEqual(raced.read_text(), 'actual child index race')
+        self.assertTrue(written.exists())
+        tree = written.read_text().strip()
+        commit = next(a for a in self.c.record()['actions'].values() if a['operation'] == 'COMMIT')
+        self.assertNotEqual(tree_index_digest(self.c.personal.feature, tree), commit['payload']['index_digest'])
+        self.assertEqual(dispatched.read_text() if dispatched.exists() else '', '')
         self.assertEqual(len(mutations), 1)  # Original feature creation, no COMMIT CAS.
         self.assertEqual(mutations[0][-1], '0' * 40)
         self.assertEqual(value(self.c.personal.feature, 'rev-parse', 'HEAD'), self.c.personal.plan['checkout']['head'])
@@ -125,12 +154,13 @@ class PersonalLocalStageTests(unittest.TestCase):
         import subprocess
         popen, lost = subprocess.Popen, []
         def launch(argv, *args, **kwargs):
-            if '--request-digest' in argv and 'add' in argv and not lost:
+            if '--request-digest' in argv and '--execute-local' in argv and not lost:
                 lost.append(True)
                 raise OSError('Controlled genuine local Popen failure')
             return popen(argv, *args, **kwargs)
         with patch('adp.execution_ports.subprocess.Popen', side_effect=launch):
             with self.assertRaises(ADPError):self.f.run_personal()
+        self.assertEqual(lost, [True])
         before = {r['request']['id']:r for r in self.c.workers.records()}
         result = self.f.run_personal()
         self.assertEqual(result['status'], 'LOCAL_DRAFT_CODE_REVIEWED')
@@ -143,6 +173,8 @@ class PersonalLocalStageTests(unittest.TestCase):
         self.assertEqual(second['local_predecessor'], first['local_attempt'])
         self.assertEqual(first['settlement']['facts']['effect'], 'ABSENT')
         self.assertEqual(first['settlement']['facts']['outcome'], 'ERROR')
+        self.assertEqual(first['settlement']['facts']['dispatch'], 'NOT_DISPATCHED')
+        self.assertEqual(first['settlement']['facts']['stop'], 'NOT_STARTED')
         self.assertIsNone(first['settlement']['facts']['verdict'])
         self.assertEqual(first['status'], 'SETTLED')
         self.assertEqual(second['status'], 'OBSERVED')

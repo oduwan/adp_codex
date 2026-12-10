@@ -49,11 +49,11 @@ class ValidationTests(unittest.TestCase):
             self.validator(self.receipt(Outcome.PASS)).run(self.root,self.sha,('unit',),seconds=3)
 
     def test_campaign_does_not_fail_fast(self):
-        commands=(CheckCommand('first',(sys.executable,'-c','raise SystemExit(1)'),2,1),
+        commands=(CheckCommand('first',(sys.executable,'-c','print('+repr(json.dumps({'denominator':1,'counts':{v:1 if v=='FAIL' else 0 for v in Outcome},'quarantined':0}))+')'),2,1),
                   CheckCommand('second',(sys.executable,'-c','print('+repr(json.dumps({'denominator':1,'counts':{v:1 if v=='PASS' else 0 for v in Outcome},'quarantined':0}))+')'),2,1))
         result=SubprocessValidation(commands,trusted_disposable=True).run(self.root,self.sha,('first','second'),seconds=5)
         self.assertEqual(len(result),2)
-        self.assertEqual(result[0].outcome,Outcome.UNKNOWN)
+        self.assertEqual(result[0].outcome,Outcome.FAIL)
         self.assertEqual(result[1].outcome,Outcome.PASS)
 
     def test_timeout_is_counted_and_next_case_remains_in_inventory(self):
@@ -68,7 +68,7 @@ class ValidationTests(unittest.TestCase):
         from unittest.mock import patch
         command=CheckCommand('unit',(sys.executable,'-c','raise AssertionError("must not run")'),2,2)
         validator=SubprocessValidation((command,),trusted_disposable=True)
-        with patch('adp.execution_ports.time.monotonic',side_effect=[0,2]),patch('adp.execution_ports.subprocess.Popen') as process:
+        with patch('adp.execution_ports.time.monotonic',side_effect=[0,0,2]),patch('adp.execution_ports.subprocess.Popen') as process:
             result=validator.run(self.root,self.sha,('unit',),seconds=1)
         process.assert_not_called()
         self.assertEqual(result[0].outcome,Outcome.NOTRUN)
@@ -100,3 +100,14 @@ class ValidationTests(unittest.TestCase):
             if marker.exists():
                 try:os.kill(int(marker.read_text()),signal.SIGKILL)
                 except ProcessLookupError:pass
+
+    def test_duplicate_check_names_refuse_before_native_preparation(self):
+        command=CheckCommand('unit',(sys.executable,'-c','pass'),3,1)
+        validator=SubprocessValidation((command,command),trusted_disposable=True)
+        directory=self.root.parent/'duplicate-validation-intents'
+        from adp.runtime_limits import clock_domain
+        import time
+        bound=dict(kind='LOCAL',domain=clock_domain(),started_ms=int(time.monotonic()*1000),limit_ms=3000,limit_source='ATTEMPT')
+        with self.assertRaisesRegex(ADPError,'each unique required project check exactly once'):
+            validator.prepare(directory,self.root,self.sha,bound)
+        self.assertFalse(directory.exists())

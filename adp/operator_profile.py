@@ -143,18 +143,26 @@ class OperatorProfile:
     @property
     def delegation(self): return self.payload['delegation']
 
-    def _current_profile(self):
-        return self.trust.read(self.path, 'profile', self.repository_id)
+    def _current_profile(self, *, current=True):
+        return self.trust.read(self.path, 'profile', self.repository_id, current=current)
 
     def live(self, *, retain=False):
-        current = self._current_profile()
+        return self._validate(retain=retain)
+
+    def factual(self, *, retain=False):
+        """Authenticate the original owner after expiry, never new execution."""
+        return self._validate(retain=retain, factual=True)
+
+    def _validate(self, *, retain=False, factual=False):
+        current = self._current_profile(current=not factual)
         require(current.fingerprint == self.fingerprint, 'Installed delegation changed; re-enroll explicitly')
         revocation = self.trust.read(self.payload['providers']['revocations'], 'revocations', self.repository_id)
         body = revocation.payload
         fields(body, 'repository_id sequence revoked')
         require(type(body['sequence']) is int and body['sequence'] >= 0 and type(body['revoked']) is list
                 and all(type(x) is str for x in body['revoked']), 'Invalid current revocation inventory')
-        require(self.payload['window']['issued_at'] <= self.trust.clock() < self.payload['window']['expires_at'], 'Finite operator window expired')
+        if not factual:
+            require(self.payload['window']['issued_at'] <= self.trust.clock() < self.payload['window']['expires_at'], 'Finite operator window expired')
         watermark=self.state/'revocation.json'
         def compare():
             if watermark.exists():

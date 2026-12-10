@@ -29,7 +29,7 @@ class ConductorTests(ExecutionFixture):
                 if rid in self.pending:
                     return RuntimeObservation(rid,underlying.host,RuntimeStatus.RUNNING,None,None,'fixture:pending',0,digest(self.pending[rid]))
                 return underlying.observe(rid)
-            def dispatch(self,request):
+            def dispatch(self,request, *, dispatch_clock=None):
                 self.pending[request.id]=request
                 return self.observe(request.id)
             def wait(self,rid):
@@ -46,9 +46,9 @@ class ConductorTests(ExecutionFixture):
         execution = self.memory.inspect()["state"]["execution"]
         self.assertEqual(len(execution["publications"]), 2)
         self.assertEqual(len(self.forge._read()["items"]), 4)
-        before=self.memory.inspect()['local_head']
+        before=self.memory.observation()['checkpoint']
         self.conductor.status()
-        self.assertEqual(self.memory.inspect()['local_head'],before)
+        self.assertEqual(self.memory.observation()['checkpoint'],before)
         # Current completion requires observation, even after accepted history.
         ledger=self.forge._read()
         pr=next(v for v in ledger['items'].values() if v['operation']==Operation.PR)

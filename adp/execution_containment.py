@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import stat
 from pathlib import Path
@@ -17,22 +18,38 @@ from .schema import require
 
 
 def source_seal(root: Path, admitted=()):
-    rows, total = [], 0
+    from .runtime_limits import Watchdog, settings_for
+    watchdog = Watchdog('LOCAL', settings_for().limits.operation_timeout_seconds)
+    result, first = hashlib.sha256(), True
+    result.update(b'[')
     for directory, names, files in os.walk(root, followlinks=False):
-        names[:] = sorted(n for n in names if not (Path(directory) == root and n == '.git'))
+        watchdog.remaining()
+        names[:] = sorted(n for n in names if not (Path(directory) == root and n == '.git')
+            and not any((Path(directory)/n).relative_to(root).as_posix() == a
+                or (Path(directory)/n).relative_to(root).as_posix().startswith(a + '/') for a in admitted))
         for name in sorted(files + names):
+            watchdog.remaining()
             path = Path(directory)/name
             relative = path.relative_to(root).as_posix()
             if relative == '.git' or any(relative == a or relative.startswith(a + '/') for a in admitted):
                 continue
             info = path.lstat()
             require(stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode) or stat.S_ISDIR(info.st_mode), 'Unsupported worker filesystem entry')
-            total += info.st_size
-            require(total <= 32*1024*1024 and len(rows) < 4096, 'Worker workspace inventory exceeds containment bounds')
-            content = (os.readlink(path).encode() if stat.S_ISLNK(info.st_mode)
-                       else b'' if stat.S_ISDIR(info.st_mode) else path.read_bytes())
-            rows.append((relative, info.st_mode, hashlib.sha256(content).hexdigest()))
-    return digest(rows)
+            watchdog.remaining()
+            content = hashlib.sha256()
+            if stat.S_ISLNK(info.st_mode):content.update(os.readlink(path).encode())
+            elif stat.S_ISREG(info.st_mode):
+                descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(descriptor, 'rb', buffering=0) as source:
+                    require(stat.S_ISREG(os.fstat(source.fileno()).st_mode), 'Worker source entry changed type')
+                    while block := source.read(65536):
+                        watchdog.remaining();content.update(block)
+            if not first:result.update(b',')
+            result.update(json.dumps((relative, info.st_mode, content.hexdigest()), ensure_ascii=True,
+                allow_nan=False, separators=(',', ':')).encode())
+            first = False
+    result.update(b']\n')
+    return result.hexdigest()  # Byte-identical to the original digest(rows), without a listing/byte quota.
 
 
 def admin_seal(root: Path, *, allow_detached=False):
@@ -43,9 +60,11 @@ def admin_seal(root: Path, *, allow_detached=False):
             else git(root, 'symbolic-ref', 'HEAD'))
     if allow_detached and head == b'HEAD\n':
         head = b''  # An explicit detached observation; never a dispatch ref.
-    return hashlib.sha256(config + git(root, 'ls-files', '--stage', '-z')
-        + git(root, 'for-each-ref', '--format=%(refname) %(objectname)')
-        + head).hexdigest()
+    result = hashlib.sha256(config)
+    git(root, 'ls-files', '--stage', '-z', _stream=result.update)
+    git(root, 'for-each-ref', '--format=%(refname) %(objectname)', _stream=result.update)
+    result.update(head)
+    return result.hexdigest()
 
 
 if __name__ == '__main__':

@@ -489,7 +489,7 @@ class ExecutionJournal:
             self.memory._checkpoint(head, state, tasks)
             return assignment['assignment_id']
 
-    def cancel_unadmitted_forensic(self, task_id, identifier, assignment_id, expected):
+    def cancel_unadmitted_job(self, task_id, identifier, assignment_id, expected):
         """Retire only an original seed proven never admitted by its Guard owner."""
         from .guard import ProgressGuard
         from .schema import key
@@ -499,7 +499,7 @@ class ExecutionJournal:
             task = self.memory._task(tasks, task_id)
             job = state['execution']['tasks'][key(task_id)]['jobs'][assignment_id]
             item = ProgressGuard._get(state, task, identifier)
-            require(job == expected and 'forensic_request' in job.get('seed', {})
+            require(job == expected and ('forensic_request' in job.get('seed', {}) or 'logical_step' in job.get('seed', {}))
                 and job['permit'] is None and job['result'] is None and job['facts_checkpoint'] is None
                 and job['status'] == job['dispatch_state'] == 'PREPARED'
                 and job['generation'] == state['generation']

@@ -1,8 +1,8 @@
 # Recoverable execution — shared engineering contract (#115)
 
-Status: A and B have operator scoped acceptance. C (#118) is an engineering
-candidate for independent operator review. D–G adapter/lifecycle integration
-and composed first-PR recovery remain separately assigned work.
+Status: A, B and C have operator scoped acceptance. D (#119) extends
+their existing owners; see [D owner coverage](GENERAL_EXECUTION_RECOVERY.md).
+E–G and composed first-PR recovery remain separately assigned work.
 This document does not claim installation, pilot acceptance,
 main-branch acceptance or release qualification.
 
@@ -111,10 +111,11 @@ An unretained effect uses a separately bounded read-only CLEANUP owner, charged
 once to its original reconciliation identity. One fixed trusted child runs the
 existing Git effect observer under the original five-second subreaper bound;
 original checkout and feature administration are compared before and after it.
-It executes no project Python, shell or mutation entry. Inner Git admissions,
-actual launches, stdout/stderr bytes and lines are metered and sealed with the
-result. The original 64 KiB/128-line allowance includes a reserved control
-envelope; resource exhaustion cannot become an observation. A completed native
+It executes no project Python, shell or mutation entry. Fresh D readback
+streams native listings and returns compact evidence; it does not persist or
+meter each internal Git read. Literal older usage envelopes remain readable.
+The outer 64 KiB/128-line capture containment remains effective; actual
+resource exhaustion cannot become an observation. A completed native
 reply is authenticated against its original argv, input digest, nonce and captured
 output before factual reuse, without another launch or reconciliation charge.
 
@@ -148,9 +149,10 @@ charge or native-owner creation. Compact action facts avoid duplicating whole
 coordination/permit histories. Capacity
 exhaustion cannot justify overwriting history or starting another attempt.
 
-This local candidate is undergoing focused checks and independent review. It is
-not full D completion: general Conductor/interrupted validation, local immutable
-subunit continuation, and Product consumers remain required.
+This paragraph records the earlier local checkpoint. D now consolidates the
+remaining consumers and removes prospective per-helper persistence as described
+in [D owner coverage](GENERAL_EXECUTION_RECOVERY.md). Historical receipts retain
+their original meaning.
 The current task interval admission/start is not a claim that F's durable human
 waiting, closure, acceptance/history or NEXT integration is complete. G's actual
 production first-PR recovery proof remains required.
@@ -515,7 +517,8 @@ or authorize another execution. Existing result, inbox and source fences still
 apply. C supplies this representative shared consumer; it does not automatically
 admit a clock for the general runner, implement all-role/native D adapters or
 configure a Personal Forensic backend.
-This consumer ends at FORENSIC_REVIEWED. The following general non-Forensic
+This #118 checkpoint ends at FORENSIC_REVIEWED. D generalizes its physical owner;
+the following general non-Forensic
 bounded action still needs D's logical-step adapter; C does not claim that
 the complete general execution loop is repaired.
 

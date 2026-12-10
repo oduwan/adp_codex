@@ -72,6 +72,13 @@ def action(value: dict) -> None:
     budget(value)
 
 
+def followup_action(value):
+    """Structural D labels only; Guard admission authenticates canonical owners."""
+    return ((value.get('actor') in ('conductor:local-stage', 'conductor:project-observation')
+            and value.get('kind') == ActionKind.CHECK)
+        or (value.get('actor') == 'conductor:independent-observation' and value.get('kind') == ActionKind.REVIEW))
+
+
 def progress(value: dict) -> None:
     fields(value, "kind fact evidence parent_cause")
     choice(value["kind"], set(ProgressKind))
@@ -450,7 +457,11 @@ def record(value: dict, identifier: str, repository_id: str | None = None) -> No
     if value["mode"] == "ready":
         require(value["active"] is None, "Ready guard already has an active attempt")
     if value["mode"] == "running":
-        require(value["active"] is not None and value["active"]["bounded"], "Running guard requires its bounded reservation")
+        active = value['active']
+        followup = (active is not None and active.get('bounded') is False
+            and value['plan'].get('execution_step') is not None and 'lineage' in active
+            and active['lineage']['logical_step'] != value['plan']['execution_step'] and followup_action(active['action']))
+        require(active is not None and (active["bounded"] or followup), "Running guard requires its bounded reservation or closed followup")
     active = value["active"]
     facts = active.get("facts") if active is not None else None
     fenced = (value["mode"] == "unsafe" and facts is not None

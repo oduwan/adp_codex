@@ -138,7 +138,7 @@ class ProductFixture(ExecutionFixture):
             provider.protections = tuple(protections)
             return provider
         self.projects["one"] = replace(self.projects["one"], policy_factory=factory)
-        self.conductor.journal.upgrade_product_flow(authorized=True)
+        self.assertEqual(self.conductor.journal.inspect()["state"]["execution"]["schema_version"], 3)
         self.target = GitHubTarget(self.config.identity, "R_product", 17, "demo", "project", "work/one")
         self.server = ProductServer(self)
         self.service = GitHubCAS(self.target, self.server)
@@ -149,7 +149,7 @@ class ProductFixture(ExecutionFixture):
         self.discovery.snapshot = replace(snapshot, repository=replace(snapshot.repository, memory_id=self.config.identity,
             checkout_ref="refs/heads/work/one", checkout_sha=self.initial))
         provider = factory(self.admission, None)
-        archive = TicketArchive(self.base / "scope", protected_roots=(self.root, self.memory.path))
+        archive = TicketArchive(self.base / "scope", protected_roots=(self.root, self.memory.directory))
         original_ref = archive.freeze(self.discovery.snapshot, self.admission.identity)
         original = archive.original(original_ref)
         scope = OriginalScope(original_ref, self.admission.product_goal,
@@ -193,7 +193,7 @@ class ProductFixture(ExecutionFixture):
             return replace(observation, evidence=self.authority.grant(purpose="project-validation/observation",
                 subject=observation_subject(query, observation)))
         return ProjectValidation(provider, task, policy, ReportedEvidence(observer), directory=self.validation_dir,
-            protected_roots=(self.root, self.memory.path), maximum_observations=32, clock=lambda: self.now)
+            protected_roots=(self.root, self.memory.directory), maximum_observations=32, clock=lambda: self.now)
 
     def delegation(self, admission, plan, scope):
         profile = DelegationProfile(admission.identity.repository_id, admission.identity.issue_id, admission.task_id,

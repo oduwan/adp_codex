@@ -103,7 +103,7 @@ class ForensicJournalTests(ExecutionFixture):
         self.assertEqual(first['tasks'][self.admission.task_id]['status'], 'FORENSIC_INTERRUPTED', first)
         request = deepcopy(self.item()['request'])
         first_job = next(iter(self.jobs().values()))
-        first_facts = deepcopy(self.conductor._forensic_facts(self.admission, first_job))
+        first_facts = deepcopy(self.conductor._worker_facts(self.admission, first_job))
         self.assertEqual((first_facts['outcome'], first_facts['verdict'], first_facts['stop']), ('TIMEOUT', None, 'STOPPED'))
         self.assertEqual(self.item()['last']['settlement']['lineage']['ordinal'], 1)
         self.assertEqual(self.task()['assignments'][next(iter(self.jobs()))]['result']['outcome'], 'UNKNOWN')
@@ -116,7 +116,7 @@ class ForensicJournalTests(ExecutionFixture):
         self.assertEqual(self.item()['request'], request)
         self.assertEqual(self.item()['counters'], self.before_counters)
         self.assertEqual(self.item()['last']['settlement']['lineage']['ordinal'], 2)
-        self.assertEqual(self.conductor._forensic_facts(self.admission, jobs[0]), first_facts)
+        self.assertEqual(self.conductor._worker_facts(self.admission, jobs[0]), first_facts)
         self.assertEqual(self.task()['execution_clock']['allowance_ms'], 1800000)
 
     def test_three_operational_attempts_exhaust_without_new_round_or_fourth_assignment(self):
@@ -261,14 +261,14 @@ class ForensicJournalTests(ExecutionFixture):
         atomic(path, encode(dict(untrusted='interrupted delivery')))
         self.assertEqual(self.memory.observation()['health'], 'RECOVERY_REQUIRED')
         with self.assertRaisesRegex(ADPError, '^Canonical memory requires initialization or exact recovery$'):
-            self.conductor.journal.cancel_unadmitted_forensic(self.admission.task_id, self.identifier, assignment_id, job)
+            self.conductor.journal.cancel_unadmitted_job(self.admission.task_id, self.identifier, assignment_id, job)
         self.assertEqual(path.read_bytes(), encode(dict(untrusted='interrupted delivery')))
         path.unlink()
         self.assertEqual(self.memory.observation(), before)
         original_seed = deepcopy(job)
         self.conductor._reserve_seed(self.admission, assignment_id, job)
         with self.assertRaisesRegex(ADPError, 'admission is unresolved'):
-            self.conductor.journal.cancel_unadmitted_forensic(self.admission.task_id, self.identifier, assignment_id, original_seed)
+            self.conductor.journal.cancel_unadmitted_job(self.admission.task_id, self.identifier, assignment_id, original_seed)
         self.assertIsNotNone(self.item()['active'])
         self.assertEqual(self.runtime.dispatch_count, 0)
 
@@ -305,20 +305,24 @@ class ForensicJournalTests(ExecutionFixture):
         settle = f.guard.settle
         def rebooted_parent(*args, **kwargs):
             with patch('adp.runtime_limits.clock_domain', return_value='e' * 64):return settle(*args, **kwargs)
-        with patch.object(f.guard, 'settle', side_effect=rebooted_parent):result = f.drive()
+        close = f.conductor._close_clock
+        interrupted = {}
+        def rebooted_close(admission):
+            interrupted.update(f.task()['execution_clock']['open'])
+            with patch('adp.runtime_limits.clock_domain', return_value='e' * 64):return close(admission)
+        with patch.object(f.guard, 'settle', side_effect=rebooted_parent), patch.object(f.conductor,'_close_clock',side_effect=rebooted_close):
+            result = f.drive()
         self.assertEqual(result['tasks'][f.admission.task_id]['status'], 'FORENSIC_INTERRUPTED', result)
         job = next(iter(f.jobs().values()))
-        facts = f.conductor._forensic_facts(f.admission, job)
+        facts = f.conductor._worker_facts(f.admission, job)
         record = load_json(f.runtime.directory / (job['request_id'] + '.json'))
         self.assertEqual((facts['stop'], facts['outcome'], facts['risk']), ('STOPPED', 'TIMEOUT', None))
         self.assertEqual(facts['stop_clock'], record['stop_clock'])
         self.assertEqual(facts['elapsed_ms'], record['elapsed_ms'])
-        clock = f.task()['execution_clock']
-        known = facts['stop_clock']['observed_ms'] - clock['open']['started_ms']
-        self.assertGreaterEqual(clock['open']['observed_ms'], known)
-        with patch('adp.runtime_limits.clock_domain', return_value='e' * 64):
-            f.clock_step('recover', dict(identity=clock['open']['id'], domain='e' * 64))
+        known = facts['stop_clock']['observed_ms'] - interrupted['started_ms']
+        self.assertGreaterEqual(interrupted['observed_ms'], known)
         recovered = f.task()['execution_clock']
+        self.assertIsNone(recovered['open'])
         self.assertGreaterEqual(recovered['charged_ms'], known)
         self.assertLess(recovered['charged_ms'], recovered['allowance_ms'])
         self.assertEqual(len(f.jobs()), 1)
@@ -337,7 +341,7 @@ class ForensicJournalTests(ExecutionFixture):
         self.assertEqual(second['status'], 'UNKNOWN', second)
         job = next(iter(self.jobs().values()))
         self.assertIsNotNone(job['facts_checkpoint'])
-        self.assertEqual(self.conductor._forensic_facts(self.admission, job), original['facts'])
+        self.assertEqual(self.conductor._worker_facts(self.admission, job), original['facts'])
         self.assertEqual(self.item()['last']['settlement'], original)
         self.assertIsNone(self.item()['plan'])
         self.assertEqual(self.runtime.dispatch_count, 1)
@@ -347,7 +351,7 @@ class ForensicJournalTests(ExecutionFixture):
         self.assertEqual(self.runtime.dispatch_count, 1)
         assignment_id, completed = next(iter(self.jobs().items()))
         before = self.memory.observation()
-        with invocation_lock(self.memory.control):self.conductor._settle_forensic(self.admission, assignment_id, completed)
+        with invocation_lock(self.memory.control):self.conductor._settle_worker(self.admission, assignment_id, completed)
         self.assertEqual(self.memory.observation(), before)
 
     def test_submitted_missing_runtime_binding_stays_unknown_until_original_stop_is_proven(self):
@@ -414,7 +418,8 @@ class ForensicJournalTests(ExecutionFixture):
         allowance = self.task()['execution_clock']['allowance_ms']
         with patch.object(self.runtime, 'observe', side_effect=OSError('Controlled native reader unavailable')):
             unavailable = self.drive()
-        self.assertEqual(unavailable['status'], 'UNKNOWN', unavailable)
+        self.assertEqual(unavailable['status'], 'STOPPED', unavailable)
+        self.assertFalse(unavailable['background_work'])
         pointer_job = self.jobs()[assignment_id]
         self.assertIsNotNone(pointer_job['facts_checkpoint'])
         self.assertEqual(pointer_job['receipt'], 'runtime:pending')
@@ -422,7 +427,8 @@ class ForensicJournalTests(ExecutionFixture):
         missing = RuntimeObservation(original_job['request_id'], self.runtime.host,
             RuntimeStatus.NOT_STARTED, None, None, 'fixture:not-started', 0)
         with patch.object(self.runtime, 'observe', return_value=missing):absent = self.drive()
-        self.assertEqual(absent['status'], 'UNKNOWN', absent)
+        self.assertEqual(absent['status'], 'STOPPED', absent)
+        self.assertFalse(absent['background_work'])
         self.assertEqual(self.jobs()[assignment_id], pointer_job)
         self.assertEqual(self.task()['assignments'][assignment_id]['status'], 'pending')
         self.assertEqual(self.item()['last']['settlement'], original_settlement)
@@ -445,7 +451,7 @@ class ForensicJournalTests(ExecutionFixture):
             self.assertEqual((self.runtime.dispatch_count, len(self.jobs()), self.item()['forensic_round']), (1, 1, 1))
             before = self.memory.observation()
             with invocation_lock(self.memory.control):
-                self.conductor._settle_forensic(self.admission, assignment_id, job)
+                self.conductor._settle_worker(self.admission, assignment_id, job)
                 self.conductor._finish_forensic_failure(self.admission, assignment_id, job)
             self.assertEqual(self.memory.observation(), before)
         self.assertFalse(any(c.kwargs['purpose'] == 'settlement' for c in grants.call_args_list))
@@ -453,7 +459,7 @@ class ForensicJournalTests(ExecutionFixture):
         self.assertEqual(successor['tasks'][self.admission.task_id]['status'], 'FORENSIC_REVIEWED', successor)
         self.assertEqual((self.runtime.dispatch_count, len(self.jobs()), self.item()['forensic_round']), (2, 2, 1))
         self.assertEqual(self.jobs()[assignment_id], job)
-        self.assertEqual(self.conductor._forensic_facts(self.admission, job), original_settlement['facts'])
+        self.assertEqual(self.conductor._worker_facts(self.admission, job), original_settlement['facts'])
         child = next(j for aid, j in self.jobs().items() if aid != assignment_id)
         self.assertEqual(child['seed']['predecessor'], original_job['permit']['token'])
         self.assertEqual(self.item()['last']['settlement']['lineage']['ordinal'], 2)
