@@ -235,7 +235,7 @@ class PersonalAuthority:
         elif kind == "task-clock":
             fields(payload, "operation operands")
             operation, operands = payload["operation"], payload["operands"]
-            require(self.c.recoverable() and operation in ("admit", "start", "recover", "wait", "resume")
+            require(self.c.recoverable() and operation in ("admit", "start", "charge", "recover", "wait", "resume")
                     and purpose == "task-clock/" + operation and body["principal"] == "personal:operator"
                     and subject == self.c.guard.clock_subject(self.c.task_id, operation, operands),
                     "Current prospective clock admission differs")
@@ -252,14 +252,27 @@ class PersonalAuthority:
                         "Task interval cannot start in a different or future clock")
                 clock = (_observed or self.c.memory.observation())["tasks"][key(self.c.task_id)]["execution_clock"]
                 require(operands["recovery_ms"] == self.c.preparation_ms(clock), "Original preparation bound differs")
+            elif operation in ('charge','recover'):
+                # Factual stop accounting is also needed by cancellation and
+                # handoff after a retained NEXT intent. It is not consent to
+                # continue execution or to create another pending question.
+                self.c.quiescent(_observed=_observed)
+                from .runtime_limits import clock_domain, clock_elapsed
+                import time
+                clock = (_observed or self.c.memory.observation())['tasks'][key(self.c.task_id)]['execution_clock']
+                if operation == 'recover':
+                    require(operands['domain'] == clock_domain(), 'Recovery names another current domain')
+                else:
+                    interval = clock['open']
+                    require(interval is not None and operands['identity'] == interval['id']
+                        and 0 <= operands['elapsed_ms'] <= clock_elapsed(interval,clock_domain(),int(time.monotonic()*1000)),
+                        'Clock charge differs from the original factual interval')
             else:
                 from .personal_continuation import _subject
                 _subject(self.c, _fence=False, _clock=True)  # Actual native settled coverage, not status labels.
                 from .runtime_limits import clock_domain
                 clock = (_observed or self.c.memory.observation())["tasks"][key(self.c.task_id)]["execution_clock"]
-                if operation == "recover":
-                    require(operands["domain"] == clock_domain(), "Recovery names another current domain")
-                elif operation == "resume":
+                if operation == "resume":
                     require(operands["recovery_ms"] == self.c.preparation_ms(clock), "Original response preparation bound differs")
         elif kind == "local-stage":
             fields(payload, "label")

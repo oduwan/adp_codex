@@ -270,10 +270,12 @@ class TrackHistoryConsumers(TrackFixture):
         finally:atomic(report.report_path,original_bytes)
         response_path = report.journal._response_path(report.report_record()['action'])
         response_bytes = response_path.read_bytes();bad = json.loads(response_bytes)
-        bad['stop']['confirmed'] = False;atomic(response_path,encode(bad,LIMIT))
+        bad['stop'].update(confirmed=False,request_timely=False,operation_timely=False)
+        atomic(response_path,encode(bad,LIMIT))
         unchanged = self.c.memory.observation()['checkpoint'];effects = deepcopy(self.http.effects)
         try:
-            with self.assertRaises(ADPError):self.c.track.accepted(identity,transport=self.http,runtime=self.runtime)
+            with self.assertRaisesRegex(ADPError,'Completed REPORT original response/stop differs'):
+                self.c.track.accepted(identity,transport=self.http,runtime=self.runtime)
             self.assertEqual(self.c.memory.observation()['checkpoint'],unchanged)
         finally:atomic(response_path,response_bytes)
         # A real canonical change outside the clock is not covered by REPORT.
