@@ -1158,19 +1158,22 @@ class Conductor:
                 predecessor = previous['local']['permit']['token']
         aid, row = prepared or self._declare_stage(admission, job, request, logical, predecessor)
         try:
-            row = self._reserve_stage(admission, aid, request)
+            row = self._reserve_stage(admission, aid, request, bind=False)
             local = row['local'];permit = typed(Permit, local['permit'])
             provider, plan, authorization = self._authorize_policy(admission, permit, request)
             self.journal.change(lambda execution,state,tasks:execution['actions'][aid].update(
                 payload=data(plan.payload), target=plan.target_ref, expected_target=plan.expected_target, plan_digest=digest(plan)))
             row = self.journal.inspect()['state']['execution']['actions'][aid]
-            directory = self.memory.control/'local-actions'/permit.token
-            native = LocalGitExecution(directory, permit.token, local['clock'], create=not directory.exists())
-            port = GitExecutionPort(project.git_port.config, execution=native,
+            port = GitExecutionPort(project.git_port.config,
                 bound_git_directory=Path(local['administration']['directory']['path']),
                 expected_administration=local['administration'], expected_author=local['author'])
             if request.operation == Operation.COMMIT and project.lifecycle is not None:
                 project.lifecycle.before_commit(admission, dict(job, permit=data(permit)), generation)
+            row = self._reserve_stage(admission,aid,request)
+            local = row['local']
+            directory = self.memory.control/'local-actions'/permit.token
+            native = LocalGitExecution(directory,permit.token,local['clock'],create=not directory.exists())
+            port.execution = native
             self.journal.change(lambda execution, state, tasks: execution['actions'][aid].update(status='SUBMITTED'))
             with _MUTEX:
                 provider, fresh, authorization = self._authorize_policy(admission, permit, request)

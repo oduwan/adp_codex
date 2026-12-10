@@ -1116,7 +1116,7 @@ class PersonalCoordinator:
             cfg = Config(root, self.personal.plan["checkout"]["remote"], self.personal.repository_id)
         else:
             cfg = Config.discover(root, remote=self.personal.plan["checkout"]["remote"], repository_id=self.personal.repository_id)
-        local_execution = self.local_execution(permit) if prospective else None
+        local_execution = None
         port = None if prospective else GitExecutionPort(cfg, bound_git_directory=Path(administration(root)['directory']['path']))
         if existing is not None:
             observation = port.observe(existing)
@@ -1127,9 +1127,18 @@ class PersonalCoordinator:
                 return observation
         provider, plan = (self.provider(root, permit, request) if entry is None else
                           self.provider(root, permit, request, _entry=entry))
-        authorization = self.authority.authorize(plan)
-        require(provider._decide(plan, replace(plan, safety=provider._safety(plan.task)), authorization).effect == Effect.ALLOW,
-                "M3 refused the exact local Git effect")
+        if not prospective:
+            authorization = self.authority.authorize(plan)
+            require(provider._decide(plan, replace(plan, safety=provider._safety(plan.task)), authorization).effect == Effect.ALLOW,
+                    "M3 refused the exact local Git effect")
+        else:
+            require(plan.policy_effect == Effect.ALLOW, "M3 refused local Git preparation")
+            # Pin the original material under PREPARATION. The existing LOCAL
+            # watchdog begins only at final effect admission, not discovery.
+            port = GitExecutionPort(cfg,bound_git_directory=Path(self.record()['feature_administration']['directory']['path']),
+                expected_administration=self.record()['feature_administration'],expected_author=self.personal.plan['author'])
+            local_execution = self.local_execution(permit)
+            port.execution = local_execution
         action = {"operation": request.operation, "revision": plan.task.revision, "source_ref": plan.task.source_ref,
             "target": plan.target_ref, "expected_target": plan.expected_target, "payload": data(plan.payload),
             "status": "PREPARED", "observation": None}
@@ -1147,8 +1156,11 @@ class PersonalCoordinator:
         row["actions"][action_key] = action
         self.save(row)
         if prospective:
-            port = GitExecutionPort(cfg, bound_git_directory=Path(row['feature_administration']['directory']['path']),
-                execution=local_execution, expected_author=self.personal.plan['author'])
+            # Clock attachment is a known canonical transition, not a change to
+            # the prepared operands. Refresh its safety binding; submit still
+            # revalidates the full current M3 plan before any native launch.
+            plan = replace(plan,safety=provider._safety(plan.task))
+            authorization = self.authority.authorize(plan)
         self.live()
         try:
             observation = port.submit(action, provider, plan, authorization)
