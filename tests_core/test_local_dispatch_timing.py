@@ -269,4 +269,77 @@ class LocalDispatchTimingTests(unittest.TestCase):
         self.assertEqual(sum(a['operation']==Operation.STAGE for a in c.record()['actions'].values()),1)
 
 
+    def test_two_unbound_predecessors_remain_immutable_before_third_stage(self):
+        from adp.schema import key
+        f = personal.PersonalAttemptRecoveryTests('runTest');f.setUp();self.addCleanup(f.doCleanups)
+        c = f.c;provider = c.provider;interrupted, snapshots = [], {}
+        def unavailable(root,permit,request,**kwargs):
+            if request.operation == Operation.STAGE and len(interrupted)<2:
+                coord = c.record()['coordination']
+                active = c.guard._snapshot(c.task_id,coord['requirement'])[2]['active']
+                self.assertIsNone(active['dispatch_clock']);self.assertNotIn('local_execution',coord)
+                interrupted.append(permit.token)
+                raise OSError('Controlled sequential original preparation interruption')
+            return provider(root,permit,request,**kwargs)
+        original_workers = None;clock_before = None;last_usage = 0
+        with patch.object(c,'provider',side_effect=unavailable):
+            for ordinal in (1,2):
+                with self.assertRaisesRegex(OSError,'sequential original preparation interruption'):f.run_personal()
+                workers = {w['request']['id']:w for w in c.workers.records()}
+                if original_workers is None:
+                    original_workers = workers
+                    clock_before = deepcopy(c.memory.observation()['tasks'][key(c.task_id)]['execution_clock'])
+                else:self.assertEqual(workers,original_workers)
+                coordination = deepcopy(c.record()['coordination'])
+                with invocation_lock(c.memory.control,memory=c.memory):c.reconcile_local()
+                stages = {a['local_attempt']:a for a in c.record()['actions'].values() if a['operation']==Operation.STAGE}
+                for token,original in snapshots.items():
+                    self.assertIn(token,stages,'A later unbound failure overwrote an immutable predecessor')
+                    self.assertEqual(stages[token],original)
+                self.assertEqual(len(stages),ordinal)
+                token = interrupted[-1];action = stages[token]
+                self.assertTrue(action['pre_effect']);self.assertIsNone(action['native']['clock'])
+                self.assertFalse((c.personal.state/'local-actions'/token).exists())
+                facts = action['settlement']['facts']
+                self.assertEqual((facts['dispatch'],facts['stop'],facts['effect'],facts['verdict']),
+                    ('NOT_DISPATCHED','NOT_STARTED','NONE',None))
+                self.assertEqual(facts['predecessor'],None if ordinal==1 else interrupted[0])
+                snapshots[token] = deepcopy(action)
+                item = c.guard._snapshot(c.task_id,coordination['requirement'])[2]
+                self.assertIsNone(item['active']);self.assertIsNone(c.record()['coordination'])
+                self.assertEqual(item['last']['settlement']['lineage']['ordinal'],ordinal)
+                self.assertEqual(set(item['counters'].values()),{0})
+                clock = c.memory.observation()['tasks'][key(c.task_id)]['execution_clock']
+                self.assertEqual(clock['allowance_ms'],clock_before['allowance_ms'])
+                self.assertEqual(clock['open']['id'],clock_before['open']['id'])
+                self.assertGreaterEqual(clock['charged_ms'],clock_before['charged_ms'])
+                self.assertGreaterEqual(clock['open']['observed_ms'],last_usage)
+                last_usage = clock['open']['observed_ms']
+            native, launches, ordinals = LocalGitExecution.run, [], []
+            def actual(execution,argv,environment,packet,limit):
+                result = native(execution,argv,environment,packet,limit)
+                if execution.bound['kind']=='LOCAL':
+                    operation = decode(packet)['action']['operation'];launches.append(operation)
+                    self.assertTrue(execution.stopped()[0]['stop']['capture']['cli_started'])
+                    if operation==Operation.STAGE:
+                        coord = c.record()['coordination']
+                        item = c.guard._snapshot(c.task_id,coord['requirement'])[2]
+                        ordinals.append(item['active']['lineage']['ordinal'])
+                return result
+            with patch.object(LocalGitExecution,'run',actual):
+                self.assertEqual(f.run_personal()['status'],'LOCAL_DRAFT_CODE_REVIEWED')
+        self.assertEqual(launches,[Operation.STAGE,Operation.COMMIT]);self.assertEqual(ordinals,[3])
+        after = {w['request']['id']:w for w in c.workers.records()}
+        self.assertTrue(all(after[token]==worker for token,worker in original_workers.items()))
+        self.assertEqual(len(after),4);self.assertEqual(sum(w['purpose']=='develop' for w in after.values()),1)
+        stages = {a['local_attempt']:a for a in c.record()['actions'].values() if a['operation']==Operation.STAGE}
+        self.assertEqual(len(stages),3)
+        for token,original in snapshots.items():self.assertEqual(stages[token],original)
+        third = next(a for token,a in stages.items() if token not in snapshots)
+        self.assertEqual(third['local_predecessor'],interrupted[-1])
+        clock = c.memory.observation()['tasks'][key(c.task_id)]['execution_clock']
+        self.assertEqual(clock['allowance_ms'],clock_before['allowance_ms'])
+        self.assertGreaterEqual(clock['charged_ms'],clock_before['charged_ms'])
+
+
 if __name__ == '__main__':unittest.main()

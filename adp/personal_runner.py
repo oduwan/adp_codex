@@ -1737,7 +1737,8 @@ class PersonalCoordinator:
             records, bound = [], None
         permit, label = typed(Permit, coordination['permit']), coordination['label']
         action_key, action = self.local_action(label, attempt=permit.token) if any(
-            a.get('local_attempt') == permit.token for a in row['actions'].values()) else (label, None)
+            a.get('local_attempt') == permit.token for a in row['actions'].values()) else (
+                label if label not in row['actions'] else label + ':' + permit.token, None)
         if action is None:
             require(not records, 'Local commands exist without their original effect intent; exact reconciliation is required')
             # Either the original native owner records zero commands, or the
