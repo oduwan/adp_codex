@@ -488,7 +488,8 @@ class GeneralConsumers(unittest.TestCase):
         from adp.git import git
         helper = GeneralAttemptTests('runTest');self.addCleanup(helper.doCleanups)
         f = helper.fixture(runtime=InterruptedRuntime(failures=3),task_ms=300000)
-        for _ in range(3):helper.execute(f,Role.DEVELOPER)
+        for _ in range(3):
+            with self.assertRaises(ADPError):helper.execute(f,Role.DEVELOPER)
         before = deepcopy(f.conductor._task(f.admission)['jobs'])
         self.assertEqual(len(before),3)
         self.assertTrue(all(j['result'] is None for j in before.values()))
@@ -501,7 +502,7 @@ class GeneralConsumers(unittest.TestCase):
         self.assertEqual(f.conductor._task(f.admission)['jobs'],before)
         self.assertIsNone(f.memory.observation()['state']['owner'])
         self.assertEqual(f.runtime.dispatch_count,3)
-        self.assertEqual(f.guard._snapshot(f.admission.task_id,f.identifier)[2]['lineage']['ordinal'],3)
+        self.assertEqual(f.guard._snapshot(f.admission.task_id,f.identifier)[2]['last']['settlement']['lineage']['ordinal'],3)
 
     def test_pure_coordination_handoff_settles_nonexecution_and_original_clock(self):
         from types import SimpleNamespace
