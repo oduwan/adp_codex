@@ -125,8 +125,8 @@ mechanisms and grants no execution.
 each with its actual committed source. Evidence is selected from frozen
 checkpoints and targeted corrected-case reruns; it is not a claim that every raw
 lane was green. The earlier raw runs retain the missing charge-authority
-failures, a corrected exhaustion-fixture expectation, and one general effect run
-that reached its original physical watchdog. The same general control passes in
+failures, a corrected exhaustion-fixture expectation, and the general effect control
+that reached its original physical watchdog in both earlier lanes. The same general control passes in
 both later exact-source runs without a watchdog increase; timing variance is
 not attributed. Every selected final assertion passes, with no SKIP. Editing-
 checkout development runs are excluded. Both scaffold lanes pass.

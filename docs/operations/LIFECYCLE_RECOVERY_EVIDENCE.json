@@ -643,6 +643,14 @@
     "3.11": "PASS",
     "3.12": "PASS"
   },
+  "scaffold_attribution": {
+    "kind": "parent-retained execution tool observation, not a contemporaneous standalone raw-log file",
+    "observed_stdout_each_interpreter": "PASS: ADP Codex portable skill scaffold",
+    "retained_observation_sha256": "6fbdb14ab2bd3712323bbbad9ee31b38989c00bf1e77bcd79a6f03b6c26523ec",
+    "review_boundary": "Reviewers verify source and attribution; no independent scaffold rerun is claimed. Later descendants change documentation only.",
+    "validated_working_tree": "8279ed026dc1b33be8ebefad7f078fb975e0c229",
+    "validation_script_sha256": "f6ea06cc4fae3c28e37a809201dab1f359ba95de3893a70a32ad174d3a5d6f21"
+  },
   "schema_version": 1,
   "source_attribution": [
     "Production is byte-identical at e5541d5, bfaa2fc and 7213e23. Their later descendants strengthen only the exhaustion and role assertions, whose affected cases pass on both interpreters. 006ee6c adds only the existing clock-close call at the factual local-CI human return; its complete affected case passes on both interpreters with an idle-clock assertion.",
