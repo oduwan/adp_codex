@@ -67,3 +67,30 @@ class PersonalNetworkEffectTests(TrackFixture):
         for operation in ('PR','MERGE','REPORT'):
             rows=[row for row in actions.values() if row['operation']==operation]
             self.assertEqual(len(rows),1);self.assertIsNotNone(rows[0]['effect']['facts_checkpoint'])
+
+
+class PersonalCIReportEffectTests(TrackFixture):
+    def enroll(self,ci_transport=None):
+        original=self.plan
+        def selected(*a,**k):
+            self.choices=replace(self.choices,github_ci=True,checks=('unit',),accept_native_job_records=True)
+            return original(*a,**k)
+        with patch.object(self,'plan',side_effect=selected):
+            native_fixtures.PersonalProductAttemptTests.enroll(self,ci_transport)
+
+    def test_ci_enabled_report_uses_exact_preparing_clock_without_refreshing_permit(self):
+        native_observe=CodexExecRuntime.observe
+        self.enroll_track(numbers=(1,))
+        original=patch.object(CodexExecRuntime,'observe',native_observe)
+        original.start();self.addCleanup(original.stop)
+        self.merged();workers=deepcopy(self.c.workers.records());self.assertEqual(len(workers),5)
+        report=PersonalReport(self.c,transport=self.http);self.http.authorize_write=report.write_authorized
+        proposal=report.report_preview()
+        with patch.object(report,'_preparing_authorized',wraps=report._preparing_authorized) as preparing:
+            result=report.report(reviewed=proposal['approval'],authorized=True,authorize_memory=True,
+                assume_quiescence=True,confirm_rules=True)
+            self.assertEqual(result['status'],'REPORTED');self.assertGreater(preparing.call_count,0)
+        row=report.report_record();effect=report.journal.effect_row(row['action'])['effect']
+        self.assertEqual(effect['permit'],row['reservation'])
+        self.assertEqual(self.c.workers.records(),workers)
+        self.assertEqual(len(self.all_pulls),1);self.assertEqual(len(self.all_comments),1)

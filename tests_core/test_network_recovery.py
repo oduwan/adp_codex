@@ -187,3 +187,17 @@ class NetworkRecoveryTests(ProductFixture):
         self.assertEqual(self.c.workers.records(),workers);self.assertEqual(self.c.revision(),sha)
         self.assertEqual(sum(kind=='ref' for kind,_ in self.http.server.mutations),1)
         self.assertEqual(sum(kind!='ref' for kind,_ in self.http.server.mutations),8)
+
+    def test_unadmitted_push_declaration_resumes_same_initial_attempt(self):
+        from adp.errors import ADPError
+        pub=self.ready();approval=pub.preview()['approval'];workers=deepcopy(self.c.workers.records())
+        with patch.object(pub.guard,'begin',side_effect=ADPError('Controlled before PUSH admission')):
+            with self.assertRaises(ADPError):self.publish(approval)
+        identifier=pub.record()['action_id']
+        self.assertIsNone(pub.journal.effect_row(identifier)['effect']['permit'])
+        cold=self.reconnect_publisher()
+        self.assertEqual(self.publish(approval,publisher=cold)['status'],'PUBLISHED_UNACCEPTED')
+        self.assertEqual(cold.record()['action_id'],identifier);self.assertEqual(self.c.workers.records(),workers)
+        facts=cold.journal.effect_prior(identifier,cold.guard)
+        self.assertEqual((facts['predecessor'],facts['effect']),(None,'PRESENT'))
+        self.assertEqual(sum(kind=='ref' for kind,_ in self.http.server.mutations),1)

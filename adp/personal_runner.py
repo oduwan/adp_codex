@@ -1886,6 +1886,7 @@ class PersonalCoordinator:
                 # delivery is UNKNOWN, never a cached PASS or a new observation.
                 from .network_http import require_native_read_stop
                 if hasattr(self.ci_transport,'control'):
+                    self.ci_transport.bind_control(self.memory.control/'network-reads'/digest({'validation':str(self.personal.state/'checks')}))
                     require_native_read_stop(self.ci_transport.control,required=True)
                 gate = {"status": "UNKNOWN", "qualified": False, "reason": "LOST_CHECK_DELIVERY",
                         "missing": self.personal.plan["required_check_names"]}

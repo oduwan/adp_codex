@@ -848,7 +848,9 @@ class PersonalPublication:
             permit = self.initialize(reserve=not prospective)
             row = self.record()
             pending = self.journal.inspect()['state']['execution']['actions'].get(row['action_id'])
-            require(pending is None or 'effect' in pending and pending['status'] == 'PREPARED' and pending['effect']['permit'] is None,
+            require(pending is None or 'effect' in pending and pending['effect']['permit'] is None
+                and (pending['status'] == 'PREPARED' or pending['status'] == 'OBSERVED'
+                    and (pending.get('observation') or {}).get('reference') == 'network:unadmitted'),
                     "An original action appeared before preparation; observe only")
             with self.service.bounded():
                 if prospective:

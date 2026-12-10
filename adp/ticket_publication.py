@@ -302,7 +302,7 @@ class TicketPublisher:
         state, task, item = c.guard._snapshot(task_id, rid)
         if 'effect' in row:
             identifier = next(aid for aid,value in c.journal.inspect()['state']['execution']['ticket_effects'].items()
-                if value['effect']['permit'] is not None and value['effect']['permit']['token'] == permit.token)
+                if 'effect' in value and value['effect']['permit'] is not None and value['effect']['permit']['token'] == permit.token)
             facts = self._settle(identifier,row)
             require(facts['effect'] == 'PRESENT' and facts['stop'] == 'STOPPED','Original ticket effect is not factually settled')
         elif item["active"] is not None:

@@ -519,7 +519,7 @@ class ExecutionJournal:
             self.set_effect(identifier,clock=bound)
         return typed(Permit, self.effect_row(identifier)['effect']['permit'])
 
-    def effect_prior(self, identifier, guard):
+    def effect_prior(self, identifier, guard, *, recover=False):
         row = self.effect_row(identifier);effect = row['effect']
         if effect['permit'] is None:return None
         token = effect['permit']['token']
@@ -534,7 +534,7 @@ class ExecutionJournal:
                 item=original['progress_guard']['requirements'][effect['seed']['requirement']]
                 recorded=((item['active'] or {}).get('facts') if (item['active'] or {}).get('id') == token else
                     (item['last'] or {}).get('settlement',{}).get('facts'))
-            if recorded != latest:
+            if recorded != latest and recover:
                 self.set_effect(identifier,facts_checkpoint=self.memory.observation()['checkpoint'])
             return latest
         if effect['facts_checkpoint'] is not None:
@@ -546,7 +546,7 @@ class ExecutionJournal:
         facts = ((item['active'] or {}).get('facts') if (item['active'] or {}).get('id') == token else
             (item['last'] or {}).get('settlement', {}).get('facts'))
         if facts is None or facts['attempt'] != token:return None
-        if effect['facts_checkpoint'] is None:
+        if effect['facts_checkpoint'] is None and recover:
             checkpoint = self.memory.observation()['checkpoint']
             self.set_effect(identifier,facts_checkpoint=checkpoint)
         return facts
@@ -595,7 +595,7 @@ class ExecutionJournal:
         from .discovery_schema import typed
         from .guard_types import Permit
         row = self.effect_row(identifier);effect = row['effect']
-        prior = self.effect_prior(identifier, guard)
+        prior = self.effect_prior(identifier, guard,recover=True)
         if prior is not None and prior['stop'] != 'UNKNOWN' and prior['effect'] not in ('UNKNOWN','CONFLICTING'):
             return prior
         facts = self.effect_facts(identifier, service)
@@ -660,7 +660,7 @@ class ExecutionJournal:
         require(action["status"] == "OBSERVED" and action["observation"] == data(observed),
                 "Accounting needs the original independently observed effect")
         if 'effect' in action:
-            facts = self.effect_prior(identifier, guard)
+            facts = self.effect_prior(identifier, guard,recover=True)
             action=self.effect_row(identifier)
             require(facts is not None and facts['attempt'] == permit.token and facts['effect'] == 'PRESENT'
                 and facts['stop'] == 'STOPPED', 'Original external effect lacks authentic factual settlement')

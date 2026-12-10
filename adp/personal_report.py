@@ -87,7 +87,8 @@ class PersonalReport(PersonalProduct):
                 and coordination["action"] == active["action"] and coordination["context"] == active["context"]
                 and active["action"]["actor"] == "personal:coordinator" and active["action"]["kind"] == "CHECK"
                 and active["action"]["hypothesis"] == "personal:personal-report:" + row["action"]
-                and item["mode"] in ("normal", "running") and item["sequence"] == permit.decision.baseline.sequence
+                and item["mode"] in ("normal", "running")
+                and (declared is not None or item["sequence"] == permit.decision.baseline.sequence)
                 and ('lineage' in active and self.guard._attempt_remaining(active['dispatch_clock'] or active['preparation_clock']) > 0
                     and self.guard._task_remaining(task,require_active=True) > 0
                     or 'lineage' not in active and active["started"] <= self.clock() < active["deadline"]),
