@@ -239,7 +239,9 @@ class ProductFlowTests(ProductFixture):
         self.assertEqual(self.mutations("PUT"), [])
 
     def test_draft_creation_exact_repo_head_base_body_marker(self):
-        pull = self.draft()
+        with patch.object(self.forge,'observe',wraps=self.forge.observe) as observed:
+            pull = self.draft()
+            self.assertEqual(observed.call_count,1)  # Existing callback commits the qualified observation.
         self.assertEqual(pull["id"], "101")
         item = self.server.pulls[0]
         self.assertTrue(item["draft"])

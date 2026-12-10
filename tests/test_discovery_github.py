@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from adp.discovery import DependencyPlanner
 from adp.discovery_github import (API, FixtureTransport, GitHubDiscoveryAdapter,
-    GitHubHTTPTransport, Response, _NoRedirect)
+    GitHubHTTPTransport, Response)
 from adp.discovery_schema import digest, key, load_snapshot
 from adp.discovery_types import Status
 from adp.errors import ADPError
@@ -78,18 +78,21 @@ class GitHubDiscoveryTests(unittest.TestCase):
 
     def test_authenticated_transport_has_fixed_origin_get_and_no_redirects(self):
         transport = GitHubHTTPTransport("synthetic-test-token")
-        response = io.BytesIO(b'{"id":1}')
-        response.code, response.headers = 200, {}
-        with patch.object(transport._opener, "open", return_value=response) as opened:
-            observed = transport.get("/repos/alpha/product")
-        request = opened.call_args.args[0]
-        self.assertEqual(request.get_method(), "GET")
-        self.assertEqual(request.full_url, API + "/repos/alpha/product")
+        import base64,json
+        response = json.dumps(dict(status=200,headers=[],body_base64=base64.b64encode(b'{"id":1}').decode())).encode()
+        with patch('adp.network_http.supervised_output',return_value=response) as opened:
+            observed = transport.get('/repos/alpha/product')
+        request = json.loads(opened.call_args.args[0])
+        self.assertEqual((request['method'],request['path'],request['profile']),('GET','/repos/alpha/product','discovery'))
+        self.assertEqual(opened.call_args.kwargs['child'],'bounded_http_child.py')
         self.assertEqual(observed.status, 200)
         for route in ("https://evil.invalid/steal", "/repos/a/b/../../users", "/repos/a/b?token=secret%0a", "/graphql"):
             with self.subTest(route=route), self.assertRaises(ADPError):
                 transport.get(route)
-        self.assertIsNone(_NoRedirect().redirect_request(None, None, 302, "", {}, "https://evil.invalid"))
+        redirect=json.dumps(dict(status=302,headers=[['Location','https://evil.invalid']],body_base64='')).encode()
+        with patch('adp.network_http.supervised_output',return_value=redirect) as opened:
+            with self.assertRaises(ADPError):transport.get('/repos/alpha/product')
+            self.assertEqual(opened.call_count,1)
 
     def test_permission_failure_marks_unknown_without_retry_or_empty_inventory(self):
         path = "/repos/alpha/product/issues/1/dependencies/blocked_by?per_page=100&page=1"

@@ -345,13 +345,13 @@ class RuntimeLimitsTests(unittest.TestCase):
         settings = load_runtime_limits(self.write({"request_timeout_seconds":3}))
         for cls in (GitHubHTTPTransport,PersonalGitHubRead,GitHubValidationHTTP,GitHubMutationTransport):
             client = cls("synthetic-not-a-credential",runtime_settings=settings)
-            with self.subTest(cls=cls.__name__), patch.object(client._opener,"open",return_value=Reply()) as observed:
+            with self.subTest(cls=cls.__name__), patch("adp.network_http.bounded_http",return_value=(200,b'{}',())) as observed:
                 if cls is GitHubMutationTransport: client.request("GET","/repos/owned/disposable")
                 elif cls is GitHubValidationHTTP: client.get("/repos/owned/disposable",seconds=30)
                 elif cls is PersonalGitHubRead: client.get("/user")
                 else: client.get("/repos/owned/disposable")
-                self.assertGreater(observed.call_args.kwargs["timeout"],0)
-                self.assertLessEqual(observed.call_args.kwargs["timeout"],3)
+                self.assertGreater(observed.call_args.args[-1],0)
+                self.assertLessEqual(observed.call_args.args[-1],3)
 
     def test_cli_read_clients_share_one_configuration_load(self):
         from adp.personal_cli import _read_transports
@@ -428,7 +428,7 @@ class RuntimeLimitsTests(unittest.TestCase):
         clock=Clock(); settings=RuntimeSettings(RuntimeLimits(10,40,64))
         transport=GitHubMutationTransport("synthetic",runtime_settings=settings)
         key="a"*64; body="Product\n\n"+GitHubForgeBackend.marker(key)
-        item={"body":body,"number":10,"html_url":"https://github.com/owned/disposable/pull/10"}
+        item={"id":9,"user":{"id":91},"body":body,"number":10,"html_url":"https://github.com/owned/disposable/pull/10"}
         detail={**item,"title":"Product","draft":True,
             "head":{"sha":"b"*40,"ref":"work/task","repo":{"id":17,"full_name":"owned/disposable"}},
             "base":{"ref":"trunk","repo":{"id":17,"full_name":"owned/disposable"}}}
@@ -440,13 +440,13 @@ class RuntimeLimitsTests(unittest.TestCase):
             def __exit__(self,*a):pass
             def read(self,_):return json.dumps(self.payload).encode()
         def respond(*a,**k):
-            clock.advance(9);return Reply(replies.pop(0))
-        forge=GitHubForgeBackend("owned/disposable","17",transport,None)
+            clock.advance(9);return 200,json.dumps(replies.pop(0)).encode(),()
+        forge=GitHubForgeBackend("owned/disposable","17",transport,None,actor_id=91)
         payload={"body":"Product","revision":"b"*40,"title":"Product","draft":True,
                  "base_ref":"refs/heads/trunk","head_ref":"refs/heads/work/task"}
-        with patch("time.monotonic",clock),patch.object(transport._opener,"open",side_effect=respond) as requests:
+        with patch("time.monotonic",clock),patch("adp.network_http.bounded_http",side_effect=respond) as requests:
             with self.assertRaises(ADPError): forge.observe(key,Operation.PR,payload)
         self.assertEqual(requests.call_count,5)
-        self.assertEqual(requests.call_args.kwargs["timeout"],4)
+        self.assertEqual(requests.call_args.args[-1],4)
         self.assertEqual(forge.runtime_measurements[-1]["transport_calls"],5)
         self.assertEqual(forge.runtime_measurements[-1]["wall_seconds"],45)

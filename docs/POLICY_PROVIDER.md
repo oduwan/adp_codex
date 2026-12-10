@@ -57,3 +57,9 @@ independent semantic report. An infrastructure retry keeps that request/round
 and spends the fixed physical allowance, not another semantic investigation.
 No automatic Personal Forensic backend or general all-role adapter is supplied
 by this shared-interface change.
+
+Issue #120 prospective network/effect adapters reuse these B/C/D owners. See
+[network effect recovery](operations/NETWORK_EFFECT_RECOVERY.md) for original
+native stop/claim facts, three-attempt successors, late settlement, provider
+guarantees and legacy boundaries. This engineering candidate grants no live
+execution, installation, acceptance or release authority.

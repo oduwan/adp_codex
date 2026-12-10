@@ -212,3 +212,9 @@ Every interrupted effect must match its exact durable intent and checkpoint;
 reconciliation grants account only for that effect, never a new attempt or
 execution window. Full boundaries and operator steps are in
 [personal recovery](operations/PERSONAL_RECOVERY.md).
+
+Issue #120 prospective network/effect adapters reuse these B/C/D owners. See
+[network effect recovery](operations/NETWORK_EFFECT_RECOVERY.md) for original
+native stop/claim facts, three-attempt successors, late settlement, provider
+guarantees and legacy boundaries. This engineering candidate grants no live
+execution, installation, acceptance or release authority.

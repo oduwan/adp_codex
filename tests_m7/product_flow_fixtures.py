@@ -61,14 +61,15 @@ class ProductServer:
         if method == "POST" and path == base + "/pulls":
             repository = {"id": 17, "node_id": "R_product", "full_name": "demo/project"}
             number = len(self.pulls) + 1
-            item = {"number": number, "id": 100 + number, "html_url": f"https://github.com/demo/project/pull/{number}",
+            item = {"number": number, "id": 100 + number, "node_id": "PR-controlled-"+str(number), "user":{"id":91}, "html_url": f"https://github.com/demo/project/pull/{number}",
                 "title": body["title"], "body": body["body"], "draft": body["draft"], "state": "open", "merged": False,
                 "head": {"ref": body["head"], "sha": run(self.f.root, "rev-parse", "HEAD"), "repo": repository},
                 "base": {"ref": body["base"], "sha": run(self.f.remote, "rev-parse", "refs/heads/trunk"), "repo": repository}}
             self.pulls.append(item)
             result = item
         elif method == "POST" and path.endswith("/comments"):
-            result = {"body": body["body"], "html_url": "https://github.com/demo/project/issues/1#issuecomment-7"}
+            result = {"id":7,"user":{"id":91},"issue_url":"https://api.github.com/repos/demo/project/issues/1",
+                "body": body["body"], "html_url": "https://github.com/demo/project/issues/1#issuecomment-7"}
             self.comments.append(result)
         elif method == "PUT":
             item = self.pulls[0]
@@ -143,6 +144,7 @@ class ProductFixture(ExecutionFixture):
         self.server = ProductServer(self)
         self.service = GitHubCAS(self.target, self.server)
         self.forge = GitHubProductForge(self.service, self.conductor.journal, self.authority)
+        self.forge.actor_id = 91  # Explicit controlled provider actor, not an inferred installation user.
         self.admission = self.admissions[0]
         # Freeze/prepare the actual fixture issue at the initial code SHA.
         snapshot, _ = discover_fixture([issue(1, name="demo/project"), issue(2, name="demo/project")], name="demo/project")

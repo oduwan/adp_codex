@@ -181,7 +181,7 @@ class NetworkHTTPTests(unittest.TestCase):
                 "\nif p==0:\n os.setsid();open(" + repr(str(path)) + ", 'w').write(str(os.getpid()));time.sleep(60)"
                 "\nelse: time.sleep(60)\n")
             argv = (sys.executable, "-I", "-B", "-c", program)
-            parent_clock, normal_io = [1000.0], []
+            parent_clock, normal_io = [real_time()], []
             def started(*args, **kwargs):
                 process = real_popen(*args, **kwargs)
                 # Real detach/reap, deterministic parent-time consumption.

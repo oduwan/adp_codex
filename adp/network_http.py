@@ -6,6 +6,8 @@ provider. Only a caller's separately qualified exact operation may use it.
 from __future__ import annotations
 
 import base64
+import contextvars
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import math
@@ -25,8 +27,152 @@ from .execution_ports import UnconfirmedValidation, supervised_validation, valid
 from .network_http_child import (MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, MAX_RESPONSE_BYTES,
     UPDATE_REFS_MUTATION, validate_request)
 from .schema import decode, fields, require
-from .runtime_limits import (BudgetRefusal, DIAGNOSTIC_REASONS, current_request, measured, reached,
+from .runtime_limits import (AuthorizationPredicate,authorization_require,BudgetRefusal, DIAGNOSTIC_REASONS, current_request, measured, reached,
     request_allowance, request_remaining, settings_for)
+
+
+# Only an existing external-effect owner installs this private request binding.
+# Ordinary GETs have no canonical transaction or persistent request history.
+_native_owner = contextvars.ContextVar('adp-native-http-owner', default=None)
+
+
+@contextmanager
+def native_request_owner(directory):
+    token = _native_owner.set(directory)
+    try:
+        yield
+    finally:
+        _native_owner.reset(token)
+
+
+def native_read_stopped(directory,*,required=False):
+    """Original current slot only; absence after an inflight read is UNKNOWN."""
+    directory=Path(directory)
+    files=tuple(directory/name for name in ('http.json','http-stop.json','http-output.bin'))
+    if not any(path.exists() for path in files):return not required
+    try:
+        intent,stop=native_request_facts(directory)
+        return intent is not None and (intent['phase'] == 'NOT_LAUNCHED' or stop is not None)
+    except (ADPError,OSError,KeyError,TypeError):return False
+
+
+def require_native_read_stop(directory,*,required=False):
+    if not native_read_stopped(directory,required=required):
+        raise UnconfirmedValidation('network:original-read',str(Path(directory)/'http-stop.json'))
+
+
+def bind_native_control(client,directory):
+    from .config import safe_path
+    from .discovery_schema import digest
+    directory=safe_path(Path(directory))
+    path=directory/'native-http'/digest({'owner':str(directory)})/'current'
+    old=getattr(client,'control',None)
+    if old is not None and old != path:require_native_read_stop(old,required=old.exists())
+    client.control=path
+
+
+def native_read_contexts(control):
+    from .discovery_schema import digest
+    return tuple('http:'+digest({'owner':str(path)}) for path in (Path(control)/'network-reads').rglob('current')
+        if not native_read_stopped(path,required=True))
+
+
+@contextmanager
+def native_read_owner(directory):
+    """One current request at an existing owner, without request history."""
+    from .config import safe_path
+    from .storage import mkdir_private
+    directory=safe_path(Path(directory));existed=directory.exists()
+    mkdir_private(directory,parents=True,exist_ok=True)
+    require_native_read_stop(directory,required=existed)
+    with native_request_owner(directory):yield
+
+
+def native_request_facts(directory, role='http'):
+    """Original exact native stop/capture, never an elapsed-time inference."""
+    from .config import load_json
+    directory = Path(directory)
+    intent_path = directory / (role + '.json')
+    if not intent_path.exists():
+        return None, None
+    intent = load_json(intent_path, 8192, protected=True)
+    require(intent['owner'] == directory.parent.name and intent['request'] == directory.name
+        and intent['role'] == role, 'Original native request/parent binding differs')
+    stop_path = directory / (role + '-stop.json')
+    if intent['phase'] == 'NOT_LAUNCHED':
+        require(not stop_path.exists(), 'Positive native nonlaunch conflicts with a stop receipt')
+        return intent, None
+    try:
+        stop = load_json(stop_path, 8192, protected=True)
+        pid = intent['pid'] if intent['pid'] is not None else stop.get('pid')
+        stop = validation_stopped(stop_path, intent['subject'], pid)
+        require(type(pid) is int and pid > 0, 'Original supervisor identity is missing')
+        if role == 'http':
+            capture = stop.get('capture', {})
+            require(capture.get('launch_nonce') == intent['nonce'] and capture.get('domain') == intent['domain']
+                and type(capture.get('started_ms')) is int and type(capture.get('stopped_ms')) is int
+                and capture['stopped_ms'] >= capture['started_ms'] >= intent['started_ms'],
+                'Original native clock or capture identity differs')
+        return intent, stop
+    except (ADPError, OSError):
+        return intent, None
+
+
+def native_response(directory):
+    """Authenticate the original HTTP output; credential output is never saved."""
+    intent, stop = native_request_facts(directory)
+    require(stop is not None and stop['status'] == 'EXITED' and stop['cli_exit'] == 0,
+        'Original HTTP response has no authentic successful native stop')
+    from .config import safe_path
+    path = safe_path(Path(directory) / 'http-output.bin')
+    import stat
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, 'rb') as stream:
+        metadata = os.fstat(stream.fileno())
+        require(stat.S_ISREG(metadata.st_mode) and metadata.st_uid == os.getuid()
+            and stat.S_IMODE(metadata.st_mode) == 0o600 and metadata.st_nlink == 1
+            and metadata.st_size <= MAX_OUTPUT_BYTES, 'Unsafe original native HTTP capture')
+        raw = stream.read(MAX_OUTPUT_BYTES + 1)
+    capture = stop['capture']
+    require(type(capture) is dict and type(capture.get('bytes')) is int
+        and type(capture.get('sha256')) is str, 'Original HTTP capture metadata is unavailable')
+    require(len(raw) <= MAX_OUTPUT_BYTES and capture['bytes'] == len(raw)
+        and capture['sha256'] == hashlib.sha256(raw).hexdigest(), 'Original HTTP output differs from stopped capture')
+    return raw
+
+
+@contextmanager
+def _http_supervision(child_argv, seconds, deadline, payload, role):
+    directory = _native_owner.get()
+    if directory is None:
+        with supervised_validation(child_argv, max(1, math.ceil(seconds)), monotonic_deadline=deadline) as value:
+            yield (*value, None)
+        return
+    from .discovery_schema import digest
+    from .runtime_limits import clock_domain
+    from .schema import encode
+    from .storage import atomic
+    nonce = uuid.uuid4().hex
+    started_ms = int(time.monotonic() * 1000)
+    subject = digest(dict(argv=child_argv, input=hashlib.sha256(payload).hexdigest(), nonce=nonce,
+        owner=directory.parent.name, request=directory.name, role=role))
+    intent = dict(subject=subject, nonce=nonce, phase='STARTING', pid=None, domain=clock_domain(),
+        started_ms=started_ms, deadline_ms=int(deadline * 1000), owner=directory.parent.name, request=directory.name, role=role)
+    reusable=directory.name == 'current'  # The existing observation owner's single read slot.
+    atomic(directory / (role + '.json'), encode(intent), replace=reusable)
+    if reusable:
+        # The new exact STARTING identity is durable before retiring old stopped files.
+        # A crash cannot turn the old receipt into this request's stop proof.
+        for name in (role+'-stop.json',role+'-output.bin'):
+            path=directory/name
+            if path.exists():path.unlink()
+    stop_path = directory / (role + '-stop.json')
+    argv = (sys.executable, '-I', '-B', str(Path(__file__).with_name('execution_supervisor.py')),
+        '--receipt', str(stop_path), '--request-digest', subject, '--seconds', str(max(1, math.ceil(seconds))),
+        '--monotonic-deadline', str(deadline),
+        *(('--output', str(directory / 'http-output.bin'), '--output-bytes', str(MAX_OUTPUT_BYTES),
+            '--output-samples', '1000', '--launch-nonce', nonce) if role == 'http' else ()), '--', *child_argv)
+    yield argv, stop_path, subject, intent
 
 
 @dataclass(frozen=True)
@@ -219,8 +365,9 @@ class GitHubHTTPTransport:
             require(self._scope_subject is None or subject == self._scope_subject,
                     "Pinned credential cannot be changed")
             now = self._clock()
-            require(type(now) is int and value.issued_at <= now < value.expires_at
-                    and (self._last_clock is None or now >= self._last_clock), "Installation credential is not current")
+            authorization_require(type(now) is int and value.issued_at <= now < value.expires_at
+                    and (self._last_clock is None or now >= self._last_clock), "Installation credential is not current",
+                    'CREDENTIAL_BINDING',phase='CREDENTIAL',clock='CONSENT_UTC')
             evidence = value.evidence
             require(type(evidence) is Attestation and evidence.subject == subject
                     and self._authority is not None and callable(getattr(self._authority, "verify", None)),
@@ -231,12 +378,15 @@ class GitHubHTTPTransport:
                 raise
             except Exception as error:
                 raise NetworkUncertain("Credential verification did not complete", reason="CREDENTIAL_UNAVAILABLE", cause=error) from None
-            require(verified is True, "Authenticated issuance scope is required")
+            authorization_require(verified is True, "Authenticated issuance scope is required",'CREDENTIAL_BINDING',phase='CREDENTIAL')
             self._scope_subject = subject
             self._last_clock = now
             return value
         except (BudgetRefusal, UnconfirmedValidation, NetworkUncertain):
             raise
+        except AuthorizationPredicate as predicate:
+            if predicate.boundary is not None:raise
+            raise NetworkTransportError('Verified installation credential is unavailable',reason='CREDENTIAL_UNAVAILABLE') from None
         except Exception:
             # Never include token, private proof/subject, issuer response or a
             # verifier exception in an error. A credential proves no M3 rights.
@@ -259,7 +409,7 @@ class GitHubHTTPTransport:
             seconds = min(seconds, self.runtime_settings.limits.request_timeout_seconds)
             raw_body = self.validator(method, path, body, seconds)
             reason = "TRANSPORT_UNSUPPORTED"
-            require(_supported(), "Bounded HTTPS supervisor unavailable")
+            authorization_require(_supported() is True,"Bounded HTTPS supervisor unavailable",'REQUEST_BOUNDARY',phase='HTTP_LAUNCH')
             value = self._verified_scope()
             reason = "RECIPIENT_UNVERIFIED"
             require(self._binding == (value.repository_node_id, value.repository_ids[0]),
@@ -289,6 +439,12 @@ class GitHubHTTPTransport:
             return Response(reply["status"], raw)
         except BudgetRefusal:
             raise
+        except AuthorizationPredicate as predicate:
+            if predicate.boundary is not None:
+                try:nonlaunch=RequestNotLaunched(predicate)
+                except ADPError:raise NetworkUncertain('Original preflight has unresolved nested provenance',cause=predicate) from None
+                raise nonlaunch from None
+            raise NetworkTransportError('Current native HTTP preflight refused',reason=reason) from None
         except (UnconfirmedValidation, NetworkTransportError, NetworkUncertain):
             raise
         except (ADPError, ValueError, TypeError, OSError, RecursionError, UnicodeError):
@@ -305,24 +461,43 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
     request_allowance(seconds)
     require(role in ("http", "credential"), "Unsupported supervised request role")
     deadline = time.monotonic() + seconds
+    from .runtime_limits import current_budget, current_request
+    budget, request = current_budget(), current_request()
+    if budget is not None:deadline = min(deadline, budget.end)
+    if budget is not None and request is not None and request.get('deadline_seconds') is not None:
+        deadline = min(deadline,budget.started + request['deadline_seconds'])
     if environment is not None:
         require(type(environment) is dict and set(environment) <= {"LANG", "LC_ALL", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"}
                 and all(type(v) is str and len(v) <= 4096 and "\0" not in v for v in environment.values()),
                 "Unsupported private credential environment")
     child_argv = _child_argv() if child == "network_http_child.py" else _child_argv(child)
-    with supervised_validation(child_argv, max(1, math.ceil(seconds))) as (argv, stop_path, subject):
-        remaining = request_remaining(deadline, no_transport=True)
+    with _http_supervision(child_argv, seconds, deadline, payload, role) as (argv, stop_path, subject, native):
         reached(role + ".supervision_requested")
         process = None
         try:
+            remaining = request_remaining(deadline, no_transport=True)
             # The supervisor must survive cancellation during interpreter
             # startup, before it can install handlers and write its stop proof.
             # The child inherits this thread's mask; the parent restores its
             # exact mask immediately, without changing the request deadline.
             from .execution_supervisor import launch_mask
-            with launch_mask():
-                process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL, env=_environment() if environment is None else environment, start_new_session=True)
+            try:
+                with launch_mask():
+                    process = subprocess.Popen(argv, stdin=subprocess.PIPE,
+                        stdout=subprocess.DEVNULL if native is not None and role == 'http' else subprocess.PIPE,
+                        stderr=subprocess.DEVNULL, env=_environment() if environment is None else environment, start_new_session=True)
+            except OSError:
+                if native is not None and process is None:
+                    from .schema import encode
+                    from .storage import atomic
+                    native.update(phase='NOT_LAUNCHED')
+                    atomic(_native_owner.get() / (role + '.json'), encode(native))
+                raise
+            if native is not None:
+                from .schema import encode
+                from .storage import atomic
+                native.update(phase='RUNNING', pid=process.pid)
+                atomic(_native_owner.get() / (role + '.json'), encode(native))
             reached(role + ".supervisor_launched")
             try:
                 # Popen and interpreter startup spend the same allowance.
@@ -338,15 +513,23 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
                 reached(role + ".child_exit_observed")  # No launch-time/on-wire inference.
             require(observed["status"] == "EXITED" and observed["cli_exit"] == 0
                     and process.returncode == 0, "Trusted HTTP request did not return a confirmed result")
+            if native is not None and role == 'http':
+                output = native_response(_native_owner.get())
             require(len(output) <= MAX_OUTPUT_BYTES, "Trusted HTTP output exceeds bound")
             return output
         except BudgetRefusal as error:
+            if process is None and native is not None:
+                from .schema import encode
+                from .storage import atomic
+                native.update(phase='NOT_LAUNCHED')
+                atomic(_native_owner.get() / (role + '.json'), encode(native))
             if process is not None:
                 try:
                     _stop(process, stop_path, subject)
                 except UnconfirmedValidation:
                     reached(role + ".stop_unconfirmed", reason="TRANSPORT_STOP_UNCONFIRMED")
                     raise
+
                 reached(role + ".stop_confirmed")
                 error.transport_stopped = True  # This exact supervisor's authenticated stop only.
             raise
@@ -370,3 +553,34 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
                 except UnconfirmedValidation:
                     reached(role + ".stop_unconfirmed", reason="TRANSPORT_STOP_UNCONFIRMED")
                     raise
+
+
+def bounded_http(profile, token, method, path, body, seconds, *, control=None):
+    """Finite native boundary for the four existing synchronous HTTP ports.
+
+    Their callers retain their original admission, route validation and response
+    semantics. A missing authenticated stop propagates; it is never unavailable
+    success or authority to retry a mutation.
+    """
+    payload = json.dumps(dict(kind='http', profile=profile, token=token, method=method,
+        path=path, body=body, seconds=seconds), separators=(',', ':')).encode()
+    require(len(payload) <= MAX_INPUT_BYTES, 'Private HTTP input exceeds bounds')
+    try:
+        with native_read_owner(control) if control is not None else nullcontext():
+            output = supervised_output(payload, seconds, child='bounded_http_child.py')
+    except NetworkTransportError:
+        return 0, b'', ()  # This primitive raises this only with established stop/nonlaunch.
+    value = decode(output, MAX_OUTPUT_BYTES)
+    fields(value, 'status body_base64 headers')
+    require(type(value['status']) is int and 100 <= value['status'] <= 599
+        and not 300 <= value['status'] <= 399, 'Unsupported native HTTP status')
+    try:
+        raw = base64.b64decode(value['body_base64'], validate=True)
+    except (ValueError, TypeError):
+        raise ADPError('Invalid native HTTP response') from None
+    require(len(raw) <= MAX_RESPONSE_BYTES, 'Native HTTP response exceeds bounds')
+    headers = value['headers']
+    require(type(headers) is list and len(headers) <= 128 and all(type(h) is list and len(h) == 2
+        and all(type(v) is str for v in h) for h in headers)
+        and sum(len(k) + len(v) for k,v in headers) <= 65536, 'Invalid native HTTP headers')
+    return value['status'], raw, tuple((k.lower(), v) for k,v in headers)

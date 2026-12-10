@@ -95,6 +95,7 @@ class GitHubProductForge(GitHubForgeBackend):
         target = service.target
         require(journal.memory.repository_id == target.memory_id, "Forge/memory repository differs")
         service.bind_control(journal.memory.control)
+        service.bind_journal(journal)
         super().__init__(target.owner + "/" + target.name, str(target.database_id), _Responses(service), authority,
             head_ref=target.ref if personal else None)
         self.service, self.journal = service, journal
@@ -102,6 +103,35 @@ class GitHubProductForge(GitHubForgeBackend):
 
     def unconfirmed_contexts(self):
         return self.service.unconfirmed_contexts()
+
+    def _actor_matches(self, key, item):
+        if self.service.personal_context is not None:
+            self.actor_id = self.service.personal_context[1]['account_id']
+        if self.actor_id is None and key not in self._native_created:
+            # Installation scope does not name a GitHub user. Only the original
+            # successful native creation response can supply that provenance.
+            from .network_http import native_response
+            import base64,json
+            try:
+                row = self.service._effect_record(key)
+                final = row['final_request']
+                require(final is not None and final['method'] == 'POST', 'Original creation request is missing')
+                url = item.get('html_url','')
+                if '/pull/' in url:
+                    route = self.service.target.api + '/pulls'
+                else:
+                    match = re.fullmatch(re.escape(self.service.target.endpoint) + r'/issues/([1-9][0-9]*)#issuecomment-[1-9][0-9]*',url)
+                    require(match is not None,'Original native comment target is unknown')
+                    route = self.service.target.api + '/issues/' + match[1] + '/comments'
+                require(final['route'] == route,'Original native creation route differs')
+                reply = json.loads(native_response(self.service.effect_path(key)/final['nonce']))
+                require(reply.get('status') in (200,201),'Original native creation response was not successful')
+                raw = json.loads(base64.b64decode(reply['body_base64'],validate=True))
+                self._native_created[key] = dict(id=raw.get('id'),url=raw.get('html_url'),
+                    actor=(raw.get('user') or {}).get('id'),body_digest=digest(raw.get('body')))
+            except (ADPError,OSError,ValueError,KeyError,TypeError,AttributeError):
+                return False
+        return super()._actor_matches(key,item)
 
     def _canonical(self, key, operation, payload):
         observed = self.journal.inspect()
@@ -127,6 +157,7 @@ class GitHubProductForge(GitHubForgeBackend):
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(encode(claim)); stream.flush(); os.fsync(stream.fileno())
         sync_directory(self.journal.memory.control)
+        self.service.declare_effect(key, claim, bound=row.get('effect',{}).get('clock'))
         ticket = object()
         self._dispatches[ticket] = (key, claim)
         return ticket
@@ -254,7 +285,7 @@ class GitHubProductForge(GitHubForgeBackend):
                 {"acknowledged": known, "digest": digest(raw)}, stop, context, target=self.service.target)
             if known:
                 reached("effect.acknowledged")
-        with self.service.bounded():
+        with self.service.effect(key, claim, bound=row.get('effect',{}).get('clock')), self.service.bounded():
             if operation != Operation.MERGE:
                 return super().submit(key, operation, payload, authorization=authorization, plan_digest=plan_digest,
                     before_mutation=validate, response_handoff=response_handoff, on_observation=on_observation)

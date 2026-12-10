@@ -445,6 +445,7 @@ class ProjectValidation:
 
     def observe(self, phase: Phase, *, authorization: Authorization, pull=None, budget_ms=1000, _plan=None) -> EvidenceGate:
         require(type(budget_ms) is int and 1 <= budget_ms <= 300000, "Invalid observation deadline")
+        self._native_observation_stop()
         request = self.request(phase, authorization=authorization, pull=pull, _plan=_plan)
         return self._observe_request(request, authorization, budget_ms, current=request)
 
@@ -456,6 +457,7 @@ class ProjectValidation:
         """
         require(type(original) in (EvidenceRequest, CandidateEvidenceRequest), "Actual retained check request required")
         require(type(budget_ms) is int and 1 <= budget_ms <= 300000, "Invalid observation deadline")
+        self._native_observation_stop()
         current = self.request(original.phase, authorization=authorization, pull=original.pull)
         old, new = data(original), data(current)
         old.pop("policy_digest"); new.pop("policy_digest")
@@ -465,7 +467,27 @@ class ProjectValidation:
         self._verify(evidence, "reobserve", reobservation_subject(original, current, state["action_key"]))
         return self._observe_request(original, authorization, budget_ms, current=current)
 
+    def _native_observation_stop(self):
+        from .project_validation_github import GitHubEvidenceSource,GitHubValidationHTTP
+        if type(self.source) is not GitHubEvidenceSource or type(self.source.transport) is not GitHubValidationHTTP:return
+        from .memory import Memory
+        from .execution_memory import QueuedMemory
+        from .network_http import require_native_read_stop
+        from .storage import atomic
+        memory=getattr(getattr(self.provider.safety,'guard',None),'memory',None)
+        owner=(memory.control/'network-reads'/digest({'validation':str(self.directory)})
+            if isinstance(memory,(Memory,QueuedMemory)) else self.directory)
+        self.source.transport.bind_control(owner)
+        with locked(self.directory):
+            for path in self.directory.glob('*.json'):
+                state=load_json(path);self._validate_state(state)
+                if state['inflight']:
+                    require_native_read_stop(self.source.transport.control,required=True)
+                    state['inflight']=False
+                    atomic(path,encode(state))  # Factual stop only, no cached result or observation refund.
+
     def _observe_request(self, request, authorization, budget_ms, *, current):
+        from .execution_ports import UnconfirmedValidation
         with locked(self.directory):
             state = self._state(request)
             if state["observations"] >= self.maximum_observations:
@@ -491,6 +513,8 @@ class ProjectValidation:
                     state["trigger"] = "RECONCILED"
                     state["reconciliation"] = {"request": state["request"], "action_key": state["action_key"],
                         "observation": state["last_digest"], "observed_at": observed.observed_at}
+            except UnconfirmedValidation:
+                raise  # Retain original inflight ownership; no follow-up observation.
             except (ADPError, OSError, ValueError, TypeError, KeyError, AttributeError):
                 gate = self._unknown(request, "UNVERIFIED_OR_UNAVAILABLE_PROJECT_EVIDENCE")
             state["inflight"] = False
@@ -535,7 +559,10 @@ class ProjectValidation:
                         "Source or authority changed before requesting project action")
                 self._reserved_action()
                 action.request(request, self.policy.action_id, key)
-            except (ADPError, OSError):
+            except (ADPError, OSError) as error:
+                from .execution_ports import UnconfirmedValidation
+                if isinstance(error, UnconfirmedValidation):
+                    raise
                 return "UNKNOWN_DELIVERY_REOBSERVE"
             state["trigger"] = "RETURNED"
             self._write(request, state)

@@ -5,8 +5,6 @@ import copy
 import os
 import re
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass, field, replace
 from typing import Protocol
 from urllib.parse import parse_qs, urlsplit
@@ -63,40 +61,25 @@ class ReadOnlyTransport(Protocol):
     def get(self, path: str) -> Response: ...
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 class GitHubHTTPTransport:
-    """Only fixed-origin HTTPS GETs. No redirects, subprocesses or disk cache."""
+    """Only fixed-origin HTTPS GETs, supervised through complete response and stop."""
     def __init__(self, token: str, *, runtime_settings=None):
         require(type(token) is str and 0 < len(token) <= 4096
                 and all(32 < ord(c) < 127 for c in token), "A bounded authentication token is required")
         self._token = token
         self.runtime_settings = settings_for(settings=runtime_settings)
-        self._opener = urllib.request.build_opener(_NoRedirect())
+
+    def bind_control(self,directory):
+        from .network_http import bind_native_control
+        bind_native_control(self,directory)
 
     @http_request
     def get(self, path: str, *, seconds=None) -> Response:
         require(type(path) is str and (PATH.fullmatch(path) or ENROLLMENT_PATH.fullmatch(path)),
                 "Unsupported read-only GitHub path")
-        request = urllib.request.Request(API + path, method="GET", headers={
-            "Authorization": "Bearer " + self._token, "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2026-03-10", "User-Agent": "adp-codex-read-only"})
-        try:
-            response = self._opener.open(request, timeout=seconds)
-        except urllib.error.HTTPError as exc:
-            response = exc
-        except (OSError, urllib.error.URLError):
-            return Response(0, None)
-        with response:
-            headers = tuple((k.lower(), v) for k, v in response.headers.items())
-            raw = response.read(MAX_RESPONSE + 1)
-            require(len(raw) <= MAX_RESPONSE, "GitHub response exceeds bounds")
-            # Error bodies can contain private data; keep only status/headers.
-            body = json_value(raw, MAX_RESPONSE) if response.code == 200 else None
-            return Response(response.code, body, headers)
+        from .network_http import bounded_http
+        status, raw, headers = bounded_http("discovery", self._token, "GET", path, None, seconds, control=getattr(self,"control",None))
+        return Response(status, json_value(raw, MAX_RESPONSE) if status == 200 else None, headers)
 
 
 class FixtureTransport:
@@ -295,6 +278,8 @@ class GitHubDiscoveryAdapter:
         except BudgetRefusal:
             raise
         except (ADPError, OSError, ValueError, TypeError) as error:
+            from .execution_ports import UnconfirmedValidation
+            if isinstance(error,UnconfirmedValidation):raise
             if getattr(error, "required_observation", False) is True:
                 raise
             cause = causal_details(error)
@@ -749,6 +734,7 @@ class GitHubDiscoveryAdapter:
         rid = _repo_id(metadata)
         require(type(metadata.get("full_name")) is str and metadata["full_name"].lower() == self.name.lower()
                 and (self.expected_id is None or rid == self.expected_id), "GitHub repository identity mismatch")
+        from .execution_ports import UnconfirmedValidation
         repo = Repository(rid, metadata["full_name"], "https://github.com/" + metadata["full_name"], *local)
         issue_rows = self._pages(prefix + "/issues", "issues", "state=all&sort=created&direction=asc")
         pull_rows = self._pages(prefix + "/pulls", "pulls", "state=all&sort=created&direction=asc")
@@ -766,6 +752,8 @@ class GitHubDiscoveryAdapter:
                 issue = self._issue(row, repo, context=not scoped)
                 require(number not in issues, "Duplicate/conflicting issue inventory identity")
                 issues[number] = issue
+            except UnconfirmedValidation:
+                raise
             except (ADPError, KeyError, TypeError, ValueError, AttributeError):
                 self._coverage("invalid-issue:" + str(len(self._coverage_items)), prefix + "/issues", "PARTIAL", None, 0, "Malformed, conflicting or oversized issue observation")
         if self.selection is not None or self.task is not None:
@@ -793,6 +781,8 @@ class GitHubDiscoveryAdapter:
                     issues[number] = self._issue(row, repo)
                     pending.extend(r.target.number for r in issues[number].relations if r.kind == "BLOCKED_BY"
                         and r.confidence == "NATIVE" and r.target.repository.lower() == repo.name.lower())
+                except UnconfirmedValidation:
+                    raise
                 except (ADPError, KeyError, TypeError, ValueError, AttributeError):
                     # Failed context does not erase independently known native
                     # inventory selector fields. Closing drift still checks them;
@@ -835,6 +825,8 @@ class GitHubDiscoveryAdapter:
                     self._coverage("pull-incomplete:" + str(number), route, "UNKNOWN", None, 0, "Incomplete PR refs/disposition")
                 require(number not in pulls, "Duplicate PR inventory")
                 pulls[number] = pr
+            except UnconfirmedValidation:
+                raise
             except (ADPError, KeyError, TypeError, ValueError, AttributeError):
                 self._coverage("invalid-pull:" + str(len(self._coverage_items)), prefix + "/pulls", "PARTIAL", None, 0, "Malformed or conflicting PR observation")
         # Re-observe inventory membership/revisions and identity. REST does not

@@ -316,6 +316,28 @@ class OperatorAuthority:
         else:self.live()
         task_id=context['task_id'];observed=self._current(task_id)
         c=self.conductor;g=c.guard
+        if 'ticket_effect_id' in context:
+            identifier=context['ticket_effect_id']
+            require(c.track is not None,'Original ticket publisher is unavailable')
+            specs=[spec for spec in c.track.tasks if spec.task_id == task_id and spec.ticket_publisher is not None]
+            require(len(specs) == 1,'Original ticket publisher is not unique')
+            publisher=specs[0].ticket_publisher
+            row=observed['state']['execution']['ticket_effects'][identifier]
+            if purpose == 'settlement' and row['status'] == 'OBSERVED':
+                publisher._retained_observation(specs[0].preparer.archive,identifier,row)
+            c.journal.effect_transition(g,publisher.service,purpose,subject,context['payload'])
+            return self.store.attest(purpose,subject,self.profile.payload['authority'],
+                provenance=(self.store.source(self.profile.evidence),),binding={'context_digest':digest(context),
+                    **({} if factual else {'expires_at':self.profile.evidence.expires_at})})
+        if 'effect_id' in context:
+            row=observed['state']['execution']['actions'][context['effect_id']]
+            task=observed['state']['execution']['tasks'][row['task_key']]
+            project=c.projects[task['workspace_key']]
+            port=project.git_port if row['operation'] == Operation.PUSH else project.forge
+            c.journal.effect_transition(g,port.service,purpose,subject,context['payload'])
+            return self.store.attest(purpose,subject,self.profile.payload['authority'],
+                provenance=(self.store.source(self.profile.evidence),),binding={'context_digest':digest(context),
+                    **({} if factual else {'expires_at':self.profile.evidence.expires_at})})
         if purpose.startswith('task-clock/'):
             operation=purpose.split('/',1)[1];operands=context['operands']
             expected=g.clock_subject(task_id,operation,operands)

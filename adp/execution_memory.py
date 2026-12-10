@@ -92,7 +92,7 @@ class ExecutionJournal:
     @staticmethod
     def effect_subject(action):
         from .discovery_schema import digest
-        return digest({k: v for k, v in action.items() if k not in ("status", "observation")})
+        return digest({k: v for k, v in action.items() if k not in ("status", "observation", "effect")})
 
     def _effect(self, execution, state, tasks, identifier, expected, baseline=None):
         from .guard import ProgressGuard
@@ -238,7 +238,7 @@ class ExecutionJournal:
                 "Original response belongs to another subject, owner or claim")
         return receipt
 
-    def observe_effect(self, identifier, expected, observation, baseline, *, binding, witness=None, persist=None):
+    def observe_effect(self, identifier, expected, observation, baseline, *, binding, witness=None, persist=None, actor=None):
         """Retain exact authenticated presence before unrelated future checks.
 
         The native observer, not an ACK or caller-supplied diagnostic count,
@@ -261,6 +261,9 @@ class ExecutionJournal:
                     "Observed PUSH does not match its exact original target/SHA")
         else:
             require(type(witness) is dict, "Native original-effect witness required")
+            if operation == Operation.PR and 'effect' in expected:
+                require(type(actor) is int and actor > 0 and type(witness.get('user')) is dict
+                    and witness['user'].get('id') == actor, 'Original PR native author/provenance is unverified')
             if operation == Operation.MERGE:
                 pull, commit = witness["pull"], witness["commit"]
                 require(observation.reference == payload["pull"]["url"] and commit["sha"] == observation.revision
@@ -325,6 +328,316 @@ class ExecutionJournal:
             persist()
         self.change(update)
 
+    def effect_row(self, identifier):
+        execution = self.inspect()['state']['execution']
+        return execution['actions'][identifier] if identifier in execution['actions'] else execution['ticket_effects'][identifier]
+
+    def effect_task(self, row):
+        return row['task_id'] if 'task_id' in row else self.inspect()['tasks'][row['task_key']]['id']
+
+    def set_effect(self, identifier, **values):
+        def update(execution,state,tasks):
+            rows = execution['actions'] if identifier in execution['actions'] else execution['ticket_effects']
+            rows[identifier]['effect'].update(values)
+        self.change(update)
+
+    def declare_effect(self, identifier, row, guard, task_id, requirement, logical, action, *, predecessor=None, collection="actions"):
+        """Existing action journal retains C's original admission operands."""
+        from .guard_types import data
+        state, task, item = guard._snapshot(task_id, requirement)
+        row = copy.deepcopy(row)
+        row['effect'] = dict(permit=None, clock=None, logical_step=logical, predecessor=predecessor,
+            facts_checkpoint=None, seed=dict(action=data(action), context=guard._context(state, task),
+                requirement=requirement, sequence=item['sequence']))
+        def declare(execution, state, tasks):
+            require(collection in ('actions','ticket_effects') and identifier not in execution[collection], 'Physical effect attempt already exists')
+            execution[collection][identifier] = row
+        if collection == 'ticket_effects':
+            # The existing M1 assignment and its owning seed are one checkpoint.
+            with self.memory.transaction():
+                head,state,tasks=self.memory._start()
+                task=self.memory._task(tasks,task_id)
+                require(guard._context(state,task) == row['effect']['seed']['context']
+                    and state['generation'] == row['generation'], 'Original ticket declaration context changed')
+                assignment=self.memory._assign(state,tasks,task_id,'ticket:'+identifier)
+                row['assignment']=assignment['assignment_id']
+                declare(state['execution'],state,tasks)
+                execution_schema(state['execution'],self.memory.repository_id)
+                self.memory._checkpoint(head,state,tasks)
+        else:
+            self.change(declare)
+        return row
+
+    @staticmethod
+    def effect_identity(actions, identifier, logical):
+        from .discovery_schema import digest
+        if identifier == logical:return True
+        return any(a.get('effect',{}).get('logical_step') == logical and (
+            aid == identifier or a['effect']['permit'] is not None
+                and digest(dict(logical_step=logical,predecessor=a['effect']['permit']['token'])) == identifier)
+            for aid,a in actions.items())
+
+    def effect_predecessor(self, identifier, logical):
+        from .discovery_schema import digest
+        actions = self.inspect()['state']['execution']['actions']
+        if identifier in actions:return actions[identifier]['effect']['predecessor']
+        parents = [a['effect']['permit']['token'] for a in actions.values()
+            if a.get('effect',{}).get('logical_step') == logical and a['effect']['permit'] is not None
+            and digest(dict(logical_step=logical,predecessor=a['effect']['permit']['token'])) == identifier]
+        require(len(parents) == (0 if identifier == logical else 1), 'Original physical predecessor is missing or ambiguous')
+        return parents[0] if parents else None
+
+    def retired_effect(self, identifier, guard):
+        row = self.inspect()['state']['execution']['actions'].get(identifier)
+        if row is None or 'effect' not in row:return False
+        facts = self.effect_prior(identifier, guard)
+        return facts is not None and guard.retryable(facts)
+
+    def retire_coordination(self,task_id,assignment_id):
+        """Close original nonexecuting M1 bookkeeping from its authentic C facts."""
+        from .schema import key
+        with self.memory.transaction():
+            head,state,tasks=self.memory._start()
+            job=state['execution']['tasks'][key(task_id)]['jobs'][assignment_id]
+            require(job['role'] == 'COORDINATION' and job['dispatch_state'] == 'PREPARED'
+                and job['result'] is None and job.get('facts_checkpoint') is not None,
+                'Original nonexecuting coordination is missing')
+            original,_=self.memory._read_ref(job['facts_checkpoint'])
+            facts=original['progress_guard']['requirements'][job['permit']['decision']['baseline']['requirement_id']]['last']['settlement']['facts']
+            require(facts['attempt'] == job['permit']['token'] and facts['stop'] == 'NOT_STARTED'
+                and facts['dispatch'] == 'NOT_DISPATCHED' and facts['effect'] == 'NONE',
+                'Original coordination was not positively nonexecuted')
+            assignment=tasks[key(task_id)]['assignments'][assignment_id]
+            require(assignment['worker'] == 'worker:'+job['request_id'] and assignment['result'] is None
+                and assignment['status'] in ('pending','incomplete') and assignment['generation'] == job['generation'] == state['generation']
+                and not (self.memory.inbox/(key(assignment_id)+'.json')).exists(), 'Original coordination delivery differs')
+            job['status']='COMPLETE';assignment['status']='incomplete'
+            self.memory._checkpoint(head,state,tasks)
+
+    def ticket_assignment(self,identifier,*,pending=False):
+        """Existing ticket assignment only; no result, child or physical allowance."""
+        from .schema import key
+        from .guard import ProgressGuard
+        with self.memory.transaction():
+            head,state,tasks=self.memory._start()
+            row=state['execution']['ticket_effects'][identifier];effect=row['effect']
+            task=tasks[key(row['task_id'])];assignment=task['assignments'][row['assignment']]
+            require(row['generation'] == state['generation'] == assignment['generation']
+                and assignment['worker'] == 'ticket:'+identifier and assignment['result'] is None
+                and assignment['status'] in ('pending','incomplete')
+                and not (self.memory.inbox/(key(row['assignment'])+'.json')).exists(), 'Original ticket assignment/delivery differs')
+            item=state['progress_guard']['requirements'][row['requirement']]
+            if pending:
+                require(row['status'] == 'PREPARED' and effect['permit'] is not None
+                    and item['active'] is not None and item['active']['id'] == effect['permit']['token']
+                    and item['active']['lineage']['logical_step'] == effect['logical_step'], 'Original ticket admission is missing')
+            elif effect['permit'] is None:
+                require(row['status'] == 'PREPARED' and item['active'] is None
+                    and not (self.memory.control/('ticket-intent-'+identifier+'.json')).exists(),
+                    'Original ticket declaration may already have dispatched')
+            else:
+                require(effect['facts_checkpoint'] is not None,'Original ticket settlement is missing')
+                original,_=self.memory._read_ref(effect['facts_checkpoint'])
+                facts=original['progress_guard']['requirements'][row['requirement']]['last']['settlement']['facts']
+                require(facts['attempt'] == effect['permit']['token'] and ProgressGuard.retryable(facts),
+                    'Original ticket attempt is not positively settled and retryable')
+            desired='pending' if pending else 'incomplete'
+            if assignment['status'] != desired:
+                assignment['status']=desired;self.memory._checkpoint(head,state,tasks)
+
+    def reserve_effect(self, identifier, guard, proof, *, clock=True, admit=True):
+        try:
+            permit=self._reserve_effect(identifier,guard,proof,clock=clock,admit=admit)
+        except ADPError:
+            row=self.effect_row(identifier)
+            if 'task_key' in row and row['effect']['permit'] is None:
+                _,_,item=guard._snapshot(self.effect_task(row),row['effect']['seed']['requirement'])
+                seed=row['effect']['seed']
+                from .guard import MAX_STEP_ATTEMPTS
+                settled=(item['last'] or {}).get('settlement',{})
+                exhausted=(item['mode'] == 'operator' and settled.get('lineage',{}).get('ordinal') == MAX_STEP_ATTEMPTS
+                    and settled.get('facts',{}).get('attempt') == row['effect']['predecessor']
+                    and item['last']['context'] == seed['context'])
+                if item['active'] is None and (item['sequence'] == seed['sequence'] or exhausted):
+                    from .execution_types import ExternalObservation
+                    from .guard_types import data
+                    self.change(lambda e,s,t:e['actions'][identifier].update(status='OBSERVED',
+                        observation=data(ExternalObservation('UNKNOWN','network:unadmitted',row['revision']))))
+            if 'task_id' in row and row['effect']['permit'] is None:
+                _,_,item=guard._snapshot(row['task_id'],row['requirement'])
+                if item['active'] is None:
+                    self.ticket_assignment(identifier)
+            raise
+        row=self.effect_row(identifier)
+        if 'task_id' in row and row['status'] == 'PREPARED':
+            self.ticket_assignment(identifier,pending=True)
+        return permit
+
+    def _reserve_effect(self, identifier, guard, proof, *, clock=True, admit=True):
+        """Recover original admission gaps; a cold call never dispatches that attempt."""
+        from .discovery_schema import typed
+        from .guard_types import Action, Permit, data
+        row = self.effect_row(identifier)
+        effect = row['effect'];seed = effect['seed'];task_id = self.effect_task(row)
+        rid = seed['requirement']
+        state, task, item = guard._snapshot(task_id, rid)
+        require(seed['context'] == guard._context(state, task), 'Original effect source/owner changed')
+        if effect['permit'] is None:
+            if item['active'] is None:
+                require(admit, 'Original effect has no applied admission to recover; observation grants no attempt')
+                require(item['sequence'] == seed['sequence'], 'Original effect admission history changed')
+                action = typed(Action, seed['action'])
+                if effect['predecessor'] is None:
+                    subject = guard.logical_stage_subject(task_id, rid, effect['logical_step'], action)
+                    guard.begin(task_id, rid, action, logical_step=effect['logical_step'],
+                        stage_evidence=proof('logical-stage', subject, {'action_id':identifier}))
+                else:
+                    subject = guard.successor_subject(task_id, rid, effect['predecessor'], action)
+                    guard.successor(task_id, rid, effect['predecessor'], action,
+                        proof('successor', subject, {'action_id':identifier}))
+                state, task, item = guard._snapshot(task_id, rid)
+            active = item['active']
+            require(active is not None and active.get('lineage', {}).get('logical_step') == effect['logical_step']
+                and active['lineage']['predecessor'] == effect['predecessor'] and active['action'] == seed['action']
+                and active['context'] == seed['context'] and item['sequence'] == seed['sequence'] + 1,
+                'Another admission cannot supply this original external effect')
+            permit = Permit(active['id'], guard.inspect(task_id, rid))
+            def bind(execution,state,tasks):
+                rows=execution['actions'] if identifier in execution['actions'] else execution['ticket_effects']
+                current=rows[identifier]
+                if current.get('observation',{} ) is not None and (current.get('observation') or {}).get('reference') == 'network:unadmitted':
+                    current.update(status='PREPARED',observation=None)
+                current['effect'].update(permit=data(permit),clock=active['dispatch_clock'])
+            self.change(bind)
+            effect = self.effect_row(identifier)['effect']
+        permit = typed(Permit, effect['permit'])
+        if clock and effect['clock'] is None:
+            seconds = seed['action']['seconds']
+            subject = guard.dispatch_clock_subject(task_id, rid, permit, 'REQUEST', seconds)
+            bound = guard.bind_dispatch_clock(task_id, rid, permit, 'REQUEST', seconds,
+                proof('dispatch-clock', subject, {'action_id':identifier}))
+            self.set_effect(identifier,clock=bound)
+        return typed(Permit, self.effect_row(identifier)['effect']['permit'])
+
+    def effect_prior(self, identifier, guard):
+        row = self.effect_row(identifier);effect = row['effect']
+        if effect['permit'] is None:return None
+        token = effect['permit']['token']
+        task_id=self.effect_task(row)
+        _,_,current=guard._snapshot(task_id,effect['seed']['requirement'])
+        latest=((current['active'] or {}).get('facts') if (current['active'] or {}).get('id') == token else
+            (current['last'] or {}).get('settlement',{}).get('facts'))
+        if latest is not None and latest['attempt'] == token:
+            recorded=None
+            if effect['facts_checkpoint'] is not None:
+                original,_=self.memory._read_ref(effect['facts_checkpoint'])
+                item=original['progress_guard']['requirements'][effect['seed']['requirement']]
+                recorded=((item['active'] or {}).get('facts') if (item['active'] or {}).get('id') == token else
+                    (item['last'] or {}).get('settlement',{}).get('facts'))
+            if recorded != latest:
+                self.set_effect(identifier,facts_checkpoint=self.memory.observation()['checkpoint'])
+            return latest
+        if effect['facts_checkpoint'] is not None:
+            state, _ = self.memory._read_ref(effect['facts_checkpoint'])
+            item = state['progress_guard']['requirements'][effect['seed']['requirement']]
+        else:
+            task_id = self.effect_task(row)
+            _, _, item = guard._snapshot(task_id, effect['seed']['requirement'])
+        facts = ((item['active'] or {}).get('facts') if (item['active'] or {}).get('id') == token else
+            (item['last'] or {}).get('settlement', {}).get('facts'))
+        if facts is None or facts['attempt'] != token:return None
+        if effect['facts_checkpoint'] is None:
+            checkpoint = self.memory.observation()['checkpoint']
+            self.set_effect(identifier,facts_checkpoint=checkpoint)
+        return facts
+
+    def effect_facts(self, identifier, service, *, observed_at=None):
+        """Factual network outcome from original native ownership and native readback.
+
+        TRANSFER proves ref mutation was never armed. A final request with an
+        unknown response remains UNKNOWN even if a later listing looks empty.
+        """
+        from .discovery_schema import digest
+        row = self.effect_row(identifier);effect = row['effect']
+        permit = effect['permit'];bound = effect['clock']
+        require(permit is not None, 'Original physical admission is missing')
+        directory = service.effect_path(identifier)
+        native = service._effect_record(identifier) if (directory/'owner.json').exists() else None
+        confirmed = False
+        if native is not None:
+            confirmed, native = service.recover_request(identifier)
+        prepared = row['status'] == 'PREPARED' and not service.unconfirmed_contexts()
+        declared = native is not None and native['phase'] == 'DECLARED' and native['request'] is None
+        nonexecution = prepared or declared and confirmed
+        observation = (row['observation'] if 'observation' in row else
+            dict(status='PRESENT',revision=row['observed_revision'],receipt=row['receipt']) if row['status'] == 'OBSERVED' else None)
+        present = observation is not None and observation['status'] == 'PRESENT'
+        final = native['final_request'] if native is not None else None
+        safe = native is not None and confirmed and (native['phase'] != 'EFFECT'
+            or final is not None and final['status'] == 'NOT_LAUNCHED')
+        rejected=native is not None and confirmed and not safe and not present and service.rejected(identifier)
+        clock = ((native['request'] or {}).get('stop_clock') if native is not None else None)
+        elapsed = (max(0, clock['observed_ms'] - bound['started_ms'])
+            if clock is not None and bound is not None and clock['domain'] == bound['domain'] else 0)
+        operation = native['operation'] if native is not None else None
+        if operation is not None and bound is not None and operation['domain'] == bound['domain']:
+            elapsed = max(elapsed,max(0,operation['observed_ms']-bound['started_ms']))
+        return dict(attempt=permit['token'], logical_step=effect['logical_step'], predecessor=effect['predecessor'],
+            dispatch='NOT_DISPATCHED' if nonexecution else 'DISPATCHED' if confirmed else 'UNKNOWN',
+            stop='NOT_STARTED' if nonexecution else 'STOPPED' if confirmed else 'UNKNOWN',
+            result=None, effect='NONE' if nonexecution else 'PRESENT' if present and confirmed else 'ABSENT' if safe else 'REJECTED' if rejected else 'UNKNOWN',
+            verdict=None, outcome='NOTRUN' if nonexecution else 'PASS' if present and confirmed else 'ERROR' if safe or rejected else 'UNKNOWN',
+            evidence=['network:owner:' + digest(native), 'network:observation:' + digest(observation)],
+            observed_at=self.clock() if observed_at is None else observed_at, stopped_at=None,
+            stop_clock=clock if not nonexecution and confirmed else None, elapsed_ms=elapsed, risk=None)
+
+    def settle_effect(self, identifier, guard, service, proof):
+        from .discovery_schema import typed
+        from .guard_types import Permit
+        row = self.effect_row(identifier);effect = row['effect']
+        prior = self.effect_prior(identifier, guard)
+        if prior is not None and prior['stop'] != 'UNKNOWN' and prior['effect'] not in ('UNKNOWN','CONFLICTING'):
+            return prior
+        facts = self.effect_facts(identifier, service)
+        if prior is not None:
+            facts['evidence'] = list(dict.fromkeys([*prior['evidence'], *facts['evidence']]))
+            facts['elapsed_ms'] = max(prior['elapsed_ms'], facts['elapsed_ms'])
+            if all(v == prior[k] for k,v in facts.items() if k != 'observed_at'):return prior
+        task_id = self.effect_task(row);rid = effect['seed']['requirement']
+        permit = typed(Permit, effect['permit'])
+        subject = guard.settlement_subject(task_id, rid, permit, facts)
+        guard.settle(task_id, rid, permit, facts, proof('settlement', subject, dict(action_id=identifier, facts=facts)))
+        checkpoint = self.memory.observation()['checkpoint']
+        self.set_effect(identifier,facts_checkpoint=checkpoint)
+        return facts
+
+    def effect_transition(self, guard, service, purpose, subject, payload):
+        """Semantic verifier shared by the existing personal/operator proof owners."""
+        from .discovery_schema import typed
+        from .guard_types import Action, Permit
+        row = self.effect_row(payload['action_id']);effect = row['effect']
+        task_id = self.effect_task(row);rid = effect['seed']['requirement']
+        action = typed(Action, effect['seed']['action'])
+        if purpose == 'logical-stage':
+            expected = guard.logical_stage_subject(task_id, rid, effect['logical_step'], action)
+        elif purpose == 'successor':
+            expected = guard.successor_subject(task_id, rid, effect['predecessor'], action)
+        elif purpose == 'dispatch-clock':
+            expected = guard.dispatch_clock_subject(task_id, rid, typed(Permit,effect['permit']), 'REQUEST', action.seconds)
+        elif purpose == 'settlement':
+            facts = payload['facts']
+            actual = self.effect_facts(payload['action_id'], service, observed_at=facts['observed_at'])
+            prior = self.effect_prior(payload['action_id'], guard)
+            if prior is not None:
+                actual['evidence'] = list(dict.fromkeys([*prior['evidence'], *actual['evidence']]))
+                actual['elapsed_ms'] = max(prior['elapsed_ms'], actual['elapsed_ms'])
+            require(actual == facts, 'Original external-effect facts differ from authentic native ownership')
+            expected = guard.settlement_subject(task_id, rid, typed(Permit,effect['permit']), facts)
+        else:
+            raise ADPError('Unsupported original effect transition')
+        require(expected == subject, 'Original external-effect transition differs')
+        return True
+
     def account_effect(self, identifier, expected, observed, guard, permit, reference, receipt,
                        *, pending=None, persist_pending=None, expected_action=None, binding, witness=None):
         """Reconcile the original reservation; never admit or grant progress.
@@ -346,6 +659,18 @@ class ExecutionJournal:
         self._claim(identifier, action, binding)
         require(action["status"] == "OBSERVED" and action["observation"] == data(observed),
                 "Accounting needs the original independently observed effect")
+        if 'effect' in action:
+            facts = self.effect_prior(identifier, guard)
+            action=self.effect_row(identifier)
+            require(facts is not None and facts['attempt'] == permit.token and facts['effect'] == 'PRESENT'
+                and facts['stop'] == 'STOPPED', 'Original external effect lacks authentic factual settlement')
+            # C already owns the exact charge and immutable factual checkpoint.
+            # Lateness does not erase native presence or create a product judgment.
+            state_at, _ = self.memory._read_ref(action['effect']['facts_checkpoint'])
+            original = state_at['progress_guard']['requirements'][baseline.requirement_id]
+            actual = original['last']['observation']
+            require(original['last']['settlement']['facts'] == facts, 'Original factual checkpoint differs')
+            return typed(Observation, actual), guard._decision(baseline.requirement_id, state, task, item)
         context = ProgressGuard._context(state, task)
         if receipt is not None:
             self._validate_response(receipt)
@@ -425,6 +750,14 @@ class ExecutionJournal:
         task = observed["tasks"][baseline.task_key]
         item = guard._get(state, task, baseline.requirement_id)
         decision = guard._decision(baseline.requirement_id, state, task, item).kind
+        action = state['execution']['actions'].get(identifier)
+        if action is not None and 'effect' in action:
+            facts = self.effect_prior(identifier, guard)
+            valid = (facts is not None and facts['attempt'] == permit.token and facts['effect'] == 'PRESENT'
+                and facts['stop'] == 'STOPPED' and action['status'] == 'OBSERVED'
+                and action['revision'] == baseline.revision and action['generation'] == baseline.generation == state['generation']
+                and action['effect']['seed']['context'] == guard._context(state, task))
+            return ('RECORDED' if valid else 'PENDING'), decision
         if item["mode"] in ("unsafe", "operator"):
             return "UNRESOLVED_TERMINAL", decision
         own = item["active"] is not None and current is not None and current.decision.baseline.requirement_id == baseline.requirement_id

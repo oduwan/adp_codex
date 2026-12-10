@@ -206,3 +206,9 @@ of a particular filesystem/controller. Full-product qualification is deferred.
 See [D2 implementation and integration map](operations/SINGLE_CANONICAL_M1_D2.md),
 [current core inventory](operations/CURRENT_CORE_TEST_INVENTORY.json), and
 [qualifier maintenance](qualification/QUALIFIER_MAINTENANCE.md).
+
+Issue #120 prospective network/effect adapters reuse these B/C/D owners. See
+[network effect recovery](operations/NETWORK_EFFECT_RECOVERY.md) for original
+native stop/claim facts, three-attempt successors, late settlement, provider
+guarantees and legacy boundaries. This engineering candidate grants no live
+execution, installation, acceptance or release authority.

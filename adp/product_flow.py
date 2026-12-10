@@ -569,6 +569,7 @@ class GitHubProductFlow:
         job["receipt"] = "product-step:" + job["request_id"]
         from .execution_types import WorkerResult
         job["result"] = data(WorkerResult(outcome, False, (), "Observed finite product step"))
+        assignment = next(aid for aid,j in c._task(admission)['jobs'].items() if j['request_id'] == job['request_id'])
         c._deliver(admission, assignment, job, outcome)
         c._measured(admission, job, outcome)
         def finish(execution, state, tasks):

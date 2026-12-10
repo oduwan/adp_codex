@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import re
 import time
-import urllib.error
-import urllib.request
 from collections import Counter
 from copy import copy
 from dataclasses import replace
@@ -27,11 +25,6 @@ from .runtime_limits import http_request, read_operation, request_allowance, set
 API = "https://api.github.com"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\Z")
 ROUTE = re.compile(r"/repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/(?:pulls/[1-9][0-9]*|git/ref/heads/[A-Za-z0-9%_.-]+|commits/[0-9a-f]{40,64}/(?:statuses|check-runs|check-suites)))?(?:\?[A-Za-z0-9_=&-]+)?\Z")
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 def validate_get(path: str, seconds: float) -> None:
@@ -62,29 +55,18 @@ class GitHubValidationHTTP:
                 and all(32 < ord(c) < 127 for c in token), "Bounded authentication token required")
         self._token = token
         self.runtime_settings = settings_for(settings=runtime_settings)
-        self._opener = urllib.request.build_opener(_NoRedirect())
+
+    def bind_control(self,directory):
+        from .network_http import bind_native_control
+        bind_native_control(self,directory)
 
     @http_request
     def get(self, path: str, *, seconds: float) -> Response:
         validate_get(path, seconds)
-        request = urllib.request.Request(API + path, method="GET", headers={
-            "Authorization": "Bearer " + self._token, "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2026-03-10", "User-Agent": "adp-project-evidence-read-only"})
-        try:
-            response = self._opener.open(request, timeout=seconds)
-        except urllib.error.HTTPError as exc:
-            response = exc
-        except (OSError, urllib.error.URLError):
-            return Response(0, None)
-        with response:
-            headers = tuple((k.lower(), v) for k, v in response.headers.items())
-            if response.code != 200:
-                return Response(response.code, None, headers)
-            raw = response.read(1048577)
-            require(len(raw) <= 1048576, "Project evidence response exceeds bounds")
-            # Both the list statuses endpoint and object checks endpoint are supported.
-            body = decode(b'{"response":' + raw + b'}', 1048590)["response"]
-            return Response(response.code, body, headers)
+        from .network_http import bounded_http
+        status, raw, headers = bounded_http("validation", self._token, "GET", path, None, seconds,control=getattr(self,'control',None))
+        body = decode(b'{"response":' + raw + b'}', 1048590)["response"] if status == 200 else None
+        return Response(status, body, headers)
 
 
 def _time(value):
@@ -274,7 +256,9 @@ class GitHubEvidenceSource:
                     raise ADPError("Project CI inventory changed during observation")
             require(self._context(request) == context, "Repository/PR/ref changed during observation")
             observed = ProjectObservation(digest(query), now, True, tuple(results))
-        except (ADPError, OSError, KeyError, TypeError, ValueError, AttributeError):
+        except (ADPError, OSError, KeyError, TypeError, ValueError, AttributeError) as error:
+            from .execution_ports import UnconfirmedValidation
+            if isinstance(error,UnconfirmedValidation):raise
             observed = ProjectObservation(digest(query), now, False, tuple(results), self._coverage)
         if self.attest is not None:
             observed = replace(observed, evidence=self.attest(query, observed))

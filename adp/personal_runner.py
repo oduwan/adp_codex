@@ -137,6 +137,11 @@ class PersonalCoordinator:
         self.personal, self.transport, self.ci_transport = personal, transport, ci_transport
         self.clock = clock or (lambda: int(time.time()))
         self.memory = personal.memory()
+        from .discovery_github import GitHubHTTPTransport
+        from .project_validation_github import GitHubValidationHTTP
+        for reader in (transport,ci_transport):
+            if isinstance(reader,(GitHubHTTPTransport,GitHubValidationHTTP)):
+                reader.bind_control(self.memory.control/'network-reads'/'personal')
         self.runtime = runtime or CodexExecRuntime(personal.state / "runtime")
         self.task_id = "personal:" + digest({"repository": personal.repository_id, "issue": personal.plan["issue_id"]})
         self.episode = personal.intent["kind"] == "ACCOUNTING_EPISODE"
@@ -1291,7 +1296,7 @@ class PersonalCoordinator:
             self.memory.add_task(self.task_id, row["revision"])
         return row
 
-    def reserve(self, label):
+    def reserve(self, label, *, allocate=True):
         observed = self.live()  # Forward authority is current; lookup grants none.
         row = self.record()
         purpose = "feature" if label == "feature" or label.startswith("adoption:") else "develop"
@@ -1331,6 +1336,8 @@ class PersonalCoordinator:
         coordination = row["coordination"]
         require(coordination["label"] == label and coordination["requirement"] == requirement,
                 "Another finite local operation needs reconciliation")
+        if not allocate:
+            return coordination
         if coordination["permit"] is not None:
             return typed(Permit, coordination["permit"])
         state, task, item = self.guard._snapshot(self.task_id, requirement)
@@ -1877,6 +1884,9 @@ class PersonalCoordinator:
                 require(row["coordination"]["check_state"] == "SUBMITTED", "Unexpected retained check delivery")
                 # The original #21 evidence remains private. A missing caller
                 # delivery is UNKNOWN, never a cached PASS or a new observation.
+                from .network_http import require_native_read_stop
+                if hasattr(self.ci_transport,'control'):
+                    require_native_read_stop(self.ci_transport.control,required=True)
                 gate = {"status": "UNKNOWN", "qualified": False, "reason": "LOST_CHECK_DELIVERY",
                         "missing": self.personal.plan["required_check_names"]}
             row = self.record()

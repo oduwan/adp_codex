@@ -1,10 +1,8 @@
 """Personal enrollment reads: existing gh login is access, never delegation."""
 from __future__ import annotations
 
-import urllib.error
-import urllib.request
 
-from .discovery_github import API, MAX_RESPONSE, ENROLLMENT_PATH, GitHubDiscoveryAdapter, GitHubHTTPTransport, Response
+from .discovery_github import MAX_RESPONSE, ENROLLMENT_PATH, GitHubDiscoveryAdapter, GitHubHTTPTransport, Response
 from .discovery_schema import json_value
 from .personal_storage import PersonalBlocked
 from .schema import require
@@ -26,21 +24,12 @@ class PersonalGitHubRead(GitHubHTTPTransport):
 
     @http_request
     def _extra_get(self, path, *, seconds=None):
-        request = urllib.request.Request(API + path, method="GET", headers={
-            "Authorization": "Bearer " + self._token, "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2026-03-10", "User-Agent": "adp-codex-read-only"})
-        try:
-            response = self._opener.open(request, timeout=seconds)
-        except urllib.error.HTTPError as exc:
-            response = exc
-        except (OSError, urllib.error.URLError):
-            return Response(0, None)
-        with response:
-            raw = response.read(MAX_RESPONSE + 1)
-            require(len(raw) <= MAX_RESPONSE, "Account observation exceeds bounds")
-            headers = tuple((name.lower(), value) for name, value in response.headers.items())
-            return Response(response.code, json_value(raw, MAX_RESPONSE) if response.code == 200 else
-                            retained_error(response.code, raw, headers, path), headers)
+        require(path == "/user" or ENROLLMENT_PATH.fullmatch(path) and "/rules/branches/" in path,
+                "Unsupported personal account observation")
+        from .network_http import bounded_http
+        status, raw, headers = bounded_http("personal", self._token, "GET", path, None, seconds, control=getattr(self,"control",None))
+        return Response(status, json_value(raw, MAX_RESPONSE) if status == 200 else
+                        retained_error(status, raw, headers, path), headers)
 
 
 def owned_repository(transport, name, expected_id=None, *, _repository=None):

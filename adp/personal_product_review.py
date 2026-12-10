@@ -787,6 +787,18 @@ class ProductAuthority(PersonalAuthority):
         fields(body, "schema_version purpose subject kind payload principal approval generation expires_at" + (" grant" if "grant" in body else ""))
         require(type(body["schema_version"]) is int and body["schema_version"] == 1, "Unsupported personal authority")
         kind = body.get("kind", "")
+        if kind == 'product-attempt':
+            purpose, subject, payload = body['purpose'], body['subject'], body['payload']
+            observed = (self.c.factual() if purpose == 'settlement' else self.c.live()) if _observed is None else _observed
+            flow = self.c.product
+            require(body['approval'] == self.c.personal.intent['approval']
+                and body['generation'] == observed['state']['generation']
+                and self._consent(body, observed) and flow.active is not None
+                and payload['action_id'] == flow.active['action']
+                and (purpose == 'settlement' or flow.active['view']['issued_at'] <= self.c.clock() < flow.active['view']['expires_at']),
+                'Original product effect transition authority differs')
+            flow.journal.effect_transition(flow.guard, flow.service, purpose, subject, payload)
+            return
         if kind == "progress" and self.c.worker(body["payload"]["request_id"])["purpose"] == "product":
             row = self.c.worker(body["payload"]["request_id"])
             if _observed is None:

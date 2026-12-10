@@ -178,13 +178,24 @@ class ProgressGuard:
                     if task["key"] in r["tasks"]), "Active Guard work cannot be paused")
         require(not self.memory._inbox(), "Unaccounted delivery cannot be paused")
         execution = state["execution"]
-        require(all(a["status"] == "OBSERVED" for a in execution["actions"].values()
+        def settled_effect(action):
+            effect = action.get('effect')
+            if effect is None or effect['permit'] is None or effect['facts_checkpoint'] is None:return False
+            original, _ = self.memory._read_ref(effect['facts_checkpoint'])
+            item = original['progress_guard']['requirements'][effect['seed']['requirement']]
+            facts = (item['last'] or {}).get('settlement',{}).get('facts')
+            return (facts is not None and facts['attempt'] == effect['permit']['token']
+                and facts['logical_step'] == effect['logical_step'] and facts['predecessor'] == effect['predecessor']
+                and facts['stop'] in ('STOPPED','NOT_STARTED') and facts['effect'] not in ('UNKNOWN','CONFLICTING'))
+        require(all(a["status"] == "OBSERVED" or settled_effect(a) for a in execution["actions"].values()
                     if a["task_key"] == task["key"]), "Unsettled external effect cannot be paused")
         require(current is None or all((j["status"] == "COMPLETE" or identifier in stopped_jobs)
                     and j["validation_stop"] in ("CONFIRMED", "NOT_STARTED")
                     for identifier,j in current["jobs"].items()), "Unsettled execution/validation cannot be paused")
         require(not any(self.memory.control.glob("network-stop-*.json")),
                 "Unconfirmed network context cannot be paused")
+        from .network_http import native_read_contexts
+        require(not native_read_contexts(self.memory.control),'Unconfirmed native HTTP stop cannot be paused')
 
 
 

@@ -49,6 +49,7 @@ class InstalledProject:
         credential=a.credential(p.payload['providers']['credentials']['read'],READ_PERMISSIONS)
         self.read_token=credential
         self.read_transport=DiscoveryHTTP(credential.token)
+        self.read_transport.bind_control(self.memory.control/"network-reads"/"discovery")
         if set(p.delegation['operations']) & {'PR','MERGE','REPORT'}:
             a.credential(p.payload['providers']['credentials']['forge'],GitHubForgeHTTPTransport.permissions)
         if Operation.TICKET_EDIT in p.delegation['operations']:

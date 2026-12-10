@@ -68,6 +68,7 @@ class PersonalProduct:
         self.c.guard = ProgressGuard(self.c.memory, authority=self.c.authority, clock=self.clock)
         self.guard = ProgressGuard(self.c.memory, authority=self.c.authority, clock=self.clock)
         self.forge = GitHubProductForge(self.service, self.journal, self.c.authority, personal=True)
+        self.forge.actor_id = self.personal.plan['owner']['account_id']
         self.cfg = Config.discover(self.personal.feature, remote=self.personal.plan["checkout"]["remote"], repository_id=self.personal.repository_id)
         self.port = self.publication.port
         self.specification = Requirement(self.c.task_id, "personal-product-effects", ("exact-effects-observed",))
@@ -88,7 +89,7 @@ class PersonalProduct:
         require(type(row["schema_version"]) is int and row["schema_version"] == (2 if c.episode else 1)
                 and row["setup"] == c.personal.intent["approval"]
                 and row["generation"] == observed["state"]["generation"]
-                and type(row["intents"]) is list and len(row["intents"]) <= 4
+                and type(row["intents"]) is list
                 and type(row["execution"]) is list and len(row["execution"]) <= 8
                 and type(row["gates"]) is list and len(row["gates"]) <= c.personal.plan["window"]["maximum_check_observations"]
                 and type(row["publications"]) is list and len(row["publications"]) <= 2,
@@ -97,7 +98,8 @@ class PersonalProduct:
             fields(intent, "view approval binding action requirement reservation observation")
             require(intent["view"]["operation"] in ("PR", "MERGE")
                     and intent["approval"] == PersonalProduct.token(intent["view"], intent["binding"])
-                    and intent["action"] == digest({"personal-product": intent["view"]}), "Product consent changed")
+                    and ExecutionJournal.effect_identity(observed["state"]["execution"]["actions"],
+                        intent["action"], digest({"personal-product":intent["view"]})), "Product consent changed")
             require("availability" not in intent["view"]["facts"]["policy"]
                     or intent["view"].get("plan_disabled_rules_assent") == PLAN_ASSENT,
                     "Exact product plan-disabled rules warrant is missing")
@@ -471,7 +473,7 @@ class PersonalProduct:
             if not any(p["action_id"] == receipt["action_id"] for p in pubs):pubs.append(receipt)
         actions = observed["state"]["execution"]["actions"]
         require(all(a["operation"] != "PUSH" or a["task_key"] != key(self.c.task_id)
-                    or any(p["action_id"] == identifier for p in pubs) for identifier, a in actions.items()),
+                    or any(p["action_id"] == identifier for p in pubs) or self.journal.retired_effect(identifier,self.guard) for identifier, a in actions.items()),
                 "PREDECESSOR_EVIDENCE_UNVERIFIED: retain original PUSH intent")
         current_id, permit = current if current is not None else (None, None)
         intents = row["intents"] if row else []
@@ -523,12 +525,25 @@ class PersonalProduct:
                 task = observed["tasks"][baseline.task_key]
                 item = self.guard._get(observed["state"], task, baseline.requirement_id)
                 active = self.guard._active(observed["state"], task, item, permit.token)
-                require(item["mode"] == "normal" and item["sequence"] == baseline.sequence
-                        and active["started"] <= self.clock() < active["deadline"], "Current effect reservation stopped or expired")
-            require(current_id not in actions or actions[current_id]["status"] == "SUBMITTED", "Only the current submitted effect may be excluded")
+                require(item['mode'] == 'normal', 'Current effect reservation stopped')
+                if 'lineage' in active:
+                    remaining = min(self.guard._attempt_remaining(active['dispatch_clock'] or active['preparation_clock']),
+                        self.guard._task_remaining(task,require_active=True)) / 1000
+                    if current_budget() is not None:current_budget().tighten(seconds=remaining)
+                else:
+                    require(item["sequence"] == baseline.sequence and active["started"] <= self.clock() < active["deadline"],
+                        "Current effect reservation stopped or expired")
+            current_action=actions.get(current_id)
+            unadmitted=(current_action is not None and 'effect' in current_action and current_action['effect']['permit'] is None
+                and permit is None and (current_action['status'] == 'PREPARED' or
+                    current_action['status'] == 'OBSERVED' and (current_action.get('observation') or {}).get('reference') == 'network:unadmitted')
+                and not self.forge._claim_path(current_id).exists())
+            require(current_action is None or current_action['status'] == 'SUBMITTED' or unadmitted,
+                "Only the exact unadmitted or submitted effect may be excluded")
         selected = [(p, True) for p in pubs if p["action_id"] != current_id][-1:]
         selected += [(p, False) for p in intents if p["view"]["operation"] == "PR" and p["action"] != current_id]
         for intent, publication in selected:
+            if self.journal.retired_effect(intent["action_id" if publication else "action"],self.guard):continue
             disposition, decision = self.effect_state(intent, publication=publication, observed=observed, current=permit)
             require(disposition == "RECORDED" and decision == DecisionKind.ALLOW,
                     "PREDECESSOR_ACCOUNTING_" + (disposition if disposition != "RECORDED" else str(decision)) + ": " + intent["view"]["operation"])
@@ -751,7 +766,7 @@ class PersonalProduct:
         # Only the actual transport callback owns an in-flight request. Final
         # pre-effect completion verification runs before this marker exists.
         require(self.service._live_unknown is True and read_private(self.service._hazard_path(), optional=True) ==
-                {"status": "IN_FLIGHT_OR_UNKNOWN", "repository": self.target.node_id}, "Current request stop boundary changed")
+                self.service.request_marker(), "Current request stop boundary changed")
         return self._submitted_authorized()
 
     def _submitted_authorized(self, *, _observed=None):
@@ -800,8 +815,13 @@ class PersonalProduct:
         if self.c.episode:
             self.c.episode_fence()
         now = self.clock()
-        require(active["started"] <= now < active["deadline"] and item["mode"] in ("normal", "running")
-                and view["issued_at"] <= now < view["expires_at"], "Effect M2 or consent interval/stop changed")
+        require(item["mode"] in ("normal", "running") and view["issued_at"] <= now < view["expires_at"],
+            "Effect consent interval/stop changed")
+        if 'lineage' in active:
+            remaining = min(self.guard._attempt_remaining(active['dispatch_clock'] or active['preparation_clock']),
+                self.guard._task_remaining(task,require_active=True)) / 1000
+            current_budget().tighten(seconds=remaining)
+        else:require(active['started'] <= now < active['deadline'], 'Legacy effect reservation expired')
         budget = self.service._budget.get()
         require(budget is not None and budget is current_budget(), "Original effect operation budget required")
         budget.check()
@@ -816,6 +836,75 @@ class PersonalProduct:
 
     def proof(self, purpose, subject, kind, payload, *, principal="personal:operator", _authority=None, _observed=None):
         return (_authority or self.c.authority)._proof(purpose, subject, "product-" + kind, payload, principal, _observed=_observed)
+
+    def attempt_proof(self, purpose, subject, payload):
+        return self.proof(purpose, subject, 'attempt', payload)
+
+    def reserve_network(self, intent, requirement):
+        """Existing product/report intent plus the shared C attempt/clock."""
+        self.c.open_task_clock()
+        operation = intent['view']['operation']
+        logical = self.report_key() if operation == 'REPORT' else digest({'personal-product':intent['view']})
+        predecessor = self.journal.effect_predecessor(intent['action'], logical)
+        if operation in ('MERGE','REPORT'):
+            coordination = self.c.reserve('personal-' + operation.lower() + ':' + intent['action'], allocate=False)
+            proposal = typed(Action,coordination['action'])
+        else:
+            proposal = Action('personal:coordinator', ActionKind.CHECK, intent['action'],
+                'One authenticated exact product effect', seconds=min(consent_limits(intent['view']).operation_timeout_seconds,
+                    intent['view']['expires_at'] - self.clock()))
+        actions = self.journal.inspect()['state']['execution']['actions']
+        if intent['action'] not in actions:
+            view = intent['view']
+            stub = dict(task_key=key(self.c.task_id), generation=view['generation'], operation=operation,
+                revision=view['revision'], source_ref=view['source_ref'], target=view['source_ref'],
+                expected_target=None, payload={}, status='PREPARED', observation=None, plan_digest=digest(view))
+            self.journal.declare_effect(intent['action'],stub,self.guard,self.c.task_id,requirement,logical,proposal,
+                predecessor=predecessor)
+        permit = self.journal.reserve_effect(intent['action'],self.guard,self.attempt_proof)
+        intent['requirement'] = requirement
+        intent['reservation'] = data(permit)
+        if operation == 'REPORT':self.save_report(intent)
+        else:self.save_intent(intent)
+        if operation in ('MERGE','REPORT'):
+            run = self.c.record()
+            require(run['coordination']['permit'] in (None,data(permit)), 'Original network coordination permit differs')
+            run['coordination']['permit'] = data(permit);self.c.save(run)
+        return permit
+
+    def network_recovery(self, intent):
+        """Original physical facts only; caller decides whether to seek a successor."""
+        identifier = intent['action']
+        action = self.journal.inspect()['state']['execution']['actions'][identifier]
+        if 'effect' not in action:return None
+        effect = action['effect']
+        if effect['permit'] is None:
+            _,_,item = self.guard._snapshot(self.c.task_id,effect['seed']['requirement'])
+            if item['active'] is None:
+                require(item['sequence'] == effect['seed']['sequence'], 'Original unadmitted effect history changed')
+                return dict(status='NETWORK_UNADMITTED')
+            self.journal.reserve_effect(identifier,self.guard,self.attempt_proof,clock=False,admit=False)
+            action = self.journal.inspect()['state']['execution']['actions'][identifier]
+            effect = action['effect']
+        if intent['reservation'] is None:
+            intent['reservation'] = effect['permit']
+            intent['requirement'] = effect['seed']['requirement']
+            if intent['view']['operation'] == 'REPORT':self.save_report(intent)
+            else:self.save_intent(intent)
+        if (self.service.effect_path(identifier)/'owner.json').exists():self.service.recover_request(identifier)
+        return None
+
+    def stopped_network(self, intent):
+        facts = self.journal.settle_effect(intent['action'],self.guard,self.service,self.attempt_proof)
+        safe = self.guard.retryable(facts)
+        if safe:
+            run = self.c.record();coordination = run['coordination']
+            if coordination is not None:
+                require(coordination['label'] == 'personal-' + intent['view']['operation'].lower()+':'+intent['action']
+                    and coordination['permit'] in (None,intent['reservation']), 'Another coordination retains its original fence')
+                run['coordination'] = None;self.c.save(run)
+        return dict(status='NETWORK_ATTEMPT_STOPPED' if safe else 'NETWORK_UNRESOLVED',facts=facts,
+            attempt=facts['attempt'],product_acceptance='NOT_ACCEPTED')
 
     def provider(self, permit, request):
         v = self.live()
@@ -887,7 +976,7 @@ class PersonalProduct:
         with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory):
             original = {}
             row = self.record()
-            old = next((r for r in row["intents"] if r["approval"] == reviewed), None) if row else None
+            old = next((r for r in reversed(row["intents"]) if r["approval"] == reviewed), None) if row else None
             if old is not None:
                 require(old["view"]["operation"] == operation and title in (None, old["view"]["title"])
                         and body in (None, old["view"]["body"]) and method in (None, old["view"]["method"]),
@@ -898,7 +987,15 @@ class PersonalProduct:
                 require(old["view"]["operation"] == operation, "Original effect operation changed")
                 self.active = old
                 bind_consent(old["view"])
-                return self.reconcile(old)
+                result = self.reconcile(old)
+                if reconcile_only or result['status'] not in ('NETWORK_ATTEMPT_STOPPED','NETWORK_UNADMITTED'):return result
+                if result['status'] == 'NETWORK_ATTEMPT_STOPPED':
+                    old_action = self.journal.inspect()['state']['execution']['actions'][old['action']]
+                    logical = old_action['effect']['logical_step']
+                    successor = digest(dict(logical_step=logical,predecessor=old_action['effect']['permit']['token']))
+                    require(not any(i['action'] == successor for i in row['intents']), 'Successor already owns the predecessor')
+                    old = {**old,'action':successor,'reservation':None,'observation':None}
+                    row['intents'].append(old);self.save(row)
             require(not reconcile_only, "Observation-only reconciliation cannot create an intent")
             self.predecessors(current=(old["action"], typed(Permit, old["reservation"]) if old["reservation"] else None) if old else None)
             require(not self.c.episode or row is None or row["schema_version"] == 2, "Legacy Product effects are observation-only")
@@ -947,10 +1044,15 @@ class PersonalProduct:
             if old["requirement"] is None:
                 old["requirement"] = requirement
                 self.save_intent(old)
-            require(old["action"] not in self.journal.inspect()["state"]["execution"]["actions"],
+            pending = self.journal.inspect()['state']['execution']['actions'].get(old['action'])
+            require(pending is None or 'effect' in pending and pending['effect']['permit'] is None
+                    and (pending['status'] == 'PREPARED' or pending['status'] == 'OBSERVED'
+                        and (pending.get('observation') or {}).get('reference') == 'network:unadmitted'),
                     "An original action appeared before preparation; observe only")
             if old["reservation"] is None:
-                if operation == "MERGE":
+                if self.c.recoverable():
+                    permit = self.reserve_network(old,requirement)
+                elif operation == "MERGE":
                     permit = self.c.reserve("personal-merge:" + old["action"])
                 else:
                     state, task, item = self.guard._snapshot(self.c.task_id, old["requirement"])
@@ -987,7 +1089,11 @@ class PersonalProduct:
                 action = {"task_key": key(self.c.task_id), "generation": task.generation, "operation": operation,
                     "revision": task.revision, "source_ref": task.source_ref, "target": plan.target_ref,
                     "expected_target": plan.expected_target, "payload": payload, "status": "PREPARED", "observation": None, "plan_digest": digest(plan)}
-                self.journal.change(lambda e, s, t: e["actions"].update({old["action"]: action}))
+                if self.c.recoverable():
+                    self.journal.change(lambda e,s,t:e['actions'][old['action']].update(action))
+                    action = self.journal.inspect()['state']['execution']['actions'][old['action']]
+                else:
+                    self.journal.change(lambda e, s, t: e["actions"].update({old["action"]: action}))
                 reached("intent.prepared")
                 dispatch = self.forge.prepare_dispatch(old["action"], action)
                 reached("dispatch.claimed")
@@ -1038,6 +1144,8 @@ class PersonalProduct:
         require(action["status"] == "OBSERVED" and action["observation"] == data(observation),
                 "Retain the independently qualified native effect before accounting")
         permit = typed(Permit, intent["reservation"])
+        if 'effect' in action:
+            self.journal.settle_effect(intent['action'],self.guard,self.service,self.attempt_proof)
         binding = self.effect_binding(intent, action)
         receipt = self.journal.response(intent["action"], action, binding[1], binding[2], target=self.target, baseline=permit.decision.baseline)
         if v["operation"] == "MERGE":
@@ -1080,7 +1188,8 @@ class PersonalProduct:
             require(read_private(self.path) == expected, "Product evidence changed before native handoff")
             atomic(self.path, encode(row, LIMIT))
         self.journal.observe_effect(intent["action"], action, observation, permit.decision.baseline,
-            binding=self.effect_binding(intent, action), witness=witness, persist=persist)
+            binding=self.effect_binding(intent, action), witness=witness, persist=persist,
+            actor=self.personal.plan['owner']['account_id'])
         self.active = selected
 
     def account_coordination(self, intent, action, observation, permit, receipt, reference):
@@ -1110,16 +1219,25 @@ class PersonalProduct:
         return result
 
     def reconcile(self, intent):
+        recovery=self.network_recovery(intent)
+        if recovery is not None:return recovery
+        original=self.journal.inspect()['state']['execution']['actions'][intent['action']]
+        if 'effect' in original and original['effect']['permit'] is not None:
+            self.journal.settle_effect(intent['action'],self.guard,self.service,self.attempt_proof)
         self.c.check_administration(self.c.record())
         from .personal_read_frame import source_checkout
         source_checkout(self, intent["view"], intent["view"]["source_tree"])
         action = self.journal.inspect()["state"]["execution"]["actions"][intent["action"]]
+        recovery = self.network_recovery(intent)
+        if recovery is not None:return recovery
+        if 'effect' in action and action['status'] == 'PREPARED':return self.stopped_network(intent)
         require(action["status"] in ("SUBMITTED", "OBSERVED"), "Only the original submitted effect can reconcile")
         if action["status"] == "OBSERVED" and intent["observation"] is not None and (intent["view"]["operation"] != "PR" or self.record()["pull"] is not None):
             observation = typed(ExternalObservation, action["observation"])
         else:
             observation = self.forge.observe(intent["action"], intent["view"]["operation"], action["payload"],
                 attempted=True, on_observation=self.retain_observation)
+        if observation.status != 'PRESENT' and 'effect' in action:return self.stopped_network(intent)
         return self.settle(observation)
 
     def ci_identity(self, *, _observed=None):
@@ -1505,7 +1623,8 @@ class PersonalProduct:
         require(not self.c.episode, "Accounting episodes retain current completion qualification")
         observed = self.journal.inspect() if _observed is None else _observed
         row = self.record(_observed=observed)
-        intents = [i for i in row["intents"] if i["view"]["operation"] == "MERGE"]
+        intents = [i for i in row["intents"] if i["view"]["operation"] == "MERGE"
+            and not self.journal.retired_effect(i["action"],self.guard)]
         require(len(intents) == 1, "Exact original settled MERGE required")
         intent = intents[0]; view = intent["view"]
         action = observed["state"]["execution"]["actions"].get(intent["action"])
@@ -1530,6 +1649,17 @@ class PersonalProduct:
         self.journal._claim(intent["action"], action, binding)
         receipt = read_private(self.journal._response_path(intent["action"]))
         self.journal._validate_response(receipt)
+        if 'effect' in action:
+            facts=self.journal.effect_prior(intent['action'],self.guard)
+            require(action['effect']['permit'] == intent['reservation'] and facts is not None
+                and facts['attempt'] == permit.token and facts['stop'] == 'STOPPED' and facts['effect'] == 'PRESENT'
+                and receipt['action'] == intent['action'] and receipt['subject'] == self.journal.effect_subject(action)
+                and receipt['repository'] == self.personal.repository_id and receipt['owner'] == digest(observed['state']['owner'])
+                and receipt['context'] == self.guard._context(observed['state'],task) and receipt['claim'] == digest(binding[2])
+                and receipt['stop']['confirmed'], 'Original C-bound MERGE facts/response differ')
+            # Keep the original stop/observation witness used by CI-at-merge;
+            # later factual accounting time cannot replace missing historical time.
+            return intent,receipt['stop']['observed_at']
         from .codex_runtime import _host_identity
         stop = receipt["stop"]
         require(receipt["action"] == intent["action"] and receipt["subject"] == self.journal.effect_subject(action)

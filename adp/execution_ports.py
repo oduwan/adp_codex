@@ -286,14 +286,15 @@ class UnconfirmedValidation(ADPError):
 
 
 @contextmanager
-def supervised_validation(argv, seconds):
+def supervised_validation(argv, seconds, *, monotonic_deadline=None):
     temporary = tempfile.TemporaryDirectory(prefix="adp-validation-supervisor-")
     try:
         directory = temporary.name
         path = Path(directory) / "stop.json"
         subject = digest(argv)
         command = (sys.executable, str(Path(__file__).with_name("execution_supervisor.py")),
-            "--receipt", str(path), "--request-digest", subject, "--seconds", str(seconds), "--", *argv)
+            "--receipt", str(path), "--request-digest", subject, "--seconds", str(seconds),
+            *(("--monotonic-deadline", str(monotonic_deadline)) if monotonic_deadline is not None else ()), "--", *argv)
         yield command, path, subject
     except UnconfirmedValidation:
         temporary._finalizer.detach()  # Private forensic evidence, never product output.

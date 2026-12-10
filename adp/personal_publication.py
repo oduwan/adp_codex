@@ -122,7 +122,11 @@ class PersonalPublication:
             return None
         fields(row, "schema_version view approval credential_binding action_id requirement reservation pending_observation")
         require(type(row["schema_version"]) is int and row["schema_version"] == (2 if self.c.episode else 1)
-                and row["action_id"] == digest({"personal-publication": row["view"]})
+                and (row["action_id"] == digest({"personal-publication": row["view"]})
+                     or any((aid == row['action_id'] or a.get('effect',{}).get('permit') is not None
+                              and row['action_id'] == digest(dict(logical_step=a['effect']['logical_step'],predecessor=a['effect']['permit']['token'])))
+                             and a.get('effect', {}).get('logical_step') == digest({'personal-publication':row['view']})
+                         for aid,a in self.journal.inspect()['state']['execution']['actions'].items()))
                 and row["view"]["setup_approval"] == self.personal.intent["approval"]
                 and row["view"]["generation"] == (_observed if _observed is not None else self.c.memory.observation())["state"]["generation"],
                 "Publication identity, consent or ownership changed")
@@ -441,20 +445,25 @@ class PersonalPublication:
         authorization_require(action is not None and action["status"] == "SUBMITTED" and action["operation"] == Operation.PUSH
                 and permit.decision.baseline.requirement_id == row["requirement"]
                 and active["context"] == row["reservation"]["context"] and active["action"] == row["reservation"]["action"]
-                and item["mode"] in ("normal", "running") and active["started"] <= self.guard._now() < active["deadline"]
+                and item["mode"] in ("normal", "running")
                 and claim == self.port._claim(row["action_id"], action),
                 "Current submitted intent, claim or original M2 reservation changed", "SUBMITTED_CLAIM", clock="CONSENT_UTC")
         # _request already owns this exact hazard; _check_stop here would
         # reject its own in-flight marker. Never remove or relabel it.
         authorization_require(self.service._live_unknown is True and read_private(self.service._hazard_path()) ==
-                {"status": "IN_FLIGHT_OR_UNKNOWN", "repository": self.target.node_id}, "Current request stop boundary changed", "REQUEST_BOUNDARY")
+                self.service.request_marker(), "Current request stop boundary changed", "REQUEST_BOUNDARY")
         budget = self.service._budget.get()
         authorization_require(budget is basis["budget"] and budget.end <= basis["caps"][0]
                 and budget.request_seconds <= basis["caps"][1] and budget.maximum_calls <= basis["caps"][2],
                 "Original request/operation budget changed", "RESOURCE_BINDING", clock="OPERATION_MONOTONIC")
         authorization_require(binding == row["credential_binding"], "Publication credential changed", "CREDENTIAL_BINDING")
         now = self.guard._now()
-        authorization_require(active["started"] <= now < active["deadline"] and row["view"]["issued_at"] <= now < row["view"]["expires_at"],
+        if 'lineage' in active:
+            remaining = min(self.guard._attempt_remaining(active['dispatch_clock'] or active['preparation_clock']),
+                self.guard._task_remaining(task,require_active=True)) / 1000
+            budget.tighten(seconds=remaining)
+        authorization_require(('lineage' in active or active["started"] <= now < active["deadline"])
+                and row["view"]["issued_at"] <= now < row["view"]["expires_at"],
                 "Publication consent or permit expired", "CONSENT_VALIDITY", clock="CONSENT_UTC")
         budget.check()
         return True
@@ -559,10 +568,14 @@ class PersonalPublication:
         fields(body, "purpose subject kind payload principal approval generation")
         row = self.record() if _row is None else _row
         require(body["approval"] == row["approval"] and body["generation"] == row["view"]["generation"]
-                and row["view"]["issued_at"] <= self.clock() < row["view"]["expires_at"], "Publication proof belongs to another or expired consent")
+                and (body['kind'] == 'attempt' and body['purpose'] == 'settlement'
+                    or row["view"]["issued_at"] <= self.clock() < row["view"]["expires_at"]), "Publication proof belongs to another or expired consent")
         purpose, subject, payload = body["purpose"], body["subject"], body["payload"]
         kind = body["kind"]
-        if kind == "admission":
+        if kind == 'attempt':
+            require(payload['action_id'] == row['action_id'], 'Publication transition names another current attempt')
+            self.journal.effect_transition(self.guard, self.service, purpose, subject, payload)
+        elif kind == "admission":
             require(purpose == "admission" and payload == data(self.specification)
                     and subject == self.guard.admission_subject(self.c.task_id, self.specification), "Unapproved publication requirement")
         elif kind == "source":
@@ -594,7 +607,7 @@ class PersonalPublication:
             raise ADPError("Unsupported publication proof")
         require(body["principal"] == "personal:operator", "Unqualified publication principal")
 
-    def initialize(self):
+    def initialize(self, *, reserve=True):
         row = self.live()
         task_key = key(self.c.task_id)
         state = self.c.memory.observation()
@@ -626,6 +639,8 @@ class PersonalPublication:
             row["reservation"] = {"context": self.guard._context(state, task), "sequence": item["sequence"], "action": data(action), "permit": None}
             self.save(row)
         reservation = row["reservation"]
+        if not reserve:
+            return None
         if reservation["permit"] is None:
             if item["active"] is not None:
                 require(item["active"]["context"] == reservation["context"] and item["active"]["action"] == reservation["action"], "Unrelated publication guard reservation")
@@ -688,6 +703,8 @@ class PersonalPublication:
         binding = self.effect_binding(row, action)
         if action["status"] != "OBSERVED":
             self.retain_observation(observation)
+        if 'effect' in action:
+            self.journal.settle_effect(row['action_id'], self.guard, self.service, self.attempt_proof)
         reached("target.present")
         receipt = self.journal.response(row["action_id"], action, binding[1], binding[2], target=self.target, baseline=permit.decision.baseline)
         def pending(value):
@@ -710,6 +727,14 @@ class PersonalPublication:
     def effect_binding(self, row, action):
         return self.target, self.port._claim_path(row["action_id"]), self.port._claim(row["action_id"], action)
 
+    def attempt_proof(self, purpose, subject, payload):
+        return self.proof(purpose, subject, 'attempt', payload)
+
+    def stopped(self, row):
+        facts = self.journal.settle_effect(row['action_id'],self.guard,self.service,self.attempt_proof)
+        return dict(status='NETWORK_ATTEMPT_STOPPED' if self.guard.retryable(facts) else 'NETWORK_UNRESOLVED',
+            attempt=facts['attempt'],facts=facts,product_acceptance='NOT_ACCEPTED')
+
     def retain_observation(self, observation):
         row = self.record()
         action = self.journal.inspect()["state"]["execution"]["actions"][row["action_id"]]
@@ -719,11 +744,40 @@ class PersonalPublication:
 
     def reconcile(self, row):
         """Original effect only; no live consent, policy, reservation or dispatch."""
+        original=self.journal.inspect()['state']['execution']['actions'].get(row['action_id'])
+        if original is not None and 'effect' in original and original['effect']['permit'] is None:
+            _,_,item=self.guard._snapshot(self.c.task_id,original['effect']['seed']['requirement'])
+            if item['active'] is not None:
+                permit=self.journal.reserve_effect(row['action_id'],self.guard,self.attempt_proof,clock=False,admit=False)
+                if row['reservation']['permit'] is None:
+                    row['reservation']['permit']=data(permit);self.save(row)
+                original=self.journal.inspect()['state']['execution']['actions'][row['action_id']]
+        if original is not None and 'effect' in original and original['effect']['permit'] is not None:
+            self.journal.settle_effect(row['action_id'],self.guard,self.service,self.attempt_proof)
         self.c.check_administration(self.c.record())
         from .personal_read_frame import source_checkout
         source_checkout(self, row["view"], row["view"]["tree"])
         action = self.journal.inspect()["state"]["execution"]["actions"].get(row["action_id"])
-        require(action is not None and action["status"] in ("SUBMITTED", "OBSERVED"), "No submitted original publication to reconcile")
+        require(action is not None and action["status"] in ("PREPARED", "SUBMITTED", "OBSERVED"), "No original publication to reconcile")
+        if 'effect' in action:
+            if action['effect']['permit'] is None:
+                _,_,item = self.guard._snapshot(self.c.task_id,action['effect']['seed']['requirement'])
+                if item['active'] is None:
+                    require(item['sequence'] == action['effect']['seed']['sequence'], 'Unadmitted publication history changed')
+                    return dict(status='NETWORK_UNADMITTED')
+            self.journal.reserve_effect(row['action_id'], self.guard, self.attempt_proof, clock=False, admit=False)
+            action = self.journal.inspect()['state']['execution']['actions'][row['action_id']]
+            permit = typed(Permit, action['effect']['permit'])
+            if row['reservation']['permit'] is None:
+                row['reservation']['permit'] = data(permit);self.save(row)
+            if (self.service.effect_path(row['action_id'])/'owner.json').exists():
+                self.service.recover_request(row['action_id'])
+            # Readback has a separate finite operation; it never re-enters the
+            # consumed attempt's transfer or renews that operation allowance.
+            if action['status'] != 'PREPARED':
+                observation = self.port.observe(action, on_observation=self.retain_observation)
+                if observation.status == 'PRESENT':return self.settle(observation)
+            return self.stopped(row)
         observation = (typed(ExternalObservation, action["observation"]) if action["status"] == "OBSERVED" else
                        self.port.observe(action, on_observation=self.retain_observation))
         return self.settle(observation)
@@ -745,7 +799,33 @@ class PersonalPublication:
                     require(reconcile_only or self.clock() < existing["view"]["expires_at"],
                             "Expired publication needs explicit observation-only local accounting authorization")
                     bind_consent(existing["view"])
-                    return self.reconcile(existing)
+                    result = self.reconcile(existing)
+                    if reconcile_only or result['status'] not in ('NETWORK_ATTEMPT_STOPPED','NETWORK_UNADMITTED'):return result
+                    # The predecessor is immutable and positively settled. A
+                    # distinct C successor still needs current exact authority.
+                    if result['status'] == 'NETWORK_ATTEMPT_STOPPED':
+                        self.live();self.c.open_task_clock()
+                        original = self.journal.inspect()['state']['execution']['actions'][existing['action_id']]
+                        predecessor = original['effect']['permit']['token']
+                        logical = original['effect']['logical_step']
+                        successor = digest(dict(logical_step=logical, predecessor=predecessor))
+                        require(successor not in self.journal.inspect()['state']['execution']['actions'],
+                            'A successor already owns this predecessor')
+                        existing['action_id'] = successor
+                        existing['pending_observation'] = None
+                        existing['reservation'] = None
+                        self.save(existing)
+                    else:
+                        predecessor = original['effect']['predecessor']
+                else:
+                    logical = digest({'personal-publication':existing['view']})
+                    parents = [a['effect']['permit']['token'] for a in self.journal.inspect()['state']['execution']['actions'].values()
+                        if a.get('effect',{}).get('logical_step') == logical and a['effect']['permit'] is not None
+                        and digest(dict(logical_step=logical,predecessor=a['effect']['permit']['token'])) == existing['action_id']]
+                    require(len(parents) <= 1, 'Publication selector has ambiguous predecessors')
+                    predecessor = parents[0] if parents else None
+            else:
+                predecessor = None
             require(not reconcile_only, "Observation-only reconciliation cannot create an intent")
             if existing is None:
                 # The operator token seals this entire fresh view and actual
@@ -763,17 +843,36 @@ class PersonalPublication:
                     self.local(_qualification=qualification)
                     self.remote()  # Observe current credentials without granting replay.
                 self.live()
-            permit = self.initialize()
+            prospective = self.c.recoverable()
+            if prospective:self.c.open_task_clock()
+            permit = self.initialize(reserve=not prospective)
             row = self.record()
-            require(row["action_id"] not in self.journal.inspect()["state"]["execution"]["actions"],
+            pending = self.journal.inspect()['state']['execution']['actions'].get(row['action_id'])
+            require(pending is None or 'effect' in pending and pending['status'] == 'PREPARED' and pending['effect']['permit'] is None,
                     "An original action appeared before preparation; observe only")
             with self.service.bounded():
+                if prospective:
+                    action = dict(task_key=key(self.c.task_id), generation=row['view']['generation'], operation=Operation.PUSH,
+                        revision=row['view']['revision'], source_ref=self.target.ref, target=self.target.ref,
+                        expected_target=row['view']['expected_old'], payload={}, status='PREPARED', observation=None,
+                        plan_digest=digest(row['view']))
+                    if pending is None:
+                        action = self.journal.declare_effect(row['action_id'], action, self.guard, self.c.task_id,
+                            row['requirement'], digest({'personal-publication':row['view']}),
+                            typed(Action,row['reservation']['action']), predecessor=predecessor)
+                    permit = self.journal.reserve_effect(row['action_id'], self.guard, self.attempt_proof)
+                    row = self.record();row['reservation']['permit'] = data(permit);self.save(row)
                 provider, plan, authorization = self.provider(permit)
-                action = {"task_key": key(self.c.task_id), "generation": row["view"]["generation"], "operation": Operation.PUSH,
-                    "revision": plan.task.revision, "source_ref": plan.task.source_ref, "target": plan.target_ref,
-                    "expected_target": plan.expected_target, "payload": data(plan.payload), "status": "PREPARED", "observation": None,
-                    "plan_digest": digest(plan)}
-                self.journal.change(lambda execution, state, tasks: execution["actions"].update({row["action_id"]: action}))
+                if prospective:
+                    self.journal.change(lambda e,s,t:e['actions'][row['action_id']].update(
+                        payload=data(plan.payload), plan_digest=digest(plan)))
+                    action = self.journal.inspect()['state']['execution']['actions'][row['action_id']]
+                else:
+                    action = {"task_key": key(self.c.task_id), "generation": row["view"]["generation"], "operation": Operation.PUSH,
+                        "revision": plan.task.revision, "source_ref": plan.task.source_ref, "target": plan.target_ref,
+                        "expected_target": plan.expected_target, "payload": data(plan.payload), "status": "PREPARED", "observation": None,
+                        "plan_digest": digest(plan)}
+                    self.journal.change(lambda execution, state, tasks: execution["actions"].update({row["action_id"]: action}))
                 reached("intent.prepared")
                 dispatch = self.port.prepare_dispatch(row["action_id"], action)
                 reached("dispatch.claimed")
@@ -798,6 +897,7 @@ class PersonalPublication:
             with self.service.bounded():
                 if result is None:
                     result = self.port.observe(action)
+                if prospective and result.status != 'PRESENT':return self.stopped(row)
                 return self.settle(result)
 
     @network_operation("publication.status")

@@ -151,7 +151,7 @@ class PersonalGitHubTransport:
                     raise NetworkUncertain("Current authorization did not complete", reason=reason, cause=error) from None
                 reached("http.authorization_checked")
             reason = "TRANSPORT_UNSUPPORTED"
-            require(_supported(), "Bounded Linux credential/HTTP supervision unavailable")
+            authorization_require(_supported() is True,"Bounded Linux credential/HTTP supervision unavailable",'REQUEST_BOUNDARY',phase='HTTP_LAUNCH')
             remaining = request_remaining(deadline, no_transport=True)
             reason = "CREDENTIAL_UNAVAILABLE"
             token = self._credential(remaining)
@@ -187,6 +187,12 @@ class PersonalGitHubTransport:
             return Response(reply["status"], raw)
         except UnconfirmedValidation:
             raise  # The shared M7 service must retain its durable stop hazard.
+        except AuthorizationPredicate as predicate:
+            if predicate.boundary is not None:
+                try:nonlaunch=RequestNotLaunched(predicate)
+                except ADPError:raise NetworkUncertain('Original preflight has unresolved nested provenance',cause=predicate) from None
+                raise nonlaunch from None
+            raise NetworkTransportError('Current native HTTP preflight refused',reason=reason) from None
         except (BudgetRefusal, PersonalBlocked):
             raise
         except (NetworkTransportError, NetworkUncertain):

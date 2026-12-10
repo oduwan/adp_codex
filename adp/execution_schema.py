@@ -11,7 +11,6 @@ from .policy_types import Operation
 from .project_validation_types import EvidenceGate
 
 MAX_EXECUTION_TASKS = 8
-MAX_ACTIONS = 32
 
 
 def fingerprint(value):
@@ -122,6 +121,19 @@ def worker_result(result: WorkerResult):
     require(result.approved is False or result.outcome == "PASS", "A non-PASS worker cannot approve")
 
 
+def network_attempt(effect):
+    from .guard_schema import attempt_clock, action as guard_action, context
+    fields(effect, 'permit clock logical_step predecessor facts_checkpoint seed')
+    fields(effect['seed'], 'action context requirement sequence')
+    guard_action(effect['seed']['action']);context(effect['seed']['context'])
+    fingerprint(effect['seed']['requirement']);integer(effect['seed']['sequence'])
+    fingerprint(effect['logical_step'])
+    if effect['predecessor'] is not None:fingerprint(effect['predecessor'])
+    if effect['permit'] is not None:typed(Permit, effect['permit'])
+    if effect['clock'] is not None:attempt_clock(effect['clock'])
+    if effect['facts_checkpoint'] is not None:sha(effect['facts_checkpoint'])
+
+
 def execution_schema(value, repository_id):
     version = value.get("schema_version") if type(value) is dict else None
     fields(value, "schema_version repository_id tasks actions publications product_flows track lifecycles ticket_effects"
@@ -191,11 +203,20 @@ def execution_schema(value, repository_id):
                         and j["checks"] == task["review"]["checks"]
                         for aid, j in task["jobs"].items()), "Review must reference an actual completed independent Reviewer job")
     require(len(all_contexts) == len(set(all_contexts)), "Context reuse across tasks/roles is forbidden")
-    require(type(value["actions"]) is dict and len(value["actions"]) <= MAX_ACTIONS, "External action capacity exhausted")
+    require(type(value["actions"]) is dict, "External action capacity exhausted")
     for action_id, action in value["actions"].items():
         fingerprint(action_id)
         fields(action, "task_key generation operation revision source_ref target expected_target payload status observation plan_digest"
-            + (' local' if 'local' in action else ''))
+            + (' local' if 'local' in action else '') + (' effect' if 'effect' in action else ''))
+        if 'effect' in action:
+            effect = action['effect']
+            network_attempt(effect)
+            require(action['operation'] in (Operation.PUSH, Operation.PR, Operation.MERGE, Operation.REPORT),
+                'Only existing external-effect owners carry network attempts')
+            require(action['status'] == 'PREPARED' or effect['permit'] is not None and effect['clock'] is not None
+                or effect['permit'] is None and action['status'] == 'OBSERVED'
+                    and (action['observation'] or {}).get('reference') == 'network:unadmitted',
+                'Submitted network effect requires its original admitted clock')
         if 'local' in action:
             from .guard_schema import attempt_clock
             local = action['local']

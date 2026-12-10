@@ -205,8 +205,8 @@ class PublicationWriteFenceTests(unittest.TestCase):
                     "claim": "Current submitted intent, claim or original M2 reservation changed",
                     "intent": "Current publication intent changed",
                     "revocation": "Original episode expired/revoked",
-                    "deadline": "Current submitted intent, claim or original M2 reservation changed",
-                    "clock-rollback": "Current submitted intent, claim or original M2 reservation changed"}[kind])
+                    "deadline": "Publication consent or permit expired",
+                    "clock-rollback": "Publication consent or permit expired"}[kind])
 
     def test_changed_claim_refuses_before_child(self):self.refusal_before_child("claim")
     def test_changed_retained_intent_refuses_before_child(self):self.refusal_before_child("intent")

@@ -67,19 +67,31 @@ class PersonalReport(PersonalProduct):
         view = self.live(_observed=_observed)
         row = self.report_record(_observed=_observed)
         state = _observed["state"]; task = _observed["tasks"][key(self.c.task_id)]
+        declared=state['execution']['actions'].get(row['action'])
         require(row == self.active and view["operation"] == "REPORT"
-                and row["action"] not in state["execution"]["actions"], "Only the original pre-dispatch REPORT can prepare")
+                and (declared is None or declared['status'] == 'PREPARED'
+                    and declared.get('effect',{}).get('permit') == row['reservation']
+                    and not self.forge._claim_path(row['action']).exists()), "Only the original pre-dispatch REPORT can prepare")
         coordination = self.c.record()["coordination"]
         permit = typed(Permit, row["reservation"])
         item = self.guard._get(state, task, row["requirement"])
         active = self.guard._active(state, task, item, permit.token)
+        if declared is not None:
+            effect=declared['effect'];seed=effect['seed']
+            require(effect['clock'] == active.get('dispatch_clock') and seed['context'] == active['context']
+                and seed['action'] == active['action'] and seed['requirement'] == row['requirement']
+                and active.get('lineage',{}).get('logical_step') == effect['logical_step'],
+                'Original declared REPORT attempt differs')
         require(coordination is not None and coordination["label"] == "personal-report:" + row["action"]
                 and coordination["permit"] == row["reservation"] and coordination["requirement"] == row["requirement"]
                 and coordination["action"] == active["action"] and coordination["context"] == active["context"]
                 and active["action"]["actor"] == "personal:coordinator" and active["action"]["kind"] == "CHECK"
                 and active["action"]["hypothesis"] == "personal:personal-report:" + row["action"]
                 and item["mode"] in ("normal", "running") and item["sequence"] == permit.decision.baseline.sequence
-                and active["started"] <= self.clock() < active["deadline"], "Original preparing REPORT reservation differs")
+                and ('lineage' in active and self.guard._attempt_remaining(active['dispatch_clock'] or active['preparation_clock']) > 0
+                    and self.guard._task_remaining(task,require_active=True) > 0
+                    or 'lineage' not in active and active["started"] <= self.clock() < active["deadline"]),
+                "Original preparing REPORT reservation differs")
         return True
 
     def accepted_review(self):
@@ -124,7 +136,8 @@ class PersonalReport(PersonalProduct):
         if row is not None:
             fields(row, "view approval binding action requirement reservation observation before after comment")
             require(row["view"]["operation"] == "REPORT" and row["approval"] == self.token(row["view"], row["binding"])
-                    and row["action"] == self.report_key(_observed=_observed), "Original report identity/consent changed")
+                    and self.journal.effect_identity((self.c.memory.observation() if _observed is None else _observed)['state']['execution']['actions'],
+                        row['action'],self.report_key(_observed=_observed)), "Original report identity/consent changed")
             require(row["reservation"] is None and row["requirement"] is None
                     or row["reservation"] is not None
                     and row["requirement"] == typed(Permit, row["reservation"]).decision.baseline.requirement_id,
@@ -278,7 +291,14 @@ class PersonalReport(PersonalProduct):
                 require(reconcile_only or self.clock() < row["view"]["expires_at"], "Expired REPORT needs explicit local accounting authorization")
                 self.active = row
                 bind_consent(row["view"])
-                return self.reconcile_report(row)
+                result = self.reconcile_report(row)
+                if reconcile_only or result['status'] not in ('NETWORK_ATTEMPT_STOPPED','NETWORK_UNADMITTED'):return result
+                if result['status'] == 'NETWORK_ATTEMPT_STOPPED':
+                    original = self.journal.inspect()['state']['execution']['actions'][row['action']]
+                    successor = digest(dict(logical_step=original['effect']['logical_step'],predecessor=original['effect']['permit']['token']))
+                    require(successor not in self.journal.inspect()['state']['execution']['actions'], 'Report predecessor already has a successor')
+                    row.update(action=successor,requirement=None,reservation=None,observation=None,after=None,comment=None)
+                    self.save_report(row)
             require(not reconcile_only, "Observation-only reconciliation cannot create a report")
             if row is None:
                 observation = []
@@ -294,13 +314,14 @@ class PersonalReport(PersonalProduct):
             self.active = row
             self.history_binding(view=row["view"])
             actions = self.journal.inspect()["state"]["execution"]["actions"]
-            if row["action"] not in actions:
+            if row["action"] not in actions or 'effect' in actions[row['action']] and actions[row['action']]['effect']['permit'] is None:
                 self.live()
                 if retained:
                     self.local()
                     require(self.original() == row["view"]["original_observation"] and self.facts() == row["view"]["facts"],
                             "Retained report original or project policy changed")
-                permit = self.c.reserve("personal-report:" + row["action"])
+                permit = (self.reserve_network(row,self.c.requirement('develop')) if self.c.recoverable()
+                    else self.c.reserve("personal-report:" + row["action"]))
                 row["reservation"] = data(permit)
                 row["requirement"] = permit.decision.baseline.requirement_id
                 self.save_report(row)
@@ -324,7 +345,11 @@ class PersonalReport(PersonalProduct):
                         "revision": task.revision, "source_ref": task.source_ref, "target": plan.target_ref,
                         "expected_target": plan.expected_target, "payload": payload, "status": "PREPARED", "observation": None,
                         "plan_digest": digest(plan)}
-                    self.journal.change(lambda e, s, t: e["actions"].update({row["action"]: action}))
+                    if self.c.recoverable():
+                        self.journal.change(lambda e,s,t:e['actions'][row['action']].update(action))
+                        action = self.journal.inspect()['state']['execution']['actions'][row['action']]
+                    else:
+                        self.journal.change(lambda e, s, t: e["actions"].update({row["action"]: action}))
                     reached("effect.prepared")
                     dispatch = self.forge.prepare_dispatch(row["action"], action)
                     self.journal.change(lambda e, s, t: e["actions"][row["action"]].update(status="SUBMITTED"))
@@ -333,7 +358,7 @@ class PersonalReport(PersonalProduct):
                     # completion verification during checkpoint-bound M3 proof
                     # validation. Transport writes still need their own live
                     # request marker and the resulting effect authorization.
-                    accepted_stage = not self.c.episode and github_ci_required(self.personal.plan)
+                    accepted_stage = not self.c.episode
                     if accepted_stage:
                         self._writing = (row["action"], {**action, "status": "SUBMITTED"}, self.c.memory.observation())
                     try:
@@ -365,18 +390,31 @@ class PersonalReport(PersonalProduct):
 
     def reconcile_report(self, row):
         """Exact comment observation/accounting is not new REPORT permission."""
+        recovery=self.network_recovery(row)
+        if recovery is not None:return recovery
+        original=self.journal.inspect()['state']['execution']['actions'][row['action']]
+        if 'effect' in original and original['effect']['permit'] is not None:
+            self.journal.settle_effect(row['action'],self.guard,self.service,self.attempt_proof)
         self.c.check_administration(self.c.record())
         from .personal_read_frame import source_checkout
         source_checkout(self, row["view"], row["view"]["source_tree"])
+        recovery = self.network_recovery(row)
+        if recovery is not None:return recovery
         with self.service.bounded():
             action = self.journal.inspect()["state"]["execution"]["actions"][row["action"]]
+            if 'effect' in action and action['status'] == 'PREPARED':return self.stopped_network(row)
             if action["status"] == "OBSERVED" and row["comment"] is not None and row["observation"] == action["observation"]:
                 observed, comment = typed(ExternalObservation, action["observation"]), row["comment"]
             else:
-                observed, comment = self.observed_report(row, on_observation=self.retain_report)
+                try:
+                    observed, comment = self.observed_report(row, on_observation=self.retain_report)
+                except ADPError:
+                    if 'effect' in action:return self.stopped_network(row)
+                    raise
             row = self.report_record()
             action = self.journal.inspect()["state"]["execution"]["actions"][row["action"]]
             permit = typed(Permit, row["reservation"])
+            if 'effect' in action:self.journal.settle_effect(row['action'],self.guard,self.service,self.attempt_proof)
             binding = self.effect_binding(row, action)
             receipt = self.journal.response(row["action"], action, binding[1], binding[2], target=self.target, baseline=permit.decision.baseline)
             measured, decision = self.account_coordination(row, action, observed, permit, receipt,

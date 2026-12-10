@@ -200,3 +200,9 @@ trust grant. External GitHub scope/dependencies/policy/permissions/refs, current
 M1/M2, consent/deadlines/revocation, credentials and uncertain effects remain
 live. No ALLOW or permanent snapshot/cache/authority store is added. #64–#66 and
 full #58 qualification are independent subsequent gates.
+
+Issue #120 prospective network/effect adapters reuse these B/C/D owners. See
+[network effect recovery](operations/NETWORK_EFFECT_RECOVERY.md) for original
+native stop/claim facts, three-attempt successors, late settlement, provider
+guarantees and legacy boundaries. This engineering candidate grants no live
+execution, installation, acceptance or release authority.

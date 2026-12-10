@@ -175,3 +175,12 @@ overlapping inventory paths, not measured redundant request counts. Subsequent
 Reassessment belongs to #75/#77/#79/#78. This correction does not remove those
 calls or claim a performance improvement; #85's prior code growth and inspections
 remain part of that future baseline.
+
+## Prospective E adapters (#120)
+
+The original response-envelope rules above remain historical/legacy semantics.
+New C-bound effects use original native whole-tree stop and factual settlement,
+including authentic late accounting. See [network effect recovery](NETWORK_EFFECT_RECOVERY.md).
+Private bounded original HTTP captures now retain native provenance where needed;
+credential output and public diagnostics remain excluded. No old receipt or grant
+is rewritten into prospective authority.

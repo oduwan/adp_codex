@@ -436,17 +436,17 @@ CAUSAL_CLOCKS = frozenset({"OPERATION_MONOTONIC", "TASK_ACTIVE", "ATTEMPT_MONOTO
 
 class AuthorizationPredicate(ADPError):
     """One fixed synchronous predicate; the HTTP owner proves nonlaunch separately."""
-    def __init__(self, message, invariant, *, clock="NONE"):
-        require_label = invariant in AUTHORIZATION_INVARIANTS and clock in CAUSAL_CLOCKS
+    def __init__(self, message, invariant, *, clock="NONE", phase="WRITE_AUTHORIZATION"):
+        require_label = invariant in AUTHORIZATION_INVARIANTS and clock in CAUSAL_CLOCKS and phase in CAUSAL_PHASES
         if not require_label:raise ValueError("Unsupported authorization classification")
         super().__init__(message)
         self.reason = "AUTHORIZATION_UNVERIFIED"
         self.boundary = request_boundary()
-        self.causal = (("reason", self.reason), ("invariant", invariant), ("phase", "WRITE_AUTHORIZATION"), ("causal_clock", clock))
+        self.causal = (("reason", self.reason), ("invariant", invariant), ("phase", phase), ("causal_clock", clock))
 
 
-def authorization_require(condition, message, invariant, *, clock="NONE"):
-    if not condition:raise AuthorizationPredicate(message, invariant, clock=clock)
+def authorization_require(condition, message, invariant, *, clock="NONE", phase="WRITE_AUTHORIZATION"):
+    if not condition:raise AuthorizationPredicate(message, invariant, clock=clock,phase=phase)
 
 
 @contextmanager

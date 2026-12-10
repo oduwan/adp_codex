@@ -66,7 +66,7 @@ class PersonalAuthority:
         capture = _history_capture if _history_capture is not None else ({} if self.c.episode else None)
         observed = _observed
         if observed is None:
-            observed = self.c.factual() if kind in ("worker-settlement", "local-settlement", "task-clock") else (self.c.live(_history_capture=capture) if capture is not None else self.c.live())
+            observed = self.c.factual() if kind in ("worker-settlement", "local-settlement", "task-clock") or kind == 'product-attempt' and purpose == 'settlement' else (self.c.live(_history_capture=capture) if capture is not None else self.c.live())
         body = {"schema_version": 1, "purpose": purpose, "subject": subject, "kind": kind,
             "payload": payload, "principal": principal, "approval": self.c.personal.intent["approval"],
             "generation": observed["state"]["generation"],
@@ -128,7 +128,7 @@ class PersonalAuthority:
         The latter is not an old ALLOW: it must still be the canonical approval
         of this unchanged task context, with its actual original stopped Worker.
         """
-        if body["kind"] in ("worker-settlement", "local-settlement", "task-clock"):
+        if body["kind"] in ("worker-settlement", "local-settlement", "task-clock") or body['kind'] == 'product-attempt' and body['purpose'] == 'settlement':
             return self.c.recoverable() and observed == self.c.factual()
         if not self.c.episode:
             from .personal_continuation import identity

@@ -114,8 +114,13 @@ class GitHubCAS:
         self.limits = self.runtime_settings.limits
         self.measurements = measurements_for(self)
         self._budget = contextvars.ContextVar("adp-network-budget", default=None)
+        self._effect_owner = contextvars.ContextVar('adp-network-effect', default=None)
+        self._effect_bound = contextvars.ContextVar('adp-network-effect-bound', default=None)
         self.control = None
+        self.journal = None
         self._live_unknown = False
+        self._request_directory = None
+        self._request_metadata = None
         require(type(personal) is bool, "Explicit personal policy selection required")
         self.personal = personal
         self.personal_context = None
@@ -127,8 +132,157 @@ class GitHubCAS:
         require(self.control is None or self.control == control, "Network service control binding changed")
         self.control = control
 
+    def bind_journal(self,journal):
+        require(type(journal) is ExecutionJournal and journal.memory.repository_id == self.target.memory_id,
+            'Original network effect journal differs')
+        require(self.journal is None or self.journal.memory.control == journal.memory.control,
+            'Original network effect owner cannot change')
+        self.journal=journal
+
     def _hazard_path(self):
         return safe_path(self.control / ("network-stop-" + self.target.fingerprint + ".json")) if self.control is not None else None
+
+    def request_marker(self):
+        return self._request_metadata or dict(status='IN_FLIGHT_OR_UNKNOWN',repository=self.target.node_id)
+
+    def recover_stop(self):
+        """Existing one-current-request fence, including noncanonical GETs."""
+        path=self._hazard_path()
+        if path is None or not path.exists():return False
+        marker=load_json(path,8192,protected=True)
+        if (marker.get('status') != 'IN_FLIGHT_OR_UNKNOWN' or marker.get('repository') != self.target.node_id
+                or not isinstance(marker.get('request'),str) or re.fullmatch('[0-9a-f]{32}',marker['request']) is None):return False
+        if 'effect' in marker:return self.recover_request(marker['effect'])[0]
+        from .network_http import native_request_facts
+        directory=safe_path(self.control/'network-requests'/self.target.fingerprint/marker['request'])
+        native=[native_request_facts(directory,role) for role in ('credential','http')]
+        if native[-1][0] is None or not all(stop is not None or intent['phase'] == 'NOT_LAUNCHED'
+                for intent,stop in native if intent is not None):return False
+        self._request_directory,self._request_metadata=directory,marker
+        self._confirmed_stop()
+        return True
+
+    def effect_path(self, identifier):
+        from .policy_schema import fingerprint
+        fingerprint(identifier)
+        require(self.control is not None, 'Original effect needs its existing protected control owner')
+        return safe_path(self.control / 'network-effects' / identifier)
+
+    def declare_effect(self, identifier, claim, *, bound=None):
+        """Original claim declaration precedes SUBMITTED and every transport."""
+        from .storage import atomic, mkdir_private
+        directory = self.effect_path(identifier)
+        mkdir_private(directory.parent, exist_ok=True);mkdir_private(directory, exist_ok=True)
+        path = directory / 'owner.json'
+        binding = dict(effect=identifier, claim=digest(claim), repository=self.target.node_id)
+        if path.exists():
+            row = load_json(path, 131072, protected=True)
+            require(row['binding'] == binding and row['clock'] == bound, 'Original native effect binding differs')
+        else:
+            atomic(path, encode(dict(binding=binding, clock=bound, phase='DECLARED', objects=[], request=None, final_request=None, operation=None)), replace=False)
+
+    @contextmanager
+    def effect(self, identifier, claim, *, bound=None):
+        self.declare_effect(identifier, claim, bound=bound)
+        token = self._effect_owner.set(identifier)
+        clock_token=self._effect_bound.set(bound)
+        try:
+            yield
+        finally:
+            self._effect_bound.reset(clock_token)
+            self._effect_owner.reset(token)
+
+    def _effect_record(self, identifier=None, *, canonical=False):
+        identifier = identifier or self._effect_owner.get()
+        if identifier is None:return None
+        from .schema import fields
+        row = load_json(self.effect_path(identifier) / 'owner.json', 131072, protected=True)
+        fields(row, 'binding clock phase objects request final_request operation')
+        fields(row['binding'], 'effect claim repository')
+        claims = [self.control/(prefix+identifier+'.json') for prefix in ('network-cas-','forge-intent-','ticket-intent-')]
+        claims = [path for path in claims if path.exists()]
+        require(len(claims) == 1 and row['binding'] == dict(effect=identifier,repository=self.target.node_id,
+            claim=digest(load_json(claims[0],131072,protected=True))), 'Original native effect/claim/repository binding differs')
+        if row['clock'] is not None:
+            from .guard_schema import attempt_clock
+            attempt_clock(row['clock'])
+            require(row['clock']['kind'] == 'REQUEST','Original network clock differs')
+        if self._effect_owner.get() == identifier:
+            require(row['clock'] == self._effect_bound.get(),'Original invocation network clock changed')
+        if canonical and self.journal is not None:
+            execution=self.journal.inspect()['state']['execution']
+            original=execution['actions'].get(identifier) or execution['ticket_effects'].get(identifier)
+            require(original is not None and row['clock'] == original.get('effect',{}).get('clock'),
+                'Original native clock/action binding differs')
+            claim=load_json(claims[0],131072,protected=True)
+            if identifier in execution['actions']:self.journal._claim(identifier,original,(self.target,claims[0],claim))
+            else:require(claim == dict(effect=identifier,generation=original['generation'],request=digest(original['request'])),
+                'Original native ticket claim differs')
+        require(row['phase'] in ('DECLARED','TRANSFER','EFFECT') and type(row['objects']) is list
+            and all(type(sha) is str and re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?',sha) for sha in row['objects']),
+            'Invalid original immutable-transfer facts')
+        for request in (row['request'],row['final_request']):
+            if request is not None:
+                require(type(request) is dict and type(request.get('nonce')) is str
+                    and re.fullmatch('[0-9a-f]{32}',request['nonce']) is not None
+                    and request.get('status') in ('STARTING','STOPPED','NOT_LAUNCHED') and type(request.get('final')) is bool,
+                    'Invalid original request identity or phase')
+        return row
+
+    def _save_effect(self, row, identifier=None):
+        from .storage import atomic
+        atomic(self.effect_path(identifier or self._effect_owner.get()) / 'owner.json', encode(row, 131072))
+
+    def recover_request(self, identifier):
+        """Settle only this exact native request; never replay it or renew its budget."""
+        from .network_http import native_request_facts
+        row = self._effect_record(identifier,canonical=True)
+        request = row['request']
+        if request is None or request['status'] in ('STOPPED', 'NOT_LAUNCHED'):
+            confirmed = True
+        else:
+            directory = self.effect_path(identifier) / request['nonce']
+            native = [native_request_facts(directory, role) for role in ('credential', 'http')]
+            present = [(intent, stop) for intent,stop in native if intent is not None]
+            confirmed = native[-1][0] is not None and all(stop is not None or intent['phase'] == 'NOT_LAUNCHED' for intent,stop in present)
+            if confirmed:
+                # Credential completion alone does not establish HTTP nonlaunch;
+                # it establishes whole-process stop, while effect stays UNKNOWN.
+                http = native[-1][0]
+                request['status'] = 'NOT_LAUNCHED' if http is not None and http['phase'] == 'NOT_LAUNCHED' else 'STOPPED'
+                request['stop_clock'] = next((dict(domain=s['capture']['domain'], observed_ms=s['capture']['stopped_ms'])
+                    for _,s in reversed(present) if s is not None and 'capture' in s), None)
+                if request['final']:row['final_request'] = dict(request)
+                self._save_effect(row, identifier)
+        if confirmed:
+            path = self._hazard_path()
+            if path is not None and path.exists():
+                hazard = load_json(path, 8192, protected=True)
+                require(hazard.get('effect') == identifier and request is not None
+                    and hazard.get('request') == request['nonce'], 'Another original request retains the stop fence')
+                self._confirmed_stop()
+        return confirmed, row
+
+    def rejected(self,identifier):
+        """Only documented native rejection codes, never an exception or empty list.
+
+        GraphQL HTTP-200 errors and generic failures remain delivery uncertainty.
+        A rejection grants no retry without C settlement/current authority.
+        """
+        from .network_http import native_response
+        import json
+        row=self._effect_record(identifier);final=row['final_request']
+        if final is None or final['status'] != 'STOPPED':return False
+        try:reply=json.loads(native_response(self.effect_path(identifier)/final['nonce']))
+        except (ADPError,OSError,ValueError,TypeError):return False
+        status=reply.get('status')
+        route,method=final['route'],final['method']
+        if status == 403:return method in ('POST','PUT','PATCH','DELETE')
+        if method == 'PUT' and re.fullmatch(re.escape(self.target.api)+r'/pulls/[1-9][0-9]*/merge',route):
+            return status in (405,409,422)
+        return (status == 422 and (method == 'POST' and (route == self.target.api+'/pulls'
+            or re.fullmatch(re.escape(self.target.api)+r'/issues/[1-9][0-9]*/(?:comments|dependencies/blocked_by)',route))
+            or method == 'PATCH' and re.fullmatch(re.escape(self.target.api)+r'/issues/[1-9][0-9]*',route)))
 
     def unconfirmed_contexts(self):
         path = self._hazard_path()
@@ -136,20 +290,63 @@ class GitHubCAS:
 
     def _check_stop(self):
         if self.unconfirmed_contexts():
+            try:self.recover_stop()
+            except (ADPError,OSError,KeyError,TypeError):pass  # Original identity/receipt remains unproven.
+        if self.unconfirmed_contexts():
             uncertain_request()
             error = ADPError("UNKNOWN: unconfirmed network transport stop requires operator reconciliation")
             error.reason = "TRANSPORT_STOP_UNCONFIRMED"
             error.causal = (("reason", error.reason), ("stop_disposition", "UNCONFIRMED"))
             raise error
 
-    def _start_request(self):
+    def _start_request(self, method=None, route=None, payload=None, *, final=False):
+        import uuid
+        from .storage import mkdir_private
         self._live_unknown = True
+        owner = self._effect_owner.get()
+        nonce = uuid.uuid4().hex
+        marker = {"status": "IN_FLIGHT_OR_UNKNOWN", "repository": self.target.node_id,"request":nonce}
+        if owner is not None:
+            from .runtime_limits import clock_domain
+            row = self._effect_record()
+            previous = row['request']
+            require(previous is None or previous['status'] in ('STOPPED','NOT_LAUNCHED'),
+                'Original native request is unresolved; no reconnect or overlap')
+            if previous is not None and not previous['final']:
+                # Only the current uncertainty and final mutation need native
+                # readback. Confirmed nonfinal observation history is obsolete;
+                # immutable object acknowledgements stay with their effect owner.
+                old = self.effect_path(owner)/previous['nonce']
+                for name in ('credential.json','credential-stop.json','http.json','http-stop.json','http-output.bin'):
+                    path = safe_path(old/name)
+                    if path.exists():path.unlink()
+                try:old.rmdir()
+                except OSError:pass  # Retain harmless diagnostics without restoring a settled hazard.
+            directory = self.effect_path(owner) / nonce
+            mkdir_private(directory)
+            budget = self._budget.get() or current_budget()
+            row['operation'] = dict(domain=clock_domain(), started_ms=int(budget.started*1000),
+                deadline_ms=int(budget.end*1000), calls=budget.calls, observed_ms=int(time.monotonic()*1000))
+            row['request'] = dict(nonce=nonce, method=method, route=route, payload=digest(payload),
+                status='STARTING', final=final, stop_clock=None)
+            if final:
+                row['phase'] = 'EFFECT'
+                row['final_request'] = dict(row['request'])
+            elif row['phase'] == 'DECLARED':row['phase'] = 'TRANSFER'
+            self._save_effect(row)
+            marker.update(effect=owner, request=nonce)
+            self._request_directory=directory
+        elif self.control is not None:
+            directory=safe_path(self.control/'network-requests'/self.target.fingerprint/nonce)
+            mkdir_private(directory,parents=True)
+            self._request_directory=directory
+        self._request_metadata=marker
         path = self._hazard_path()
         if path is not None:
             try:
                 descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
                 with os.fdopen(descriptor, "wb") as stream:
-                    stream.write(encode({"status": "IN_FLIGHT_OR_UNKNOWN", "repository": self.target.node_id}))
+                    stream.write(encode(marker))
                     stream.flush(); os.fsync(stream.fileno())
                 from .storage import sync_directory
                 sync_directory(path.parent)
@@ -159,8 +356,26 @@ class GitHubCAS:
                 uncertain_request()
                 raise ADPError("UNKNOWN: cannot persist transport stop boundary; no request launched") from None
 
-    def _confirmed_stop(self):
+    def _confirmed_stop(self, *, nonlaunch=False):
+        owner = self._effect_owner.get()
+        if owner is not None:
+            from .network_http import native_request_facts
+            row = self._effect_record()
+            current = row['request']
+            if current is not None:
+                current['status'] = 'NOT_LAUNCHED' if nonlaunch else 'STOPPED'
+                native, stop = native_request_facts(self.effect_path(owner) / current['nonce'])
+                if native is not None and native['phase'] == 'NOT_LAUNCHED':current['status'] = 'NOT_LAUNCHED'
+                if stop is not None:
+                    current['stop_clock'] = dict(domain=stop['capture']['domain'], observed_ms=stop['capture']['stopped_ms'])
+                elif not nonlaunch:
+                    from .runtime_limits import clock_domain
+                    current['stop_clock'] = dict(domain=clock_domain(),observed_ms=int(time.monotonic()*1000))
+                row['operation']['observed_ms'] = int(time.monotonic()*1000)
+                if current['final']:row['final_request'] = dict(current)
+                self._save_effect(row)
         path = self._hazard_path()
+        retained_effect = owner is not None or path is not None and path.exists() and 'effect' in load_json(path,8192,protected=True)
         try:
             if path is not None:
                 path.unlink()
@@ -170,6 +385,13 @@ class GitHubCAS:
             uncertain_request()
             raise ADPError("UNKNOWN: cannot confirm durable transport stop boundary") from None
         self._live_unknown = False
+        if not retained_effect and self._request_directory is not None:
+            directory=self._request_directory
+            for name in ('credential.json','credential-stop.json','http.json','http-stop.json','http-output.bin'):
+                path=safe_path(directory/name)
+                if path.exists():path.unlink()
+            try:directory.rmdir()
+            except OSError:pass  # Harmless supervisor diagnostics remain private; no active request is invented.
         reached("transport.stop_confirmed")
 
     @contextmanager
@@ -182,11 +404,11 @@ class GitHubCAS:
             finally:
                 self._budget.reset(token)
 
-    def request(self, method, path, payload=None, *, missing=False, seconds=None, receipt=None):
+    def request(self, method, path, payload=None, *, missing=False, seconds=None, receipt=None, final=False):
         scope = self.bounded(name="network.request") if self._budget.get() is None and current_budget() is None else nullcontext()
         with scope, request_observation(method, path):
             try:
-                return self._request(method, path, payload, missing=missing, seconds=seconds, receipt=receipt)
+                return self._request(method, path, payload, missing=missing, seconds=seconds, receipt=receipt, final=final)
             finally:
                 # This owner covers every exit, including safety persistence
                 # before transport and failed durable clearing after a response.
@@ -197,12 +419,17 @@ class GitHubCAS:
                     unresolved = True
                 if unresolved:uncertain_request()
 
-    def _request(self, method, path, payload=None, *, missing=False, seconds=None, receipt=None):
+    def _request(self, method, path, payload=None, *, missing=False, seconds=None, receipt=None, final=False):
         from .personal_read_frame import forbid_writes
         forbid_writes()
         self._check_stop()
         budget = self._budget.get() or current_budget()
         budget.tighten(self.limits)
+        if self._effect_owner.get() is not None:
+            bound = self._effect_record()['clock']
+            if bound is not None:
+                from .runtime_limits import attempt_remaining
+                budget.tighten(seconds=attempt_remaining(bound) / 1000)
         started = time.monotonic()
         deadline = budget.request_deadline(seconds)
         require(receipt is None or callable(receipt) and method in ("POST", "PUT"), "Only a final native effect may retain a response")
@@ -223,7 +450,7 @@ class GitHubCAS:
                     raise
         left = budget.end - time.monotonic()
         with work_span("network.stop_boundary"):
-            self._start_request()
+            self._start_request(method, path, payload, final=final or receipt is not None)
         transports = budget.transport_calls
         try:
             now = time.monotonic()
@@ -232,10 +459,12 @@ class GitHubCAS:
             budget.transport_calls += 1
             reached("transport.entered")
             with work_span("network.transport"):
-                response = self.transport.request(method, path, payload, seconds=remaining)
+                from .network_http import native_request_owner
+                with native_request_owner(self._request_directory):
+                    response = self.transport.request(method, path, payload, seconds=remaining)
         except BudgetRefusal as error:
             if budget.transport_calls == transports or getattr(error, "transport_stopped", False) is True:
-                self._confirmed_stop()  # Native no-launch or confirmed-stop evidence.
+                self._confirmed_stop(nonlaunch=budget.transport_calls == transports)  # Exact current request only.
             else:
                 uncertain_request()
                 reached("transport.stop_unconfirmed")
@@ -248,7 +477,7 @@ class GitHubCAS:
             raise error from None
         except RequestNotLaunched as error:
             if error.current():
-                self._confirmed_stop()  # This exact current HTTP only; enclosing effects remain unaccounted.
+                self._confirmed_stop(nonlaunch=True)  # This exact current HTTP only; enclosing effects remain unaccounted.
             else:
                 uncertain_request()
             raise NetworkUncertain("Current HTTP authorization refused before launch", cause=error) from None
@@ -403,11 +632,18 @@ class GitHubCAS:
     @network_operation("network.upload", service=lambda self, *a, **k: self)
     def upload(self, objects):
         for item in objects:
+            retained = self._effect_record()
+            if retained is not None and item.oid in retained['objects']:
+                continue  # Exact original content-addressed acknowledgement.
             reached("object.requested")
             response = self.request("POST", self.target.api + "/git/" + {"blob": "blobs", "tree": "trees", "commit": "commits"}[item.kind], item.payload)
             require(type(response) is dict and response.get("sha") == item.oid,
                     "UNSUPPORTED_ATOMIC_REF: provider changed immutable object identity")
             reached("object.acknowledged")
+            if retained is not None:
+                retained = self._effect_record()
+                retained['objects'].append(item.oid)
+                self._save_effect(retained)
 
     def cas(self, expected, revision, intent_id, *, receipt=None):
         reached("cas.requested")
@@ -483,6 +719,7 @@ class GitHubGitExecutionPort(GitExecutionPort):
                 "Keep the local canonical namespace outside product source")
         require(not journal.memory.control.resolve().is_relative_to(self.root.resolve()), "Keep private intents outside product source")
         self.service.bind_control(journal.memory.control)
+        self.service.bind_journal(journal)
 
     def unconfirmed_contexts(self):
         return self.service.unconfirmed_contexts()
@@ -491,7 +728,9 @@ class GitHubGitExecutionPort(GitExecutionPort):
         observed = self.journal.inspect()
         same = ("task_key", "generation", "operation", "revision", "source_ref", "target", "expected_target", "payload")
         matches = [(key, row) for key, row in observed["state"]["execution"]["actions"].items()
-                   if all(row.get(k) == action.get(k) for k in same)]
+                   if all(row.get(k) == action.get(k) for k in same)
+                   and row.get('effect', {}).get('logical_step') == action.get('effect', {}).get('logical_step')
+                   and row.get('effect', {}).get('predecessor') == action.get('effect', {}).get('predecessor')]
         require(len(matches) == 1, "An exact unique durable M5 intent is required")
         return observed, *matches[0]
 
@@ -523,6 +762,19 @@ class GitHubGitExecutionPort(GitExecutionPort):
             stream.write(encode(claim)); stream.flush(); os.fsync(stream.fileno())
         from .storage import sync_directory
         sync_directory(self.journal.memory.control)
+        self.service.declare_effect(action_id, claim, bound=action.get('effect',{}).get('clock'))
+        effect = action.get('effect')
+        if effect is not None and effect['predecessor'] is not None:
+            previous = [(aid,a) for aid,a in observed['state']['execution']['actions'].items()
+                if (a.get('effect',{}).get('permit') or {}).get('token') == effect['predecessor']]
+            require(len(previous) == 1 and previous[0][1]['revision'] == action['revision']
+                and previous[0][1]['target'] == action['target'], 'Original transfer predecessor differs')
+            old_path = self.service.effect_path(previous[0][0])/'owner.json'
+            if old_path.exists():
+                old = self.service._effect_record(previous[0][0])
+                current = self.service._effect_record(action_id)
+                current['objects'] = list(old['objects'])
+                self.service._save_effect(current,action_id)
         ticket = object()
         self._dispatches[ticket] = (action_id, claim)
         return ticket
@@ -592,7 +844,7 @@ class GitHubGitExecutionPort(GitExecutionPort):
         action_id, claim = self._dispatches.pop(dispatch)
         require(claim == self._claim(action_id, action) and load_json(self._claim_path(action_id)) == claim,
                 "Network claim is missing, corrupt or belongs to another intent")
-        with self.service.bounded() as budget:
+        with self.service.effect(action_id, claim, bound=action.get('effect',{}).get('clock')), self.service.bounded() as budget:
             def checked_ref():
                 observation = validate() if validate is not None else None
                 # A personal callback supplies the actual same-boundary native

@@ -3,11 +3,9 @@ from __future__ import annotations
 
 import json
 import re
-import urllib.error
-import urllib.request
 from urllib.parse import quote
 
-from .discovery_github import API, Response, _NoRedirect
+from .discovery_github import Response
 from .discovery_schema import NAME, digest, json_value
 from .execution_types import ExternalObservation
 from .policy_types import Operation
@@ -15,29 +13,25 @@ from .schema import encode, require
 from .runtime_limits import http_request, read_operation, settings_for
 
 
+FORGE_PATH = re.compile(r"/repos/[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*(?:/(?:pulls|issues)(?:/[1-9][0-9]*(?:/comments)?)?)?(?:\?[A-Za-z0-9_=&-]+)?")
+
 class GitHubMutationTransport:
     def __init__(self, token, *, runtime_settings=None):
         require(type(token) is str and 0 < len(token) <= 4096 and all(32 < ord(c) < 127 for c in token), "Explicit forge authentication is required")
         self._token = token
         self.runtime_settings = settings_for(settings=runtime_settings)
-        self._opener = urllib.request.build_opener(_NoRedirect())
+
+    def bind_control(self,directory):
+        from .network_http import bind_native_control
+        bind_native_control(self,directory)
 
     @http_request
     def request(self, method, path, payload=None, *, seconds=None):
-        require(method in ("GET", "POST") and re.fullmatch(r"/repos/[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*(?:/(?:pulls|issues)(?:/[1-9][0-9]*(?:/comments)?)?)?(?:\?[A-Za-z0-9_=&-]+)?", path), "Unsupported forge request")
-        request = urllib.request.Request(API + path, data=encode(payload) if payload is not None else None, method=method,
-            headers={"Authorization": "Bearer " + self._token, "Accept": "application/vnd.github+json",
-                     "Content-Type": "application/json", "X-GitHub-Api-Version": "2026-03-10", "User-Agent": "adp-conductor"})
-        try:
-            response = self._opener.open(request, timeout=seconds)
-        except urllib.error.HTTPError as exc:
-            response = exc
-        except (OSError, urllib.error.URLError):
-            return Response(0, None)
-        with response:
-            raw = response.read(1048577)
-            require(len(raw) <= 1048576, "Forge response exceeds bounds")
-            return Response(response.code, json_value(raw, 1048576) if response.code in (200, 201) else None)
+        require(method in ("GET", "POST") and FORGE_PATH.fullmatch(path), "Unsupported forge request")
+        if payload is not None:encode(payload)  # Original port's finite canonical JSON grammar.
+        from .network_http import bounded_http
+        status, raw, headers = bounded_http("forge", self._token, method, path, payload, seconds, control=getattr(self,"control",None))
+        return Response(status, json_value(raw, 1048576) if status in (200, 201) else None, headers)
 
 
 class GitHubForgeBackend:
@@ -47,7 +41,7 @@ class GitHubForgeBackend:
     submission, an empty search is UNKNOWN, even if pagination completed. Only
     the actual exact marker/body/HEAD can reconcile a lost response as PRESENT.
     """
-    def __init__(self, repository, repository_id, transport, authority, *, head_ref=None):
+    def __init__(self, repository, repository_id, transport, authority, *, head_ref=None, actor_id=None):
         require(type(repository) is str and NAME.fullmatch(repository), "Explicit GitHub repository required")
         self.repository, self.repository_id = repository, str(repository_id)
         self.transport, self.authority = transport, authority
@@ -56,6 +50,17 @@ class GitHubForgeBackend:
             ref(head_ref)
             require(head_ref.startswith("refs/heads/"), "Exact PR head branch required")
         self.head_ref = head_ref
+        require(actor_id is None or type(actor_id) is int and actor_id > 0, 'Invalid native actor identity')
+        self.actor_id = actor_id
+        self._native_created = {}
+
+    def _actor_matches(self, key, item):
+        actor = (item.get('user') or {}).get('id') if type(item.get('user')) is dict else None
+        expected = self.actor_id or self._native_created.get(key, {}).get('actor')
+        native = self._native_created.get(key)
+        return (type(actor) is int and actor > 0 and type(expected) is int and expected > 0 and actor == expected
+            and (native is None or item.get('id') == native['id'] and item.get('html_url') == native['url']
+                and digest(item.get('body')) == native['body_digest']))
 
     @staticmethod
     def marker(key):
@@ -128,7 +133,7 @@ class GitHubForgeBackend:
         if not matches:
             return ExternalObservation("UNKNOWN" if attempted else "ABSENT")
         item = matches[0]
-        if item.get("body") != expected_body:
+        if item.get("body") != expected_body or not self._actor_matches(key, item):
             return ExternalObservation("UNKNOWN")
         revision = payload["revision"]
         if operation == Operation.PR:
@@ -144,6 +149,7 @@ class GitHubForgeBackend:
                 return ExternalObservation("UNKNOWN")
             revision = head.get("sha")
             if (revision != payload["revision"] or detail.body.get("title") != payload["title"]
+                    or detail.body.get('id') != item.get('id') or not self._actor_matches(key, detail.body)
                     or detail.body.get("body") != expected_body or detail.body.get("draft") is not payload["draft"]
                     or base.get("ref") != payload["base_ref"].removeprefix("refs/heads/")
                     or head.get("ref") != payload["head_ref"].removeprefix("refs/heads/")
@@ -179,6 +185,10 @@ class GitHubForgeBackend:
         reached("effect.dispatch_requested")
         response = (self.transport.request("POST", route, request) if response_handoff is None else
                     self.transport.request("POST", route, request, receipt=response_handoff))
+        if response.status in (200, 201) and type(response.body) is dict:
+            native = response.body
+            self._native_created[key] = dict(id=native.get('id'), url=native.get('html_url'),
+                actor=(native.get('user') or {}).get('id') if type(native.get('user')) is dict else None,body_digest=digest(native.get('body')))
         if response_handoff is None and response.status in (200, 201):
             reached("effect.acknowledged")
         # A response alone is not sufficient: observe actual source/body/HEAD.

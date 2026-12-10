@@ -197,6 +197,58 @@ class ProjectValidationTests(PolicyFixture):
         return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in root.rglob("*") if p.is_file()}
 
+    def test_unknown_native_stop_remains_inflight_and_is_not_an_unavailable_ci_result(self):
+        from adp.execution_ports import UnconfirmedValidation
+        server,pull=self.github()
+        def unknown(path):
+            if '/check-runs?' in path:raise UnconfirmedValidation('validation:original','/private/original')
+        server.override=unknown
+        with self.assertRaises(UnconfirmedValidation):self.observe(Phase.AFTER_PR,pull=pull)
+        self.assertIn('/check-runs?',server.calls[-1])
+        states=[json.loads(path.read_text()) for path in self.directory.glob('*.json')]
+        self.assertEqual(len(states),1)
+        self.assertTrue(states[0]['inflight']);self.assertEqual(states[0]['observations'],1)
+
+    def test_old_inflight_without_original_native_stop_blocks_cold_observation_and_keeps_charge(self):
+        from adp.execution_ports import UnconfirmedValidation
+        server,pull=self.github()
+        client=GitHubValidationHTTP('controlled-private-token')
+        self.validation.source.transport=client
+        with patch.object(client,'get',side_effect=UnconfirmedValidation('network:old-read','/private/original')):
+            with self.assertRaises(UnconfirmedValidation):self.observe(Phase.AFTER_PR,pull=pull)
+        before={p.name:p.read_bytes() for p in self.directory.glob('*.json')}
+        self.validation.source.transport=GitHubValidationHTTP('controlled-private-token')
+        with patch('adp.network_http.subprocess.Popen',side_effect=AssertionError('Missing old native evidence is not nonlaunch')):
+            with self.assertRaises(UnconfirmedValidation):self.observe(Phase.AFTER_PR,pull=pull)
+        self.assertEqual({p.name:p.read_bytes() for p in self.directory.glob('*.json')},before)
+        state=json.loads(next(iter(before.values())))
+        self.assertEqual(state['observations'],1);self.assertTrue(state['inflight'])
+
+    def test_cold_native_ci_stop_is_recovered_before_a_new_charged_observation(self):
+        import base64
+        server,pull=self.github()
+        prefix='/repos/disposable/two'
+        paths=(prefix,prefix+'/git/ref/heads/change-ci',prefix+'/pulls/4',
+            prefix+'/commits/'+self.task.revision+'/statuses?per_page=100&page=1',
+            prefix+'/commits/'+self.task.revision+'/check-runs?filter=all&per_page=100&page=1',
+            prefix+'/commits/'+self.task.revision+'/check-suites?per_page=100&page=1')
+        replies={path:server.get(path,seconds=1).body for path in paths}
+        code=('import sys,json,base64;v=json.load(sys.stdin);rows='+repr(replies)+';'
+            'body=json.dumps(rows[v["path"]]).encode();print(json.dumps(dict(status=200,headers=[],'
+            'body_base64=base64.b64encode(body).decode())))')
+        argv=(sys.executable,'-I','-B','-c',code)
+        client=GitHubValidationHTTP('controlled-private-token');self.validation.source.transport=client
+        with patch('adp.network_http._child_argv',return_value=argv):
+            with patch('adp.network_http.native_response',side_effect=KeyboardInterrupt('Controlled stopped parent handoff')):
+                with self.assertRaises(KeyboardInterrupt):self.observe(Phase.AFTER_PR,pull=pull,budget_ms=10000)
+            before=json.loads(next(self.directory.glob('*.json')).read_text())
+            self.assertTrue(before['inflight']);self.assertEqual(before['observations'],1)
+            self.validation.source.transport=GitHubValidationHTTP('controlled-private-token')
+            observed=self.observe(Phase.AFTER_PR,pull=pull,budget_ms=10000)
+        self.assertTrue(observed.qualified,observed)
+        after=json.loads(next(self.directory.glob('*.json')).read_text())
+        self.assertFalse(after['inflight']);self.assertEqual(after['observations'],2)
+
     def test_project_owned_non_python_before_pr(self):
         # This is the disposable project's original procedure, not ADP-created
         # runtime infrastructure. Its trusted project adapter owns execution.
@@ -527,19 +579,17 @@ class ProjectValidationTests(PolicyFixture):
 
     def test_fixed_origin_get_and_sensitive_errors(self):
         transport = GitHubValidationHTTP("fixture-token")
-        with patch.object(transport._opener, "open") as opening:
+        import base64
+        with patch('adp.network_http.supervised_output') as opening:
             for path in ("https://attacker.invalid/", "/repos/a/b/actions/workflows/1/dispatches",
                          "/repos/a/b/git/ref/heads/%2E%2E", "/repos/a/b?token=secret"):
                 with self.assertRaises(ADPError):transport.get(path, seconds=1)
             opening.assert_not_called()
-            reply = io.BytesIO(b'private token=must-never-be-read')
-            reply.code, reply.headers = 403, {}
-            opening.return_value = reply
-            response = transport.get("/repos/disposable/two", seconds=1)
+            opening.return_value=json.dumps(dict(status=403,headers=[],body_base64=base64.b64encode(b'private token=must-never-be-disclosed').decode())).encode()
+            response=transport.get('/repos/disposable/two',seconds=1)
             self.assertIsNone(response.body)
-            request = opening.call_args.args[0]
-            self.assertEqual(request.get_method(), "GET")
-            self.assertEqual(request.full_url, "https://api.github.com/repos/disposable/two")
+            request=json.loads(opening.call_args.args[0])
+            self.assertEqual((request['method'],request['path'],request['profile']),('GET','/repos/disposable/two','validation'))
 
     def test_malformed_coverage_and_untrusted_payload_refused(self):
         for changes in ({"complete": False}, {"coverage": "PARTIAL"}, {"coverage": "UNKNOWN"}):

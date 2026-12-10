@@ -203,7 +203,7 @@ def main():
     parser.add_argument('--admitted', default='[]')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    if args.output is not None and not (type(args.output_bytes) is int and 0 < args.output_bytes <= 1048576
+    if args.output is not None and not (type(args.output_bytes) is int and 0 < args.output_bytes <= 2 * 1048576
             and type(args.output_samples) is int and 0 < args.output_samples <= 1000):
         parser.error('A bounded output capture is required')
     supported = enable_subreaper()

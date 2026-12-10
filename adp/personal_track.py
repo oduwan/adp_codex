@@ -435,7 +435,6 @@ class PersonalTrack:
         task_id = personal.task_id if episode else "personal:" + digest({"repository": personal.repository_id, "issue": personal.plan["issue_id"]})
         task = tasks[key(task_id)]
         require(state["generation"] == now["state"]["generation"] and task["source_revision"] == receipt["source"]
-                and task == now["tasks"][key(task_id)]
                 and now["state"]["owner"] in (None, state["owner"])
                 and now["state"]["progress_guard"]["task_epochs"][key(task_id)] == state["progress_guard"]["task_epochs"][key(task_id)]
                 and all(a["status"] == "accepted" for a in task["assignments"].values()),
@@ -464,10 +463,21 @@ class PersonalTrack:
                     and coordination["label"] == "personal-report:" + intent["action"]
                     and coordination["permit"] == intent["reservation"]
                     and coordination["requirement"] == intent["requirement"]
-                    and (report._preparing_authorized(_observed=now) if not episode and intent["action"] not in now["state"]["execution"]["actions"]
+                    and (report._preparing_authorized(_observed=now) if not episode and (intent["action"] not in now["state"]["execution"]["actions"]
+                        or now["state"]["execution"]["actions"][intent["action"]]["status"] == "PREPARED")
                          else report._submitted_authorized(_observed=now)) is True, "Unqualified REPORT reservation overlay")
             own_report = (intent["requirement"], typed(Permit, intent["reservation"]).token)
             run = {**run, "coordination": None}
+        current_task=now['tasks'][key(task_id)]
+        if task != current_task:
+            # The exact authorized REPORT overlay may advance B's task usage;
+            # source/assignments and the accepted product evidence stay exact.
+            before,after=task.get('execution_clock'),current_task.get('execution_clock')
+            require(own_report is not None and not episode and before is not None and after is not None
+                and {k:v for k,v in task.items() if k != 'execution_clock'} ==
+                    {k:v for k,v in current_task.items() if k != 'execution_clock'}
+                and after['allowance_ms'] == before['allowance_ms'] and after['charged_ms'] >= before['charged_ms']
+                and after['sequence'] >= before['sequence'], 'Accepted task changed outside exact REPORT clock accounting')
         if not settled_guards(personal, now["state"], _active=own_report):
             raise PersonalBlocked("PERSONAL_HISTORY_GUARD_UNSETTLED", "Current predecessor accounting is not settled.", subreason="UNSETTLED_GUARD")
         from .personal_ci import github_ci_required, not_requested
