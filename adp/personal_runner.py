@@ -1426,35 +1426,67 @@ class PersonalCoordinator:
             action.get('readbacks',[]))
 
     def local_attempt_facts(self, coordination, *, observed_at):
-        require(coordination.get("local_execution") == coordination["permit"]["token"]
-            and coordination["label"].startswith(("stage:", "commit:")), "Original native local execution is missing")
+        require(coordination["label"].startswith(("stage:", "commit:")), "Original local stage is missing")
         permit = typed(Permit, coordination["permit"])
         _, action = self.local_action(coordination['label'], attempt=permit.token)
         require(action is not None and action.get('local_attempt') == permit.token
             and action['status'] in ('OBSERVED', 'SETTLED') and action['observation']['status'] in ('PRESENT', 'ABSENT'),
             'Original local effect observation is missing')
+        require(coordination.get('local_execution') == permit.token
+            or 'local_execution' not in coordination and action['native']['clock'] is None,
+            'Original native local execution is missing')
         return self.local_effect_facts(action, observed_at=observed_at, evidence=coordination['observation']['evidence'])
 
     def local_effect_facts(self, action, *, observed_at, evidence):
         from .execution_ports import LocalGitExecution
         native = action['native']
-        execution = LocalGitExecution(self.personal.state / 'local-actions' / action['local_attempt'], action['local_attempt'],
-            native['clock'], samples=native['samples'], payload_bytes=native['payload_bytes'])
-        records = execution.stopped()
+        bound = native['clock']
+        directory = self.personal.state / 'local-actions' / action['local_attempt']
+        if bound is None:
+            # Canonical clock attachment precedes native-owner creation and
+            # every effect intent. Its absence, rather than missing telemetry,
+            # proves this admitted preparation never dispatched.
+            coordination = self.record()['coordination']
+            require(action.get('pre_effect') is True and not directory.exists()
+                and not action.get('readbacks') and coordination is not None
+                and coordination['label'] == action['logical_label'], 'Original unbound local preparation differs')
+            _, _, item = self.guard._snapshot(self.task_id, coordination['requirement'])
+            active = item['active']
+            if active is not None:
+                require(active['id'] == action['local_attempt'] and active['dispatch_clock'] is None
+                    and active['context'] == coordination['context'] and active['action'] == coordination['action'],
+                    'Original local dispatch is not positively unbound')
+            else:
+                last = item['last']
+                require(last is not None and last['context'] == coordination['context']
+                    and last['action']['hypothesis'] == 'personal:' + action['logical_label']
+                    and all(last['action'][n] == native[n] for n in ('samples', 'payload_bytes'))
+                    and last.get('settlement', {}).get('facts', {}).get('attempt') == action['local_attempt']
+                    and last['settlement']['facts']['logical_step'] == native['logical_step']
+                    and last['settlement']['facts']['predecessor'] == action['local_predecessor']
+                    and last['settlement']['facts']['dispatch'] == 'NOT_DISPATCHED'
+                    and last['settlement']['facts']['stop'] == 'NOT_STARTED'
+                    and last['settlement']['facts']['effect'] == 'NONE',
+                    'Original unbound preparation settlement is missing')
+            records = []
+        else:
+            execution = LocalGitExecution(directory, action['local_attempt'], bound,
+                samples=native['samples'], payload_bytes=native['payload_bytes'])
+            records = execution.stopped()
         for record in records:
             if record['stop'] is not None:execution.captured(record, within_limits=False)
         readbacks = self.local_readback_facts(action)
         stops = [r["stop"] for r in records if r["stop"] is not None]
-        bound = native['clock']
-        stop_ms = max([bound['started_ms'], *[s['capture']['stopped_ms'] for s in stops],
-            *[r['intent'].get('nonlaunch_at_ms', bound['started_ms']) for r in records if r['nonlaunch']]])
+        start_ms = bound['started_ms'] if bound is not None else 0
+        stop_ms = max([start_ms, *[s['capture']['stopped_ms'] for s in stops],
+            *[r['intent'].get('nonlaunch_at_ms', start_ms) for r in records if r['nonlaunch']]])
         present = action['observation']['status'] == 'PRESENT'
         launched = any(r['stop'] is not None and r['stop']['capture']['cli_started'] for r in records)
         return dict(attempt=action['local_attempt'], logical_step=native['logical_step'], predecessor=action.get('local_predecessor'),
             dispatch='DISPATCHED' if launched else 'NOT_DISPATCHED', stop='STOPPED' if launched else 'NOT_STARTED',
             result=None, effect='PRESENT' if present else 'NONE' if action.get('pre_effect') else 'ABSENT', verdict=None, outcome='PASS' if present else 'ERROR', evidence=["local:commands:" + digest(records),
                 "local:effect:" + digest({k:v for k,v in action.items() if k != 'settlement'}), 'local:readbacks:' + digest(readbacks), *evidence], observed_at=observed_at,
-            stopped_at=None, stop_clock={"domain": bound["domain"], "observed_ms": stop_ms} if launched else None, elapsed_ms=stop_ms - bound["started_ms"],
+            stopped_at=None, stop_clock={"domain": bound["domain"], "observed_ms": stop_ms} if launched else None, elapsed_ms=stop_ms - start_ms,
             risk=None, usage={"samples": sum(s["capture"]["samples"] for s in stops), "payload_bytes": sum(s["capture"]["bytes"] for s in stops)})
 
     def conclude(self, permit, reference, outcome=Outcome.PASS, *, next_phase=None, _interrupted=False):
@@ -1676,22 +1708,45 @@ class PersonalCoordinator:
         """
         row = self.record()
         coordination = row['coordination'] if row is not None else None
-        if coordination is None or 'local_execution' not in coordination:return
-        require(coordination['label'].startswith(('stage:', 'commit:')), 'Unknown local execution owner')
+        if coordination is None or not coordination['label'].startswith(('stage:', 'commit:')):return
         self.factual()
-        records = self.original_local_execution(coordination).stopped()
+        if coordination['permit'] is None:
+            # Recover a lost allocation reply through the original canonical
+            # reservation. No admission, clock binding or dispatch occurs here.
+            _, _, item = self.guard._snapshot(self.task_id, coordination['requirement'])
+            active = item['active']
+            if active is None:return
+            require(active['action'] == coordination['action'] and active['context'] == coordination['context']
+                and item['sequence'] == coordination['sequence'] + 1
+                and active['lineage']['logical_step'] == digest(dict(task=self.task_id,
+                    label=coordination['label'], context=coordination['context']))
+                and active['lineage']['predecessor'] == coordination.get('predecessor'),
+                'Original local allocation differs; retain its canonical owner')
+            coordination['permit'] = data(Permit(active['id'],self.guard.inspect(self.task_id,coordination['requirement'])))
+            self.save(row,_factual=True)
+        if 'local_execution' in coordination:
+            records = self.original_local_execution(coordination).stopped()
+            bound = coordination['dispatch_clock']
+        else:
+            _, _, item = self.guard._snapshot(self.task_id, coordination['requirement'])
+            active = item['active']
+            require(active is None or active['id'] == coordination['permit']['token'] and active['dispatch_clock'] is None,
+                'Original local dispatch owner is unavailable; stop remains unknown')
+            require(not (self.personal.state/'local-actions'/coordination['permit']['token']).exists(),
+                'Original local dispatch owner is unavailable; stop remains unknown')
+            records, bound = [], None
         permit, label = typed(Permit, coordination['permit']), coordination['label']
         action_key, action = self.local_action(label, attempt=permit.token) if any(
             a.get('local_attempt') == permit.token for a in row['actions'].values()) else (label, None)
         if action is None:
             require(not records, 'Local commands exist without their original effect intent; exact reconciliation is required')
-            # The protected original owner positively records zero submitted
-            # commands, before the write-ahead effect protocol. No absent
-            # telemetry or newly created receipt supplies this fact.
+            # Either the original native owner records zero commands, or the
+            # canonical original preparation is still unbound. Neither case
+            # infers nonexecution from absent SUBMITTED runtime telemetry.
             action = dict(operation=label.split(':', 1)[0].upper(), status='SETTLED', pre_effect=True,
                 revision=permit.decision.baseline.revision, local_attempt=permit.token,
                 logical_label=label, local_predecessor=coordination.get('predecessor'),
-                observation=data(ExternalObservation('ABSENT')), native=dict(clock=coordination['dispatch_clock'],
+                observation=data(ExternalObservation('ABSENT')), native=dict(clock=bound,
                     samples=coordination['action']['samples'], payload_bytes=coordination['action']['payload_bytes'],
                     logical_step=digest(dict(task=self.task_id, label=label, context=coordination['context']))))
             row['actions'][action_key] = action;self.save(row, _factual=True)

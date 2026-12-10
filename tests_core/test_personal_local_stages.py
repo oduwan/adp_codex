@@ -235,16 +235,17 @@ class PersonalLocalStageTests(unittest.TestCase):
         self.assertEqual(self.f.run_personal()['status'], 'LOCAL_DRAFT_CODE_REVIEWED')
 
     def test_original_zero_command_owner_settles_before_one_current_stage_successor(self):
-        provider, stopped = self.c.provider, []
-        def interrupted(root, permit, request, **kwargs):
+        local_execution, stopped = self.c.local_execution, []
+        def interrupted(permit):
+            result = local_execution(permit)
             coord = (self.c.record() or {}).get('coordination')
-            if request.operation == 'STAGE' and coord is not None and 'local_execution' in coord and not stopped:
+            if coord is not None and coord['label'].startswith('stage:') and not stopped:
                 self.assertEqual(self.c.original_local_execution(coord).stopped(), [])
                 self.assertIsNone(self.c.local_action(coord['label'])[1])
                 stopped.append(coord['dispatch_clock'])
                 raise OSError('Controlled failure between native owner and first effect intent')
-            return provider(root, permit, request, **kwargs)
-        with patch.object(self.c, 'provider', side_effect=interrupted):
+            return result
+        with patch.object(self.c, 'local_execution', side_effect=interrupted):
             with self.assertRaises(OSError):self.f.run_personal()
         before = self.c.workers.records()
         from adp.runtime_limits import attempt_remaining, BudgetRefusal

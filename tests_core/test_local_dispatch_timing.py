@@ -146,4 +146,127 @@ class LocalDispatchTimingTests(unittest.TestCase):
         self.assertEqual(next(a for a in stages if a is not first)['local_predecessor'], first['local_attempt'])
 
 
+    def test_personal_unbound_preparation_failure_settles_before_one_finite_successor(self):
+        from adp.runtime_limits import attempt_remaining, BudgetRefusal
+        from adp.schema import key
+        for reply_gap in (False,True):
+            with self.subTest(allocation_reply_lost=reply_gap):
+                f = personal.PersonalAttemptRecoveryTests('runTest');f.setUp();self.addCleanup(f.doCleanups)
+                c = f.c;provider, begin = c.provider, c.guard.begin;failed = []
+                def remember(permit):
+                    coord = deepcopy(c.record()['coordination'])
+                    item = c.guard._snapshot(c.task_id,coord['requirement'])[2]
+                    self.assertIsNone(item['active']['dispatch_clock'])
+                    self.assertNotIn('local_execution',coord)
+                    self.assertIsNone(c.local_action(coord['label'])[1])
+                    failed.append((coord,deepcopy(item['active']['preparation_clock']),permit.token))
+                def unavailable(root,permit,request,**kwargs):
+                    if not reply_gap and request.operation == Operation.STAGE and not failed:
+                        remember(permit)
+                        raise OSError('Controlled original unbound stage interruption')
+                    return provider(root,permit,request,**kwargs)
+                def allocated(*args,**kwargs):
+                    permit = begin(*args,**kwargs)
+                    proposal = args[2] if len(args)>2 else kwargs['proposal']
+                    if reply_gap and proposal.hypothesis.startswith('personal:stage:') and not failed:
+                        remember(permit)
+                        self.assertIsNone(failed[0][0]['permit'])
+                        raise OSError('Controlled original unbound stage interruption')
+                    return permit
+                with patch.object(c,'provider',side_effect=unavailable),patch.object(c.guard,'begin',side_effect=allocated):
+                    with self.assertRaisesRegex(OSError,'original unbound stage interruption'):f.run_personal()
+                original, preparation, original_token = failed[0]
+                self.assertEqual(original['permit'] is None,reply_gap)
+                retained = {r['request']['id']:r for r in c.workers.records()}
+                allowance = c.memory.observation()['tasks'][key(c.task_id)]['execution_clock']['allowance_ms']
+                original_directory = c.personal.state/'local-actions'/original_token
+                self.assertFalse(original_directory.exists())
+                native, launches, ordinals = LocalGitExecution.run, [], []
+                seconds_left = c.seconds_left
+                narrowed_seconds = original['action']['seconds']-1
+                self.assertGreater(narrowed_seconds,0)
+                def expired_original(bound):
+                    if bound == preparation:
+                        raise BudgetRefusal('PREPARATION_TIME_EXHAUSTED','Controlled original PREPARATION expiry')
+                    return attempt_remaining(bound)
+                def actual(execution,argv,environment,packet,limit):
+                    result = native(execution,argv,environment,packet,limit)
+                    if execution.bound['kind'] == 'LOCAL':
+                        operation = decode(packet)['action']['operation'];launches.append(operation)
+                        if operation == Operation.STAGE:
+                            coord = c.record()['coordination']
+                            active = c.guard._snapshot(c.task_id,coord['requirement'])[2]['active']
+                            ordinals.append(active['lineage']['ordinal'])
+                            self.assertEqual(coord['action']['seconds'],narrowed_seconds)
+                        self.assertTrue(execution.stopped()[0]['stop']['capture']['cli_started'])
+                    return result
+                # Expire only the original finite preparation and narrow the
+                # successor's allowed duration. All new native clocks use the
+                # real monotonic domain; no timestamp or charge is rewritten.
+                with patch('adp.runtime_limits.attempt_remaining',side_effect=expired_original), \
+                        patch.object(c,'seconds_left',side_effect=lambda:min(seconds_left(),narrowed_seconds)), \
+                        patch.object(LocalGitExecution,'run',actual):
+                    self.assertEqual(f.run_personal()['status'],'LOCAL_DRAFT_CODE_REVIEWED')
+                after = {r['request']['id']:r for r in c.workers.records()}
+                self.assertTrue(all(after[k] == row for k,row in retained.items()))
+                self.assertEqual(sum(row['purpose']=='develop' for row in after.values()),1)
+                self.assertEqual(len(after),4)
+                self.assertEqual(launches,[Operation.STAGE,Operation.COMMIT]);self.assertEqual(ordinals,[2])
+                self.assertFalse(original_directory.exists())
+                stages = [a for a in c.record()['actions'].values() if a['operation']==Operation.STAGE]
+                self.assertEqual(len(stages),2)
+                first = next(a for a in stages if a['local_attempt']==original_token)
+                self.assertTrue(first['pre_effect']);self.assertIsNone(first['native']['clock'])
+                facts = first['settlement']['facts']
+                self.assertEqual((facts['dispatch'],facts['stop'],facts['effect'],facts['verdict']),
+                    ('NOT_DISPATCHED','NOT_STARTED','NONE',None))
+                self.assertIsNone(facts['result'])
+                second = next(a for a in stages if a['local_attempt']!=first['local_attempt'])
+                self.assertEqual(second['local_predecessor'],first['local_attempt'])
+                task = c.memory.observation()['tasks'][key(c.task_id)]
+                self.assertEqual(task['execution_clock']['allowance_ms'],allowance)
+                self.assertEqual(task['assignments'][retained[c.record()['developer']]['assignment']['assignment_id']]['status'],'accepted')
+
+    def test_personal_missing_submitted_native_owner_never_becomes_unbound_nonlaunch(self):
+        f = personal.PersonalAttemptRecoveryTests('runTest');f.setUp();self.addCleanup(f.doCleanups)
+        c = f.c;submit = GitExecutionPort.submit;missing = []
+        native, launches = LocalGitExecution.run, []
+        def actual(execution,argv,environment,packet,limit):
+            result = native(execution,argv,environment,packet,limit)
+            if execution.bound['kind']=='LOCAL':
+                self.assertTrue(execution.stopped()[0]['stop']['capture']['cli_started'])
+                launches.append(decode(packet)['action']['operation'])
+            return result
+        def reply_lost(port,action,*args,**kwargs):
+            result = submit(port,action,*args,**kwargs)
+            if action['operation']==Operation.STAGE and port.execution is not None and not missing:
+                original = port.execution.directory
+                quarantine = original.with_name(original.name+'-retained-original')
+                self.assertEqual(len(port.execution.stopped()),1)
+                original.rename(quarantine);missing.append((original,quarantine))
+                raise OSError('Controlled original submitted native owner unavailable')
+            return result
+        with patch.object(LocalGitExecution,'run',actual):
+            with patch.object(GitExecutionPort,'submit',reply_lost):
+                with self.assertRaises(ADPError):f.run_personal()
+            original, quarantine = missing[0]
+            try:
+                row = deepcopy(c.record());coord = row['coordination']
+                self.assertIn('local_execution',coord)
+                active = c.guard._snapshot(c.task_id,coord['requirement'])[2]['active']
+                self.assertEqual(active['dispatch_clock']['kind'],'LOCAL')
+                workers = c.workers.records();before_launches = list(launches)
+                with self.assertRaisesRegex(ADPError,'Retain the protected original local execution directory'):f.run_personal()
+                self.assertEqual(c.record(),row);self.assertEqual(c.workers.records(),workers)
+                self.assertEqual(launches,before_launches)
+                self.assertFalse(any(a.get('pre_effect') for a in c.record()['actions'].values()))
+                self.assertEqual(launches,[Operation.STAGE])
+            finally:
+                quarantine.rename(original)  # Restore only this disposable authentic owner.
+            self.assertEqual(f.run_personal()['status'],'LOCAL_DRAFT_CODE_REVIEWED')
+        self.assertEqual(launches,[Operation.STAGE,Operation.COMMIT])
+        self.assertEqual(sum(w['purpose']=='develop' for w in c.workers.records()),1)
+        self.assertEqual(sum(a['operation']==Operation.STAGE for a in c.record()['actions'].values()),1)
+
+
 if __name__ == '__main__':unittest.main()

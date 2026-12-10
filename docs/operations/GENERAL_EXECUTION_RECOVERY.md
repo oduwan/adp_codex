@@ -33,6 +33,11 @@ prevent closure. Canonical positive stop remains a stop when a later runtime
 reader is unavailable. Reboot recovery preserves known usage and charges the
 existing interrupted bound, never the entire unused task allowance.
 
+Interrupted Personal preparation can settle through the existing pre-effect action
+with an unbound clock only when the original canonical reservation proves no
+dispatch and no native owner exists. This consumes its admitted physical ordinal;
+missing evidence after clock binding or native submission remains fenced.
+
 Every admitted physical attempt spends the fixed three-total allowance for its
 stable logical step. A successor needs current authority, the exact safe settled
 predecessor and remaining allowance. Native missing telemetry after SUBMITTED is

@@ -319,15 +319,38 @@ class LocalGitReceiptTests(unittest.TestCase):
         git(self.root, 'config', 'filter.bounded.clean', sys.executable + ' -I -B ' + str(script))
         (self.root / '.gitattributes').write_text('product.py filter=bounded\n')
         packet = self.packet();gate.touch()
-        bound = dict(self.bound, started_ms=int(time.monotonic() * 1000), limit_ms=800)
+        # A whole stage includes isolated Python/Git preparation. Expire the
+        # original normal fixture bound only after a real filter child starts,
+        # rather than assuming that preparation completes within 800ms.
+        controlled = self.base / 'controlled-supervisor-clock.py'
+        supervisor = Path(__import__('adp.execution_ports', fromlist=['x']).__file__).with_name('execution_supervisor.py')
+        controlled.write_text('import runpy,sys,time\nfrom pathlib import Path\n'
+            'real=time.monotonic;shift=[0]\n'
+            'deadline=float(sys.argv[sys.argv.index("--monotonic-deadline")+1])\n'
+            'def observed():\n'
+            ' now=real()\n'
+            + ' if not shift[0] and Path(' + repr(str(marker)) + ').exists():shift[0]=max(0,deadline+1-now)\n'
+            ' return now+shift[0]\n'
+            'time.monotonic=observed\n'
+            + 'runpy.run_path(' + repr(str(supervisor)) + ',run_name="__main__")\n')
+        launch = subprocess.Popen
+        def spawned(argv, *args, **kwargs):
+            if '--request-digest' in argv and '--execute-local' in argv:
+                self.assertEqual(Path(argv[3]), supervisor)
+                argv = (*argv[:3], str(controlled), *argv[4:])
+            return launch(argv, *args, **kwargs)
+        bound = dict(self.bound, started_ms=int(time.monotonic() * 1000))
         execution = LocalGitExecution(self.directory / 'finite-filter', self.owner, bound, create=True)
         started = time.monotonic()
-        with self.assertRaisesRegex(ADPError, 'did not complete successfully'):
-            self.stage(execution=execution, packet=packet)
+        with patch('adp.execution_ports.subprocess.Popen', side_effect=spawned):
+            with self.assertRaisesRegex(ADPError, 'did not complete successfully'):
+                self.stage(execution=execution, packet=packet)
         self.assertLess(time.monotonic() - started, 4)
         records = execution.stopped();self.assertEqual(len(records), 1)
         self.assertEqual(records[0]['stop']['status'], 'TIMEOUT')
         self.assertTrue(records[0]['stop']['stopped'])
+        self.assertTrue(records[0]['stop']['capture']['cli_started'])
+        self.assertGreaterEqual(records[0]['stop']['capture']['stopped_ms'], bound['started_ms'] + bound['limit_ms'])
         self.assertTrue(marker.exists())
         with self.assertRaises(ProcessLookupError):os.kill(int(marker.read_text()), 0)
         with self.assertRaisesRegex(ADPError, 'already has a dispatch'):self.stage(execution=execution, packet=packet)

@@ -186,9 +186,15 @@ def local_execution_record(row):
         if 'pre_effect' in action:
             require(action['pre_effect'] is True and action['status'] == 'SETTLED', 'A pre-effect nonlaunch cannot claim an effect')
         native = action['native'];fields(native, 'clock samples payload_bytes logical_step')
-        g.attempt_clock(native['clock']);fingerprint(native['logical_step'])
+        if native['clock'] is None:
+            require(action.get('pre_effect') is True and not action.get('readbacks'),
+                'Only positively unbound preparation may lack a local clock')
+        else:
+            g.attempt_clock(native['clock'])
+            require(native['clock']['kind'] == 'LOCAL', 'Original local containment differs')
+        fingerprint(native['logical_step'])
         integer(native['samples'], 1);integer(native['payload_bytes'], 1)
-        require(native['clock']['kind'] == 'LOCAL' and native['samples'] <= 1000 and native['payload_bytes'] <= 1048576,
+        require(native['samples'] <= 1000 and native['payload_bytes'] <= 1048576,
             'Original local containment differs')
         if action['observation'] is not None:
             observed = typed(ExternalObservation, action['observation'])
