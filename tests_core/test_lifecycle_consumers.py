@@ -363,6 +363,8 @@ class CorrectionConsumers(unittest.TestCase):
                         "if purpose=='product':result.update(outcome='FAIL',approved=False,summary='Controlled genuine product finding')\n" + marker))
                     self.assertEqual(f.execute_product('REVIEW')['status'],'REQUIRES_CORRECTION')
                     self.assertIsNotNone(f.product.correction_feedback())
+                    finding = f.product.record()['review']
+                    self.assertEqual(f.product.reassessment(finding,proposing=True)['request_id'],finding)
                     self.assertEqual(f.c.workers.role_usage()['developers'],1)
                     f.command.write_text(participant.replace('original ticket implemented', 'corrected original ticket'))
                     before = f.c.revision()
@@ -383,7 +385,13 @@ class CorrectionConsumers(unittest.TestCase):
                     self.assertEqual(len(f.requests),8)
                     self.assertEqual(len(f.c.workers.records()),9)
                     self.assertEqual(len(f.all_pulls),1)
-                    with self.assertRaises(ADPError):f.product.execution_preview('CORRECT')
+                    checkpoint = f.c.memory.observation()['checkpoint']
+                    with self.assertRaises(PersonalBlocked) as exhausted:
+                        f.c.workers.execute('develop',f.c.context('develop'),f.personal.feature)
+                    self.assertEqual(exhausted.exception.reason,'PERSONAL_ROLE_BUDGET_EXHAUSTED')
+                    self.assertEqual(exhausted.exception.subreason,'ROLE_BUDGET_EXHAUSTED')
+                    self.assertEqual(f.c.memory.observation()['checkpoint'],checkpoint)
+                    self.assertEqual(len(f.requests),8);self.assertEqual(len(f.c.workers.records()),9)
                 finally:f.doCleanups()
 
 
