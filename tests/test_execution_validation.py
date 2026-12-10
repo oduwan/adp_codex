@@ -48,13 +48,16 @@ class ValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ADPError,'UNSUPPORTED_VALIDATION_RUNTIME'):
             self.validator(self.receipt(Outcome.PASS)).run(self.root,self.sha,('unit',),seconds=3)
 
-    def test_campaign_does_not_fail_fast(self):
+    def test_genuine_failure_stops_inventory_without_launching_later_check(self):
+        later=self.root/'later-ran'
         commands=(CheckCommand('first',(sys.executable,'-c','print('+repr(json.dumps({'denominator':1,'counts':{v:1 if v=='FAIL' else 0 for v in Outcome},'quarantined':0}))+')'),2,1),
-                  CheckCommand('second',(sys.executable,'-c','print('+repr(json.dumps({'denominator':1,'counts':{v:1 if v=='PASS' else 0 for v in Outcome},'quarantined':0}))+')'),2,1))
+                  CheckCommand('second',(sys.executable,'-c','from pathlib import Path;Path('+repr(str(later))+').touch();print('+repr(json.dumps({'denominator':1,'counts':{v:1 if v=='PASS' else 0 for v in Outcome},'quarantined':0}))+')'),2,1))
         result=SubprocessValidation(commands,trusted_disposable=True).run(self.root,self.sha,('first','second'),seconds=5)
         self.assertEqual(len(result),2)
         self.assertEqual(result[0].outcome,Outcome.FAIL)
-        self.assertEqual(result[1].outcome,Outcome.PASS)
+        self.assertEqual(result[1].outcome,Outcome.NOTRUN)
+        self.assertEqual([r.denominator for r in result],[1,1])
+        self.assertFalse(later.exists())
 
     def test_timeout_is_counted_and_next_case_remains_in_inventory(self):
         commands=(CheckCommand('slow',(sys.executable,'-c','import time;time.sleep(10)'),1,2),

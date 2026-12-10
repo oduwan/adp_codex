@@ -119,6 +119,84 @@ class GeneralValidationTests(unittest.TestCase):
         self.assertEqual(f.runtime.develop_count,2)
         for aid,job in original['jobs'].items():self.assertEqual(corrected['jobs'][aid],job)
 
+    def test_first_genuine_failure_is_binding_before_would_be_timeout_or_same_sha_pass(self):
+        f=self.fixture()
+        first,second,second_seen=(f.base/n for n in ('binding-first-launches','binding-later-launches','binding-later-seen'))
+        first_argv=(sys.executable,'-B','-c',
+            "from pathlib import Path;p=Path("+repr(str(first))+");again=p.exists();p.open('a').write('launch\\n');print("
+            +repr(json.dumps(receipt()))+" if again else "+repr(json.dumps(receipt(False)))+")")
+        second_argv=(sys.executable,'-B','-c',
+            "from pathlib import Path;import time;Path("+repr(str(second))+").open('a').write('launch\\n');p=Path("
+            +repr(str(second_seen))+");again=p.exists();p.touch();time.sleep(0 if again else 20);print("
+            +repr(json.dumps(receipt()))+")")
+        project=self.prepare(f,(CheckCommand('first',first_argv,3,1),CheckCommand('later',second_argv,1,1)))
+        revision=value(project.root,'rev-parse','HEAD')
+        f.conductor._review(f.admission,f.generation)
+        task=deepcopy(f.conductor._task(f.admission))
+        aid,reviewed=next((aid,j) for aid,j in task['jobs'].items() if j['role']==Role.REVIEWER)
+        self.assertEqual(task['stage'],'DEVELOP')
+        self.assertEqual(task['revision'],revision)
+        self.assertEqual(task['product_iteration'],2)
+        self.assertEqual([c['outcome'] for c in reviewed['checks']],['FAIL','NOTRUN'])
+        self.assertEqual(reviewed['validation_stop'],'CONFIRMED')
+        self.assertEqual(f.runtime.dispatch_count,2)
+        self.assertEqual(f.runtime.develop_count,1)
+        self.assertEqual(first.read_text().splitlines(),['launch'])
+        self.assertFalse(second.exists())
+        self.assertFalse(second_seen.exists())
+        actions=deepcopy(f.conductor.journal.inspect()['state']['execution']['actions'])
+        validations=[a for a in actions.values() if a['operation']=='VALIDATE']
+        self.assertEqual(len(validations),1)
+        original=validations[0]
+        facts=f.conductor._facts_at(f.admission,original['local']['facts_checkpoint'],original['local']['permit']['token'])
+        self.assertEqual((facts['stop'],facts['outcome'],facts['verdict'],facts['risk']),('STOPPED','FAIL','FAIL',None))
+        self.assertFalse(f.guard.retryable(facts))
+        counters=deepcopy(f.guard._snapshot(f.admission.task_id,f.identifier)[2]['counters'])
+        self.assertEqual(counters['failures'],1)
+        # Re-read the same original validation owner twice. The first check's
+        # participant would now return PASS; a genuine completed FAIL is not an
+        # operational-retry opportunity or a reason to run later inventory.
+        for _ in range(2):
+            checks=f.conductor._validation(f.admission,aid,reviewed)
+            self.assertEqual([c.outcome for c in checks],['FAIL','NOTRUN'])
+            self.assertEqual(f.conductor._facts_at(f.admission,original['local']['facts_checkpoint'],
+                original['local']['permit']['token']),facts)
+        self.assertEqual(first.read_text().splitlines(),['launch'])
+        self.assertFalse(second.exists())
+        self.assertEqual(f.conductor.journal.inspect()['state']['execution']['actions'],actions)
+        self.assertEqual(f.guard._snapshot(f.admission.task_id,f.identifier)[2]['counters'],counters)
+        self.assertEqual(f.conductor._task(f.admission)['stage'],'DEVELOP')
+        self.assertEqual(value(project.root,'rev-parse','HEAD'),revision)
+        self.assertEqual(f.runtime.dispatch_count,2)
+        self.assertFalse(f.conductor.journal.inspect()['state']['execution']['publications'])
+
+    def test_failed_check_with_changed_git_administration_has_no_semantic_verdict(self):
+        f=self.fixture()
+        argv=(sys.executable,'-B','-c',
+            "import subprocess;subprocess.run(['git','config','fixture.validation-change','observed'],check=True);print("
+            +repr(json.dumps(receipt(False)))+")")
+        project=self.prepare(f,(CheckCommand('first',argv,3,1),))
+        revision=value(project.root,'rev-parse','HEAD')
+        with self.assertRaisesRegex(ADPError,'Validation source/admin changed'):
+            f.conductor._review(f.admission,f.generation)
+        action=next(a for a in f.conductor.journal.inspect()['state']['execution']['actions'].values()
+            if a['operation']=='VALIDATE')
+        facts=f.conductor._facts_at(f.admission,action['local']['facts_checkpoint'],action['local']['permit']['token'])
+        self.assertEqual((facts['dispatch'],facts['stop'],facts['risk']),('DISPATCHED','STOPPED','contamination'))
+        self.assertIsNone(facts['verdict'])
+        item=f.guard._snapshot(f.admission.task_id,f.identifier)[2]
+        self.assertEqual(item['counters']['failures'],0)
+        self.assertEqual(f.guard.inspect(f.admission.task_id,f.identifier).kind,'STOP_UNSAFE')
+        stops=project.validation.stop_facts(f.memory.control/'validation'/action['local']['permit']['token'],
+            project.root,revision,action['local']['clock'])
+        self.assertEqual(len(stops),1)
+        self.assertTrue(stops[0]['stopped'])
+        self.assertTrue(stops[0]['capture']['cli_started'])
+        self.assertEqual(value(project.root,'config','--get','fixture.validation-change'),'observed')
+        self.assertEqual(value(project.root,'rev-parse','HEAD'),revision)
+        self.assertEqual(f.runtime.dispatch_count,2)
+        self.assertFalse(f.conductor.journal.inspect()['state']['execution']['publications'])
+
     def test_second_cleanup_timeout_keeps_unknown_after_direct_exit_then_reconciles_original_stop(self):
         import subprocess
         from unittest.mock import patch

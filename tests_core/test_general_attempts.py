@@ -33,6 +33,10 @@ class InterruptedRuntime(FixtureRuntime):
         return super().dispatch(request,dispatch_clock=dispatch_clock)
 
 
+class ParentInterrupted(BaseException):
+    """Controlled parent loss after stopped evidence, never a live child."""
+
+
 class GeneralAttemptTests(unittest.TestCase):
     def fixture(self, *, runtime=None, seconds=300, task_ms=None, paths=None):
         f=ExecutionFixture('runTest');f.setUp();self.addCleanup(f.doCleanups)
@@ -51,6 +55,228 @@ class GeneralAttemptTests(unittest.TestCase):
     def execute(self,f,role):
         aid,job=f.conductor._job(f.admission,role,f.generation)
         return aid, f.conductor._worker(f.admission,aid,job,f.generation)[1]
+
+    def cold_owner(self,f):
+        from adp.conductor import Conductor
+        from adp.guard import ProgressGuard
+        from adp.memory import Memory
+        previous=f.memory
+        f.memory=Memory(previous.directory,previous.repository_id,ref=previous.ref,author=previous.author)
+        f.guard=ProgressGuard(f.memory,authority=f.authority,clock=lambda:f.now)
+        f.conductor=Conductor(f.memory,f.guard,f.readiness,f.runtime,f.authority,f.projects,clock=lambda:f.now)
+
+    def late_runtime_fixture(self,outcome):
+        runtime=InterruptedRuntime();dispatch=runtime.dispatch
+        def late(request,**kwargs):
+            observed=dispatch(request,**kwargs)
+            if observed.status==RuntimeStatus.TIMEOUT:
+                (Path(request.workspace)/'product.py').write_text('def answer():\n    return 42\n')
+                observed=replace(observed,context_id='fixture:late-context:'+request.id,
+                    result=WorkerResult(outcome,False,(),'Retained late operational payload'))
+                runtime.observations[request.id]=observed
+            return observed
+        runtime.dispatch=late
+        return self.fixture(runtime=runtime)
+
+    def test_closed_unadmitted_seed_preserves_ordinal_and_original_predecessor(self):
+        for predecessor in (False,True):
+            with self.subTest(stopped_predecessor=predecessor):
+                f=self.fixture(runtime=InterruptedRuntime(1 if predecessor else 0));original=None
+                if predecessor:
+                    aid,job=f.conductor._job(f.admission,Role.DEVELOPER,f.generation)
+                    with self.assertRaisesRegex(ADPError,'operational interruption'):
+                        f.conductor._worker(f.admission,aid,job,f.generation)
+                    original=(aid,deepcopy(f.conductor._task(f.admission)['jobs'][aid]))
+                before=deepcopy(f.guard._snapshot(f.admission.task_id,f.identifier)[2])
+                purpose='successor' if predecessor else 'logical-stage'
+                f.authority.denied.add(purpose)
+                with self.assertRaisesRegex(ADPError,'exact-operation authority: '+purpose):
+                    f.conductor._job(f.admission,Role.DEVELOPER,f.generation)
+                jobs=f.conductor._task(f.admission)['jobs']
+                cancelled_id,cancelled=next((aid,deepcopy(j)) for aid,j in jobs.items() if j['permit'] is None)
+                self.assertEqual(cancelled['status'],'COMPLETE')
+                self.assertIsNone(cancelled['result']);self.assertIsNone(cancelled['facts_checkpoint'])
+                assigned=deepcopy(f.memory.observation()['tasks'][key(f.admission.task_id)]['assignments'][cancelled_id])
+                self.assertEqual(assigned['status'],'incomplete');self.assertIsNone(assigned['result'])
+                self.assertEqual(f.guard._snapshot(f.admission.task_id,f.identifier)[2],before)
+                self.assertEqual(f.runtime.dispatch_count,int(predecessor))
+                clock=deepcopy(f.memory.observation()['tasks'][key(f.admission.task_id)]['execution_clock'])
+                f.authority.denied.remove(purpose)
+                aid,job=f.conductor._job(f.admission,Role.DEVELOPER,f.generation)
+                self.assertNotEqual(aid,cancelled_id)
+                self.assertEqual(job['seed']['logical_step'],cancelled['seed']['logical_step'])
+                self.assertEqual(job['seed']['predecessor'],original[1]['permit']['token'] if original else None)
+                item=f.guard._snapshot(f.admission.task_id,f.identifier)[2]
+                self.assertEqual(item['active']['lineage']['ordinal'],2 if predecessor else 1)
+                self.assertEqual(len(item['resources']['roots']),1)
+                f.conductor._worker(f.admission,aid,job,f.generation)
+                current=f.conductor._task(f.admission)['jobs']
+                self.assertEqual(current[cancelled_id],cancelled)
+                if original:self.assertEqual(current[original[0]],original[1])
+                self.assertEqual(f.memory.observation()['tasks'][key(f.admission.task_id)]['assignments'][cancelled_id],assigned)
+                self.assertEqual(f.runtime.dispatch_count,2 if predecessor else 1)
+                self.assertEqual(f.guard._snapshot(f.admission.task_id,f.identifier)[2]['counters'],before['counters'])
+                now=f.memory.observation()['tasks'][key(f.admission.task_id)]['execution_clock']
+                self.assertEqual(now['allowance_ms'],clock['allowance_ms'])
+                self.assertEqual(now['open']['id'],clock['open']['id'])
+                self.assertGreaterEqual(now['charged_ms'],clock['charged_ms'])
+
+    def test_unresolved_worker_admission_reply_recovers_same_seed_and_physical_token(self):
+        from unittest.mock import patch
+        f=self.fixture();begin=f.guard.begin
+        def lost(*args,**kwargs):
+            begin(*args,**kwargs)
+            raise OSError('Controlled original Guard admission reply loss')
+        with patch.object(f.guard,'begin',side_effect=lost):
+            with self.assertRaisesRegex(OSError,'original Guard admission reply loss'):
+                f.conductor._job(f.admission,Role.DEVELOPER,f.generation)
+        aid,unresolved=next(iter(f.conductor._task(f.admission)['jobs'].items()))
+        original=deepcopy(f.guard._snapshot(f.admission.task_id,f.identifier)[2]['active'])
+        self.assertIsNone(unresolved['permit']);self.assertEqual(unresolved['status'],'PREPARED')
+        self.assertEqual(f.memory.observation()['tasks'][key(f.admission.task_id)]['assignments'][aid]['status'],'pending')
+        self.assertEqual(f.runtime.dispatch_count,0)
+        same,job=f.conductor._job(f.admission,Role.DEVELOPER,f.generation)
+        self.assertEqual(same,aid);self.assertEqual(job['permit']['token'],original['id'])
+        self.assertEqual(f.guard._snapshot(f.admission.task_id,f.identifier)[2]['active'],original)
+        f.conductor._worker(f.admission,aid,job,f.generation)
+        self.assertEqual(len(f.conductor._task(f.admission)['jobs']),1)
+        self.assertEqual(f.runtime.dispatch_count,1)
+        self.assertEqual(f.guard._snapshot(f.admission.task_id,f.identifier)[2]['last']['settlement']['lineage']['ordinal'],1)
+
+    def test_cold_late_payload_bookkeeping_finishes_unknown_before_one_successor(self):
+        from unittest.mock import patch
+        for outcome in (Outcome.PASS,Outcome.FAIL):
+            for gap in ('projection','accept'):
+                with self.subTest(payload=outcome,gap=gap):
+                    f=self.late_runtime_fixture(outcome)
+                    aid,job=f.conductor._job(f.admission,Role.DEVELOPER,f.generation)
+                    if gap=='projection':
+                        change=f.conductor.journal.change;lost=[]
+                        def committed(callback):
+                            result=change(callback)
+                            current=f.conductor._task(f.admission)['jobs'][aid]
+                            if current.get('facts_checkpoint') is not None and current['result'] is not None and not lost:
+                                lost.append(True)
+                                raise ParentInterrupted('Controlled stopped fact projection reply loss')
+                            return result
+                        fault=patch.object(f.conductor.journal,'change',side_effect=committed)
+                    else:fault=patch.object(f.memory,'accept',side_effect=ParentInterrupted('Controlled original failure acceptance loss'))
+                    with fault:
+                        with self.assertRaises(ParentInterrupted):f.conductor._worker(f.admission,aid,job,f.generation)
+                    original=deepcopy(f.conductor._task(f.admission)['jobs'][aid])
+                    facts=deepcopy(f.conductor._worker_facts(f.admission,original))
+                    counters=deepcopy(f.guard._snapshot(f.admission.task_id,f.identifier)[2]['counters'])
+                    self.assertEqual(original['status'],'OBSERVED')
+                    self.assertEqual(original['result']['outcome'],outcome)
+                    self.assertEqual((facts['stop'],facts['outcome'],facts['verdict']),('STOPPED','TIMEOUT',None))
+                    self.assertEqual(f.runtime.dispatch_count,1)
+                    self.cold_owner(f);before=f.memory.observation()
+                    with self.assertRaisesRegex(ADPError,'Stale/foreign'):
+                        f.conductor._worker(f.admission,aid,original,f.generation+1)
+                    self.assertEqual(f.memory.observation(),before)
+                    path=f.projects['one'].root/'product.py';owned=path.read_bytes()
+                    denied={'settlement','dispatch-clock','logical-stage','successor','execution/dispatch'}
+                    f.authority.denied.update(denied)
+                    for repeat in range(2):
+                        self.cold_owner(f)
+                        current=f.conductor._task(f.admission)['jobs'][aid]
+                        with self.assertRaisesRegex(ADPError,'operational interruption'):
+                            f.conductor._worker(f.admission,aid,current,f.generation)
+                        complete=f.conductor._task(f.admission)['jobs'][aid]
+                        self.assertEqual(complete['status'],'COMPLETE')
+                        for field in ('request_id','revision','host','context','result','receipt','permit','facts_checkpoint','request_digest','seed'):
+                            self.assertEqual(complete[field],original[field])
+                        self.assertEqual(f.conductor._worker_facts(f.admission,complete),facts)
+                        assigned=f.memory.observation()['tasks'][key(f.admission.task_id)]['assignments'][aid]
+                        self.assertEqual(assigned['status'],'accepted')
+                        self.assertEqual(assigned['result']['outcome'],'UNKNOWN')
+                        self.assertEqual(assigned['result']['evidence'],[original['receipt']])
+                        self.assertEqual(f.guard._snapshot(f.admission.task_id,f.identifier)[2]['counters'],counters)
+                        self.assertEqual(f.runtime.dispatch_count,1)
+                        if repeat:self.assertEqual(f.memory.observation(),settled)
+                        settled=deepcopy(f.memory.observation())
+                    f.authority.denied.difference_update(denied)
+                    path.write_text('operator-owned later source\n')
+                    with self.assertRaisesRegex(ADPError,'Cached worker evidence differs'):
+                        f.conductor._worker(f.admission,aid,complete,f.generation)
+                    with self.assertRaisesRegex(ADPError,'output/source/admin changed'):
+                        f.conductor._job(f.admission,Role.DEVELOPER,f.generation)
+                    self.assertEqual(f.memory.observation(),settled)
+                    self.assertEqual(path.read_text(),'operator-owned later source\n');path.write_bytes(owned)
+                    second,finished=self.execute(f,Role.DEVELOPER)
+                    self.assertNotEqual(second,aid)
+                    self.assertEqual(finished['seed']['logical_step'],original['seed']['logical_step'])
+                    self.assertEqual(finished['seed']['predecessor'],original['permit']['token'])
+                    self.assertEqual(f.guard._snapshot(f.admission.task_id,f.identifier)[2]['last']['settlement']['lineage']['ordinal'],2)
+                    self.assertEqual(f.conductor._task(f.admission)['jobs'][aid],complete)
+                    self.assertEqual(f.runtime.dispatch_count,2)
+
+    def test_cold_late_payload_delivery_conflicts_keep_original_slot_and_facts(self):
+        from unittest.mock import patch
+        from adp.schema import encode
+        from adp.storage import atomic, temporary_slot
+        for interrupted in (False,True):
+            with self.subTest(interrupted_slot=interrupted):
+                f=self.late_runtime_fixture(Outcome.PASS)
+                aid,job=f.conductor._job(f.admission,Role.DEVELOPER,f.generation)
+                with patch.object(f.conductor,'_finish_worker_failure',side_effect=ParentInterrupted()):
+                    with self.assertRaises(ParentInterrupted):f.conductor._worker(f.admission,aid,job,f.generation)
+                original=deepcopy(f.conductor._task(f.admission)['jobs'][aid])
+                facts=deepcopy(f.conductor._worker_facts(f.admission,original))
+                envelope=dict(schema_version=1,task_key=key(f.admission.task_id),assignment_id=aid,
+                    generation=original['generation'],worker='worker:'+original['request_id'],source_revision=original['revision'],
+                    result=dict(outcome='UNKNOWN',summary='Controlled conflicting immutable delivery',evidence=['fixture:conflict']))
+                path=f.memory.inbox/(key(aid)+'.json')
+                if interrupted:path=temporary_slot(path)
+                atomic(path,encode(envelope),replace=False);raw=path.read_bytes()
+                self.cold_owner(f);before=f.memory.observation()
+                with self.assertRaises(ADPError):f.conductor._worker(f.admission,aid,original,f.generation)
+                self.assertEqual(path.read_bytes(),raw)
+                after=f.memory.observation();self.assertEqual(after,before)
+                self.assertEqual(after['health'],'RECOVERY_REQUIRED' if interrupted else 'SYNCED')
+                self.assertEqual(after['state']['execution']['tasks'][key(f.admission.task_id)]['jobs'][aid],original)
+                self.assertEqual(f.conductor._worker_facts(f.admission,original),facts)
+                self.assertEqual(f.runtime.dispatch_count,1)
+                path.unlink()  # Remove only this disposable fixture's contradictory delivery.
+                self.cold_owner(f)
+                with self.assertRaisesRegex(ADPError,'operational interruption'):
+                    f.conductor._worker(f.admission,aid,original,f.generation)
+                self.assertEqual(f.conductor._task(f.admission)['jobs'][aid]['status'],'COMPLETE')
+                self.assertEqual(f.runtime.dispatch_count,1)
+
+    def test_genuine_native_cached_completion_still_requires_original_authentic_stop(self):
+        import sys
+        from unittest.mock import patch
+        f=self.fixture();command=f.base/'controlled-completed-worker'
+        payload=dict(outcome='PASS',approved=False,criteria=[],summary='Controlled completed Developer',forensic=None)
+        command.write_text('#!'+sys.executable+'\nimport sys,json,os\nfrom pathlib import Path\n'
+            "if '--version' in sys.argv:print('controlled-native');sys.exit(0)\n"
+            "if '--help' in sys.argv:print('--json --output-schema --ephemeral --ignore-user-config --sandbox');sys.exit(0)\n"
+            "sys.stdin.read();root=Path(sys.argv[sys.argv.index('-C')+1]);(root/'product.py').write_text('answer = 42\\n')\n"
+            "print(json.dumps({'type':'thread.started','thread_id':'controlled:'+str(os.getpid())}),flush=True)\n"
+            +'result='+repr(payload)+'\n'
+            "print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':json.dumps(result)}}),flush=True)\n"
+            "print(json.dumps({'type':'turn.completed'}),flush=True)\n")
+        command.chmod(0o700)
+        f.runtime=CodexExecRuntime(f.base/'native-completed-runtime',executable=str(command))
+        f.authority.runtime=f.conductor.runtime=f.runtime
+        aid,job=self.execute(f,Role.DEVELOPER)
+        original=deepcopy(job);facts=deepcopy(f.conductor._worker_facts(f.admission,job))
+        stop=f.runtime.directory/(job['request_id']+'.stop.json');quarantine=stop.with_name('retained-original-stop.json')
+        stop.rename(quarantine)
+        try:
+            self.cold_owner(f);before=f.memory.observation()
+            with patch.object(f.conductor,'_deliver',side_effect=AssertionError('A genuine cached judgment cannot become UNKNOWN')):
+                with self.assertRaisesRegex(ADPError,'Cached Worker has no matching authentic stopped result'):
+                    f.conductor._worker(f.admission,aid,job,f.generation)
+            self.assertEqual(f.memory.observation(),before)
+            self.assertEqual(f.conductor._task(f.admission)['jobs'][aid],original)
+            self.assertEqual(f.conductor._worker_facts(f.admission,original),facts)
+        finally:quarantine.rename(stop)
+        self.cold_owner(f)
+        before=f.memory.observation();f.conductor._worker(f.admission,aid,job,f.generation)
+        self.assertEqual(f.memory.observation(),before)
+        self.assertEqual(len(list(f.runtime.directory.glob('*.stop.json'))),1)
 
     def test_each_ordinary_role_has_one_successor_without_semantic_failure_or_refill(self):
         for role in (Role.RESEARCH,Role.DEVELOPER,Role.REVIEWER):

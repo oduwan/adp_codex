@@ -48,6 +48,9 @@ existing global M1 assignment capacity instead of an overlapping eight-job cap.
 D generalizes this same facts pointer to ordinary Workers. Their seeds add
 `logical_step`, `predecessor` and original source digest; pure coordination jobs
 retain their own existing request identity and carry no Worker facts pointer.
+Closed unadmitted seeds remain immutable bookkeeping rows, not physical
+predecessors. An OBSERVED payload with settled operational facts retains that
+disposition through interrupted UNKNOWN delivery; its payload is not a judgment.
 Existing action rows optionally bind local stage permit/clock/logical/predecessor,
 source/administration and canonical facts pointer, plus the same append-only
 readback references used by the personal owner. Validation uses those action

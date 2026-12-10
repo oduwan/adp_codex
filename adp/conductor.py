@@ -537,7 +537,10 @@ class Conductor:
                 # not spend a physical Worker's successor allowance.
                 logical = digest(dict(task=admission.task_id, coordination=request_id))
             prior = [(aid, j) for aid, j in sorted(task['jobs'].items(),key=lambda pair:int(pair[0].split('-')[1]))
-                if j.get('seed', {}).get('logical_step') == logical]
+                if j.get('seed', {}).get('logical_step') == logical and not (
+                    j['status'] == 'COMPLETE' and j['permit'] is None and j['result'] is None
+                    and j.get('facts_checkpoint') is None and j['dispatch_state'] == 'PREPARED'
+                    and assignments[aid]['status'] == 'incomplete' and assignments[aid]['result'] is None)]
             if prior and role != Role.COORDINATION:
                 aid, previous = prior[-1]
                 original_facts = self._worker_facts(admission,previous)
@@ -796,9 +799,12 @@ class Conductor:
         project = self._project(admission)
         physical_forensic = 'facts_checkpoint' in job
         if job["result"] is not None:
+            facts = self._worker_facts(admission, job) if job.get('facts_checkpoint') is not None else None
+            operational = facts is not None and facts['stop'] != 'UNKNOWN' and facts['outcome'] not in (Outcome.PASS, Outcome.FAIL)
             actual = self.runtime.observe(job["request_id"])
             require(type(actual) is RuntimeObservation and actual.request_id == job["request_id"] and actual.request_digest == job["request_digest"]
-                    and actual.host == job["host"] and actual.status == RuntimeStatus.COMPLETED and actual.stopped is True
+                    and actual.host == job["host"] and (actual.status == RuntimeStatus.COMPLETED
+                        or operational and actual.status not in (RuntimeStatus.NOT_STARTED, RuntimeStatus.RUNNING)) and actual.stopped is True
                     and actual.context_id == job["context"] and actual.result is not None
                     and data(actual.result) == job["result"] and actual.receipt == job["receipt"],
                     "Cached Worker has no matching authentic stopped result")
@@ -833,7 +839,7 @@ class Conductor:
             else:
                 require(admin_seal(project.root) == self._developer_admin(admission, job),
                     'Developer output has changed index or administration; preserve user changes')
-            return typed(WorkerResult, job["result"]), job
+            return None if operational else typed(WorkerResult, job["result"]), job
         require(value(project.root, "rev-parse", "HEAD") == job["revision"], "Source SHA changed before worker execution")
         permit = typed(Permit, job["permit"]) if job["permit"] else None
         request = WorkerRequest(job["request_id"], admission.task_id, generation, Role(job["role"]), job["revision"], str(project.root),
@@ -1508,7 +1514,7 @@ class Conductor:
             require(facts['risk'] is None, 'Original validation changed source or administration')
             all_stops.extend(stops)
             if position == len(ordered)-1:self._validation_applicable(admission,job,all_stops)
-            if all(c.outcome in (Outcome.PASS, Outcome.FAIL) for c in checks):
+            if any(c.outcome == Outcome.FAIL for c in checks) or all(c.outcome == Outcome.PASS for c in checks):
                 require(position == len(ordered)-1,'A complete judgment cannot have a physical successor')
                 return tuple(checks)
             require(self.guard.retryable(facts), 'Original validation outcome requires operator disposition')
@@ -1574,7 +1580,7 @@ class Conductor:
         self._validation_facts(admission, aid, row, checks, stops)
         self._validation_unknown.discard('validation:' + job['request_id'])
         self._validation_applicable(admission, job, stops)
-        if any(c.outcome not in (Outcome.PASS,Outcome.FAIL) for c in checks):
+        if not any(c.outcome == Outcome.FAIL for c in checks) and any(c.outcome not in (Outcome.PASS,Outcome.FAIL) for c in checks):
             raise Conflict('Validation operational interruption; original review and completed checks retained for the eligible successor')
         return tuple(checks)
 
@@ -1587,7 +1593,7 @@ class Conductor:
         # parent timeout; current mutable job metadata cannot replace evidence.
         if 'validation:matrix:' + digest(saved) not in prior['evidence']:return tuple(observed)
         original = tuple(typed(ValidationResult,c) for c in saved)
-        return tuple(old if old.outcome in (Outcome.ERROR,Outcome.TIMEOUT,Outcome.UNKNOWN) else new
+        return tuple(old if old.outcome in (Outcome.FAIL,Outcome.ERROR,Outcome.TIMEOUT,Outcome.UNKNOWN) else new
             for old,new in zip(original,observed))
 
     def _record_validation_interruption(self, admission, assignment, job, aid, row, checks):
@@ -1627,14 +1633,15 @@ class Conductor:
         local = row['local'];bound = local['clock'];permit = typed(Permit, local['permit'])
         launched = any(s['capture']['cli_started'] for s in stops)
         stop_at = max([bound['started_ms'], *[s['capture']['stopped_ms'] for s in stops]]) if bound is not None else None
-        genuine = not unknown and risk is None and all(c.outcome in (Outcome.PASS,Outcome.FAIL) for c in checks)
-        verdict = Outcome.FAIL if genuine and any(c.outcome == Outcome.FAIL for c in checks) else None
         reference = 'validation:matrix:' + digest([data(c) for c in checks])
         task = self._task(admission)
         job = next(j for j in task['jobs'].values() if digest(dict(worker=j['request_id'],operation=Operation.VALIDATE)) == local['logical_step'])
         for stop in stops:
             snapshot = stop['capture'].get('workspace')
             if snapshot is not None and (snapshot['revision'] != job['revision'] or snapshot['administration'] != job['admin_digest']):risk = 'contamination'
+        genuine = not unknown and risk is None and (any(c.outcome == Outcome.FAIL for c in checks)
+            or all(c.outcome == Outcome.PASS for c in checks))
+        verdict = Outcome.FAIL if genuine and any(c.outcome == Outcome.FAIL for c in checks) else None
         facts = dict(attempt=permit.token, logical_step=local['logical_step'], predecessor=local['predecessor'],
             dispatch='UNKNOWN' if unknown else 'DISPATCHED' if launched else 'NOT_DISPATCHED',
             stop='UNKNOWN' if unknown else 'STOPPED' if launched else 'NOT_STARTED',

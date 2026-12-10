@@ -852,7 +852,8 @@ class SubprocessValidation:
             require(value(root, 'rev-parse', 'HEAD') == revision, 'Validation changed source HEAD')
             results.append(result)
             if on_result is not None:on_result(tuple(results))
-            if result.outcome in (Outcome.TIMEOUT, Outcome.ERROR, Outcome.UNKNOWN):
-                results.extend(self._result(c, revision, Outcome.NOTRUN, 'validation:interrupted-prior-unit') for c in self.commands[index+1:])
+            if result.outcome in (Outcome.FAIL, Outcome.TIMEOUT, Outcome.ERROR, Outcome.UNKNOWN):
+                reference = 'validation:failed-prior-unit' if result.outcome == Outcome.FAIL else 'validation:interrupted-prior-unit'
+                results.extend(self._result(c, revision, Outcome.NOTRUN, reference) for c in self.commands[index+1:])
                 break
         return tuple(results)

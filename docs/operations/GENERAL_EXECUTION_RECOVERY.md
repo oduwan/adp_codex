@@ -62,6 +62,28 @@ cleanup wait timeout, missing receipt or eventual direct-child exit does not
 confirm stop or authorize later inventory. Corrupt output grants no judgment;
 known original process stop remains factual.
 
+Required project validation stops at its first genuine FAIL and leaves the
+remaining original inventory NOTRUN. This check gate is not an explicitly
+authorized diagnostic census. An authentic failed check remains binding even
+when a retained older matrix also contains a later stopped interruption; only
+unfinished operational work can have a successor. Unknown stop still blocks
+continuation. Original matrix evidence and settled outcomes are not rewritten.
+A captured source/admin violation retains STOP_UNSAFE without a product verdict.
+
+Ordinary Worker predecessor selection excludes only canonical closed,
+unadmitted seeds: no permit, result or factual checkpoint, original PREPARED
+dispatch and an incomplete assignment without a result. The seed remains in
+history and spends no physical ordinal. Unfinished admission and admitted
+physical predecessors still require their existing reconciliation and limits.
+
+A stopped operational Worker payload remains evidence, without becoming a
+semantic judgment. On re-entry its canonical disposition is selected before
+the semantic COMPLETED requirement; exact native request/host/context/payload/
+receipt and current source/admin checks still apply. The original UNKNOWN
+delivery can then complete through the existing inbox owner without another
+settlement charge or dispatch. Slot conflicts remain fenced, and genuine cached
+semantic results still require authentic COMPLETED evidence.
+
 ## Removed and retained mechanisms
 
 Removed prospective per-Git-helper transactions and repeated historical raw-output
