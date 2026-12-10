@@ -174,7 +174,11 @@ def execution_schema(value, repository_id):
         require(len(contexts) == len(set(contexts)), "Worker contexts must be independent")
         all_contexts.extend(contexts)
         if task["review"] is not None:
-            fields(task["review"], "revision context reviewer receipt criteria checks")
+            fields(task["review"], "revision context reviewer receipt criteria checks" + (' validation' if 'validation' in task['review'] else ''))
+            if 'validation' in task['review']:
+                require(type(task['review']['validation']) is dict
+                    and set(task['review']['validation']) <= {'BEFORE_PR','AFTER_PR'}, 'Invalid project review binding')
+                for binding in task['review']['validation'].values():fingerprint(binding)
             sha(task["review"]["revision"])
             string(task["review"]["context"], 128)
             string(task["review"]["reviewer"], 128)
@@ -197,9 +201,7 @@ def execution_schema(value, repository_id):
                         and j["receipt"] == task["review"]["receipt"] and j["revision"] == task["review"]["revision"]
                         and (j["validation_stop"] == "CONFIRMED" or j["validation_stop"] == "NOT_STARTED"
                              and not j["checks"] and value["product_flows"].get(task_key, {}).get("review_job") == aid
-                             and value["product_flows"][task_key]["gates"]
-                             and all(typed(EvidenceGate, g).qualified
-                                     for g in value["product_flows"][task_key]["gates"]))
+                             and value["product_flows"][task_key]["gates"])
                         and j["checks"] == task["review"]["checks"]
                         for aid, j in task["jobs"].items()), "Review must reference an actual completed independent Reviewer job")
     require(len(all_contexts) == len(set(all_contexts)), "Context reuse across tasks/roles is forbidden")

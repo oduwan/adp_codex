@@ -218,3 +218,18 @@ Issue #120 prospective network/effect adapters reuse these B/C/D owners. See
 native stop/claim facts, three-attempt successors, late settlement, provider
 guarantees and legacy boundaries. This engineering candidate grants no live
 execution, installation, acceptance or release authority.
+
+## Lifecycle CI bookkeeping (#121)
+
+The existing nonexecuting intermediate-stage qualifier can factually settle an
+original personal CI observation after its dispatch window. It authenticates the
+original permit/context, retained result and exact charge; it cannot attach new
+progress, findings, risk or unresolved changes. Actual adverse native outcomes
+retain semantic failure accounting. Availability/PENDING/UNKNOWN do not. This
+never authorizes another query or accepts stale CI as current qualification.
+General pending CI settles the original nonexecuting coordination through C;
+#21/native owners retain observation charges and unknown-stop fences.
+Rechecking an already fulfilled Scope/Candidate fact retains its authentic new
+judgment without replaying REQUIREMENT_VERIFIED progress. Existing role limits
+and source/applicability checks remain effective. See
+[lifecycle recovery](operations/LIFECYCLE_RECOVERY.md).

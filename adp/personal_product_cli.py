@@ -72,6 +72,16 @@ def dispatch(args, personal, *, runtime=None, clock=None, transport=None):
                "confirm_no_checks": getattr(args, "confirm_no_required_checks", False)}
     if getattr(args, "reassess_review", None) is not None:
         options["reassess_review"] = args.reassess_review
+    if c.recoverable() and personal.grant is not None and personal.grant['approval'].startswith('pc2.'):
+        # The existing finite advance decision owns durable human waiting for
+        # these same one-operation CLI entries. Product's retained execution
+        # still owns interrupted old product1/product2 reservations.
+        from .personal_runner import AdvanceSelection
+        selected = AdvanceSelection((operation,), 'CI' if operation == 'CI' else 'REVIEW', **options)
+        if action in ('ci-preview', 'product-preview'):
+            return c.advance_preview(selected, transport=f.transport)
+        if args.reviewed.startswith('personal-advance:'):
+            return c.advance(selected, reviewed=args.reviewed, authorized=args.authorize_execution, transport=f.transport)
     if action in ("ci-preview", "product-preview"):
         proposed = f.execution_preview(operation, **options)
         proposed.pop("binding", None)

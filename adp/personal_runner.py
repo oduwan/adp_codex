@@ -212,7 +212,8 @@ class PersonalCoordinator:
                 and observed["state"]["execution"].get("personal_grant") == self.personal.grant,
                 "Original synchronized accounting owner/grant required")
         row = self.record()
-        require(row is not None and row["generation"] == observed["state"]["generation"],
+        require(row is not None and row["generation"] == observed["state"]["generation"]
+                or row is None and key(self.task_id) not in observed['tasks'] and not self.workers.records(),
                 "Original accounting generation differs")
         return observed
 
@@ -299,7 +300,11 @@ class PersonalCoordinator:
         forbid_writes()
         if _factual:
             observed = self.memory.observation()
-            require(self.workers._scope() is not None and observed["health"] == "SYNCED" and observed["local_owner"]
+            unstarted = (row['phase'] == 'SCOPE' and not self.workers.records()
+                and not observed['state']['execution']['actions']
+                and all(not t['assignments'] for t in observed['tasks'].values())
+                and row['coordination'] is None and not row['actions'])
+            require((self.workers._scope() is not None or unstarted) and observed["health"] == "SYNCED" and observed["local_owner"]
                     and row["generation"] == observed["state"]["generation"],
                     "Original owning factual projection required")
         else:
@@ -590,7 +595,7 @@ class PersonalCoordinator:
         self.workers.fence()
         require(all(self.workers.settled(w) for w in self.workers.records()), "Account original stopped Workers before contract reassessment")
         execution = self.memory.observation()["state"]["execution"]
-        require(all(a["status"] == "OBSERVED" for a in execution["actions"].values()), "Settle original effects before contract reassessment")
+        require(self.actions_settled(execution["actions"]), "Settle original effects before contract reassessment")
         row = self.record()
         if row is None:
             self.admission_issue = issue
@@ -598,7 +603,7 @@ class PersonalCoordinator:
         require(row["coordination"] is None, "Settle the original coordination reservation before reassessment")
         if row["schema_version"] != 3:
             raise PersonalBlocked("FRESH_ENROLLMENT_REQUIRED", "Preserve the historical run; use the current contract format.")
-        used = sum(w["purpose"] == "original" for w in self.workers.records())
+        used = self.workers.role_usage()["scope_reviewers"]
         if used >= self.personal.plan["window"]["scope_reviewers"]:
             raise PersonalBlocked("CONTRACT_JUDGMENT_BUDGET_EXHAUSTED", "Changed fields: " + ", ".join(changes) + ". Scope judgment allowance is consumed (1 used, 0 remaining). A concrete delegation amendment is required; preserve original results and cumulative costs. No replacement Worker was dispatched.")
         row.update(contract=data(issue), contract_at=self.clock(), original_review=None, candidate=None, code_review=None, phase="SCOPE")
@@ -783,8 +788,7 @@ class PersonalCoordinator:
                     and stage["revision"] == worker["request"]["revision"]
                     and "commit:" + origin["label"] not in row["actions"]
                     and row["candidate"] is None
-                    and all(a["status"] == "OBSERVED" and a.get("worktree", {}).get("status", "OBSERVED") == "OBSERVED"
-                        for a in row["actions"].values()),
+                    and all(self.local_settled(a) for a in row["actions"].values()),
                     "Original Candidate coordination/effects differ")
             self.conclude(typed(Permit, coordination["permit"]), self.workers._retirement_reference(worker),
                 Outcome.UNKNOWN, next_phase="INTERRUPTED", _interrupted=True)
@@ -868,7 +872,7 @@ class PersonalCoordinator:
             atomic(self.path, encode(row, LIMIT))
             self.memory._view_boundary(observed)
 
-    def qualify_development_stage(self, state, task, identifier, permit, measured):
+    def qualify_development_stage(self, state, task, identifier, permit, measured, *, factual=False):
         """Read-only, lock-held qualification of two fixed intermediate stages.
 
         No review verdict is fabricated here. CODE and failed stages always
@@ -880,6 +884,25 @@ class PersonalCoordinator:
         spec = self.specification("develop")
         item = self.guard._get(state, task, identifier)
         active = self.guard._active(state, task, item, permit.token)
+        coordination = row['coordination']
+        if (factual and self.recoverable() and coordination is not None
+                and coordination['label'].startswith('checks:')):
+            observed = self.factual()
+            require(observed['state'] == state and observed['tasks'][task['key']] == task
+                and row['phase'] == 'CHECKS_TRANSITION' and row['gates']
+                and coordination['requirement'] == identifier and coordination['action'] == active['action']
+                and active['action']['hypothesis'] == 'personal:' + coordination['label']
+                and coordination['permit'] == data(permit) and coordination['context'] == active['context']
+                and coordination['observation'] == data(measured)
+                and measured.evidence == ('personal:checks:' + digest(row['gates'][-1]),)
+                and measured.progress is None and measured.finding is None and measured.risk is None
+                and measured.unresolved == tuple(item['unresolved'])
+                and row['observations'] == coordination['observation_before'] + 1,
+                'Original local check disposition or charge differs')
+            from .network_http import native_read_contexts
+            require(not native_read_contexts(self.memory.control), 'Original local check native stop remains unknown')
+            return True
+        require(not factual, 'Only the original local check disposition can settle factually here')
         require(row["schema_version"] == 3 and row["generation"] == state["generation"]
                 and task["key"] == key(self.task_id) and identifier == requirement_id(spec.contract, spec.gate)
                 and item["mode"] == "normal" and active["bounded"] is False,
@@ -1226,7 +1249,9 @@ class PersonalCoordinator:
         p = self.personal.plan
         state, task, item = self.guard._snapshot(self.task_id, permit.decision.baseline.requirement_id)
         active = self.guard._active(state, task, item, permit.token)
-        remaining = min(p["window"]["expires_at"], active["deadline"]) - self.clock()
+        remaining = (min(self.guard._attempt_remaining(active.get('dispatch_clock') or active['preparation_clock']),
+            self.guard._task_remaining(task, require_active=True)) / 1000 if 'lineage' in active else
+            min(p["window"]["expires_at"], active["deadline"]) - self.clock())
         require(item["mode"] in ("normal", "running") and active["started"] <= self.clock() and remaining > 0,
                 "Original native validation permit expired or stopped")
         with operation_scope(settings_for(self.transport), name="personal.validation_admission", seconds=remaining) as budget:
@@ -1259,12 +1284,11 @@ class PersonalCoordinator:
             return {"status": "VERIFIED_ABSENT" if p["check_requirements"] == "VERIFIED_ABSENT" else "UNKNOWN", "qualified": False}
         if p["unresolved_check_names"] or self.ci_transport is None:
             return {"status": "UNKNOWN", "qualified": False, "missing": p["required_check_names"]}
-        require(row["observations"] < p["window"]["maximum_check_observations"], "Personal check observation budget is exhausted")
         self.validation_subject(permit)  # Before charging or querying actual project CI.
         # Episode usage is canonical M1 state. Charge before creating the
         # exact M3 plan: a later checkpoint would invalidate its authorization.
         # Legacy personal mode keeps the same no-op charge behavior.
-        self.charge_check("local:" + permit.token)
+        self.charge_local_check(permit)
         provider, plan = self.provider(self.personal.feature, permit, Request(Operation.VALIDATE))
         authorization = self.authority.authorize(plan)
         policy = self.authority.check_policy(plan, EvidencePolicy(plan.policy_digest, self.checks(),
@@ -1274,15 +1298,63 @@ class PersonalCoordinator:
         validation = ProjectValidation(provider, plan.task, policy, source, directory=self.personal.state / "checks",
             protected_roots=(self.personal.feature,), maximum_observations=p["window"]["maximum_check_observations"], clock=self.clock,
             retain_requests=True)
-        row["observations"] += 1  # Consume before observation; lost results stay consumed.
-        self.save(row)
-        _, _, reserved = self.guard._snapshot(self.task_id, permit.decision.baseline.requirement_id)
-        remaining = min(self.seconds_left(), reserved["active"]["deadline"] - self.clock())
+        _, task, reserved = self.guard._snapshot(self.task_id, permit.decision.baseline.requirement_id)
+        active = reserved['active']
+        remaining = (min(self.guard._attempt_remaining(active.get('dispatch_clock') or active['preparation_clock']),
+            self.guard._task_remaining(task, require_active=True)) / 1000 if 'lineage' in active else
+            min(self.seconds_left(), active['deadline'] - self.clock()))
         require(remaining > 0, "Check observation exhausted its M2 deadline")
-        gate = validation.observe(Phase.BEFORE_PR, authorization=authorization, budget_ms=min(5000, remaining * 1000))
+        gate = validation.observe(Phase.BEFORE_PR, authorization=authorization, budget_ms=min(5000, int(remaining * 1000)))
         return {"status": gate.status, "qualified": gate.qualified, "gate": data(gate)}
 
-    def initialize_run(self):
+    def charge_local_check(self, permit):
+        row = self.record()
+        reservation = row['coordination']
+        require(reservation is not None and reservation['permit']['token'] == permit.token,
+                'Original local check admission differs')
+        if 'observation_before' not in reservation:
+            if reservation['check_state'] == 'SUBMITTED':
+                # Old local submissions charged before #21 admitted its read,
+                # but did not retain the before witness. Recover it only from
+                # that actual receipt and the original permit-bound plan.
+                from .policy_types import Plan
+                from .project_validation import policy_subject
+                found = False
+                for path in self.authority.directory.glob('*.json'):
+                    proof = read_private(path)
+                    if proof.get('kind') != 'check-policy':continue
+                    require(digest(proof) == path.stem, 'Original check policy proof hash differs')
+                    plan = typed(Plan, proof['payload']['plan'])
+                    policy = typed(EvidencePolicy, proof['payload']['policy'])
+                    before_state, before_tasks = self.memory._read_ref(plan.safety.memory_head)
+                    original = before_state['progress_guard']['requirements'].get(reservation['requirement'])
+                    active = (original or {}).get('active')
+                    if active is None or active['id'] != permit.token:continue
+                    require(active['action'] == reservation['action'] and active['context'] == reservation['context']
+                        and plan.task.revision == row['revision'] and plan.task.task_id == self.task_id,
+                        'Original check plan/permit differs')
+                    subject = digest({'m3':plan.policy_digest, 'project':policy_subject(plan,policy)})
+                    for receipt_path in (self.personal.state / 'checks').glob('*.json'):
+                        receipt = read_private(receipt_path);ProjectValidation._validate_state(receipt)
+                        request = receipt.get('original_request', {})
+                        if request.get('policy_digest') != subject:continue
+                        require(receipt_path.stem == receipt['request'] and request['revision'] == row['revision']
+                            and request['task_id'] == self.task_id and request['phase'] == 'BEFORE_PR'
+                            and receipt['observations'] == 1 and row['observations'] > 0,
+                            'Original consumed check receipt differs')
+                        found = True
+                require(found, 'Original local check charge is unknown; retain the consumed submission and reconcile its #21 receipt')
+                reservation['observation_before'] = row['observations'] - 1
+            else:reservation['observation_before'] = row['observations']
+            self.save(row, _factual=self.recoverable())
+        before = reservation['observation_before']
+        require(type(before) is int and 0 <= before < self.personal.plan['window']['maximum_check_observations']
+                and row['observations'] in (before, before + 1), 'Original local check charge differs or is exhausted')
+        self.charge_check('local:' + permit.token)
+        if row['observations'] == before:
+            row['observations'] += 1;self.save(row, _factual=self.recoverable())
+
+    def initialize_run(self, *, _factual=False):
         row = self.record()
         if row is None:
             require(key(self.task_id) not in self.memory.observation()["tasks"], "Lost private execution journal cannot reset existing M1 work")
@@ -1291,7 +1363,7 @@ class PersonalCoordinator:
                 "original_review": None, "developer": None, "candidate": None, "code_review": None,
                 "actions": {}, "coordination": None, "gates": [], "feedback": [], "observations": 0,
                 "feature_administration": None if self.personal.plan["feature"]["prepare"] else self.personal.plan["administration"]}
-            self.save(row)
+            self.save(row, _factual=_factual)
         if key(self.task_id) not in self.memory.observation()["tasks"]:
             self.memory.add_task(self.task_id, row["revision"])
         return row
@@ -1432,6 +1504,50 @@ class PersonalCoordinator:
         return local_readback_facts(self.personal.state/'local-actions'/action['local_attempt']/'readbacks',
             action.get('readbacks',[]))
 
+    def actions_settled(self, actions=None):
+        actions = self.memory.observation()['state']['execution']['actions'] if actions is None else actions
+        return all(self.guard.settled_action(a) for a in actions.values() if a['task_key'] == key(self.task_id))
+
+    def local_settled(self, action):
+        if action.get('worktree', {}).get('status', 'OBSERVED') != 'OBSERVED':return False
+        settlement = action.get('settlement')
+        if settlement is None:return action['status'] == 'OBSERVED'
+        facts = settlement['facts']
+        require(facts == self.local_effect_facts(action, observed_at=facts['observed_at'], evidence=facts['evidence'][3:]),
+                'Original local stop/effect evidence changed')
+        if settlement.get('checkpoint') is not None:
+            state, _ = self.memory._read_ref(settlement['checkpoint'])
+            require(any((item['last'] or {}).get('settlement', {}).get('facts') == facts
+                        for item in state['progress_guard']['requirements'].values()),
+                    'Original canonical local settlement differs')
+        return facts['stop'] in ('STOPPED', 'NOT_STARTED') and facts['effect'] not in ('UNKNOWN', 'CONFLICTING')
+
+    def quiescent(self, *, _observed=None, _historical=False):
+        observed = _observed or self.memory.observation()
+        task = observed['tasks'].get(key(self.task_id))
+        if task is None:
+            from .network_http import native_read_contexts
+            require(self.record() is None and not self.workers.records() and not observed['tasks']
+                and not observed['state']['execution']['actions'] and not observed['inbox_count']
+                and not list(self.memory.control.glob('network-stop-*.json')) and not native_read_contexts(self.memory.control),
+                'Unstarted setup has unresolved original execution or stop evidence')
+            return True
+        self.guard._clock_quiescent(observed['state'], task)
+        records = self.workers.records()
+        require(self.workers.mapped(records, task), 'Unmapped original assignment cannot be quiescent')
+        for worker in records:
+            require(self.workers.settled(worker, _observed=observed, _historical=_historical),
+                    'Reconcile original Worker first')
+            if worker['phase'] == 'ACCOUNTED':self.workers.actual(worker, **({'_historical':True} if _historical else {'accounted':True}))
+            if _historical and worker['phase'] == 'ACCOUNTED':
+                assignment = task['assignments'][worker['assignment']['assignment_id']]
+                require(assignment['status'] == 'accepted' and assignment['result'] == self.workers.result(worker),
+                        'Historical stopped Worker delivery differs')
+        row = self.record()
+        require(row is None or row['coordination'] is None and all(self.local_settled(a) for a in row['actions'].values()),
+                'Original local transitions remain unsettled')
+        return True
+
     def local_attempt_facts(self, coordination, *, observed_at):
         require(coordination["label"].startswith(("stage:", "commit:")), "Original local stage is missing")
         permit = typed(Permit, coordination["permit"])
@@ -1454,10 +1570,20 @@ class PersonalCoordinator:
             # every effect intent. Its absence, rather than missing telemetry,
             # proves this admitted preparation never dispatched.
             coordination = self.record()['coordination']
+            checkpoint = action.get('settlement', {}).get('checkpoint')
+            if checkpoint is not None:
+                state, _ = self.memory._read_ref(checkpoint)
+                matches = [item['last'] for item in state['progress_guard']['requirements'].values()
+                    if (item['last'] or {}).get('settlement', {}).get('facts') == action['settlement']['facts']]
+                require(len(matches) == 1, 'Original canonical local nonexecution is missing')
+                last = matches[0]
+                coordination = dict(label=action['logical_label'], requirement=next(i for i, item in
+                    state['progress_guard']['requirements'].items() if item['last'] == last), context=last['context'])
             require(action.get('pre_effect') is True and not directory.exists()
                 and not action.get('readbacks') and coordination is not None
                 and coordination['label'] == action['logical_label'], 'Original unbound local preparation differs')
-            _, _, item = self.guard._snapshot(self.task_id, coordination['requirement'])
+            item = (state['progress_guard']['requirements'][coordination['requirement']] if checkpoint is not None
+                else self.guard._snapshot(self.task_id, coordination['requirement'])[2])
             active = item['active']
             if active is not None:
                 require(active['id'] == action['local_attempt'] and active['dispatch_clock'] is None
@@ -1509,7 +1635,7 @@ class PersonalCoordinator:
             coordination["observation"] = data(Observation(outcome, (reference,), tuple(item["unresolved"])))
             coordination["next_phase"] = next_phase
             factual_local = self.recoverable_local() and coordination["label"].startswith(("stage:", "commit:"))
-            self.save(row, **({"_factual": True} if _interrupted or factual_local else {}))  # Facts grant no dispatch.
+            self.save(row, **({"_factual": True} if _interrupted or factual_local or self.recoverable() and coordination["label"].startswith("checks:") else {}))  # Facts grant no dispatch.
         measured = typed(Observation, coordination["observation"])
         require(measured.evidence == (reference,) and measured.outcome == outcome and coordination["next_phase"] == next_phase,
                 "Retained coordinator result differs")
@@ -1521,7 +1647,7 @@ class PersonalCoordinator:
             self.guard.settle(self.task_id, requirement, permit, facts, proof)
             row = self.record()
             action_key, _ = self.local_action(coordination['label'])
-            row['actions'][action_key]['settlement'] = dict(facts=facts)
+            row['actions'][action_key]['settlement'] = dict(facts=facts, checkpoint=self.memory.observation()['checkpoint'])
             row["coordination"] = None
             if next_phase is not None:row["phase"] = next_phase
             self.save(row, _factual=True)
@@ -1539,8 +1665,9 @@ class PersonalCoordinator:
                         "Original interrupted coordinator reservation differs")
                 self.guard.abandon(self.task_id, requirement, evidence_reference=reference)
             else:
-                observe = self.guard.observe_stage if internal else self.guard.observe
-                observe(self.task_id, requirement, permit, measured)
+                neutral_check = self.recoverable() and coordination['label'].startswith('checks:')
+                observe = self.guard.observe_stage if internal or neutral_check else self.guard.observe
+                observe(self.task_id, requirement, permit, measured, **({'factual':True} if neutral_check else {}))
         else:
             require(item["last"] is not None and item["last"]["observation"] == coordination["observation"]
                     and item["last"]["context"] == coordination["context"] and item["last"]["action"] == coordination["action"],
@@ -1548,7 +1675,7 @@ class PersonalCoordinator:
         row["coordination"] = None
         if next_phase is not None:
             row["phase"] = next_phase
-        self.save(row, **({"_factual": True} if _interrupted else {}))
+        self.save(row, **({"_factual": True} if _interrupted or self.recoverable() and coordination['label'].startswith('checks:') else {}))
         if not _interrupted:
             self.allowed(requirement)
 
@@ -1681,7 +1808,9 @@ class PersonalCoordinator:
                         or row["feedback"][-1].get("status") in ("ERROR", "TIMEOUT", "CANCELLED")):
                     return {**self.status(), "status": "DEVELOPMENT_EVIDENCE_REQUIRED", "execution": "STOPPED",
                         "correction": "NOT_JUSTIFIED_BY_UNKNOWN", "next_action": "RESOLVE_ORIGINAL_EVIDENCE_WITHIN_EXISTING_LIMITS"}
-                self.allowed(self.requirement("develop", _admit=row["developer"] is None))
+                # The Worker owner first reconciles its original preparation;
+                # its own dispatch gate decides any current execution.
+                self.requirement("develop", _admit=row["developer"] is None)
                 self.workers.execute("develop", self.context("develop"), self.personal.feature)
                 row = self.record()
                 if row["phase"] == "DEVELOP":
@@ -1874,14 +2003,21 @@ class PersonalCoordinator:
             # It can remain pending without accepting the original requirement.
             if self.memory.observation()["tasks"][key(self.task_id)]["source_revision"] != row["revision"]:
                 self.memory.set_revision(self.task_id, row["revision"])
-            permit = self.reserve("checks:" + attempt)
+            retained = row['coordination']
+            factual = self.recoverable() and retained is not None and retained['label'] == 'checks:' + attempt and retained['check_state'] == 'SUBMITTED'
+            if factual:
+                self.factual();permit = typed(Permit,retained['permit'])
+            else:permit = self.reserve("checks:" + attempt)
             row = self.record()
             if row["coordination"]["check_state"] is None:
+                self.charge_local_check(permit)
+                row = self.record()
                 row["coordination"]["check_state"] = "SUBMITTED"
                 self.save(row)
                 gate = self.observe_checks(permit)
             else:
                 require(row["coordination"]["check_state"] == "SUBMITTED", "Unexpected retained check delivery")
+                self.charge_local_check(permit)
                 # The original #21 evidence remains private. A missing caller
                 # delivery is UNKNOWN, never a cached PASS or a new observation.
                 from .network_http import require_native_read_stop
@@ -1899,7 +2035,7 @@ class PersonalCoordinator:
             row["phase"] = "CHECKS_TRANSITION"
             if failed:
                 row["feedback"].append(gate)
-            self.save(row)
+            self.save(row, _factual=factual)
             self.finish_transition()
 
     def verify_draft(self):
@@ -1921,16 +2057,24 @@ class PersonalCoordinator:
         self.guard.require_approval(self.task_id, requirement)
 
     @historical_operation
+    def pending_local_check(self):
+        row = self.record()
+        return (self.recoverable() and row is not None and row['phase'] in ('CHECKS','CHECKS_TRANSITION')
+            and row['coordination'] is not None and row['coordination']['label'].startswith('checks:')
+            and row['coordination']['check_state'] in ('SUBMITTED','RETURNED'))
+
     def invocation(self, operation="run", *, replan_code=None, _decision=None):
         require(operation in ("run", "resume", "handoff", "cancel", "supersede"), "Unsupported personal invocation")
         if _decision is not None:
             require(self.recoverable() and operation in ("run", "resume") and _decision.startswith("pc2."),
                     "Durable invocation requires the original prospective consent")
             self.factual()  # Material observation, never an expired dispatch grant.
-        elif operation == "handoff":
+        elif operation in ("handoff", "cancel", "supersede"):
             # Expiry revokes execution, not a safe explicit owner release.
             observed = self.memory.observation()
             require(observed["health"] == "SYNCED" and observed["local_owner"], "Original M1 owner is required for handoff")
+        elif operation == 'resume' and self.pending_local_check():
+            self.factual()  # Original observation settlement, no new query/dispatch.
         else:
             self.local()  # Descriptive consent; _run admits remotely under the lease.
         row = self.record()
@@ -1985,7 +2129,7 @@ class PersonalCoordinator:
             raise PersonalBlocked("CODE_REPLAN_REQUIRED", "Select the latest settled retired Code request for a new exact proposal.")
         from .personal_workers import ROLES
         limit = ROLES["code"][1]
-        if not children and sum(ROLES[w["purpose"]][1] == limit for w in records) >= self.personal.plan["window"][limit]:
+        if not children and self.workers.role_usage(records)[limit] >= self.personal.plan["window"][limit]:
             raise PersonalBlocked("PERSONAL_ROLE_BUDGET_EXHAUSTED", "The original shared Code/Product allowance is exhausted.",
                 subreason="ROLE_BUDGET_EXHAUSTED")
         state, task, guard = self.guard._snapshot(self.task_id, worker["requirement"])
@@ -2023,8 +2167,13 @@ class PersonalCoordinator:
                 _, token = self.invocation(operation, replan_code=replan_code)
                 require(reviewed == token, "Personal invocation changed; review it again without renewing the enrollment")
                 try:
+                    if operation == 'resume' and self.pending_local_check():
+                        if self.record()['phase'] == 'CHECKS':self.check_stage()
+                        else:self.finish_transition()
+                        return {'status':self.record()['phase'], 'execution':'NOT_STARTED',
+                            'next_action':'PROPOSE_CURRENT_CONTINUATION', 'accounting':'RECONCILED_ORIGINAL_CHECK'}
                     if operation in ("cancel", "supersede"):
-                        self.live()
+                        self.factual()
                         self.workers.fence()
                         if (self.personal.state / "product.json").exists():
                             from .personal_product import PersonalProduct
@@ -2032,43 +2181,39 @@ class PersonalCoordinator:
                                 for e in PersonalProduct.retained_record(self)["execution"]),
                                 "Reconcile the original Product execution before explicit cancellation")
                         state = self.memory.observation()["state"]
-                        from .personal_episode import settled_guards
-                        require(settled_guards(self.personal, state)
-                            and all(self.workers.settled(w) for w in self.workers.records())
-                            and all(a["status"] == "OBSERVED" for a in state["execution"]["actions"].values())
-                            and not list(self.memory.control.glob("network-stop-*.json")),
-                            "Settle original Workers, effects and Guard before explicit cancellation")
-                        row = self.initialize_run()
-                        require(row["coordination"] is None and all(a["status"] == "OBSERVED"
-                            and ("worktree" not in a or a["worktree"]["status"] == "OBSERVED") for a in row["actions"].values()),
-                            "Original local transitions remain unsettled")
+                        self.quiescent()
+                        row = self.initialize_run(_factual=self.recoverable())
                         if "disposition" not in row:
                             row["disposition"] = {"kind": "CANCELLED" if operation == "cancel" else "SUPERSEDED",
                                 "approval": reviewed, "contract": digest(self.contract_issue()), "checkpoint": self.memory.observation()["checkpoint"]}
-                            self.save(row)
+                            self.save(row, _factual=self.recoverable())
                         return {"status": row["disposition"]["kind"], "completion": "NOT_ACCEPTED", "execution": "STOPPED"}
                     if operation == "handoff":
+                        if self.recoverable():self.factual()
                         self.workers.fence()
                         execution = self.memory.observation()["state"]["execution"]
                         external = [a for a in execution["actions"].values() if a["task_key"] == key(self.task_id)]
-                        require(all(a["status"] == "OBSERVED" for a in external)
+                        require(all(self.guard.settled_action(a) for a in external)
                                 and not list(self.memory.control.glob("network-stop-*.json")),
                                 "Reconcile canonical external effects and confirmed transport stops before handoff")
-                        if (self.personal.state / "product.json").exists():
+                        present = [a for a in external if a['status'] == 'OBSERVED'
+                            and a['observation']['status'] == 'PRESENT']
+                        product = getattr(self, 'product', None)
+                        if any(a['operation'] in ('PR','MERGE','REPORT') for a in present):
                             from .personal_product import PersonalProduct
                             product = getattr(self, "product", None) or PersonalProduct(self)
                             current = product.status()
                             require(current["status"] in ("PR_DRAFT", "WAITING_HUMAN_APPROVAL", "MERGED_DELEGATED_VERIFIED", "MERGED_EXTERNALLY_VERIFIED")
                                     and not product.service.unconfirmed_contexts(), "Reobserve exact product effects before ownership release")
-                        elif (self.personal.state / "publication.json").exists() or external:
+                        elif any(a['operation'] == 'PUSH' for a in present):
                             from .personal_publication import PersonalPublication
-                            current = PersonalPublication(self).status()
+                            current = PersonalPublication(self, transport=product.transport if product is not None else None).status()
                             require(current["status"] in ("PUBLICATION_PRESENT", "PUBLICATION_PRESENT_GUARD_STOPPED") and current["canonical_status"] == "OBSERVED"
                                     and not current["unconfirmed_transport"], "Reobserve exact publication before ownership release")
+                        self.quiescent()
                         require(all(self.workers.settled(r) for r in self.workers.records())
                                 and (self.record() is None or self.record()["coordination"] is None)
-                                and (self.record() is None or all(a["status"] == "OBSERVED"
-                                    and ("worktree" not in a or a["worktree"]["status"] == "OBSERVED") for a in self.record()["actions"].values()))
+                                and (self.record() is None or all(self.local_settled(a) for a in self.record()["actions"].values()))
                                 and all(item["active"] is None for item in self.memory.observation()["state"]["progress_guard"]["requirements"].values()),
                                 "Reconcile worker/operation intents before handoff")
                         self.memory.handoff()
@@ -2243,10 +2388,11 @@ class PersonalCoordinator:
             code_review = "RETAINED_EXACT_SOURCE" if reviewed and reviewed["role"] == "code" and reviewed["evidence_status"] == "RUNTIME_VERIFIED" and reviewed["accounting"] == "ACCOUNTED" and reviewed["applicability"]["source"] == "EXACT_CURRENT_SOURCE" and reviewed["verdict"]["outcome"] == "PASS" and reviewed["verdict"]["approved"] is True and reviewed["verdict"]["criteria"] == ["code"] else "HISTORICAL_OR_UNVERIFIED"
         if phase == "LOCAL_DRAFT_CODE_REVIEWED" and code_review != "RETAINED_EXACT_SOURCE" and status == phase:
             status = "BLOCKED_CODE_REVIEW"
-        if row and row.get("disposition") is not None and status == phase:
+        if row and row.get("disposition") is not None and status in (phase, 'WINDOW_EXPIRED'):
             status = row["disposition"]["kind"]
         effects = [{"identity": identifier, "operation": action["operation"], "canonical_status": action["status"], "source": action["revision"],
             "observation_status": action["observation"]["status"] if action["observation"] else None,
+            "settlement": "SETTLED" if self.guard.settled_action(action) else "UNSETTLED",
             "current_native": "NOT_REOBSERVED_BY_STATUS", "permission_to_continue": "NOT_GRANTED_BY_RESULT"}
             for identifier, action in observed["state"]["execution"]["actions"].items() if action["task_key"] == key(self.task_id)]
         native_blockers = []
@@ -2275,11 +2421,20 @@ class PersonalCoordinator:
             "native_blockers": native_blockers,
             "next_action": "RECONCILE_ORIGINAL_RESULT" if any(w["projection"].startswith("PENDING") for w in workers)
                 else "REASSESS_CURRENT_REQUIREMENTS" if any(w["applicability"]["contract"] == "DIFFERENT_LAST_OBSERVED_REQUIREMENTS" for w in workers)
-                else "RECONCILE_ORIGINAL_EFFECT" if any(e["canonical_status"] != "OBSERVED" for e in effects)
+                else "RECONCILE_ORIGINAL_EFFECT" if any(e["settlement"] == "UNSETTLED" for e in effects)
                 else "WAIT_FOR_ORIGINAL_WORKER" if status == "RUNNING"
                 else "SETTLE_OR_CANCEL_OWNING_ATTEMPT" if any(b in native_blockers for b in ("CURRENT_TASK_CLOSED", "CURRENT_TASK_REMOVED_FROM_SELECTION"))
+                else "PROPOSE_CURRENT_NEXT" if status in ('CANCELLED', 'SUPERSEDED') and self.track is not None
+                else "RETAIN_STOPPED_WORK; OPERATOR_DECISION_REQUIRED" if status in ('CANCELLED', 'SUPERSEDED')
                 else "OBSERVE_CURRENT_ACTION_BOUNDARY" if status == phase else "RESOLVE_CURRENT_BLOCKER"}
-        self.memory._view_boundary(observed)  # Closing canonical subject; no mixed writer prefix.
+        task = observed['tasks'].get(key(self.task_id))
+        remaining = self.guard.remaining(observed['state'], task) if task is not None else {'task_ms':None, 'task_clock':'NOT_ADMITTED'}
+        remaining['checks'] = max(0, self.personal.plan['window']['maximum_check_observations'] - (row['observations'] if row else 0))
+        remaining['roles'] = None
+        if all(w['accounting'] in ('ACCOUNTED', 'SETTLED_INFRASTRUCTURE', 'SETTLED_NONEXECUTION') for w in workers):
+            usage = self.workers.role_usage(_observed=observed, _historical=True)
+            remaining['roles'] = {name:max(0,self.personal.plan['window'][name] - used) for name,used in usage.items()}
+        self.memory._view_boundary(observed)  # Close after every original-fact read.
         return {"mode": "PERSONAL", "status": status, "phase": phase, "progress_guard": decisions, "guard_observations": guards,
             "code_review": code_review, "remote_scope": "NOT_REOBSERVED_BY_STATUS",
             "repository_id": self.personal.repository_id, "issue": self.personal.plan["issue"],
@@ -2287,9 +2442,11 @@ class PersonalCoordinator:
             "memory_health": observed["health"], "revision": self.revision(),
             "memory_checkpoint": observed["checkpoint"], "observation_scope": "COHERENT_COMMITTED_M1_NOT_REMOTE_READINESS",
             "workers": workers, "effects": effects, "work_contract": current_work, "permission": permission,
+            "remaining": remaining,
             "status_authority": "OBSERVATION_ONLY_NO_REPLACEMENT_OR_CANCELLATION",
             "check_policy": {"admitted_ci": "REQUIRED" if github_ci_required(self.personal.plan) else "NOT_REQUIRED",
                 "required_names": self.personal.plan["required_check_names"], "current_native": "NOT_REOBSERVED_BY_STATUS"},
             "check_results": row["gates"] if row else [], "product_acceptance": "NOT_ACCEPTED",
             "external_operations": "NOT_DELEGATED", "merge": "MANUAL",
-            "expires_at": self.personal.plan["window"]["expires_at"], "runtime_qualification": "NOTRUN"}
+            "expires_at": self.personal.plan["window"]["expires_at"],
+            "disposition": row.get('disposition') if row else None, "runtime_qualification": "NOTRUN"}

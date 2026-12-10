@@ -94,6 +94,7 @@ class Conductor:
         self.memory._view_boundary(observed)
         return {"mode": "READ_ONLY", "generation": observed["state"]["generation"],
                 "local_owner": observed["local_owner"], "execution": execution,
+                'remaining':{t['id']:self.guard.remaining(observed['state'],t) for t in observed['tasks'].values()},
                 "memory_checkpoint": observed["checkpoint"], "observation_scope": "COHERENT_COMMITTED_M1_NOT_REMOTE_READINESS"}
 
     def _task(self, admission):
@@ -127,7 +128,7 @@ class Conductor:
         execution = self.journal.inspect()["state"]["execution"]
         for effect in execution["ticket_effects"].values():
             if effect["task_id"] == admission.task_id or effect["request"]["issue_id"] == admission.identity.issue_id:
-                require(effect["task_id"] == admission.task_id and effect["status"] == "OBSERVED" and self.guard.inspect(effect["task_id"],
+                require(effect["task_id"] == admission.task_id and self.guard.settled_action(effect) and self.guard.inspect(effect["task_id"],
                     effect["requirement"]).kind == DecisionKind.ALLOW,
                     "Ticket effects/finite preparation guard must be reconciled before code admission")
         project = self._project(admission)
@@ -329,7 +330,7 @@ class Conductor:
                     prepared.add(job["request_id"])
         try:
             for aid,action in self.journal.inspect()['state']['execution']['actions'].items():
-                if 'local' in action and action['status'] != 'OBSERVED':
+                if 'local' in action and not self.guard.settled_action(action):
                     unconfirmed.add('local:' + aid)
                 if 'local' in action and action['local']['permit'] is not None and action['operation'] in (Operation.STAGE,Operation.COMMIT):
                     from .execution_ports import local_readback_facts
@@ -487,19 +488,22 @@ class Conductor:
         """One stable identity, based only on applicable semantic judgments."""
         failures = []
         for _, j in sorted(task['jobs'].items(),key=lambda pair:int(pair[0].split('-')[1]),reverse=True):
-            result = j['result']
-            if result is None or not (result['outcome'] == Outcome.FAIL
-                    or j['role'] == Role.REVIEWER and result['outcome'] == Outcome.PASS and not result['approved']):continue
-            if 'facts_checkpoint' in j:
-                if j['facts_checkpoint'] is None:continue
-                facts = self._worker_facts(admission,j)
-                if facts['risk'] is not None or facts['stop'] != 'STOPPED' or facts['verdict'] is None:continue
-            if j['status'] == 'COMPLETE':
+            if self.semantic_failure(admission, j):
                 failures.append(j['receipt']);break
         lifecycle = self._project(admission).lifecycle
         return digest(dict(task=admission.task_id,role=role,revision=task['revision'],iteration=task['product_iteration'],
             failure=((lifecycle.record(admission).get('failure') if lifecycle is not None else None)
                 or (failures[-1] if failures else None))))
+
+    def semantic_failure(self, admission, job):
+        result = job['result']
+        if job['status'] != 'COMPLETE' or result is None or not (result['outcome'] == Outcome.FAIL
+                or job['role'] == Role.REVIEWER and result['outcome'] == Outcome.PASS and not result['approved']):return False
+        if 'facts_checkpoint' in job:
+            if job['facts_checkpoint'] is None:return False
+            facts = self._worker_facts(admission, job)
+            return facts['risk'] is None and facts['stop'] == 'STOPPED' and facts['verdict'] is not None
+        return True
 
     def _job(self, admission, role, generation, *, forensic=None):
         project, task = self._project(admission), self._task(admission)
@@ -2155,33 +2159,13 @@ class Conductor:
                 payload_extra={"revision": task["revision"]},
                 qualifications=qualifications)
             publication_id = digest({"repository": self.memory.repository_id, "task": admission.task_id, "iteration": task["product_iteration"]})
-            matches = []
-            for identifier, action in self.journal.inspect()['state']['execution']['actions'].items():
-                if (action['operation'] != Operation.REPORT or action['task_key'] != key(admission.task_id)
-                        or action['generation'] != generation or action['revision'] != task['revision']
-                        or action['payload'].get('target') != target or action['payload'].get('body') != body
-                        or action['observation'] != data(report)):
-                    continue
-                if 'effect' in action:
-                    if action.get('effect',{}).get('logical_step') != self._network_logical(admission,Operation.REPORT):continue
-                    facts = self.journal.effect_prior(identifier,self.guard)
-                    if facts is None or facts['stop'] != 'STOPPED' or facts['effect'] != 'PRESENT':continue
-                matches.append(identifier)
-            require(len(matches) == 1,'Publication needs the exact successfully settled REPORT attempt')
+            report_action = self.publication_action(admission, generation, target, body, report)
             def saved(execution, state, tasks):
-                execution["publications"][publication_id] = {"action": matches[0], "body_digest": digest(body), "reference": report.reference}
+                execution["publications"][publication_id] = {"action": report_action, "body_digest": digest(body), "reference": report.reference}
             self.journal.change(saved)
         assignment_id = next(aid for aid,j in self._task(admission)['jobs'].items() if j['request_id'] == job['request_id'])
         settled_parent = job.get('facts_checkpoint') is not None
-        if settled_parent:
-            self._effect_parent(admission,job)
-            state,memory_task,item = self.guard._snapshot(admission.task_id,self._requirement(admission))
-            frontier = (item['last'] or {}).get('settlement',{}).get('facts')
-            require(task['kind'] == 'PRODUCT' and item['active'] is None and frontier is not None
-                and frontier['attempt'] == self.journal.effect_row(matches[0])['effect']['permit']['token']
-                and frontier['stop'] == 'STOPPED' and frontier['effect'] == 'PRESENT'
-                and item['last']['context'] == self.guard._context(state,memory_task) and job['result'] is None,
-                'Final publication coordination needs its exact successful REPORT frontier')
+        if settled_parent:self.publication_parent(admission,job,report_action)
         job["receipt"] = "publication:" + job["request_id"]
         if not settled_parent:
             job["result"] = data(WorkerResult(Outcome.PASS, False, (), "Observed product publication"))
@@ -2201,6 +2185,34 @@ class Conductor:
         if getattr(self, "track", None) is None:
             from .backup import milestone
             milestone(self, admission.identity, "TICKET_COMPLETE")
+
+    def publication_parent(self, admission, job, report_action):
+        self._effect_parent(admission,job)
+        state,memory_task,item = self.guard._snapshot(admission.task_id,self._requirement(admission))
+        frontier = (item['last'] or {}).get('settlement',{}).get('facts')
+        task = self._task(admission)
+        require(task['kind'] == 'PRODUCT' and item['active'] is None and frontier is not None
+            and frontier['attempt'] == self.journal.effect_row(report_action)['effect']['permit']['token']
+            and frontier['stop'] == 'STOPPED' and frontier['effect'] == 'PRESENT'
+            and item['last']['context'] == self.guard._context(state,memory_task) and job['result'] is None,
+            'Final publication coordination needs its exact successful REPORT frontier')
+
+    def publication_action(self, admission, generation, target, body, result):
+        task = self._task(admission)
+        matches = []
+        for identifier, action in self.journal.inspect()['state']['execution']['actions'].items():
+            if (action['operation'] != Operation.REPORT or action['task_key'] != key(admission.task_id)
+                    or action['generation'] != generation or action['revision'] != task['revision']
+                    or action['payload'].get('target') != target or action['payload'].get('body') != body
+                    or action['observation'] != data(result)):
+                continue
+            if 'effect' in action:
+                if action.get('effect',{}).get('logical_step') != self._network_logical(admission,Operation.REPORT):continue
+                facts = self.journal.effect_prior(identifier,self.guard)
+                if facts is None or facts['stop'] != 'STOPPED' or facts['effect'] != 'PRESENT':continue
+            matches.append(identifier)
+        require(len(matches) == 1,'Publication needs the exact successfully settled REPORT attempt')
+        return matches[0]
 
     def _forensic(self, admission, generation):
         _, _, item = self.guard._snapshot(admission.task_id, self._requirement(admission))
@@ -2281,16 +2293,39 @@ class Conductor:
         require(observed["local_owner"], "Only the owning Conductor may hand off")
         require(not self._quiesce(None), "Original runtime stop/binding is unconfirmed; handoff refused")
         require(not any(a["operation"] in (Operation.PR, Operation.MERGE, Operation.REPORT)
-                        and a["status"] in ("SUBMITTED", "UNKNOWN")
+                        and not self.guard.settled_action(a)
                         for a in observed["state"]["execution"]["actions"].values()),
                 "Unreconciled forge delivery refuses handoff")
-        require(all(e["status"] == "OBSERVED" for e in observed["state"]["execution"]["ticket_effects"].values()),
+        require(all(self.guard.settled_action(e) for e in observed["state"]["execution"]["ticket_effects"].values()),
                 "Unreconciled ticket effect refuses handoff")
         for task in observed["state"]["execution"]["tasks"].values():
             for assignment_id, job in task["jobs"].items():
                 require(job["validation_stop"] not in ("RUNNING", "UNKNOWN"), "Unconfirmed validation descendants refuse handoff")
                 if job["status"] in ("PREPARED", "RUNNING", "UNKNOWN"):
-                    if job["permit"]:
+                    if job['role'] == Role.COORDINATION and observed['tasks'][key(task['task_id'])].get('execution_clock') is not None:
+                        project = self.projects[task['workspace_key']]
+                        admission = getattr(project.lifecycle, '_admission', None)
+                        require(admission is not None and admission.task_id == task['task_id'],
+                            'Resume the original Admission to settle coordination before handoff')
+                        self._effect_parent(admission, job)
+                        self.journal.retire_coordination(admission.task_id, assignment_id)
+                        continue
+                    if 'facts_checkpoint' in job:
+                        current = self.memory.observation()
+                        known = assignment_id in self.guard.stopped_jobs(current['state'],current['tasks'][key(task['task_id'])])
+                        if known and job['facts_checkpoint'] is None:
+                            checkpoint = current['checkpoint']
+                            self.journal.change(lambda e,s,t,tid=key(task['task_id']),aid=assignment_id:
+                                e['tasks'][tid]['jobs'][aid].update(facts_checkpoint=checkpoint))
+                        if not known:
+                            project = self.projects[task['workspace_key']]
+                            admission = getattr(project.lifecycle,'_admission',None)
+                            require(admission is not None and admission.task_id == task['task_id'],
+                                'Resume the original Admission to settle this physical attempt before handoff')
+                            if job['permit'] is None:
+                                self.journal.cancel_unadmitted_job(admission.task_id,self._requirement(admission),assignment_id,job)
+                            else:self._settle_worker(admission,assignment_id,job)
+                    elif job["permit"]:
                         from .guard_schema import requirement_id
                         requirements = observed["state"]["progress_guard"]["requirements"]
                         rid = typed(Permit, job["permit"]).decision.baseline.requirement_id
@@ -2300,6 +2335,9 @@ class Conductor:
                         execution["tasks"][tid]["jobs"][aid].update(status="CANCELLED"))
             require(task["workspace_key"] in self.projects, "Portable handoff requires every admitted workspace binding")
             project = self.projects[task["workspace_key"]]
+            admission = getattr(project.lifecycle, '_admission', None)
+            if admission is not None and admission.task_id == task['task_id']:
+                self._close_clock(admission)
             if project.lifecycle is not None:
                 project.lifecycle.before_handoff()
             require(not value(project.root, "status", "--porcelain", "--untracked-files=all"), "Uncommitted product changes are not portable; handoff refused")

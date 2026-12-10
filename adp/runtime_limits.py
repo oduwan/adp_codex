@@ -71,7 +71,7 @@ def _clock_decision(row):
         integer(row["choice"]["seconds"], 60)
         require(row["choice"]["seconds"] <= 3600 and type(row["choice"]["github_ci"]) is bool,
                 "Invalid pending continuation choice")
-        require("operation" not in row["choice"] or row["choice"]["operation"] in ("run", "resume"),
+        require("operation" not in row["choice"] or row["choice"]["operation"] in ("run", "resume", "advance"),
                 "Invalid pending execution operation")
 
 

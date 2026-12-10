@@ -66,7 +66,7 @@ class ProductCoordinator(PersonalCoordinator):
         service.bind_control(self.memory.control)
         return target, http, service
 
-    def _advance_proposal(self, choices, transport):
+    def _advance_proposal(self, choices, transport, *, _consent=None):
         from .personal_runner import AdvanceSelection
         from .network_git import GitHubCAS, GitHubTarget
         from .personal_product_http import PersonalProductTransport, PersonalProjectRead
@@ -87,12 +87,22 @@ class ProductCoordinator(PersonalCoordinator):
             return self._advance_next_proposal(choices, transport)
         if "PR" in choices.operations:
             product_text(choices.title, choices.body)
-        invocation, _ = self.invocation(replan_code=choices.replan_code)
+        checkpoint = self.memory.observation()['checkpoint']
+        invocation, _ = self.invocation(replan_code=choices.replan_code,
+            **({'_decision':_consent['approval']} if _consent is not None else {}))
         p = self.personal.plan
         target, http, service = self._advance_native(transport)
         read = PersonalProjectRead(service)
         # A distinct bounded admission observation, never the lifecycle Budget.
-        with service.bounded(name="personal.advance_preview", seconds=p["window"]["expires_at"] - self.clock()):
+        if _consent is not None:
+            from .runtime_limits import attempt_remaining
+            task = self.memory.observation()['tasks'][key(self.task_id)]
+            interval = task['execution_clock']['open']
+            preparation = {'kind':'PREPARATION', 'domain':interval['domain'], 'started_ms':interval['started_ms'],
+                'limit_ms':interval['recovery_ms'], 'limit_source':'PREPARATION'}
+            seconds = min(attempt_remaining(preparation), self.guard._task_remaining(task, require_active=True)) / 1000
+        else:seconds = p['window']['expires_at'] - self.clock()
+        with service.bounded(name="personal.advance_preview", seconds=seconds):
             repo = {}
             owner = owned_repository(read, p["repository"]["name"], self.personal.repository_id, _repository=repo)
             require(owner == p["owner"] and owner["push_access"] and repo.get("node_id") == target.node_id
@@ -133,7 +143,8 @@ class ProductCoordinator(PersonalCoordinator):
                 "feature_policy": service.personal_policy, "credential_provenance": http.credential_provenance,
                 "merge_methods": [m for m, k in (("merge", "allow_merge_commit"), ("squash", "allow_squash_merge")) if repo.get(k) is True]}
             binding = http.credential_binding
-        require(self.memory.observation()["checkpoint"] == invocation["checkpoint"], "Advance canonical subject changed")
+        if _consent is not None:attempt_remaining(preparation)
+        require(self.memory.observation()["checkpoint"] == checkpoint, "Advance canonical subject changed")
         retained = {name: digest(read_private(self.personal.state / name, optional=True))
             for name in ("product.json", "publication.json", "report.json", "track-link.json", "next-intent.json")}
         if choices.reassess_review is not None:
@@ -147,6 +158,14 @@ class ProductCoordinator(PersonalCoordinator):
             "report_rule": "Existing PersonalReport accepted-completion summary, original Issue target only; no closure/edit",
             "future_source": "Only the exact independently reviewed source produced by this admitted RUN/CORRECT",
             "acceptance": "Separate actual observed completion token required", "successor": "Separate exact NEXT/setup tokens; no child Worker"}
+        if _consent is not None:
+            from .personal_continuation import _subject
+            _, subject = _subject(self, _fence=False, _clock=True)
+            view['window'] = {k:v for k,v in p['window'].items() if k not in ('issued_at','expires_at','nonce')}
+            view['current_consent'] = {'previous':digest(_consent),
+                'seconds':_consent['expires_at'] - _consent['issued_at'], 'github_ci':_consent['ci'],
+                'subject':{k:v for k,v in subject.items() if k != 'checkpoint'},
+                'machine_window':'STARTS_AFTER_CURRENT_REVALIDATION', 'task_allowance':'CUMULATIVE_UNCHANGED'}
         identity = typed(Issue, self.personal.intent["original"]).identity
         if self.track is not None and self.track.completion_path(identity).exists():
             accepted = self.track.accepted(identity, transport=transport, runtime=self.runtime)
@@ -241,10 +260,37 @@ class ProductCoordinator(PersonalCoordinator):
         return view, "personal-advance:" + digest({"view": stable, "credential": binding}), binding
 
     def advance_preview(self, choices, *, transport=None):
-        view, token, _ = self._advance_proposal(choices, transport)
+        if self._durable_advance(choices):
+            from .execution_memory import invocation_lock
+            from .personal_continuation import _resume_decision, _park, _park_refusal, _subject
+            with invocation_lock(self.memory.control, memory=self.memory) as lease:
+                _subject(self, _fence=False, _clock=True)
+                clock = self.memory.observation()['tasks'][key(self.task_id)]['execution_clock']
+                pending = clock['waiting']
+                choice = self._advance_choice()
+                decision = pending['decision'] if pending else digest({'advance':choices.values(), 'setup':self.personal.intent['approval']})
+                try:
+                    if pending is not None:_resume_decision(self, decision)
+                    self.preparation_ms(self.memory.observation()['tasks'][key(self.task_id)]['execution_clock'])
+                    view, token, _ = self._advance_proposal(choices, transport, _consent=self.personal.grant)
+                    _park(self, token.removeprefix('personal-advance:'), choice)
+                except (ADPError, OSError):
+                    _park_refusal(self, decision, choice, _lease=lease)
+                    raise
+        else:
+            view, token, _ = self._advance_proposal(choices, transport)
         if token is None:
             return view
         return {"status": "ADVANCE_PROPOSED", "result": view, "approval": token}
+
+    def _durable_advance(self, choices):
+        return (self.recoverable() and self.personal.grant is not None
+            and self.personal.grant['approval'].startswith('pc2.') and choices.stop_after != 'NEXT'
+            and key(self.task_id) in self.memory.observation()['tasks'])
+
+    def _advance_choice(self):
+        grant = self.personal.grant
+        return {'seconds':grant['expires_at'] - grant['issued_at'], 'github_ci':grant['ci'], 'operation':'advance'}
 
     def _advance_stage(self, proposal, choices, admitted, binding, transport, revision, old):
         """Check actual existing proposal operands against the reviewed selection."""
@@ -276,11 +322,39 @@ class ProductCoordinator(PersonalCoordinator):
                 return self.advance_preview(choices, transport=transport)
             with invocation_lock(self.memory.control, memory=self.memory) as lease:
                 try:
-                    view, token, binding = self._advance_proposal(choices, transport)
+                    durable = self._durable_advance(choices)
+                    if durable:
+                        from .personal_continuation import _revalidate, _subject, machine_admission
+                        decision = reviewed.removeprefix('personal-advance:')
+                        bound = _revalidate(self, decision, self._advance_choice())
+                        clock = self.memory.observation()['tasks'][key(self.task_id)]['execution_clock']
+                        consent = self.personal.grant
+                        old_state, old_tasks = self.memory._read_ref(consent['checkpoint'])
+                        prior = old_tasks[key(self.task_id)].get('execution_clock', {}).get('open')
+                        if prior is not None and prior['id'] == clock['open']['id']:
+                            consent = old_state['execution']['personal_grant']
+                        view, token, binding = self._advance_proposal(choices, transport, _consent=consent)
+                    else:
+                        view, token, binding = self._advance_proposal(choices, transport)
                     if token is None:
                         return view
                     require(token == reviewed, "Advance changed under the original invocation lease")
+                    if durable:
+                        _, subject = _subject(self, _fence=False)
+                        machine_admission(self, subject, bound, current_decision=True)
+                        if self.track is not None:self.track.personal = self.personal
+                        if getattr(self,'product',None) is not None:
+                            from .personal_product import PersonalProduct
+                            PersonalProduct(self, transport=transport)
                     result = self._advance_selected(choices, view, binding, lease, transport)
+                    if durable:
+                        from .personal_continuation import _park_refusal
+                        _park_refusal(self, decision, self._advance_choice())
+                except (ADPError, OSError):
+                    if self._durable_advance(choices):
+                        from .personal_continuation import _park_refusal
+                        _park_refusal(self, reviewed.removeprefix('personal-advance:'), self._advance_choice(), _lease=lease)
+                    raise
                 finally:
                     self.stop_workers()
             # NEXT owns its existing separate track/old-owner/child namespace path.
@@ -334,7 +408,7 @@ class ProductCoordinator(PersonalCoordinator):
         from .personal_storage import read_private
         actions = observed["state"]["execution"]["actions"]
         pending = [{"action": identifier, "operation": a["operation"], "phase": a["status"]} for identifier, a in actions.items()
-            if a["task_key"] == key(self.task_id) and a["status"] != "OBSERVED"]
+            if a["task_key"] == key(self.task_id) and not self.guard.settled_action(a)]
         product = read_private(self.personal.state / "product.json", optional=True)
         if product is not None:
             product = PersonalProduct.retained_record(self)
@@ -349,7 +423,7 @@ class ProductCoordinator(PersonalCoordinator):
             intents.append({**publication, "action": publication["action_id"]})
         retained += [{"approval": e["approval"], "operation": e["view"]["operation"],
             "action": e["action"], "phase": actions.get(e["action"], {}).get("status", "PRIVATE_INTENT")}
-            for e in intents if actions.get(e["action"], {}).get("status") != "OBSERVED"]
+            for e in intents if e["action"] not in actions or not self.guard.settled_action(actions[e["action"]])]
         workers = self.workers.records()
         unsettled = [w["request"]["id"] for w in workers if not self.workers.settled(w, _observed=observed)]
         recovering = None
@@ -426,6 +500,12 @@ class ProductCoordinator(PersonalCoordinator):
             f.predecessors()
             if through == 2:
                 return stop("PR_PRESENT")
+            if choices.operations == ('CORRECT',):
+                proposal = f.execution_preview('CORRECT')
+                self._advance_stage(proposal['result'], choices, view['external'], binding, f.transport, revision, old)
+                result = f.execute('CORRECT', reviewed=proposal['approval'], authorized=True, _lease=lease)
+                reached_stage('CORRECT', result)
+                return stop(result['status'], result)
             merge_status = None
             merged = any(a["task_key"] == key(self.task_id) and a["operation"] == Operation.MERGE and a["status"] == "OBSERVED"
                 for a in self.memory.observation()["state"]["execution"]["actions"].values())
@@ -443,7 +523,7 @@ class ProductCoordinator(PersonalCoordinator):
                 if latest is not None and gate_revision == revision and latest["policy"] != view["external"]["policy"]["digest"]:
                     return stop("POLICY_REASSESSMENT_REQUIRED", "Retained CI/Product evidence belongs to another native policy")
                 failed = latest is not None and gate_revision == revision and latest["status"] == "FAIL"
-                needs_ci = ci_required and (latest is None or gate_revision != revision or latest["status"] not in ("PASS", "NOT_REQUIRED")
+                needs_ci = ci_required and (choices.operations == ('CI',) or latest is None or gate_revision != revision or latest["status"] not in ("PASS", "NOT_REQUIRED")
                     or not 0 <= self.clock() - latest["observed_at"] <= 300)
                 if needs_ci and not failed:
                     if not permitted("CI"):
@@ -475,10 +555,10 @@ class ProductCoordinator(PersonalCoordinator):
                 if failed or f.correction_feedback() is not None:
                     if "CORRECT" not in choices.operations:
                         return stop("REQUIRES_CORRECTION", f.correction_feedback())
-                    counts = self.workers.records();window = self.personal.plan["window"]
-                    if (sum(w["purpose"] == "develop" for w in counts) >= window["developers"]
-                        or sum(w["purpose"] == "candidate" for w in counts) >= window["candidate_reviewers"]
-                        or sum(w["purpose"] in ("code", "product") for w in counts) + 2 > window["code_reviewers"]
+                    counts = self.workers.role_usage();window = self.personal.plan["window"]
+                    if (counts["developers"] >= window["developers"]
+                        or counts["candidate_reviewers"] >= window["candidate_reviewers"]
+                        or counts["code_reviewers"] + 2 > window["code_reviewers"]
                         or (ci_required and self.record()["observations"] + 2 > window["maximum_check_observations"])):
                         return stop("CORRECTION_CAPACITY_EXHAUSTED", "Original allowances cannot cover required independent follow-up")
                     proposal = f.execution_preview("CORRECT")
@@ -723,12 +803,13 @@ class ProductAuthority(PersonalAuthority):
         self.qualification = deepcopy(qualification)
         self.operation = current_budget() if qualification is not None else None
 
-    def qualify_stage(self, state, task, identifier, permit, measured):
+    def qualify_stage(self, state, task, identifier, permit, measured, *, factual=False):
         from .guard_schema import requirement_id
         flow = self.c.product
         if self.c.episode or identifier != requirement_id(flow.ci_specification.contract, flow.ci_specification.gate):
-            return super().qualify_stage(state, task, identifier, permit, measured)
-        observed = self.c.live()
+            return super().qualify_stage(state, task, identifier, permit, measured, factual=factual)
+        neutral = factual and self.c.recoverable()
+        observed = self.c.factual() if neutral else self.c.live()
         require(observed["state"] == state and observed["tasks"].get(key(self.c.task_id)) == task
                 and state["repository_id"] == self.c.personal.repository_id, "CI stage canonical subject differs")
         row = flow.record(_observed=observed)
@@ -742,7 +823,7 @@ class ProductAuthority(PersonalAuthority):
         require(entry["phase"] == "SUBMITTED" and entry["approval"] == flow.token(v, entry["binding"])
                 and entry["binding"] == flow.transport.credential_binding
                 and v["setup"] == self.c.personal.intent["approval"]
-                and v["issued_at"] <= self.c.clock() < v["expires_at"] <= self.c.personal.plan["window"]["expires_at"]
+                and (neutral or v["issued_at"] <= self.c.clock() < v["expires_at"] <= self.c.personal.plan["window"]["expires_at"])
                 and v["generation"] == state["generation"] and v["revision"] == task["source_revision"] == self.c.revision()
                 and v["source_ref"] == flow.target.ref == "refs/heads/" + self.c.personal.plan["feature"]["branch"]
                 and v["pull"] == row["pull"] and result is not None and row["gates"][-1] == result,
@@ -752,20 +833,36 @@ class ProductAuthority(PersonalAuthority):
                 and active["action"]["kind"] == ActionKind.CHECK
                 and active["action"]["actor"] == "personal:coordinator"
                 and active["action"]["hypothesis"] == digest(v)
-                and measured.outcome == Outcome.PASS and measured.progress is None and measured.finding is None
+                and (neutral or measured.outcome == Outcome.PASS) and measured.progress is None and measured.finding is None
                 and measured.risk is None and measured.unresolved == tuple(item["unresolved"])
                 and measured.evidence == ("personal:post-pr-ci:" + digest(result),), "CI stage permit/observation differs")
         before = reservation.get("observation_before")
         require(type(before) is int and 0 <= before < self.c.personal.plan["window"]["maximum_check_observations"]
                 and self.c.record()["observations"] == before + 1, "CI stage original observation charge differs")
-        self.c.original_approval()
+        if neutral:
+            flow.service._check_stop()
+            from .network_http import native_read_contexts
+            require(not native_read_contexts(self.c.memory.control), 'Original CI native stop remains unknown')
+            require(flow.local(genuine=False, _observed=observed) == v['review_binding'],
+                    'Original CI reviewed source changed')
+            expected = Outcome.FAIL if result['status'] in ('FAIL','ERROR','TIMEOUT','CANCELLED') else Outcome.PASS if result['status'] in ('PASS','NOT_REQUIRED') else Outcome.UNKNOWN
+            require(measured.outcome == expected, 'Original CI disposition differs from its retained result')
+            if expected == Outcome.UNKNOWN:return True  # No positive/semantic judgment or dispatch permission.
+            if result['status'] == 'NOT_REQUIRED':
+                require(result.get('verified_absence') is True and result['revision'] == v['revision'],
+                        'Original absence is unverified')
+                return True
+            if expected == Outcome.FAIL:
+                flow.ci_receipt(result, observed, _at=result['observed_at'])
+                return True
+        if not neutral:self.c.original_approval()
         require(flow.local(genuine=False, _observed=observed) == v["review_binding"]
                 and flow.port._value("rev-parse", "HEAD") == v["revision"]
                 and flow.port._value("symbolic-ref", "HEAD") == v["source_ref"]
                 and flow.port._value("--no-replace-objects", "rev-parse", "HEAD^{tree}") == v["source_tree"],
                 "CI stage current reviewed source differs")
         flow.service._check_stop()
-        gate = flow.qualified_ci_receipt(result, observed)
+        gate = flow.qualified_ci_receipt(result, observed, **({'_at':result['observed_at']} if neutral else {}))
         request = gate.request
         checks = tuple(typed(RequiredCheck, c) for c in entry["checks"])
         require(request.phase == Phase.AFTER_PR and request.source_ref == v["source_ref"]
@@ -773,7 +870,7 @@ class ProductAuthority(PersonalAuthority):
                 and request.task_epoch == state["progress_guard"]["task_epochs"][task["key"]]
                 and request.iteration == task["iteration"] and result["policy"] == v["facts"]["policy"]["digest"]
                 and v["issued_at"] <= result["observed_at"] <= self.c.clock()
-                and self.c.clock() - result["observed_at"] <= 300
+                and (neutral or self.c.clock() - result["observed_at"] <= 300)
                 and checks and all(c.phase == Phase.AFTER_PR for c in checks)
                 and tuple(c.name for c in checks) == tuple(v["facts"]["checks"])
                 and len(gate.results) == len(checks)

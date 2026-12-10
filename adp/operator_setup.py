@@ -61,6 +61,12 @@ def status(profile, *, bound_memory: Memory | None = None, recovery=False):
     memory=reader.inspect()
     state=memory.get('state',{})
     execution=state.get('execution',{})
+    from .guard import ProgressGuard
+    remaining = {t['id']:ProgressGuard.remaining(state,t) for t in memory.get('tasks',{}).values()}
+    blockers = [v['mode'] for t in remaining.values() for v in t['requirements'].values() if v['mode'] != 'normal']
+    unresolved = any(a['status'] != 'OBSERVED' and not ProgressGuard(reader).settled_action(a)
+        for a in execution.get('actions',{}).values())
+    if memory['health'] == 'SYNCED':reader._view_boundary(memory)
     # No runtime construction, recovery, lock, discovery, or migration.
     return {'mode':'READ_ONLY','repository_id':profile.repository_id,'delegation':profile.identifier,
         'memory_health':memory['health'],'local_owner':memory.get('local_owner',False),
@@ -68,7 +74,10 @@ def status(profile, *, bound_memory: Memory | None = None, recovery=False):
         'task_stages':{row['id'] if 'id' in row else name:row.get('stage','UNKNOWN') for name,row in execution.get('tasks',{}).items()},
         'enrollment':'MATCHED' if matches_manifest(profile,retained_manifest(profile)) else 'NOT_ENROLLED',
         'execution_liveness':'UNKNOWN','background_work':'UNKNOWN',
-        'next_action':'Use a bounded authorized run/resume; a checkpoint does not prove running workers'}
+        'remaining':remaining, 'retained_guard_dispositions':blockers,
+        'next_action':'RECONCILE_ORIGINAL_EFFECT' if unresolved else 'OPERATOR_DECISION_REQUIRED' if any(m in ('operator','unsafe') for m in blockers)
+            else 'RECONCILE_ORIGINAL_ATTEMPT' if any(m in ('forensic','running') for m in blockers)
+            else 'OBSERVE_CURRENT_ACTION_BOUNDARY; status grants no execution authority'}
 
 
 @dataclass(frozen=True)

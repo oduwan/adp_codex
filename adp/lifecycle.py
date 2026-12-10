@@ -84,7 +84,7 @@ class TaskLifecycle:
     def prompt(self, admission, role, revision, forensic=None):
         packet, row = self.packet(), self.record(admission)
         rejected = [j for j in self.c._task(admission)["jobs"].values() if j["role"] == Role.REVIEWER
-                    and j["result"] is not None and not j["result"]["approved"] and j["revision"] == revision]
+                    and self.c.semantic_failure(admission, j) and not j["result"]["approved"] and j["revision"] == revision]
         feedback = row["feedback"]
         if rejected:
             feedback += "\nIndependent review: " + rejected[-1]["result"]["summary"]
@@ -386,7 +386,7 @@ class TaskLifecycle:
         assignment, job = (row["job"], old_job) if unfinished and old_job["status"] == "COMPLETE" else c._job(admission, role, generation)
         if role == Role.DEVELOPER:
             rejected = [j for j in c._task(admission)["jobs"].values() if j["role"] == Role.REVIEWER
-                and j["result"] is not None and not j["result"]["approved"] and j["revision"] == job["revision"]]
+                and c.semantic_failure(admission, j) and not j["result"]["approved"] and j["revision"] == job["revision"]]
             if rejected and not unfinished:
                 self._save(admission, failure={"reference": rejected[-1]["receipt"], "source": source_seal(project.root)})
             result, job = c._worker(admission, assignment, job, generation)

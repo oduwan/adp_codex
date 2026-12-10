@@ -17,7 +17,7 @@ from .git import value
 from .guard_types import Attestation, Outcome, Permit, data
 from .policy_schema import fresh
 from .policy_types import Operation, ProjectCheck, ProjectQualifications, Qualifications, Request, Review
-from .project_validation import ProjectValidation
+from .project_validation import ProjectValidation, reobservation_subject
 from .project_validation_types import EvidenceGate, Phase, PullIdentity
 from .schema import key, require
 from .ticket_preparation import (TicketPreparer, _receipt, addition_subject, change_digest,
@@ -105,20 +105,30 @@ class GitHubProductFlow:
             return
         require(flow["pull"] is not None and task["review"] is not None and task["review"]["revision"] == task["revision"],
                 "Completed product lacks current exact review/PR")
-        actions = c.journal.inspect()["state"]["execution"]["actions"]
-        creation = next(a for a in actions.values() if a["task_key"] == key(admission.task_id) and a["operation"] == Operation.PR)
+        actions = {i:a for i,a in c.journal.inspect()['state']['execution']['actions'].items()
+            if not c.journal.retired_effect(i,c.guard)}
+        creation = next(a for a in actions.values() if a["task_key"] == key(admission.task_id) and a["operation"] == Operation.PR
+            and a['status'] == 'OBSERVED' and a['observation']['status'] == 'PRESENT'
+            and a['observation']['reference'] == flow['pull']['url'])
         require(project.forge.pull(flow["pull"], revision=task["revision"], source_ref=task["source_ref"],
             base_ref=creation["payload"]["base_ref"]) is not None, "Completed current PR head/ref/identity changed")
         if flow["merge_result"] is not None:
-            merge_id, merge = next((k, a) for k, a in actions.items() if a["task_key"] == key(admission.task_id) and a["operation"] == Operation.MERGE)
+            merge_id, merge = next((k, a) for k, a in actions.items() if a["task_key"] == key(admission.task_id) and a["operation"] == Operation.MERGE
+                and a['status'] == 'OBSERVED' and a['observation']['status'] == 'PRESENT'
+                and a['observation']['revision'] == flow['merge_result'])
             observed = c._observe_action(project, merge_id, merge)
             require(observed.status == "PRESENT" and observed.revision == flow["merge_result"], "Completed merge result is unproven")
         else:
             require(project.git_port.remote_revision(task["source_ref"]) == task["revision"], "Current published source changed")
-        for action_id, action in actions.items():
-            if action["task_key"] == key(admission.task_id) and action["operation"] == Operation.REPORT:
-                observed = c._observe_action(project, action_id, action)
-                require(observed.status == "PRESENT" and observed.revision == task["revision"], "Completed product report changed")
+        publication = digest({'repository':c.memory.repository_id,'task':admission.task_id,'iteration':task['product_iteration']})
+        selected = c.journal.inspect()['state']['execution']['publications'].get(publication)
+        require(selected is not None and selected['action'] in actions, 'Completed current REPORT publication is missing')
+        action = actions[selected['action']]
+        observed = c._observe_action(project, selected['action'], action)
+        require(action['operation'] == Operation.REPORT and action['task_key'] == key(admission.task_id)
+            and observed.status == 'PRESENT' and observed.revision == task['revision']
+            and selected['body_digest'] == digest(action['payload']['body']) and selected['reference'] == observed.reference,
+            'Completed exact REPORT changed')
 
     def _context(self, admission, job, generation, *, reserved=True):
         c = self.conductor
@@ -145,8 +155,10 @@ class GitHubProductFlow:
             ReservedSafety(c.guard, permit).observe(context)  # actual reservation, owner and deadline
         elif job.get("facts_checkpoint") is not None:
             facts = c._worker_facts(admission, canonical[0])
-            require(facts["stop"] == "STOPPED" and facts["risk"] is None
-                and facts["result"] == job["receipt"], "Original stopped product review is unavailable")
+            require(facts['risk'] is None and (facts['stop'] == 'STOPPED' and facts['result'] == job['receipt']
+                or job['role'] == Role.COORDINATION and facts['dispatch'] == 'NOT_DISPATCHED'
+                    and facts['stop'] == 'NOT_STARTED' and facts['effect'] == 'NONE' and facts['result'] is None),
+                "Original stopped product operation is unavailable")
         state = c.journal.inspect()["state"]["execution"]
         require(state["schema_version"] in (2, 3), "Explicit product-flow upgrade required")
         return task, project, packet, provider, context, permit
@@ -198,6 +210,8 @@ class GitHubProductFlow:
 
     def authorize_effect(self, admission, job, generation, provider, plan):
         """Reauthenticate immediately after SUBMITTED and before forge dispatch."""
+        if plan.request.operation == Operation.PUSH:
+            return  # Native ref publication uses its already checked M3/CAS authority.
         profile = self._delegation(admission, job, generation, plan.request.operation, provider, plan)
         require(profile is not None, "Project merge authority is manual or absent")
         if plan.request.operation == Operation.MERGE:
@@ -205,13 +219,16 @@ class GitHubProductFlow:
                     and plan.payload.method in profile.methods, "Native merge envelope changed")
         return profile
 
-    def checks(self, admission, job, generation, phase):
+    def checks(self, admission, job, generation, phase, *, _permit=None):
         self.bind(admission, job, generation)
-        task, project, packet, provider, context, permit = self._context(admission, job, generation)
+        task, project, packet, provider, context, permit = self._context(admission, job, generation,
+            reserved=_permit is None and job.get('facts_checkpoint') is None)
+        if _permit is not None:permit = _permit
         provider, plan, authorization = self.conductor._authorize_policy(admission, permit, Request(Operation.VALIDATE))
         validation = self.validation_factory(provider, plan.task)
         require(type(validation) is ProjectValidation and validation.provider is provider and validation.task == plan.task,
                 "Use actual #21 evidence integration bound to current M3")
+        validation.retain_requests = True
         require(set(packet.checks) == set(plan.required_checks), "Original prescribed checks changed")
         if not any(check.phase == phase for check in validation.policy.checks):
             return None  # The project does not prescribe this phase.
@@ -227,7 +244,23 @@ class GitHubProductFlow:
             if "lineage" in active else active["deadline"] - self.conductor.clock(),
             self.conductor.guard._task_remaining(memory_task, require_active=True) / 1000)
         require(remaining > 0, "Project observation exceeded actual M2 deadline")
-        gate = validation.observe(phase, authorization=authorization, pull=identity, budget_ms=min(300000, int(remaining * 1000)))
+        current = validation.request(phase, authorization=authorization, pull=identity)
+        previous = next((typed(EvidenceGate, g).request for g in self._flow(admission)['gates']
+            if g['request']['phase'] == phase), None)
+        original = previous or validation.retained_request(current, observation=True)
+        if original is not None:
+            old, new = data(original), data(current)
+            old.pop('policy_digest');new.pop('policy_digest')
+            require(old == new, 'Retained check source/owner/task changed')
+            retained = validation._state(original)
+            receipt = self.conductor._grant('project-validation/reobserve',
+                reobservation_subject(original, current, retained['action_key']),
+                context={'original':data(original), 'current':data(current), 'policy':data(validation.policy)})
+            gate = validation.reobserve(original, authorization=authorization, evidence=receipt,
+                budget_ms=min(300000, int(remaining * 1000)))
+        else:
+            gate = validation.observe(phase, authorization=authorization, pull=identity,
+                budget_ms=min(300000, int(remaining * 1000)))
         phases = [g for g in self._flow(admission)["gates"] if g["request"]["phase"] != phase]
         phases.append(data(gate))
         status = "VALIDATED" if gate.qualified else "REQUIRES_CORRECTION" if gate.reason == "ACTIONABLE_PROJECT_FAILURE" else "PENDING_VALIDATION"
@@ -235,12 +268,39 @@ class GitHubProductFlow:
             current = execution["product_flows"][key(admission.task_id)]
             require(current["acceptance"] is None, "Reconcile pending acceptance before a new check observation")
             current.update(gates=phases, phase=status)
-            if not gate.qualified:
+            accepted = execution['tasks'][key(admission.task_id)]['review']
+            changed = (gate.qualified and accepted is not None and accepted.get('validation', {}).get(str(phase))
+                != self.gate_binding(gate, validation.policy))
+            if gate.reason == "ACTIONABLE_PROJECT_FAILURE" or changed:
                 execution["tasks"][key(admission.task_id)]["review"] = None
         self.conductor.journal.change(save)
         return gate
 
-    def qualifications(self, admission, provider, plan, *, allow_code_review=False):
+    def effect_qualifications(self, admission, job, generation, provider, plan):
+        """Refresh only stale/unavailable evidence under the existing effect permit."""
+        if not plan.gated:return Qualifications()
+        validation = self.validation_factory(provider, plan.task)
+        gates = self._flow(admission)['gates']
+        for phase in {c.phase for c in validation.policy.checks}:
+            raw = next((g for g in gates if g['request']['phase'] == phase), None)
+            gate = typed(EvidenceGate,raw) if raw is not None else None
+            old = validation._state(gate.request) if gate is not None else None
+            if (gate is None or not gate.qualified or old['inflight']
+                    or not fresh(old['last_observed'], old['last_observed'] + validation.policy.maximum_age, self.conductor.clock())
+                    or validation.policy.result_maximum_age is not None and any(r.reported_at is None
+                        or not 0 <= self.conductor.clock() - r.reported_at <= validation.policy.result_maximum_age for r in gate.results)):
+                gate = self.checks(admission,job,generation,phase,_permit=provider.safety.permit)
+                require(gate is None or gate.qualified, 'Current project checks remain unavailable or unsuccessful')
+        return self.qualifications(admission,provider,plan)
+
+    @staticmethod
+    def gate_binding(gate, policy):
+        return digest({'request':{k:v for k,v in data(gate.request).items() if k != 'policy_digest'},
+            'results':[data(r) for r in gate.results],
+            'checks':[data(c) for c in policy.checks if c.phase == gate.request.phase],
+            'result_maximum_age':policy.result_maximum_age})
+
+    def qualifications(self, admission, provider, plan, *, allow_code_review=False, _binding=None):
         c = self.conductor
         flow, task = self._flow(admission), c._task(admission)
         validation_provider, context = provider, plan.task
@@ -260,7 +320,7 @@ class GitHubProductFlow:
                     and gate.request.generation == context.generation and gate.request.task_epoch == context.task_epoch
                     and gate.request.iteration == context.iteration, "Current complete project evidence required")
             state = validation._state(gate.request)
-            require(state["last_digest"] == gate.evidence.split(":", 1)[1]
+            require(state['inflight'] is False and state["last_digest"] == gate.evidence.split(":", 1)[1]
                     and fresh(state["last_observed"], state["last_observed"] + validation.policy.maximum_age, now),
                     "Project observation is stale or lacks its actual #21 receipt")
             # The signer must authenticate the actual #21 observation and policy,
@@ -269,6 +329,9 @@ class GitHubProductFlow:
                 rule = next((r for r in validation.policy.checks if (r.name, r.phase) == (result.name, gate.request.phase)), None)
                 require(rule is not None and (rule.provider, rule.origin) == (result.provider, result.origin)
                         and (rule.denominator is None or rule.denominator == result.denominator)
+                        and result.complete and result.current
+                        and (validation.policy.result_maximum_age is None or result.reported_at is not None
+                            and 0 <= now - result.reported_at <= validation.policy.result_maximum_age)
                         and (result.attempt_id is not None or rule.native_record_is_attempt), "Project check policy changed")
                 check = ProjectCheck(result.name, result.revision, str(gate.request.phase), digest(gate.request),
                     gate.evidence.split(":", 1)[1], result.provider, result.origin, result.run_id, result.attempt_id,
@@ -285,6 +348,11 @@ class GitHubProductFlow:
             review = {"revision": job["revision"], "context": job["context"], "reviewer": "worker:" + job["request_id"],
                 "receipt": job["receipt"], "criteria": job["result"]["criteria"], "checks": []}
         require(review is not None and review["revision"] == task["revision"], "Actual independent final exact-SHA review required")
+        bindings = {str(g['request']['phase']):self.gate_binding(typed(EvidenceGate,g), validation.policy)
+            for g in flow['gates']}
+        if task['review'] is not None and 'validation' in task['review']:
+            require(task['review']['validation'] == bindings, 'Current project material requires acceptance requalification')
+        if _binding is not None:_binding.append(bindings)
         approved = Review(review["reviewer"], review["revision"], True, now, now + 300)
         evidence = c._grant("policy/review", provider.review_subject(plan, approved), context=review, principal=review["reviewer"])
         approved = replace(approved, evidence=evidence)
@@ -296,16 +364,37 @@ class GitHubProductFlow:
     def draft(self, admission, job, generation):
         self.bind(admission, job, generation)
         c = self.conductor
-        task, project, packet, provider, context, permit = self._context(admission, job, generation)
+        settled = job.get('facts_checkpoint') is not None
+        task, project, packet, provider, context, permit = self._context(admission, job, generation, reserved=not settled)
         if task["kind"] == "INTERNAL":
             return None
+        recovered = None
+        if settled:
+            actions = c.journal.inspect()['state']['execution']['actions']
+            for operation in (Operation.PUSH,Operation.PR):
+                logical = c._network_logical(admission,operation)
+                if not any(a.get('effect',{}).get('logical_step') == logical for a in actions.values()):continue
+                request = Request(operation, **({'summary':admission.summary} if operation == Operation.PR else {}))
+                result = c._action(admission,job,request,generation,
+                    payload_extra={'revision':task['revision'],'body':packet.goal} if operation == Operation.PR else None,
+                    qualifications=lambda p,current:self.effect_qualifications(admission,job,generation,p,current))
+                if operation == Operation.PR:recovered = result
+            if job.get('facts_checkpoint') is not None:c._effect_return(admission,job,generation)
+            task, project, packet, provider, context, permit = self._context(admission,job,generation)
+            if recovered is not None:
+                originals = [a for a in c.journal.inspect()['state']['execution']['actions'].values()
+                    if a.get('effect',{}).get('logical_step') == c._network_logical(admission,Operation.PR)
+                    and a['observation'] == data(recovered)]
+                require(len(originals) == 1, 'Recovered exact PR observation is ambiguous')
+                return self.retain_pull(admission,project,context,recovered,originals[0]['payload']['base_ref'])
         # Only prescribed BEFORE_PR checks gate the creation stage.
         gate = self.checks(admission, job, generation, Phase.BEFORE_PR)
         if gate is not None and not gate.qualified:
             return None
         c._action(admission, job, Request(Operation.PUSH), generation,
-            qualifications=lambda p, plan: self.qualifications(admission, p, plan) if plan.gated else Qualifications())
-        task, project, packet, provider, context, permit = self._context(admission, job, generation)
+            qualifications=lambda p, plan: self.effect_qualifications(admission, job, generation, p, plan))
+        task, project, packet, provider, context, permit = self._context(admission, job, generation,
+            reserved=job.get('facts_checkpoint') is None)
         plan = provider.plan(context, Request(Operation.PR, summary=admission.summary))
         profile = self._delegation(admission, job, generation, Operation.PR, provider, plan)
         require(plan.payload is not None and plan.payload.draft is True, "UNSUPPORTED: product flow creates Draft PRs only")
@@ -316,12 +405,16 @@ class GitHubProductFlow:
             return flow["pull"]
         observed = c._action(admission, job, plan.request, generation,
             payload_extra={"revision": task["revision"], "body": packet.goal},
-            qualifications=lambda p, current: self.qualifications(admission, p, current) if current.gated else Qualifications())
+            qualifications=lambda p, current: self.effect_qualifications(admission, job, generation, p, current))
+        return self.retain_pull(admission,project,context,observed,profile.base_ref)
+
+    def retain_pull(self, admission, project, context, observed, base_ref):
         number = int(observed.reference.rsplit("/", 1)[1])
         reply = project.forge.transport.request("GET", f"/repos/{project.forge.repository}/pulls/{number}")
         require(reply.status == 200 and type(reply.body) is dict and reply.body.get("id") is not None, "Exact PR identity unavailable")
         pull = {"id": str(reply.body["id"]), "number": number, "repository_id": context.repository_id, "url": observed.reference}
-        require(project.forge.pull(pull, revision=task["revision"], source_ref=task["source_ref"], base_ref=profile.base_ref) is not None,
+        task = self.conductor._task(admission)
+        require(project.forge.pull(pull, revision=task["revision"], source_ref=task["source_ref"], base_ref=base_ref) is not None,
                 "Created PR identity differs")
         self._save(admission, pull=pull, phase="PENDING_VALIDATION")
         return pull
@@ -383,7 +476,8 @@ class GitHubProductFlow:
             provider, context = c._policy(admission, current)
         # Reauthenticate all actual retained #21 proof, its original counts,
         # current phase policy and exact independent review before local recovery.
-        self.qualifications(admission, provider, provider.plan(context, Request(Operation.VALIDATE)), allow_code_review=True)
+        binding = []
+        self.qualifications(admission, provider, provider.plan(context, Request(Operation.VALIDATE)), allow_code_review=True, _binding=binding)
         if active is not None and active["id"] == permit.token:
             proof = None if item["approval"] is not None else Progress(ProgressKind.CORRECTION_APPROVED,
                 "exact-source-reviewed", (reviewed["receipt"],))
@@ -417,7 +511,7 @@ class GitHubProductFlow:
             current = execution["tasks"][key(admission.task_id)]
             current["jobs"][pending["job"]]["status"] = "COMPLETE"
             current["review"] = {"revision": reviewed["revision"], "context": reviewed["context"], "reviewer": principal,
-                "receipt": reviewed["receipt"], "criteria": reviewed["result"]["criteria"], "checks": []}
+                "receipt": reviewed["receipt"], "criteria": reviewed["result"]["criteria"], "checks": [], 'validation':binding[0]}
             execution["product_flows"][key(admission.task_id)].update(phase="VALIDATED", acceptance=None)
         c.journal.change(accepted)
         return True
@@ -425,13 +519,21 @@ class GitHubProductFlow:
     def merge(self, admission, job, generation):
         c = self.conductor
         self.bind(admission, job, generation)
-        task, project, packet, provider, context, permit = self._context(admission, job, generation)
+        task, project, packet, provider, context, permit = self._context(admission, job, generation,
+            reserved=job.get('facts_checkpoint') is None)
         if task["kind"] == "INTERNAL":
             return "INTERNAL"
+        logical = c._network_logical(admission,Operation.MERGE)
         existing = [a for a in c.journal.inspect()["state"]["execution"]["actions"].values()
-                    if a["task_key"] == key(admission.task_id) and a["operation"] == Operation.MERGE]
+                    if a.get('effect',{}).get('logical_step') == logical]
         if existing:
-            observed = c._action(admission, job, Request(Operation.MERGE), generation)
+            original = next((a['payload'] for a in existing if a['payload']),None)
+            if original is None:
+                original = {'pull':self._flow(admission)['pull'],'source_tree':value(project.root,'rev-parse','HEAD^{tree}'),
+                    'envelope':'HEAD_ATOMIC_BASE_OBSERVED'}
+            observed = c._action(admission, job, Request(Operation.MERGE), generation,
+                payload_extra={n:original[n] for n in ('pull','source_tree','envelope')},
+                qualifications=lambda p, current: self.effect_qualifications(admission,job,generation,p,current))
             self._save(admission, phase="MERGED", merge_result=observed.revision)
             return "MERGED"
         plan = provider.plan(context, Request(Operation.MERGE))
@@ -475,14 +577,15 @@ class GitHubProductFlow:
                 "Base diverged from reviewed source")
         observed = c._action(admission, job, Request(Operation.MERGE), generation,
             payload_extra={"pull": pull, "source_tree": value(project.root, "rev-parse", "HEAD^{tree}"),
-                "envelope": profile.merge_envelope}, qualifications=lambda p, current: self.qualifications(admission, p, current))
+                "envelope": profile.merge_envelope}, qualifications=lambda p, current: self.effect_qualifications(admission,job,generation,p,current))
         self._save(admission, phase="MERGED", merge_result=observed.revision)
         return "MERGED"
 
     def report(self, admission, job, generation):
         c = self.conductor
         self.bind(admission, job, generation)
-        task, project, packet, provider, context, permit = self._context(admission, job, generation)
+        settled = job.get('facts_checkpoint') is not None
+        task, project, packet, provider, context, permit = self._context(admission, job, generation, reserved=not settled)
         if task["kind"] == "INTERNAL":
             return None
         flow = self._flow(admission)
@@ -493,28 +596,27 @@ class GitHubProductFlow:
         require(not credential_shaped(body), "Sensitive product summary refused")
         target = c._refresh_issue(admission, report=True).issue.url
         request = Request(Operation.REPORT, report_target=target, report_body=body)
-        plan = provider.plan(context, request)
-        self._delegation(admission, job, generation, Operation.REPORT, provider, plan)
         # Reporting also needs fresh complete evidence, even for manual merge.
         if flow["merge_result"] is not None:
-            # A closed merged PR no longer has the pre-merge #21 query context.
-            # Retain its qualified, still-fresh provenance and reobserve the
-            # immutable resulting commit/parents/tree instead of inventing CI.
-            actions = c.journal.inspect()["state"]["execution"]["actions"]
+            # Reobserve the exact merged result independently of its retained
+            # pre-merge judgment. Stale CI can refresh under the effect permit.
+            actions = {i:a for i,a in c.journal.inspect()['state']['execution']['actions'].items()
+                if not c.journal.retired_effect(i,c.guard)}
             merge_id, merge_action = next((k, a) for k, a in actions.items()
-                if a["task_key"] == key(admission.task_id) and a["operation"] == Operation.MERGE)
+                if a["task_key"] == key(admission.task_id) and a["operation"] == Operation.MERGE
+                and a['status'] == 'OBSERVED' and a['observation']['status'] == 'PRESENT'
+                and a['observation']['revision'] == flow['merge_result'])
             observed_merge = c._observe_action(project, merge_id, merge_action)
             require(observed_merge.status == "PRESENT" and observed_merge.revision == flow["merge_result"],
                     "Merged result is not currently proven")
-        else:
+        elif not settled:
             for phase in Phase:
                 gate = self.checks(admission, job, generation, phase)
                 require(gate is None or gate.qualified, "Product checks are not qualified for a report")
         result = c._action(admission, job, request, generation, payload_extra={"revision": task["revision"]},
-            qualifications=lambda p, current: self.qualifications(admission, p, current))
+            qualifications=lambda p, current: self.effect_qualifications(admission,job,generation,p,current))
         publication = digest({"repository": c.memory.repository_id, "task": admission.task_id, "iteration": task["product_iteration"]})
-        action_id = next(k for k, a in c.journal.inspect()["state"]["execution"]["actions"].items()
-            if a["operation"] == Operation.REPORT and a["task_key"] == key(admission.task_id))
+        action_id = c.publication_action(admission, generation, target, body, result)
         c.journal.change(lambda execution, state, tasks: execution["publications"].update({publication:
             {"action": action_id, "body_digest": digest(body), "reference": result.reference}}))
         self._save(admission, phase="COMPLETE" if flow["merge_result"] else "WAITING_HUMAN_APPROVAL")
@@ -546,6 +648,9 @@ class GitHubProductFlow:
                     phase = self._flow(admission)["phase"]
             else:
                 phase = "COMPLETE"
+        elif flow is not None and flow['merge_result'] is not None:
+            self.report(admission,job,generation)
+            phase = self._flow(admission)['phase']
         else:
             pull = self.draft(admission, job, generation)
             opened = prior_pull is None and pull is not None
@@ -566,12 +671,28 @@ class GitHubProductFlow:
                             self.report(admission, job, generation)
                             phase = self._flow(admission)["phase"]
         outcome = Outcome.PASS if phase == "COMPLETE" else Outcome.FAIL if phase == "REQUIRES_CORRECTION" else Outcome.UNKNOWN
+        if phase == 'PENDING_VALIDATION':
+            # This coordination unit launched no Worker. The existing #21
+            # receipt/native transport owns its reads and finite poll charge.
+            # Availability is not a semantic stalled product attempt.
+            c._effect_parent(admission, job)
+            c.journal.retire_coordination(admission.task_id, assignment)
+            return phase
+        settled_parent = job.get('facts_checkpoint') is not None
+        if settled_parent:
+            if phase == 'COMPLETE':
+                publication = digest({'repository':c.memory.repository_id,'task':admission.task_id,'iteration':task['product_iteration']})
+                report_action = c.journal.inspect()['state']['execution']['publications'][publication]['action']
+                c.publication_parent(admission,job,report_action)
+            else:
+                c._effect_return(admission,job,generation)
+                settled_parent = False
         job["receipt"] = "product-step:" + job["request_id"]
         from .execution_types import WorkerResult
-        job["result"] = data(WorkerResult(outcome, False, (), "Observed finite product step"))
+        if not settled_parent:job["result"] = data(WorkerResult(outcome, False, (), "Observed finite product step"))
         assignment = next(aid for aid,j in c._task(admission)['jobs'].items() if j['request_id'] == job['request_id'])
         c._deliver(admission, assignment, job, outcome)
-        c._measured(admission, job, outcome)
+        if not settled_parent:c._measured(admission, job, outcome)
         def finish(execution, state, tasks):
             current = execution["tasks"][key(admission.task_id)]
             current["jobs"][assignment].update(status="COMPLETE", receipt=job["receipt"], result=job["result"])

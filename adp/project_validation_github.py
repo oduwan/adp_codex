@@ -176,7 +176,9 @@ class GitHubEvidenceSource:
         if request.pull is not None:
             pull = self._get(prefix + "/pulls/" + str(request.pull.number)).body
             require(type(pull) is dict and str(pull.get("node_id", pull.get("id"))) == request.pull.id
-                    and pull.get("number") == request.pull.number and pull.get("state") == "open"
+                    and pull.get("number") == request.pull.number
+                    and (pull.get('state') == 'open' or pull.get('state') == 'closed' and pull.get('merged') is True
+                        and type(pull.get('merge_commit_sha')) is str and re.fullmatch(r'[0-9a-f]{40,64}',pull['merge_commit_sha']) is not None)
                     and str(pull.get("base", {}).get("repo", {}).get("id")) == self.github_id
                     and str(pull.get("head", {}).get("repo", {}).get("id")) == self.github_id
                     and pull.get("head", {}).get("sha") == request.revision

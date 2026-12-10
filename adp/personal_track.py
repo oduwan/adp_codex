@@ -163,7 +163,7 @@ class PersonalTrack:
                     and context["original"] == data(witness.issue)
                     and worker["observation"]["stopped"] is True
                     and worker["observation"]["result"]["outcome"] == "PASS"
-                    and worker["observation"]["result"]["approved"] is True
+                    and worker["phase"] == "ACCOUNTED" and worker["observation"]["result"]["approved"] is True
                     and worker["observation"]["result"]["criteria"] == ["original"]
                     and worker["observation"]["request_digest"] == digest(worker["request"])
                     and prepared["bundle"] == digest(context["track_preparation"])
@@ -413,10 +413,12 @@ class PersonalTrack:
             state_at_acceptance, _ = personal.memory()._read_ref(receipt["checkpoint"])
             personal = replace(personal, grant=state_at_acceptance["execution"].get("personal_grant"))
         window = personal.plan["window"]
-        maximum = sum(window[name] for name in ("scope_reviewers", "developers", "candidate_reviewers", "code_reviewers"))
-        require(type(receipt["workers"]) is dict and 1 <= len(receipt["workers"]) <= maximum
-                and (personal.intent["kind"] != "ACCOUNTING_EPISODE" or len(receipt["workers"]) <= 7),
-                "Bounded original worker inventory required")
+        from .schema import MAX_ASSIGNMENTS
+        prospective = personal.plan.get('execution_semantics', {}).get('version') == 3 and personal.intent['kind'] != 'ACCOUNTING_EPISODE'
+        maximum = MAX_ASSIGNMENTS if prospective else min(7 if personal.intent['kind'] == 'ACCOUNTING_EPISODE' else MAX_ASSIGNMENTS,
+            sum(window[n] for n in ('scope_reviewers','developers','candidate_reviewers','code_reviewers')))
+        require(type(receipt["workers"]) is dict and 1 <= len(receipt["workers"]) <= maximum,
+                "Complete original worker inventory required")
         for identifier, hashed in receipt["workers"].items():
             fingerprint(identifier); fingerprint(hashed)
         episode = personal.intent["kind"] == "ACCOUNTING_EPISODE"
@@ -437,7 +439,7 @@ class PersonalTrack:
         require(state["generation"] == now["state"]["generation"] and task["source_revision"] == receipt["source"]
                 and now["state"]["owner"] in (None, state["owner"])
                 and now["state"]["progress_guard"]["task_epochs"][key(task_id)] == state["progress_guard"]["task_epochs"][key(task_id)]
-                and all(a["status"] == "accepted" for a in task["assignments"].values()),
+                and all(a["status"] in ("accepted", "incomplete") for a in task["assignments"].values()),
                 "Historical source, generation or assignments changed/incomplete")
         from .personal_episode import settled_guards
         if not settled_guards(personal, state):
@@ -470,10 +472,48 @@ class PersonalTrack:
             run = {**run, "coordination": None}
         current_task=now['tasks'][key(task_id)]
         if task != current_task:
+            completed_report = False
+            if not episode and own_report is None and (personal.state / 'report.json').exists():
+                # REPORT follows acceptance. Authenticate its original completed
+                # effect even when this reader belongs to the NEXT child.
+                from .personal_product_review import ProductCoordinator
+                from .personal_report import PersonalReport
+                report = PersonalReport(ProductCoordinator(personal, None, None, runtime=runtime, clock=self.c.clock),
+                    transport=transport)
+                intent = report.report_record(_observed=now)
+                view = intent['view'];action = now['state']['execution']['actions'].get(intent['action'])
+                require(view['completion'] == digest(receipt) and view['setup'] == personal.intent['approval']
+                    and view['revision'] == receipt['source'] and view['source_tree'] == receipt['tree']
+                    and view['generation'] == state['generation'], 'Completed REPORT acceptance binding differs')
+                git(memory.store, 'merge-base', '--is-ancestor', receipt['checkpoint'], view['checkpoint'])
+                git(memory.store, 'merge-base', '--is-ancestor', view['checkpoint'], now['checkpoint'])
+                require(action is not None and action['status'] == 'OBSERVED' and action['operation'] == 'REPORT'
+                    and action['effect']['permit'] == intent['reservation']
+                    and action['payload']['body'] == view['body'] and action['payload']['target'] == view['target']
+                    and intent['after'] is not None and intent['comment'] is not None
+                    and intent['observation'] == action['observation']
+                    and now['state']['execution']['publications'].get(intent['action']) == {
+                        'action':intent['action'], 'body_digest':digest(view['body']),
+                        'reference':action['observation']['reference']},
+                    'Completed REPORT projection or accounting differs')
+                require(report.effect_state(intent, observed=now)[0] == 'RECORDED',
+                    'Completed REPORT original Guard accounting differs')
+                facts = report.journal.effect_prior(intent['action'], report.guard)
+                response = read_private(report.journal._response_path(intent['action']))
+                report.journal._validate_response(response)
+                binding = report.effect_binding(intent, action)
+                require(facts is not None and facts['stop'] == 'STOPPED' and facts['effect'] == 'PRESENT'
+                    and facts['risk'] is None and response['action'] == intent['action']
+                    and response['subject'] == report.journal.effect_subject(action)
+                    and response['repository'] == personal.repository_id and response['owner'] == digest(state['owner'])
+                    and response['context'] == report.guard._context(state, task)
+                    and response['claim'] == digest(binding[2]) and response['stop']['confirmed'],
+                    'Completed REPORT original response/stop differs')
+                completed_report = True
             # The exact authorized REPORT overlay may advance B's task usage;
             # source/assignments and the accepted product evidence stay exact.
             before,after=task.get('execution_clock'),current_task.get('execution_clock')
-            require(own_report is not None and not episode and before is not None and after is not None
+            require((own_report is not None or completed_report) and not episode and before is not None and after is not None
                 and {k:v for k,v in task.items() if k != 'execution_clock'} ==
                     {k:v for k,v in current_task.items() if k != 'execution_clock'}
                 and after['allowance_ms'] == before['allowance_ms'] and after['charged_ms'] >= before['charged_ms']
@@ -495,10 +535,23 @@ class PersonalTrack:
         workers = [read_private(personal.state / "workers" / (identifier + ".json")) for identifier in receipt["workers"]]
         require({path.stem for path in (personal.state / "workers").glob("*.json")} == set(receipt["workers"]),
                 "Historical worker inventory changed")
+        from .personal_product_review import ProductCoordinator
+        coordinator = ProductCoordinator(personal, None, None, runtime=actual_runtime, clock=self.c.clock)
+        historical = {"health": "SYNCED", "state": state, "tasks": tasks, "checkpoint": receipt["checkpoint"]}
+        require(coordinator.workers.mapped(workers, task), 'Historical assignment inventory differs')
+        usage = coordinator.workers.role_usage(workers, _observed=historical, _historical=True)
+        require(all(used <= window[name] for name,used in usage.items()), 'Historical genuine-launch allowance exceeded')
+        require(coordinator.actions_settled(state["execution"]["actions"])
+                and all(coordinator.local_settled(a) for a in run["actions"].values()),
+                "Historical original local/external effects are unsettled")
         for worker in workers:
             request = typed(WorkerRequest, worker["request"])
             require(digest(worker) == receipt["workers"][request.id] and request.role == ROLES[worker["purpose"]][0],
                     "Historical role/request record differs")
+            if worker["phase"] in ("SETTLED", "RETIRED"):
+                require(coordinator.workers.settled(worker, _observed=historical, _historical=True),
+                        "Historical unsuccessful attempt is unsettled")
+                continue  # Authentic absence/failure is history, never a successful judgment.
             actual = actual_runtime.observe(request.id)
             assignment = task["assignments"].get(worker["assignment"]["assignment_id"])
             require(type(actual) is RuntimeObservation and data(actual) == worker["observation"]
@@ -517,7 +570,7 @@ class PersonalTrack:
             identifier = product_record[field] if purpose == "product" else run[field]
             worker = next((w for w in workers if w["request"]["id"] == identifier), None)
             require(worker is not None and worker["purpose"] == purpose
-                    and worker["observation"]["result"]["approved"] is True
+                    and worker["phase"] == "ACCOUNTED" and worker["observation"]["result"]["approved"] is True
                     and worker["observation"]["result"]["outcome"] == "PASS"
                     and worker["observation"]["result"]["criteria"] == [purpose]
                     and (purpose == "original" or worker["request"]["revision"] == receipt["source"]),
@@ -710,8 +763,7 @@ class PersonalTrack:
                 "Waiting/manual/unqualified merge cannot complete a dependency")
         latest = product.completion_ci()
         current = c.memory.observation()
-        require(c.record()["coordination"] is None and all(w["phase"] == "ACCOUNTED" for w in c.workers.records())
-                and all(a["status"] == "OBSERVED" for a in current["state"]["execution"]["actions"].values())
+        require(c.quiescent(_observed=current)
                 and settled_guards(self.personal, current["state"])
                 and not product.service.unconfirmed_contexts(), "Reconcile all original M1/M2/process/effect evidence")
         item = product.pull(allow_merged=True)
@@ -758,7 +810,7 @@ class PersonalTrack:
             subject = self.c.memory.observation()
             require(subject["checkpoint"] == view["checkpoint"], "Completion checkpoint advanced")
             intent = next((i for i in reversed(row["intents"]) if i["view"]["operation"] == "MERGE"), None)
-            source = intent or next(i for i in row["intents"] if i["view"]["operation"] == "PR")
+            source = intent or product.pr_intent(row)
             v = source["view"]
             from .personal_read_frame import current_source
             # Compare the freshly approved completion source, including after
@@ -825,9 +877,16 @@ class PersonalTrack:
             require(state["health"] == "SYNCED", "Track M1 history is not synchronized")
             if list(personal.memory().control.glob("network-stop-*.json")):
                 raise PersonalBlocked("TRACK_NETWORK_BOUNDARY_UNRESOLVED", "", status="UNKNOWN", subreason="NETWORK_BOUNDARY_UNRESOLVED")
-            if not all(a["status"] == "OBSERVED" for a in state["state"]["execution"]["actions"].values()):
+            from .guard import ProgressGuard
+            if not all(ProgressGuard(personal.memory()).settled_action(a) for a in state["state"]["execution"]["actions"].values()):
                 raise PersonalBlocked("TRACK_EFFECT_UNSETTLED", "", status="PENDING", subreason="UNSETTLED_EFFECT")
-            if not settled_guards(personal, state["state"]):
+            retained_run = read_private(personal.state / "run.json", optional=True)
+            cancelled = retained_run is not None and retained_run.get("disposition") is not None
+            if cancelled:
+                from .personal_runner import PersonalCoordinator
+                PersonalCoordinator(personal, transport, None, runtime=(runtimes or {}).get(identity),
+                    clock=self.c.clock).quiescent(_observed=state, _historical=True)
+            if not cancelled and not settled_guards(personal, state["state"]):
                 from .personal_storage import guard_observation
                 task_id = personal.task_id if personal.intent["kind"] == "ACCOUNTING_EPISODE" else "personal:" + digest({"repository": personal.repository_id, "issue": personal.plan["issue_id"]})
                 dispositions = {guard_observation(g, self.c.clock())["disposition"] for g in state["state"]["progress_guard"]["requirements"].values() if key(task_id) in g["tasks"]}
@@ -1138,7 +1197,7 @@ class PersonalTrack:
                     "recovery": "Reconnect to the original next directory/window; no new authority or budget."},
                     "approval": None, "setup_approval": None}
             require(not self.c.episode or retained["view"]["schema_version"] == 2, "Legacy NEXT is observation-only")
-            require(self.c.clock() < plan["window"]["expires_at"], "The original next window expired; never renew this intent")
+            require(not self.c.episode or self.c.clock() < plan["window"]["expires_at"], "Historical NEXT window expired")
             capture = {} if self.c.episode else None
             current_status, observation, completed = self.status(transport=product.transport if product is not None else None, _history_capture=capture)
             require(current_status["next_issue"] == choices.issue, "Current eligible successor changed; retain the old intent as evidence")
@@ -1170,8 +1229,12 @@ class PersonalTrack:
                 "Select the clean current native default/base source; tree equivalence is insufficient")
         expected_directory = self.root / "windows" / digest(next(i.identity for i in observation.snapshot.issues if i.number == choices.issue))
         require(choices.directory == expected_directory, "Next window has one immutable deterministic evidence destination")
+        contract = None
+        if self.c.recoverable():
+            choices = replace(choices,recoverable_execution=True)
+            contract = {**p['execution_semantics'], 'task_ms':choices.seconds * 1000}
         plan, original, docs = plan_personal(observation, p["owner"], choices, approved=approved,
-            ci_transport=self.c.ci_transport, clock=self.c.clock)
+            ci_transport=self.c.ci_transport, clock=self.c.clock,_execution_contract=contract)
         checkpoint = self.c.memory.observation()
         view = {"schema_version": 2 if self.c.episode else 1, "index": self.link["index"], "parent": self.link["identity"],
             "parent_checkpoint": checkpoint["checkpoint"], "parent_generation": checkpoint["state"]["generation"],

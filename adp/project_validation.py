@@ -350,14 +350,14 @@ class ProjectValidation:
                 found |= state["trigger"] in ("SUBMITTED", "RETURNED")
         return found
 
-    def retained_request(self, current):
+    def retained_request(self, current, *, observation=False):
         """Find one exact, retained unfinished intent; never infer a lost payload."""
         matches = []
         expected = data(current); expected.pop("policy_digest")
         self._unknown_action_exists()  # bounded whole-history schema validation
         for path in self.directory.glob("*.json"):
             state = load_json(safe_path(path))
-            if state["trigger"] not in ("SUBMITTED", "RETURNED"):
+            if state["trigger"] not in ("SUBMITTED", "RETURNED") and not (observation and state['observations'] > 0):
                 continue
             require(state["schema_version"] == 2, "Original action request is unavailable; external reconciliation required")
             original = typed(CandidateEvidenceRequest | EvidenceRequest, state["original_request"])

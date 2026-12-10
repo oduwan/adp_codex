@@ -63,3 +63,15 @@ Issue #120 prospective network/effect adapters reuse these B/C/D owners. See
 native stop/claim facts, three-attempt successors, late settlement, provider
 guarantees and legacy boundaries. This engineering candidate grants no live
 execution, installation, acceptance or release authority.
+
+## Lifecycle evidence applicability (#121)
+
+A temporarily unavailable or pending CI observation retains independent review
+but grants no check qualification or effect authority. A fresh observation of
+the same native material may reuse that review; changed source, required check,
+provider/origin/result or explicit result-age policy requires current applicable
+evidence. Inflight receipts cannot qualify acceptance or external effects.
+Observation freshness remains separate from optional native result age. The
+personal default does not invent a result-age limit for unchanged successful
+SHA runs; explicit project result-age policy remains binding. See
+[lifecycle recovery](operations/LIFECYCLE_RECOVERY.md).

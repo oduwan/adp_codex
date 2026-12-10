@@ -431,7 +431,8 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
             result = dispatch(args, retained(args), runtime=runtime, clock=clock, transport=publication_transport)
             report.update(result)
             assert_public(report)
-            return report, 0 if report["status"] in ("PR_PROPOSED", "PR_PRESENT", "CI_PROPOSED", "PASS", "NOT_REQUIRED", "REVIEW_PROPOSED", "CORRECT_PROPOSED", "PRODUCT_REVIEWED", "CORRECTED_REQUIRES_NEW_PUBLICATION", "MERGE_PROPOSED", "MERGED_DELEGATED_VERIFIED", "MERGED_EXTERNALLY_VERIFIED", "PR_DRAFT", "WAITING_HUMAN_APPROVAL") else 4
+            if action in ('ci-preview', 'product-preview') and report['status'] == 'ADVANCE_PROPOSED':report['mode'] = 'MUTATING'
+            return report, 0 if report["status"] in ("ADVANCE_PROPOSED", "PR_PROPOSED", "PR_PRESENT", "CI_PROPOSED", "PASS", "NOT_REQUIRED", "REVIEW_PROPOSED", "CORRECT_PROPOSED", "PRODUCT_REVIEWED", "CORRECTED_REQUIRES_NEW_PUBLICATION", "MERGE_PROPOSED", "MERGED_DELEGATED_VERIFIED", "MERGED_EXTERNALLY_VERIFIED", "PR_DRAFT", "WAITING_HUMAN_APPROVAL") else 4
         if action in PUBLICATION:
             from .personal_publication import PersonalPublication
             personal = retained(args)
@@ -591,7 +592,7 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
     except (ADPError, ValueError, TypeError):
         report.update(status="BLOCKED", plan=None, approval=None, result=None,
             blockers=[{"code": "PRIVATE_OR_OVERSIZED_OUTPUT", "action": "Inspect bounded private evidence locally; do not publish raw data."}])
-    return report, 0 if report["status"] in ("OBSERVED", "PROPOSED", "ENROLLED", "RECONNECTED", "PREVIEW", "LOCAL_DRAFT_CODE_REVIEWED", "HANDED_OFF", "CONTINUATION_AUTHORIZED", "CONTINUATION_RETAINED") else 4
+    return report, 0 if report["status"] in ("OBSERVED", "PROPOSED", "ENROLLED", "RECONNECTED", "PREVIEW", "LOCAL_DRAFT_CODE_REVIEWED", "HANDED_OFF", "CANCELLED", "SUPERSEDED", "CONTINUATION_AUTHORIZED", "CONTINUATION_RETAINED") else 4
 
 
 def _cause_fields(error):

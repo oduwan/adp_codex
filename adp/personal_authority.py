@@ -43,8 +43,8 @@ class PersonalAuthority:
         self.c.episode_fence()  # Fresh UTC/revocation after the complete proof.
         return True
 
-    def qualify_stage(self, state, task, identifier, permit, measured):
-        return self.c.qualify_development_stage(state, task, identifier, permit, measured)
+    def qualify_stage(self, state, task, identifier, permit, measured, *, factual=False):
+        return self.c.qualify_development_stage(state, task, identifier, permit, measured, factual=factual)
 
     def fence_accounting(self):
         from .personal_read_frame import forbid_writes

@@ -146,7 +146,7 @@ class ProgressGuard:
                         updated["open"]["decision"] = pending
         return updated
 
-    def _clock_quiescent(self, state, task):
+    def stopped_jobs(self, state, task):
         # An incomplete assignment can be a positively settled failure or
         # nonexecution. The authenticated clock proof must verify those native
         # facts; neither incomplete nor accepted status alone proves a stop.
@@ -171,6 +171,11 @@ class ProgressGuard:
             if (facts is not None and facts['attempt'] == permit['token'] and facts['logical_step'] == logical
                     and facts['stop'] in ('STOPPED','NOT_STARTED')):
                 stopped_jobs.add(assignment)
+        return stopped_jobs
+
+    def _clock_quiescent(self, state, task):
+        current = state['execution']['tasks'].get(task['key'])
+        stopped_jobs = self.stopped_jobs(state, task)
         require(all(a["status"] in ("accepted", "incomplete") or identifier in stopped_jobs
                     for identifier,a in task["assignments"].items()),
                 "Active or uncertain assignments cannot be paused")
@@ -178,16 +183,7 @@ class ProgressGuard:
                     if task["key"] in r["tasks"]), "Active Guard work cannot be paused")
         require(not self.memory._inbox(), "Unaccounted delivery cannot be paused")
         execution = state["execution"]
-        def settled_effect(action):
-            effect = action.get('effect')
-            if effect is None or effect['permit'] is None or effect['facts_checkpoint'] is None:return False
-            original, _ = self.memory._read_ref(effect['facts_checkpoint'])
-            item = original['progress_guard']['requirements'][effect['seed']['requirement']]
-            facts = (item['last'] or {}).get('settlement',{}).get('facts')
-            return (facts is not None and facts['attempt'] == effect['permit']['token']
-                and facts['logical_step'] == effect['logical_step'] and facts['predecessor'] == effect['predecessor']
-                and facts['stop'] in ('STOPPED','NOT_STARTED') and facts['effect'] not in ('UNKNOWN','CONFLICTING'))
-        require(all(a["status"] == "OBSERVED" or settled_effect(a) for a in execution["actions"].values()
+        require(all(self.settled_action(a) for a in execution["actions"].values()
                     if a["task_key"] == task["key"]), "Unsettled external effect cannot be paused")
         require(current is None or all((j["status"] == "COMPLETE" or identifier in stopped_jobs)
                     and j["validation_stop"] in ("CONFIRMED", "NOT_STARTED")
@@ -196,6 +192,46 @@ class ProgressGuard:
                 "Unconfirmed network context cannot be paused")
         from .network_http import native_read_contexts
         require(not native_read_contexts(self.memory.control),'Unconfirmed native HTTP stop cannot be paused')
+
+    def settled_action(self, action):
+        """Read original canonical stop/effect facts, without projecting success."""
+        if action['status'] == 'OBSERVED':return True
+        native = action.get('effect', action.get('local'))
+        if native is None or native['permit'] is None or native['facts_checkpoint'] is None:return False
+        original, _ = self.memory._read_ref(native['facts_checkpoint'])
+        permit = native['permit']
+        baseline = permit['decision']['baseline']
+        item = original['progress_guard']['requirements'][baseline['requirement_id']]
+        facts = (item['last'] or {}).get('settlement',{}).get('facts')
+        return (original['repository_id'] == baseline['repository_id']
+            and original['generation'] == action['generation']
+            and facts is not None and facts['attempt'] == permit['token']
+            and facts['logical_step'] == native['logical_step'] and facts['predecessor'] == native['predecessor']
+            and facts['stop'] in ('STOPPED','NOT_STARTED') and facts['effect'] not in ('UNKNOWN','CONFLICTING'))
+
+    @staticmethod
+    def remaining(state, task):
+        """Observation of retained limits, never an admission or clock repair."""
+        from .runtime_limits import clock_domain, clock_elapsed
+        clock = task.get('execution_clock')
+        task_ms = None
+        if clock is not None:
+            interval = clock['open']
+            if interval is None or interval['domain'] == clock_domain():
+                elapsed = 0 if interval is None else clock_elapsed(interval, clock_domain(), int(time.monotonic() * 1000))
+                task_ms = max(0, clock['allowance_ms'] - clock['charged_ms'] - elapsed)
+        frontiers = {}
+        for identifier, item in state['progress_guard']['requirements'].items():
+            if task['key'] not in item['tasks']:continue
+            lineage = ((item['active'] or {}).get('lineage') or
+                (item['last'] or {}).get('settlement', {}).get('lineage'))
+            frontiers[identifier] = {'mode':item['mode'], 'semantic':{
+                n:max(0,item['limits'][n] - item['counters'][n]) for n in item['limits']},
+                'logical_step':lineage['logical_step'] if lineage else None,
+                'physical_attempts_remaining':max(0, MAX_STEP_ATTEMPTS - lineage['ordinal']) if lineage else None}
+        return {'task_ms':task_ms, 'task_clock':'NOT_ADMITTED' if clock is None else 'WAITING' if clock['waiting']
+            else 'CURRENT_DOMAIN' if task_ms is not None else 'ORIGINAL_CLOCK_DOMAIN_REQUIRES_RECONCILIATION',
+            'requirements':frontiers, 'permission':'NOT_GRANTED_BY_STATUS'}
 
 
 
@@ -938,17 +974,17 @@ class ProgressGuard:
                 measured: Observation, *, evidence: Attestation | None = None) -> Decision:
         return self._observe(task_id, identifier, permit, measured, evidence=evidence)
 
-    def observe_stage(self, task_id: str, identifier: str, permit: Permit, measured: Observation) -> Decision:
+    def observe_stage(self, task_id: str, identifier: str, permit: Permit, measured: Observation, *, factual=False) -> Decision:
         """Close a verified internal personal stage, not a progress verdict.
 
         The default is refusal. The owning authority must verify the fixed
         prospective stage and actual receipt/effect at this exact checkpoint.
         All context, hazard, deadline and lifetime accounting paths still run.
         """
-        return self._observe(task_id, identifier, permit, measured, stage=True)
+        return self._observe(task_id, identifier, permit, measured, stage=True, factual_stage=factual)
 
     def _observe(self, task_id: str, identifier: str, permit: Permit,
-                 measured: Observation, *, evidence: Attestation | None = None, stage=False) -> Decision:
+                 measured: Observation, *, evidence: Attestation | None = None, stage=False, factual_stage=False) -> Decision:
         require(isinstance(measured, Observation), "Expected a typed guard observation")
         input_error = None
         try:
@@ -970,12 +1006,23 @@ class ProgressGuard:
             exceeded = any(type(getattr(measured, name)) is int and getattr(measured, name) > active["action"][budget]
                            for name, budget in (("elapsed_seconds", "seconds"), ("samples", "samples"),
                                                 ("payload_bytes", "payload_bytes")))
+            neutral_stage = stage and factual_stage and supplied is not None and risk is None and not exceeded
+            if neutral_stage:
+                # Factual consumption of an existing observation reservation,
+                # never another read or a successful project judgment. The
+                # owning qualifier must prove the original charge/result/stop.
+                qualify = getattr(self.authority, 'qualify_stage', None)
+                require(not active['bounded'] and active.get('dispatch_clock') is None
+                    and measured.progress is None and measured.finding is None and risk is None
+                    and measured.unresolved == tuple(item['unresolved']) and callable(qualify)
+                    and qualify(state, task, identifier, permit, measured, factual=True) is True,
+                    'Original operational stage lacks authenticated quiescent facts')
             if 'lineage' in active:
                 # This entry is pure current-authorized bookkeeping. Actual
                 # dispatched work must first use factual B/C settlement.
                 require(active['dispatch_clock'] is None, 'Dispatched work requires factual settlement')
                 expired = False
-            else:expired = now < active['started'] or now > active['deadline']
+            else:expired = not neutral_stage and (now < active['started'] or now > active['deadline'])
             unsafe = risk is not None or expired or exceeded
             if unsafe:
                 # A reported hazard takes precedence over inadmissible progress
@@ -997,20 +1044,21 @@ class ProgressGuard:
                                   "permit": permit.token, "observation": measured_data})
                 if stage:
                     qualify = getattr(self.authority, "qualify_stage", None)
-                    require(not active["bounded"] and measured.outcome == Outcome.PASS and measured.progress is None and measured.finding is None
+                    require(not active["bounded"] and (neutral_stage or measured.outcome == Outcome.PASS) and measured.progress is None and measured.finding is None
                             and measured.risk is None and measured.unresolved == tuple(item["unresolved"])
                             and callable(qualify)
-                            and qualify(state, task, identifier, permit, measured) is True,
+                            and (neutral_stage or qualify(state, task, identifier, permit, measured) is True),
                             "Internal stage lacks exact prospective authority and observed completion")
                     # Qualification is observational but may take time. The
                     # original permit must still be live when it finishes.
-                    if 'lineage' not in active and not active["started"] <= self._now() <= active["deadline"]:
+                    if not neutral_stage and 'lineage' not in active and not active["started"] <= self._now() <= active["deadline"]:
                         unsafe = True
                         measured_data = {**measured_data, "outcome": Outcome.UNKNOWN, "risk": "containment"}
                     meaningful = False
                 else:
                     meaningful = self._progress(state, task, item, measured_data, evidence, subject)
-            if not stage or unsafe:
+            semantic_stage = neutral_stage and measured.outcome == Outcome.FAIL
+            if not stage or unsafe or semantic_stage:
                 self._account(item, active["action"], measured_data, meaningful)
             item["last_event"] = "attempt"
             item["last"] = {"context": active["context"], "action": active["action"],
@@ -1032,7 +1080,7 @@ class ProgressGuard:
                     item["reason"] = "Bounded proof did not narrow uncertainty; one renewed independent reassessment remains"
                     item["request"] = None
                     item["plan"] = None
-            elif not stage:
+            elif not stage or semantic_stage:
                 self._threshold(item)
         _, decision = self._change(task_id, identifier, transition)
         return decision

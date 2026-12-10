@@ -1,0 +1,99 @@
+# Lifecycle consumers (#121)
+
+Engineering entry is operator-accepted #120 at
+`2241934f1ecaf5b9703a68b8ac23418fdc69ec8e`, tree
+`01f1016b4702b835afae54961f86a73e0f581b64`. This integrates existing
+B/C/D/E owners. It does not claim release, pilot acceptance or #122 qualification.
+
+## Consumer inventory
+
+| Consumer | Accepted entry | Scoped integration / focused control |
+| --- | --- | --- |
+| Personal dispatch, correction, reassessment | Dispatch already excluded authenticated prospective nonlaunch; preflights counted retained rows | One `PersonalWorkers.role_usage` reader across dispatch, Scope/Code/Product reassessment and direct/finite correction. Literal legacy records remain charged. `CorrectionConsumers` exercises a native Developer nonlaunch, one launched Developer, actual Product rejection and the second genuine Developer through both correction entries. |
+| Candidate after correction | Native settlement existed; repeated REQUIREMENT_VERIFIED replayed the already fulfilled Candidate fact | Retain authentic independently stopped/M1-delivered new Candidate evidence without claiming the same progress fact twice. Role allowance still applies. No new semantic round or physical successor identity. |
+| Personal cancellation/handoff and clocks | Native local/Worker/effect settlement existed; consumers demanded successful status for every row | `quiescent`, local settlement and canonical original-stop readers distinguish history from contributing success. Unknown native reads, inbox conflict, unmapped assignments and active Guard work still refuse. `LocalHistoryConsumers`, `SetupConsumers` and affected D/B controls cover factual cancellation and safe predecessor handoff. |
+| Completion/history/prerequisites | Full receipt hashes existed; physical roster was capped by role sum and every row needed a successful result | Preserve full immutable inventory within existing M1 assignment capacity, authenticate failed/nonexecuted rows and select actual successful contributors separately. Historical local facts bind their original checkpoint. `TrackHistoryConsumers` exercises 15 native Worker records, including nine nonlaunches and one stopped failure, STAGE/COMMIT and PR/MERGE/REPORT predecessors, acceptance and interrupted NEXT. |
+| REPORT after acceptance | Exact E accounting existed; its later legitimate task-clock charge invalidated accepted history | Recognize only the exact completed REPORT bound to the accepted receipt, original permit/claim/response, confirmed STOPPED/PRESENT facts and publication. Run/product/source/Worker hashes remain exact. A live REPORT exception is separate from completed history and never grants dispatch. |
+| Personal CI | #21 native evidence and post-PR before/after charge existed; unavailable observations erased review, local charges could repeat, UTC coupled factual settlement | Keep review for unavailable/PENDING/UNKNOWN evidence; only actual adverse native judgments clear selection. Original consumed CI can settle factually after expiry without a new GET or fresh qualification. Local admission persists its before witness before SUBMITTED. An old missing witness is recovered only from the actual original #21 receipt and its permit-bound retained policy plan; absent proof remains an actionable unknown charge. `CIConsumers` covers outage, finite exhaustion, late result, ordinary delayed CLI approval and local restart. |
+| General CI/ProductFlow | #21 poll receipts existed; current gate replacement invalidated retained review schema and UNKNOWN observation spent semantic stalls | Retain the completed independent Reviewer and its material phase binding during unavailable CI. Use #21 original observation count across policy timestamp/nonce refresh. Nonexecuting coordination settles through the existing C owner. Current qualifications require a completed receipt, current source/check/result policy, fresh observation and applicable review binding. `GeneralConsumers` covers accepted review across repeated pending observations and interrupted observation admission. |
+| General final effects | E exact effects and successful REPORT selection existed; ProductFlow could reauthorize from settled parent or require all old reports to succeed | Reconcile existing PUSH/PR/MERGE/REPORT using their owning E permits; return to existing coordination only where needed. Select current successful contributors, not first historical row. Final publication binds the exact successful REPORT and original stopped nonexecuting parent. `GeneralConsumers` covers negative effect predecessors, exactly one PR/merge/comment, final projection loss, status and handoff. |
+| Setup | Exact marker/intent, pristine M1 initialization and initial claim already existed | Complete those admitted boundaries idempotently after time passes; recover only the exact pristine pending checkpoint and original protected owner credential. First admission expiry, changed material/source/admin/owner and attachment fences remain. `SetupConsumers` injects eight persisted gaps. No task/Worker/effect is admitted by enrollment replay. |
+| NEXT | Existing next-intent and child attachment protocol existed | Finish original parent release, child PREPARED/ENROLLED and partial links with the original child identity/window/owner. Fresh explicit NEXT inherits the accepted execution contract with its separately approved task allowance; recovery never refills it. `TrackHistoryConsumers` replays each gap after expiry and reads history from the child. |
+| Personal/general/operator status | Existing committed observation readers existed; all non-OBSERVED rows implied unresolved effect | Read original facts without pointer repair. Report cumulative task, physical lineage, semantic roles and check allowance where authenticated; report unknown timing or role evidence honestly. Retained cancellation is visible after expiry; status itself grants no authority. |
+
+## Semantics and mechanisms
+
+Every admitted physical attempt, including positive nonlaunch, retains its
+original lineage and spends one of three total attempts. Only authentic native
+launches consume semantic role allowance. Unresolved launch is conservatively
+charged and blocks replacement. A genuine correction is a new semantic purpose,
+not an infrastructure successor or a refunded role. Successful applicable
+Developer and independent judgments survive publication/CI interruptions.
+
+A safe historical failure is not acceptance. It keeps its original outcome,
+charges, assignment status and absent result. Completion requires the selected
+successful judgments at the exact accepted source and material contract. Native
+stop/effect uncertainty, user edits, changed owner/admin/source/policy and real
+expiry/revocation remain effective. No missing historical fact is invented.
+
+Ordinary personal CI/Product previews after prospective continuation use the
+existing pc2 durable decision and machine-admission mechanism, including finite
+advance. Preview parks only at authenticated quiescence. An unchanged delayed
+answer revalidates current material and admits a current finite machine window;
+it does not renew the cumulative task allowance or ask the same human question
+again. An explicit CI-only selection admits one bounded new observation even
+when an older result remains fresh. Broader finite advance may retain a fresh
+applicable observation. Original SUBMITTED reconciliation makes no new query.
+
+Observation freshness and native-result age are separate. Personal default
+policy no longer invents a five-minute maximum age for an unchanged successful
+SHA run after a fresh GitHub observation. Native source/run/origin/state and
+observation freshness remain required. Explicit project result-age policies in
+general validation remain effective. CI-disabled, verified absence and native
+PASS remain distinct; neither availability nor cached success accepts a product.
+
+Existing fields extended only for missing consumer facts:
+
+- Local CI coordination retains `observation_before`, matching the existing
+  post-PR before/before+1 admission accounting.
+- Private local action settlement may retain its original canonical checkpoint,
+  so history can authenticate context after the enclosing coordination clears.
+- General selected review may retain a per-phase material validation digest.
+  It excludes observation timestamps/nonces, includes source/check/native result
+  and explicit result-age policy, and is applicability evidence, not a new ledger.
+- The existing task-clock waiting choice admits the finite `advance` consumer.
+
+Removed redundant preflight row counting, the incidental eight-entry Product
+execution-history ceiling, duplicate correction/CI qualification work and
+success-only history/observation requirements. No HTTP meter, per-GET canonical
+transaction, scheduler, lease service, retry subsystem, new quota or configuration
+was introduced. Existing bounded task, operation/request, role, observation,
+assignment and native containment limits continue to apply.
+
+## Evidence and boundaries
+
+Focused controls are in `tests_core/test_lifecycle_consumers.py`; adjacent B–E
+regressions retain native stop/claim/source/independence and fixed-attempt fences.
+The final source/interpreter manifest and independent review references accompany
+the exact engineering checkpoint. Development runs are not exact-source final
+qualification; interrupted and failed runs remain private evidence.
+
+Two preexisting expectations are retained and attributed to the accepted #119
+baseline `82f4af0bd2f9f10a97823d02d1ee3fed37aebc1c`: a CI-required fixture without
+verified absence expects NOT_REQUIRED rather than UNKNOWN; an old report control
+expects refusal for an incidental original-issue timestamp/comment change.
+Those expectations do not justify weakening CI or restoring a superseded byte
+fence. They are not represented as focused PASS results.
+
+Literal historical grants, receipts, counters and outcomes are unchanged.
+A missing old native stop, original policy/charge receipt or response remains
+missing. Factual reconciliation and safe release do not authorize a new effect,
+accept late results automatically, or waive source/project acceptance. General
+handoff of incomplete execution needs its restored original Admission and retains
+existing portable-source requirements. No reconstruction of semantic authority
+from a status observation is supported.
+
+#121 remains open for operator review. #122 alone owns the final composed
+first-PR/package/private operator handoff. Installation, live pilot/model Worker
+and publication, reset/re-enrollment, actual target acceptance, merge and release
+are NOT_RUN. Full #58 is DEFERRED.

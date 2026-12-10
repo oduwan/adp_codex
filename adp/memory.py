@@ -695,10 +695,17 @@ class Memory:
                     raise Conflict("Takeover requires --takeover and --confirm-stopped-owner matching the current owner ID")
             elif takeover:
                 raise Conflict("There is no owner to take over")
-            secret = secrets.token_hex(32)
-            owner = {"id": uuid.uuid4().hex, "label": label,
-                     "token_hash": hashlib.sha256(secret.encode()).hexdigest()}
-            atomic(self.control / "owner.json", encode({"id": owner["id"], "secret": secret}, 1024))
+            credential = self.control / 'owner.json'
+            if initial_only and credential.exists():
+                local = load_json(credential, 1024)
+                fields(local, 'id secret');string(local['id'], 128);string(local['secret'], 128)
+                owner = {'id': local['id'], 'label': label,
+                    'token_hash': hashlib.sha256(local['secret'].encode()).hexdigest()}
+            else:
+                secret = secrets.token_hex(32)
+                owner = {"id": uuid.uuid4().hex, "label": label,
+                         "token_hash": hashlib.sha256(secret.encode()).hexdigest()}
+                atomic(credential, encode({"id": owner["id"], "secret": secret}, 1024))
             state["generation"] += 1
             state["owner"] = owner
             self._invalidate(tasks)
@@ -895,11 +902,19 @@ class Memory:
         with self.transaction():
             head, state, tasks = self._start()
             execution = state["execution"]
-            require(all(effect["status"] == "OBSERVED" for effect in execution["ticket_effects"].values()),
+            from .guard import ProgressGuard
+            guard = ProgressGuard(self)
+            from .network_http import native_read_contexts
+            require(not native_read_contexts(self.control) and not any(self.control.glob('network-stop-*.json')),
+                    'Original native HTTP stop must be reconciled before handoff')
+            for task in tasks.values():
+                if 'execution_clock' in task:guard._clock_quiescent(state, task)
+            require(all(guard.settled_action(effect) for effect in execution["ticket_effects"].values()),
                     "Reconcile all ticket effects before owner release")
-            require(all(j["status"] in ("COMPLETE", "CANCELLED") and j["validation_stop"] not in ("RUNNING", "UNKNOWN")
-                        for t in execution["tasks"].values() for j in t["jobs"].values())
-                    and all(a["status"] == "OBSERVED" for a in execution["actions"].values()),
+            require(all((j["status"] in ("COMPLETE", "CANCELLED") or aid in guard.stopped_jobs(state, tasks[tid]))
+                        and j["validation_stop"] not in ("RUNNING", "UNKNOWN")
+                        for tid, t in execution["tasks"].items() for aid, j in t["jobs"].items())
+                    and all(guard.settled_action(a) for a in execution["actions"].values()),
                     "Observe/cancel execution and reconcile external effects before owner release")
             require(not self._inbox(), "Process local inbox results before voluntary release")
             self._invalidate(tasks)

@@ -93,7 +93,7 @@ def marker(checkout, repository_id, issue_id):
 
 
 def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None,
-                  ci_transport=None, clock=None, _execution_contract=None):
+                  ci_transport=None, clock=None, _execution_contract=None, _admitted=False):
     read_clock = clock or (lambda: int(time.time()))
     now = read_clock()
     checkout, repository = observation.checkout, observation.repository
@@ -160,8 +160,11 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
         require(not known, "The proposed feature branch already exists; select it explicitly or choose another")
     else:
         require(feature == root, "Existing feature selection cannot redirect the workspace")
+    admitted = False
     if approved:
-        issued, expires, nonce, _ = token_parts(approved, now)
+        witness = read_private(marker(checkout, repository['repository_id'], original.identity.issue_id), optional=True)
+        admitted = _admitted or witness == {'schema_version': 1, 'directory': str(directory), 'approval': approved}
+        issued, expires, nonce, _ = token_parts(approved, now, admitted=admitted)
     else:
         require(type(choices.seconds) is int and 60 <= choices.seconds <= 3600, "Select a finite personal window")
         issued, expires, nonce = now, now + choices.seconds, secrets.token_hex(16)
@@ -244,7 +247,7 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
     encode({"original": original_data, "governance": docs, "plan": proposed}, 32768)
     if approved:
         require(approval(proposed) == approved, "Personal plan changed; review the exact current plan")
-    require(issued <= read_clock() < expires, "Personal plan expired during observation")
+    require(issued <= read_clock() and (admitted or read_clock() < expires), "Personal plan expired during observation")
     return proposed, original_data, docs
 
 
@@ -258,7 +261,8 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
     validate_plan(plan, Path(plan["effects"]["directory"]))
     require(plan["schema_version"] == 3, "Fresh setup requires the current work-contract format; preserve historical enrollments")
     require(authorized and approved == approval(plan), "Approve the exact personal plan and local memory writes")
-    token_parts(approved, now)
+    admitted = read_private(Path(plan['effects']['marker']), optional=True) == {
+        'schema_version': 1, 'directory': plan['effects']['directory'], 'approval': approved}
     if _track_link is not None:
         # Internal next-intent composition only: mark the child as track-bound
         # before setup can expose an ENROLLED standalone execution entry point.
@@ -269,6 +273,12 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
                 and _track_link["directory"] == plan["effects"]["directory"]
                 and _track_link["setup"] == approved and _track_link["identity"] == original["identity"]
                 and _track_link["parent"] is not None, "Next setup requires its exact retained track identity")
+        parent_link = read_private(Path(_track_link['root']) / 'links' / (digest(_track_link['parent']) + '.json'))
+        original_next = read_private(Path(parent_link['directory']) / 'private' / 'next-intent.json')
+        require(original_next['setup'] == approved and original_next['view']['plan'] == plan
+                and original_next['view']['original'] == original, 'Original admitted NEXT setup differs')
+        admitted = True
+    token_parts(approved, now, admitted=admitted)
     checkout = plan["checkout"]
     observation, owner = selection(Path(checkout["path"]), checkout["remote"],
                                    plan["repository"]["repository_id"], transport, task=plan["issue"])
@@ -288,7 +298,8 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
         existing = load_state(retained.parent)
         require(approval(existing.admission_plan) == approval(plan) and existing.intent["approval"] == approved,
                 "The original enrollment cannot be reapproved or replaced")
-        existing.live(read_clock(), owner=existing.intent["phase"] == "ENROLLED")
+        from .personal_storage import _setup_identity
+        _setup_identity(existing)
         if existing.intent["phase"] == "ENROLLED":
             if _track_link is not None:
                 require(read_private(existing.state / "track-link.json", optional=True) == _track_link,
@@ -309,16 +320,17 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
         github_ci=github_ci_required(plan), governing_labels=tuple(plan["contract_policy"]["governing_labels"]),
         governing_assignees=plan["contract_policy"]["governing_assignees"], recoverable_execution="execution_semantics" in plan)
     current, current_original, current_docs = plan_personal(observation, owner, choices,
-        approved=approved, ci_transport=ci_transport, clock=read_clock, _execution_contract=plan.get("execution_semantics"))
+        approved=approved, ci_transport=ci_transport, clock=read_clock, _execution_contract=plan.get("execution_semantics"),
+        _admitted=admitted)
     require(approval(current) == approval(plan) and contract_digest(typed(Issue, current_original), **plan["contract_policy"]) == contract_digest(typed(Issue, original), **plan["contract_policy"])
             and current_docs == docs,
             "Current source, original ticket, policy or personal plan changed")
     directory = Path(plan["effects"]["directory"])
     pointer = Path(plan["effects"]["marker"])
-    token_parts(approved, read_clock())
+    token_parts(approved, read_clock(), admitted=admitted)
     create_private(pointer.parent)
     with locked(pointer.parent):
-        token_parts(approved, read_clock())
+        token_parts(approved, read_clock(), admitted=admitted)
         require(local_checkout(Path(checkout["path"]), checkout["remote"]) == checkout,
                 "Checkout changed before personal setup writes")
         expected = {"schema_version": 1, "directory": str(directory), "approval": approved}

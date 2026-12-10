@@ -184,9 +184,8 @@ def _subject(c, *, _fence=True, _clock=False):
         if worker["phase"] == "ACCOUNTED":
             c.workers.actual(worker, accounted=True)
     actions = observed["state"]["execution"]["actions"]
-    require(all(a["status"] == "OBSERVED" for a in actions.values())
-            and all(a["status"] == "OBSERVED" and a.get("worktree", {}).get("status", "OBSERVED") == "OBSERVED"
-                    for a in row["actions"].values()), "Reconcile original effects first")
+    require(c.actions_settled(actions)
+            and all(c.local_settled(a) for a in row["actions"].values()), "Reconcile original effects first")
     for name in ("product.json", "publication.json", "report.json"):
         private = read_private(c.personal.state / name, optional=True)
         if private is None:
@@ -200,7 +199,7 @@ def _subject(c, *, _fence=True, _clock=False):
             intents = [{"action": private["action_id"]}]
         if name == "report.json":
             intents = [private]
-        require(all(actions.get(e["action"], {}).get("status") == "OBSERVED" for e in intents),
+        require(all(e["action"] in actions and c.guard.settled_action(actions[e["action"]]) for e in intents),
                 "Reconcile retained effect intent first")
     # Existing source/containment checks do not authorize a new effect.
     root = c.personal.feature if c.personal.feature.exists() else Path(p["checkout"]["path"])
@@ -361,6 +360,10 @@ def _clock_apply(c, *, reviewed, seconds=None, github_ci=None, _lease=None):
         pending = clock["waiting"] or (clock["open"] or {}).get("decision", {})
         require(not pending or "operation" in pending.get("choice", {}) or pending["decision"] == reviewed[4:],
                 "A different continuation decision is pending")
+        if pending.get('choice', {}).get('operation') == 'advance':
+            return {'status':'CONTINUATION_RETAINED', 'expires_at':current['expires_at'], 'execution':'NOT_STARTED',
+                'execution_preview':{'approval':'personal-advance:' + pending['decision']},
+                'next':'Resume the retained finite advance decision with its original choices'}
         view, token = execution_preview(c, pending.get("choice", {}).get("operation", "resume"), _lease=_lease)
         return {"status": "CONTINUATION_RETAINED", "expires_at": current["expires_at"], "execution": "NOT_STARTED",
                 "execution_preview": {"result": view, "approval": token}}
@@ -430,13 +433,30 @@ def _park(c, decision, choice):
     return c.guard.task_clock(c.task_id, "wait", operands, c.authority.task_clock("wait", operands))
 
 
-def _park_refusal(c, decision, choice):
+def _park_refusal(c, decision, choice, *, _lease=None, _preparation=None):
     # Native/effect/transport owners retain their own stop evidence. Authenticate
     # actual quiescence; never create a second hazard from an exception flag.
     try:
         _park(c, decision, choice)
+        return True
     except (ADPError, OSError, ValueError, TypeError, KeyError):
         pass
+    if _lease is None:return False
+    # A refused nested transaction may revoke its M1 view. Reopen the same
+    # existing coordinator under the original held invocation, as in execute.
+    from .personal_storage import load_state
+    from .personal_runner import PersonalCoordinator
+    from .execution_memory import invocation_lock
+    try:
+        current = PersonalCoordinator(load_state(c.personal.directory), c.transport, c.ci_transport,
+            runtime=c.runtime, clock=c.clock)
+        with invocation_lock(current.memory.control, memory=current.memory, lease=_lease):
+            clock = current.memory.observation()['tasks'][key(current.task_id)]['execution_clock']
+            require(_preparation is None or clock['open'] is not None and clock['open']['id'] == _preparation,
+                    'Original response preparation changed')
+            return _park_refusal(current, decision, choice)
+    except (ADPError, OSError, ValueError, TypeError, KeyError):
+        return False  # Unknown facts grant no permission to pause.
 
 
 def _revalidate(c, decision, choice):
@@ -473,6 +493,36 @@ def execution_preview(c, operation, *, _lease=None):
         return view, token
 
 
+def machine_admission(c, subject, bound, *, current_decision=False):
+    """Existing grant projection after a verified answer; no allowance renewal."""
+    from .personal_storage import load_state
+    from .runtime_limits import attempt_remaining
+    grant = c.personal.grant
+    with c.memory.transaction():
+        head, state, tasks = c.memory._start()
+        clock = tasks[key(c.task_id)]['execution_clock']
+        c.guard._task_remaining(tasks[key(c.task_id)], require_active=True)
+        _, original = c.memory._read_ref(grant['checkpoint'])
+        admitted = original[key(c.task_id)].get('execution_clock', {}).get('open')
+        if admitted is None or admitted['id'] != clock['open']['id']:
+            now = c.clock()
+            refreshed = {**grant, 'checkpoint': head, 'subject': {**subject, 'checkpoint': head},
+                'issued_at': now, 'expires_at': now + grant['expires_at'] - grant['issued_at'],
+                'nonce': secrets.token_hex(16)}
+            if current_decision:
+                # The finite operation proposal explicitly includes this exact
+                # current subject. Its answer advances consent through pc2.
+                refreshed['previous'] = identity(c.personal)
+                refreshed['approval'] = decision_token(refreshed)
+            validate(refreshed)
+            state['execution']['personal_grant'] = refreshed
+            c.memory._checkpoint(head, state, tasks, _fence=lambda: attempt_remaining(bound))
+        else:
+            require({k:v for k,v in grant['subject'].items() if k != 'checkpoint'} ==
+                    {k:v for k,v in subject.items() if k != 'checkpoint'}, 'Admitted machine subject changed')
+    c.personal = load_state(c.personal.directory)
+
+
 def execute(c, *, reviewed, authorized, operation):
     """Admit an unchanged existing operation, then immediately enter its owner."""
     from .execution_memory import invocation_lock
@@ -495,20 +545,7 @@ def execute(c, *, reviewed, authorized, operation):
                     "Continuation material changed; obtain the new decision")
             _, current_token = c.invocation(operation, _decision=grant["approval"])
             require(current_token == reviewed, "Personal invocation material changed during admission")
-            with c.memory.transaction():
-                head, state, tasks = c.memory._start()
-                clock = tasks[key(c.task_id)]["execution_clock"]
-                c.guard._task_remaining(tasks[key(c.task_id)], require_active=True)
-                _, original_tasks = c.memory._read_ref(grant["checkpoint"])
-                admitted = original_tasks[key(c.task_id)].get("execution_clock", {}).get("open")
-                if admitted is None or admitted["id"] != clock["open"]["id"]:
-                    now = c.clock()
-                    refreshed = {**grant, "checkpoint": head, "subject": {**subject, "checkpoint": head},
-                        "issued_at": now, "expires_at": now + choice["seconds"], "nonce": secrets.token_hex(16)}
-                    validate(refreshed)  # Same human consent/previous identity; fresh machine timing only.
-                    state["execution"]["personal_grant"] = refreshed
-                    c.memory._checkpoint(head, state, tasks, _fence=lambda: attempt_remaining(bound))
-            c.personal = load_state(c.personal.directory)
+            machine_admission(c, subject, bound)
             _, machine_token = c.invocation(operation)
             c.guard._task_remaining(c.memory.observation()["tasks"][key(c.task_id)], require_active=True)
             attempt_remaining(bound)  # Required also when adopting a cached grant after parent loss.
@@ -523,15 +560,5 @@ def execute(c, *, reviewed, authorized, operation):
             # A failed nested invocation revokes its M1 view. A cold existing
             # coordinator qualifies current facts under the SAME held lease;
             # there is no unlocked gap in which another question can advance.
-            from .personal_runner import PersonalCoordinator
-            try:
-                current = PersonalCoordinator(load_state(c.personal.directory), c.transport, c.ci_transport,
-                    runtime=c.runtime, clock=c.clock)
-                with invocation_lock(current.memory.control, memory=current.memory, lease=lease):
-                    clock = current.memory.observation()["tasks"][key(current.task_id)]["execution_clock"]
-                    require(clock["open"] is not None and clock["open"]["id"] == preparation,
-                            "Original execution preparation changed; retain its current disposition")
-                    _park_refusal(current, decision, choice)
-            except (ADPError, OSError):
-                pass  # Unknown facts cannot authorize parking or mask the original refusal.
+            _park_refusal(c, decision, choice, _lease=lease, _preparation=preparation)
             raise

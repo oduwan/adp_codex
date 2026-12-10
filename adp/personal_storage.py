@@ -138,11 +138,11 @@ def runtime_identity(path: Path):
     return evidence_identity(path, limit=1048577 if path.suffix == ".output" else LIMIT)
 
 
-def token_parts(token: str, now: int):
+def token_parts(token: str, now: int, *, admitted=False):
     match = TOKEN.fullmatch(token or "")
     require(match is not None, "Review the current personal plan or invocation")
     issued, expires = int(match[1]), int(match[2])
-    require(0 <= issued <= now < expires and 0 < expires - issued <= 3600,
+    require(0 <= issued <= now and (admitted or now < expires) and 0 < expires - issued <= 3600,
             "Personal approval window is expired or invalid")
     return issued, expires, match[3], match[4]
 
@@ -201,7 +201,9 @@ def local_execution_record(row):
             require(observed.status == ('PRESENT' if action['status'] == 'OBSERVED' else 'ABSENT'), 'Local factual disposition differs')
         else:require(action['status'] == 'PREPARED', 'Original local effect observation is missing')
         if 'settlement' in action:
-            fields(action['settlement'], 'facts');facts = action['settlement']['facts'];g.attempt_facts(facts)
+            fields(action['settlement'], 'facts checkpoint' if 'checkpoint' in action['settlement'] else 'facts')
+            if 'checkpoint' in action['settlement']:require(re.fullmatch(r'[0-9a-f]{40}', action['settlement']['checkpoint']) is not None, 'Invalid local settlement checkpoint')
+            facts = action['settlement']['facts'];g.attempt_facts(facts)
             require(facts['attempt'] == action['local_attempt'] and facts['logical_step'] == native['logical_step']
                 and facts['predecessor'] == action['local_predecessor'], 'Original local settled lineage differs')
         local_readbacks(action.get('readbacks', []), action['local_attempt'])
@@ -468,37 +470,53 @@ def persist_intent(directory, plan, original, governance):
 def initialize_coordination(personal: PersonalState, *, clock=None):
     read_clock = clock or (lambda: int(time.time()))
     validate_plan(personal.plan, personal.directory)
-    personal.live(read_clock())
+    _setup_identity(personal)
     create_private(personal.state)
     # The accepted Memory core initializes its single store/control/inbox.
     return personal.memory()
 
 
+def _setup_identity(personal):
+    """Finish an admitted immutable setup; this grants no execution window."""
+    require(read_private(personal.directory / INTENT) == personal.intent
+            and read_private(Path(personal.admission_plan['effects']['marker'])) == {
+                'schema_version': 1, 'directory': str(personal.directory), 'approval': personal.intent['approval']},
+            'Original admitted setup changed')
+
+
 def complete_setup(personal: PersonalState, *, clock=None):
     from .execution_memory import ExecutionJournal
     read_clock = clock or (lambda: int(time.time()))
-    personal.live(read_clock())
+    _setup_identity(personal)
     with locked(personal.directory):
         initialize_coordination(personal, clock=read_clock)
-        personal.live(read_clock())
+        _setup_identity(personal)
         memory = personal.memory()
         observed = memory.inspect()
         if observed["health"] == "UNINITIALIZED":
-            personal.live(read_clock())
+            _setup_identity(personal)
             memory.initialize(authorized=True, initial_only=True)
             observed = memory.inspect()
+        if observed['health'] == 'RECOVERY_REQUIRED' and personal.intent['phase'] == 'PREPARED':
+            def pristine(previous, current):
+                require(current['generation'] in (0, 1) and not current['execution']['tasks']
+                    and not current['execution']['actions'] and not current['execution']['ticket_effects']
+                    and current['revision'] <= 2 and (previous is None or previous['generation'] == 0
+                        and previous['owner'] is None), 'Only original pristine setup can recover here')
+                _setup_identity(personal)
+            observed = memory.recover(expected_checkpoint=observed.get('checkpoint'), validate_states=pristine)
         require(observed["health"] == "SYNCED", "Use retained M1 recovery; never reset personal memory")
         if observed["state"]["owner"] is None:
-            personal.live(read_clock())
+            _setup_identity(personal)
             # Only the pristine, never-claimed original namespace is recoverable.
             # M1's initial_only CAS rejects released, foreign and advanced state.
             require(personal.intent["phase"] == "PREPARED", "Released enrollment cannot reclaim ownership")
             memory.claim("personal-operator", initial_only=True)
         else:
             require(observed["local_owner"], "A foreign M1 owner cannot be adopted")
-        personal.live(read_clock())
+        _setup_identity(personal)
         current = load_state(personal.directory)
         if current.intent["phase"] != "ENROLLED":
-            personal.live(read_clock())
+            _setup_identity(personal)
             atomic(personal.directory / INTENT, encode({**current.intent, "phase": "ENROLLED"}, LIMIT))
     return load_state(personal.directory)

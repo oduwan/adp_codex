@@ -212,3 +212,17 @@ Issue #120 prospective network/effect adapters reuse these B/C/D owners. See
 native stop/claim facts, three-attempt successors, late settlement, provider
 guarantees and legacy boundaries. This engineering candidate grants no live
 execution, installation, acceptance or release authority.
+
+## Lifecycle projections (#121)
+
+Safely settled unsuccessful/nonexecuted assignments may remain incomplete with
+no result. Their original physical/role charges and full immutable inventory are
+retained; acceptance selects authenticated contributing judgments separately.
+Local action settlement can retain its original checkpoint for historical reads.
+Local CI coordination can retain `observation_before`, using the existing
+before/before+1 charge convention. General review optionally retains per-phase
+material validation digests; unavailable/pending fresh observations retain the
+review while current acceptance/effect qualification remains closed.
+The existing clock wait choice also supports finite advance. No extra ledger or
+execution authority is conferred by these fields. See
+[lifecycle recovery](operations/LIFECYCLE_RECOVERY.md).

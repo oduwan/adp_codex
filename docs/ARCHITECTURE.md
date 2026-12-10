@@ -206,3 +206,13 @@ Issue #120 prospective network/effect adapters reuse these B/C/D owners. See
 native stop/claim facts, three-attempt successors, late settlement, provider
 guarantees and legacy boundaries. This engineering candidate grants no live
 execution, installation, acceptance or release authority.
+
+## Lifecycle recovery consumers (#121 engineering)
+
+Existing lifecycle owners compose B/C/D/E without a second coordination layer.
+Authentically stopped unsuccessful history is distinct from selected applicable
+successful judgments. CI availability does not erase independent review or spend
+a semantic correction round. Setup/NEXT finish their original admitted operation;
+ordinary CI/advance waits reuse the existing durable pc2 clock decision.
+See the [consumer inventory and boundaries](operations/LIFECYCLE_RECOVERY.md).
+This unmerged engineering contract does not establish pilot/release acceptance.

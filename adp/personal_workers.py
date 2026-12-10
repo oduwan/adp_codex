@@ -762,6 +762,11 @@ class PersonalWorkers:
         approved = (row["purpose"] != "develop" and observed.result.approved is True
             and observed.result.outcome == Outcome.PASS and observed.result.criteria == (row["purpose"],))
         if not approved:return
+        if row['purpose'] in ('original','candidate') and row['purpose'] not in item['unresolved']:
+            # A correction/reassessment still needs its own authentic judgment
+            # and role charge. Rechecking an already fulfilled semantic gate is
+            # not a new REQUIREMENT_VERIFIED fact. Retain the settled delivery.
+            return
         if row["purpose"] == "code":
             progress = Progress(ProgressKind.CORRECTION_APPROVED, "exact-code-reviewed", (observed.receipt,))
         else:
@@ -872,6 +877,26 @@ class PersonalWorkers:
         self.c.memory._write_git("merge-base", "--is-ancestor", checkpoint, current["checkpoint"])
         return True
 
+    def role_usage(self, records=None, *, _observed=None, _historical=False):
+        """Project existing attempts into semantic role usage; never refund an attempt."""
+        usage = {limit: 0 for _, limit in ROLES.values()}
+        for row in self.records() if records is None else records:
+            nonlaunch = (self.c.personal.plan.get('execution_semantics', {}).get('version') == 3
+                and row["phase"] in ("SETTLED", "RETIRED") and row.get("attempt", {}).get("facts") is not None
+                and row["attempt"]["facts"]["dispatch"] == "NOT_DISPATCHED")
+            if nonlaunch:
+                require(self.settled(row, _observed=_observed, _historical=_historical),
+                        "Original nonlaunch role evidence is unsettled")
+            else:
+                usage[ROLES[row["purpose"]][1]] += 1
+        return usage
+
+    @staticmethod
+    def mapped(records, task):
+        return all(any(w['assignment'] == {'assignment_id':identifier, 'task_key':task['key'],
+            **{n:a[n] for n in ('generation','worker','source_revision')}} for w in records)
+            for identifier,a in task['assignments'].items())
+
     def retire(self, row):
         """Finish one final-admission refusal under the original M1/M2 identity."""
         require(self._scope() is not None, "Owning invocation is required for nonexecution settlement")
@@ -931,7 +956,14 @@ class PersonalWorkers:
         scope = self._scope()
         try:
             for row in self.records():
-                if (row["phase"] == "SUBMITTED" and row.get("attempt", {}).get("facts") is not None
+                if row['phase'] == 'PREPARED' and 'attempt' in row:
+                    observed = self.c.runtime.observe(row['request']['id'])
+                    if (observed.status == RuntimeStatus.NOT_STARTED and observed.stopped is True
+                            and observed.request_digest == digest(typed(WorkerRequest,row['request']))):
+                        self.settle_failure(row)  # Positive native preparation, never missing SUBMITTED telemetry.
+                        raise PersonalBlocked('WORKER_NONLAUNCH_SETTLED',
+                            'The original positive nonlaunch is settled. Resume with current authority and remaining allowances.')
+                elif (row["phase"] == "SUBMITTED" and row.get("attempt", {}).get("facts") is not None
                         and row["attempt"]["facts"]["verdict"] is None
                         and self.c.guard._snapshot(self.c.task_id, row["requirement"])[2]["active"] is None):
                     self.settle_failure(row)  # Original settled facts before current material admission.
@@ -1021,8 +1053,7 @@ class PersonalWorkers:
                 self.fence()
                 role, limit = ROLES[purpose]
                 records = self.records()
-                if sum(ROLES[r["purpose"]][1] == limit and not (r["phase"] == "SETTLED"
-                        and r["attempt"]["facts"]["dispatch"] == "NOT_DISPATCHED") for r in records) >= self.c.personal.plan["window"][limit]:
+                if self.role_usage(records)[limit] >= self.c.personal.plan["window"][limit]:
                     raise PersonalBlocked("PERSONAL_ROLE_BUDGET_EXHAUSTED", "The approved personal role budget is exhausted.",
                         subreason="ROLE_BUDGET_EXHAUSTED")
                 caps = self.c.runtime.capabilities()

@@ -348,9 +348,9 @@ class AutonomousTrack:
             require(observed["local_owner"] and row is not None and row["id"] == self.window.id
                     and row["config"] == self.configuration and self.window.issued_at <= c.clock() < self.window.expires_at,
                     "Same current finite window and actual new owner required")
-            require(not c._quiesce(None) and not self._ticket_stops() and not any(e["status"] != "OBSERVED" for e in
+            require(not c._quiesce(None) and not self._ticket_stops() and not any(not c.guard.settled_action(e) for e in
                 observed["state"]["execution"]["ticket_effects"].values()), "Unknown ticket/runtime effects refuse adoption")
-            require(all(a["status"] == "OBSERVED" for a in observed["state"]["execution"]["actions"].values())
+            require(all(c.guard.settled_action(a) for a in observed["state"]["execution"]["actions"].values())
                     and all(j["status"] in ("COMPLETE", "CANCELLED") for t in observed["state"]["execution"]["tasks"].values()
                             for j in t["jobs"].values()), "Reconcile every prior assignment/effect before adoption")
             for spec in self.tasks:
