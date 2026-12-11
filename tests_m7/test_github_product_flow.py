@@ -251,11 +251,12 @@ class ProductFlowTests(ProductFixture):
 
     def test_unique_draft_retained_across_source_correction(self):
         pull = self.draft()
+        current_request = self.job["request_id"]
+        self.assignment, self.job = self.conductor._job(self.admission, Role.COORDINATION, self.generation)
+        self.assertEqual(self.job["request_id"], current_request)
         original = self.conductor._task(self.admission)["revision"]
-        self.job.update(receipt="fixture:pending-correction", result=data(WorkerResult(Outcome.UNKNOWN, False, (), "Correction required")))
-        self.conductor._deliver(self.admission, self.assignment, self.job, Outcome.UNKNOWN)
-        self.conductor._measured(self.admission, self.job, Outcome.UNKNOWN)
-        self.conductor.journal.change(lambda e, s, t: e["tasks"][key(self.admission.task_id)]["jobs"][self.assignment].update(status="COMPLETE"))
+        self.assignment = self.conductor._effect_parent(self.admission, self.job)
+        self.conductor.journal.retire_coordination(self.admission.task_id, self.assignment)
         self.runtime.serial_corrections = True
         self.conductor._develop(self.admission, self.generation)
         self.conductor._review(self.admission, self.generation)
@@ -266,6 +267,12 @@ class ProductFlowTests(ProductFixture):
         self.server.pulls[0]["head"]["sha"] = revised
         self.assignment, self.job = self.conductor._job(self.admission, Role.COORDINATION, self.generation)
         self.assertEqual(self.draft(), pull)
+        actions = self.conductor.journal.inspect()["state"]["execution"]["actions"]
+        self.assertTrue(any(a["operation"] == Operation.PUSH and a["revision"] == revised
+            and a["status"] == "OBSERVED" and a["observation"]["status"] == "PRESENT"
+            and a["observation"]["revision"] == revised for a in actions.values()))
+        current_source = self.conductor._task(self.admission)["source_ref"]
+        self.assertEqual(self.projects["one"].git_port.remote_revision(current_source), revised)
         self.assertTrue(self.flow.qualify_review(self.admission, self.job, self.generation))
         self.assertEqual(len(self.server.pulls), 1)
         self.assertEqual(len(self.mutations("POST")), 1)
