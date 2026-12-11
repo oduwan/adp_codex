@@ -235,8 +235,9 @@ class GeneralLifecycleCorrections(unittest.TestCase):
                     result = c.resume((f.admission,), maximum_parallel=1, authorized=True)
                 self.assertEqual(result['status'], 'STOPPED', result)
                 reason = result['tasks'][f.admission.task_id]['reason']
-                self.assertIn('Current project review requests changes' if mode == 'changes_requested'
-                    else 'Project review inventory incomplete', reason)
+                self.assertIn({'changes_requested':'Current project review requests changes',
+                    'unavailable':'Required external observation is unavailable',
+                    'incomplete':'Project review inventory incomplete'}[mode], reason)
                 self.assertTrue(blocked_reads)
                 negative = deepcopy(self.effects(f, Operation.MERGE));self.assertEqual(len(negative), 2)
                 self.assertEqual(negative[first_id], predecessor)
