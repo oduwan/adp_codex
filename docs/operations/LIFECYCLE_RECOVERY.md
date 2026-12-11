@@ -182,6 +182,8 @@ in #121, Draft PR #62 and the private handoff.
 The manifest's `operator_corrections_r1_r4` object records **18 selected PASS
 methods per interpreter**, Python 3.11.18 and 3.12.16, plus both scaffold PASS
 results. Every method retains its actual frozen source and raw-log digest.
+Scaffold source/interpreter attribution uses the retained command/checkpoint
+record; those two raw logs contain only PASS output, without source headers.
 Selection combines applicable successful controls with targeted fixture-corrected
 reruns; both original mixed runs remain FAIL/ERROR evidence. No whole-run green
 claim or blanket requalification follows from the selected count. The original

@@ -935,6 +935,7 @@
     "scaffold": {
       "3.11": "PASS",
       "3.12": "PASS",
+      "attribution": "Source/interpreter attribution comes from the retained command/checkpoint record; each raw scaffold log contains only its PASS line and is not self-describing.",
       "source": "1db6524383f688a307420e0fd930d10bc3c0abcc"
     },
     "selected_methods_per_interpreter": 18,
