@@ -15,6 +15,7 @@ from adp.guard import ProgressGuard
 from adp.guard_types import data
 from adp.memory import Memory
 from adp.network_git import GitHubCAS, GitHubGitExecutionPort
+from adp.network_http import Response
 from adp.policy_types import Operation, Request
 from adp.product_flow import GitHubProductFlow
 from adp.project_validation import ProjectValidation, ReportedEvidence, observation_subject, policy_subject
@@ -177,8 +178,18 @@ class GeneralLifecycleCorrections(unittest.TestCase):
                 facts = f.conductor.journal.effect_prior(aid, f.guard)
                 self.assertEqual(facts['stop'], 'STOPPED')
                 self.assertEqual(facts['effect'], 'UNKNOWN' if applied else 'ABSENT')
+                if applied:
+                    # A later native veto cannot erase this authentic applied
+                    # mutation or turn its readback into new MERGE authority.
+                    f.server.review_rows = [{'id':1, 'user':{'id':73}, 'state':'CHANGES_REQUESTED', 'commit_id':revision}]
                 c = self.cold(f)
-                result = c.resume((f.admission,), maximum_parallel=1, authorized=True)
+                authorize = f.flow.authorize_effect
+                def no_merge_dispatch(admission, job, generation, provider, plan):
+                    if applied and plan.request.operation == Operation.MERGE:
+                        raise AssertionError('Applied MERGE reconciliation requested new dispatch authority')
+                    return authorize(admission, job, generation, provider, plan)
+                with patch.object(f.flow, 'authorize_effect', no_merge_dispatch):
+                    result = c.resume((f.admission,), maximum_parallel=1, authorized=True)
                 self.assertEqual(result['status'], 'COMPLETE', result)
                 self.assert_complete(f, review, workers, pull, revision)
                 self.assertEqual(self.effects(f, Operation.PR), original_creation)
@@ -186,6 +197,9 @@ class GeneralLifecycleCorrections(unittest.TestCase):
                 self.assertEqual(len(merged), 1 if applied else 2)
                 if applied:
                     self.assertEqual(merged[aid]['effect']['permit']['token'], token)
+                    facts = c.journal.effect_prior(aid, f.guard)
+                    self.assertEqual((facts['stop'], facts['effect']), ('STOPPED', 'PRESENT'))
+                    self.assertFalse(c.journal._response_path(aid).exists())
                 else:
                     self.assertEqual(merged[aid], row)
                     successor = next(a for i,a in merged.items() if i != aid)
@@ -196,6 +210,81 @@ class GeneralLifecycleCorrections(unittest.TestCase):
                     settled = state['progress_guard']['requirements'][current['effect']['seed']['requirement']]['last']['settlement']
                     self.assertEqual(settled['lineage']['logical_step'], row['effect']['logical_step'])
                     self.assertEqual(settled['lineage']['ordinal'], 1 if current['effect']['predecessor'] is None else 2)
+
+    def test_current_native_review_fence_on_cold_merge_successor(self):
+        for mode in ('changes_requested', 'unavailable', 'incomplete'):
+            with self.subTest(mode=mode):
+                f = self.fixture();review = self.ready(f)
+                workers, pull, revision = f.runtime.dispatch_count, f.server.pulls[0]['id'], f.conductor._task(f.admission)['revision']
+                target, refused = self.refuse(f, Operation.MERGE)
+                with target, self.assertRaises((ADPError, OSError)):f.flow.advance(f.admission, f.generation)
+                self.assertEqual(len(refused), 1)
+                first = deepcopy(self.effects(f, Operation.MERGE));self.assertEqual(len(first), 1)
+                first_id, predecessor = next(iter(first.items()))
+                original_creation = deepcopy(self.effects(f, Operation.PR))
+                veto = {'id':1, 'user':{'id':73}, 'state':'CHANGES_REQUESTED', 'commit_id':revision}
+                f.server.review_rows = [veto] if mode != 'incomplete' else [veto, deepcopy(veto)]
+                request = f.server.request;blocked_reads = []
+                def inventory(method, path, body=None, **kw):
+                    if method == 'GET' and '/reviews?' in path:
+                        blocked_reads.append(path)
+                        if mode == 'unavailable':return Response(503, b'{}')
+                    return request(method, path, body, **kw)
+                c = self.cold(f)
+                with patch.object(f.server, 'request', inventory):
+                    result = c.resume((f.admission,), maximum_parallel=1, authorized=True)
+                self.assertEqual(result['status'], 'STOPPED', result)
+                reason = result['tasks'][f.admission.task_id]['reason']
+                self.assertIn('Current project review requests changes' if mode == 'changes_requested'
+                    else 'Project review inventory incomplete', reason)
+                self.assertTrue(blocked_reads)
+                negative = deepcopy(self.effects(f, Operation.MERGE));self.assertEqual(len(negative), 2)
+                self.assertEqual(negative[first_id], predecessor)
+                successor_id, successor = next((i,a) for i,a in negative.items() if i != first_id)
+                self.assertEqual(successor['effect']['predecessor'], predecessor['effect']['permit']['token'])
+                facts = c.journal.effect_prior(successor_id, f.guard)
+                self.assertEqual((facts['dispatch'], facts['stop'], facts['effect']), ('NOT_DISPATCHED', 'NOT_STARTED', 'NONE'))
+                self.assertEqual(sum(m == 'PUT' for m,_,_ in f.server.calls), 0)
+                self.assertEqual(len(f.server.comments), 0)
+                self.assertEqual(c._task(f.admission)['review'], review)
+                self.assertEqual(f.runtime.dispatch_count, workers)
+                self.assertEqual(self.effects(f, Operation.PR), original_creation)
+                f.server.review_rows = [veto, {'id':2, 'user':{'id':73}, 'state':'APPROVED', 'commit_id':revision}]
+                c = self.cold(f)
+                result = c.resume((f.admission,), maximum_parallel=1, authorized=True)
+                self.assertEqual(result['status'], 'COMPLETE', result)
+                self.assert_complete(f, review, workers, pull, revision)
+                rows = self.effects(f, Operation.MERGE);self.assertEqual(len(rows), 3)
+                for identifier, original in negative.items():self.assertEqual(rows[identifier], original)
+                selected = next(a for i,a in rows.items() if i not in negative)
+                self.assertEqual(selected['effect']['predecessor'], successor['effect']['permit']['token'])
+                state, _ = f.memory._read_ref(selected['effect']['facts_checkpoint'])
+                settled = state['progress_guard']['requirements'][selected['effect']['seed']['requirement']]['last']['settlement']
+                self.assertEqual(settled['lineage']['ordinal'], 3)
+
+    def test_native_review_change_after_final_ready_read_blocks_initial_merge(self):
+        f = self.fixture();review = self.ready(f)
+        workers = f.runtime.dispatch_count
+        read = f.forge.pull;changed = [];reviews = f.forge.reviews;inventories = []
+        def current_reviews(*args, **kwargs):
+            result = reviews(*args, **kwargs);inventories.append(deepcopy(result));return result
+        def ready_read(*args, **kwargs):
+            item = read(*args, **kwargs)
+            if not changed and any(a['status'] == 'SUBMITTED' for a in self.effects(f, Operation.MERGE).values()):
+                self.assertTrue(inventories, 'The first mutation validation must already have qualified native reviews')
+                changed.append(True)
+                f.server.review_rows = [{'id':1, 'user':{'id':73}, 'state':'CHANGES_REQUESTED',
+                    'commit_id':f.conductor._task(f.admission)['revision']}]
+            return item
+        with patch.object(f.forge, 'pull', ready_read), patch.object(f.forge, 'reviews', current_reviews):
+            with self.assertRaisesRegex(ADPError, 'Current project review requests changes'):
+                f.flow.advance(f.admission, f.generation)
+        self.assertEqual(changed, [True]);self.assertEqual(inventories[0], ())
+        self.assertEqual(inventories[-1][0]['state'], 'CHANGES_REQUESTED')
+        self.assertEqual(sum(m == 'PUT' for m,_,_ in f.server.calls), 0)
+        self.assertEqual(len(f.server.comments), 0)
+        self.assertEqual(f.runtime.dispatch_count, workers)
+        self.assertEqual(f.conductor._task(f.admission)['review'], review)
 
     def test_bound_ready_pr_requires_original_claim_before_merge(self):
         f = self.fixture();review = self.ready(f)

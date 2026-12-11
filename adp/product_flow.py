@@ -235,6 +235,18 @@ class GitHubProductFlow:
         if plan.request.operation == Operation.MERGE:
             require(profile.merge_envelope == "HEAD_ATOMIC_BASE_OBSERVED"
                     and plan.payload.method in profile.methods, "Native merge envelope changed")
+            c = self.conductor
+            task, project, pull = c._task(admission), c._project(admission), self._flow(admission)["pull"]
+            require(pull is not None, "Existing PR required")
+            reviews = project.forge.reviews(pull, task["revision"])
+            require(reviews is not None, "Project review inventory incomplete")
+            # Every new mutation, including a successor, needs the existing
+            # current native review authority. Applied-effect readback never
+            # enters this dispatch boundary.
+            c._grant("github-product/reviews", digest({"plan": data(plan), "pull": pull, "reviews": reviews,
+                "independent": task["review"]}), context={"reviews": reviews, "independent": task["review"]})
+            require(not any(r["commit_id"] == task["revision"] and r["state"] == "CHANGES_REQUESTED" for r in reviews),
+                    "Current project review requests changes")
         return profile
 
     def checks(self, admission, job, generation, phase, *, _permit=None):
@@ -579,14 +591,6 @@ class GitHubProductFlow:
             self._save(admission, phase="WAITING_HUMAN_APPROVAL")
             return "WAITING_HUMAN_APPROVAL"
         require(item["state"] == "open" or item["merged"], "PR is closed without merge")
-        reviews = project.forge.reviews(pull, task["revision"])
-        require(reviews is not None, "Project review inventory incomplete")
-        # External review requirements and canonical authorship are assessed by
-        # the same independent authority, over the actual provider inventory.
-        c._grant("github-product/reviews", digest({"plan": data(plan), "pull": pull, "reviews": reviews,
-            "independent": task["review"]}), context={"reviews": reviews, "independent": task["review"]})
-        require(not any(r["commit_id"] == task["revision"] and r["state"] == "CHANGES_REQUESTED" for r in reviews),
-                "Current project review requests changes")
         # Freshly observe every required phase immediately before acceptance.
         for phase in Phase:
             gate = self.checks(admission, job, generation, phase)

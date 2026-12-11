@@ -205,3 +205,17 @@ correction is **CORRECTION_REVIEW_READY for #121 only**, pending the operator
 decision. Keep #121 open.
 No #122 work, package qualification, installation, live pilot/Worker/publication,
 reset, actual target acceptance, merge or release ran. Full #58 remains deferred.
+
+## R1a current native review boundary
+
+Every genuinely new MERGE, including an eligible physical successor, uses the
+existing native review inventory and `github-product/reviews` authority at
+`authorize_effect`, immediately before mutation. The initial-stage duplicate
+check is removed. Unavailable/incomplete inventory and current-SHA
+`CHANGES_REQUESTED` remain refusals under the existing policy. A later legitimate
+native approval may permit a successor only within the original three attempts.
+
+Original applied MERGE observation/accounting returns before this dispatch
+boundary. A later review change cannot erase authentic applied facts or demand
+fresh MERGE dispatch authority merely for exact reconciliation. No policy,
+review Worker, persistent field, counter or recovery mechanism is added.
