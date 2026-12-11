@@ -164,3 +164,8 @@ or episode restrictions, authentic native stop, or MERGE timing requirements.
 The earlier evidence manifest remains attributed to its original committed
 sources. Correction results and exact review revision are recorded separately at
 the correction handback; they do not imply blanket requalification or #122 work.
+The new composed general fixture explicitly admits its original finite 3600s
+task allowance before activity, through the actual clock authority. Existing
+per-attempt, native transport and cleanup watchdogs are unchanged. The earlier
+300s development task/attempt exhaustion results remain private ERROR evidence;
+these controls make no timing or 300s lifecycle performance claim.

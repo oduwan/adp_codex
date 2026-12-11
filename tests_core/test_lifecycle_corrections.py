@@ -26,6 +26,14 @@ class GeneralLifecycleCorrections(unittest.TestCase):
     def fixture(self, *, post=False, maximum_observations=4, result_maximum_age=None):
         """Existing controlled forge and real Git/CAS, with explicit project reads."""
         f = native_effects.GeneralReportCorrection('runTest');f.setUp();self.addCleanup(f.doCleanups)
+        # One original finite task window for this composed fixture. Individual
+        # execution and native watchdogs retain their existing settings.
+        self.assertNotIn('execution_clock', f.memory.observation()['tasks'][key(f.admission.task_id)])
+        operands = {'allowance_ms':3600000}
+        proof = f.authority.grant(purpose='task-clock/admit',
+            subject=f.guard.clock_subject(f.admission.task_id, 'admit', operands))
+        admitted = f.guard.task_clock(f.admission.task_id, 'admit', operands, proof)
+        self.assertEqual((admitted['allowance_ms'], admitted['charged_ms'], admitted['open']), (3600000, 0, None))
         factory = f.projects['one'].policy_factory
         def merge_capable(admission, safety):
             provider = factory(admission, safety);snapshot = provider.adapter.inspect()
@@ -120,6 +128,7 @@ class GeneralLifecycleCorrections(unittest.TestCase):
         return patch.object(f.server, 'request', denied), refused
 
     def assert_complete(self, f, review, workers, pull, revision):
+        self.assertEqual(f.memory.observation()['tasks'][key(f.admission.task_id)]['execution_clock']['allowance_ms'], 3600000)
         self.assertEqual(f.conductor._task(f.admission)['stage'], 'COMPLETE')
         self.assertEqual(f.conductor._task(f.admission)['review'], review)
         self.assertEqual(f.conductor._task(f.admission)['revision'], revision)
@@ -285,6 +294,7 @@ class GeneralLifecycleCorrections(unittest.TestCase):
             observed = f.memory.observation();task = observed['state']['execution']['tasks'][key(f.admission.task_id)]
             self.assertTrue(all(j['status'] == 'COMPLETE' for j in task['jobs'].values()))
             self.assertTrue(all(a['status'] != 'pending' for a in observed['tasks'][key(f.admission.task_id)]['assignments'].values()))
+            self.assertEqual(observed['tasks'][key(f.admission.task_id)]['execution_clock']['allowance_ms'], 3600000)
             self.assertIsNone(f.guard._snapshot(f.admission.task_id, identifier)[2]['active'])
             self.assertEqual(f.guard._snapshot(f.admission.task_id, identifier)[2]['counters'], counters)
             for aid, old in retired:self.assertEqual(task['jobs'][aid], old)

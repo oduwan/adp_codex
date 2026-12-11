@@ -30,6 +30,8 @@ class ReportHistoryCorrection(TrackFixture):
         identity = next(i for i,o in self.c.track.originals.items() if o.issue.number == 1)
         accepted = self.c.track.accepted(identity, transport=self.http, runtime=self.runtime)
         accepted_bytes = deepcopy(accepted)
+        receipt_path = self.c.track.completion_path(identity)
+        receipt_bytes = receipt_path.read_bytes()
         workers = deepcopy(self.c.workers.records())
         launches = len(self.requests)
         report = PersonalReport(self.c, transport=self.http)
@@ -98,6 +100,15 @@ class ReportHistoryCorrection(TrackFixture):
         self.assertEqual(self.c.track.next(report, choices, reviewed=proposed_next['approval'],
             setup_approval=proposed_next['setup_approval'], authorized=True)['status'], 'NEXT_ALREADY_ENROLLED')
         self.assertEqual(len(self.c.track.links()), 2)
+        child = load_state(choices.directory)
+        inspector = ProductCoordinator(child, self.transport, None, runtime=self.runtime, clock=lambda:self.now)
+        parent_checkpoint = self.c.memory.observation()['checkpoint']
+        child_checkpoint = inspector.memory.observation()['checkpoint']
+        self.assertIsNone(self.c.memory.observation()['state']['owner'])
+        self.assertEqual(inspector.track.accepted(identity, transport=self.http, runtime=self.runtime), accepted_bytes)
+        self.assertEqual(self.c.memory.observation()['checkpoint'], parent_checkpoint)
+        self.assertEqual(inspector.memory.observation()['checkpoint'], child_checkpoint)
+        self.assertEqual(receipt_path.read_bytes(), receipt_bytes)
         self.assertEqual(self.c.workers.records(), workers)
         self.assertEqual(len(self.requests), launches)
         self.assertEqual((len(self.all_pulls), len(self.all_comments)), (1, 1))
