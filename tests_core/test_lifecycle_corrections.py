@@ -9,6 +9,7 @@ from unittest.mock import patch
 from adp.conductor import Conductor
 from adp.discovery_schema import digest
 from adp.errors import ADPError
+from adp.execution_memory import EffectReceiptError
 from adp.github_product import GitHubProductForge
 from adp.guard import ProgressGuard
 from adp.guard_types import data
@@ -146,14 +147,25 @@ class GeneralLifecycleCorrections(unittest.TestCase):
                 workers, pull, revision = f.runtime.dispatch_count, f.server.pulls[0]['id'], f.conductor._task(f.admission)['revision']
                 original_creation = deepcopy(self.effects(f, Operation.PR))
                 if applied:
-                    f.server.loss = 'after'
-                    with self.assertRaises((ADPError, OSError)):f.flow.advance(f.admission, f.generation)
+                    retain = f.conductor.journal.retain_response
+                    def lost_merge_response(identifier, expected, *args, **kwargs):
+                        if expected['operation'] == Operation.MERGE:
+                            raise EffectReceiptError('Controlled parent loss before merge response retention')
+                        return retain(identifier, expected, *args, **kwargs)
+                    with patch.object(f.conductor.journal, 'retain_response', lost_merge_response), self.assertRaises(EffectReceiptError):
+                        f.flow.advance(f.admission, f.generation)
                 else:
                     target, refused = self.refuse(f, Operation.MERGE)
                     with target, self.assertRaises((ADPError, OSError)):f.flow.advance(f.admission, f.generation)
                     self.assertEqual(len(refused), 1)
                 original = deepcopy(self.effects(f, Operation.MERGE));self.assertEqual(len(original), 1)
                 aid, row = next(iter(original.items()));token = row['effect']['permit']['token']
+                if applied:
+                    self.assertEqual(row['status'], 'SUBMITTED')
+                    self.assertTrue(f.server.pulls[0]['merged'])
+                    self.assertEqual(sum(m == 'PUT' for m,_,_ in f.server.calls), 1)
+                    self.assertEqual(f.service._effect_record(aid)['final_request']['status'], 'STOPPED')
+                    self.assertFalse(f.conductor.journal._response_path(aid).exists())
                 facts = f.conductor.journal.effect_prior(aid, f.guard)
                 self.assertEqual(facts['stop'], 'STOPPED')
                 self.assertEqual(facts['effect'], 'UNKNOWN' if applied else 'ABSENT')
