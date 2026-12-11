@@ -137,6 +137,10 @@ class GitHubProductFlow:
             and not c.journal.retired_effect(i,c.guard)]
         require(len(creations) == 1, 'Bound PR lacks its exact successful creation')
         identifier, creation = creations[0]
+        claim = dict(intent=identifier, generation=creation['generation'], payload=digest(creation['payload']),
+            operation=creation['operation'], repository=project.forge.repository_id)
+        c.journal._claim(identifier, creation,
+            (project.forge.service.target, project.forge._claim_path(identifier), claim))
         item = project.forge.pull(pull, revision=task['revision'], source_ref=task['source_ref'],
             base_ref=creation['payload']['base_ref'])
         require(item is not None and item.get('title') == creation['payload']['title']
@@ -610,7 +614,8 @@ class GitHubProductFlow:
         if task["kind"] == "INTERNAL":
             return None
         flow = self._flow(admission)
-        require(flow["pull"] is not None and flow["phase"] in ("MERGED", "WAITING_HUMAN_APPROVAL", "COMPLETE"),
+        require(flow["pull"] is not None and (flow['merge_result'] is not None
+                or flow["phase"] in ("MERGED", "WAITING_HUMAN_APPROVAL", "COMPLETE")),
                 "No completed substantive product disposition")
         body = f"Implemented {admission.summary}\n\nProject checks and independent review qualified {task['revision']}.\n{flow['pull']['url']}"
         body += (f"\nMerged as {flow['merge_result']}." if flow["merge_result"] else "\nMerge awaits project human approval.")

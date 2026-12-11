@@ -177,6 +177,49 @@ class GeneralLifecycleCorrections(unittest.TestCase):
                     self.assertEqual(settled['lineage']['logical_step'], row['effect']['logical_step'])
                     self.assertEqual(settled['lineage']['ordinal'], 1 if current['effect']['predecessor'] is None else 2)
 
+    def test_bound_ready_pr_requires_original_claim_before_merge(self):
+        f = self.fixture();review = self.ready(f)
+        workers = f.runtime.dispatch_count
+        creation = deepcopy(self.effects(f, Operation.PR))
+        identifier = next(iter(creation))
+        claim = f.forge._claim_path(identifier);original = claim.read_bytes()
+        for missing in (True, False):
+            if missing:claim.unlink()
+            else:claim.write_bytes(b'{}')
+            try:
+                with self.assertRaises((ADPError, OSError)):f.flow.advance(f.admission, f.generation)
+                self.assertEqual(self.effects(f, Operation.PR), creation)
+                self.assertEqual(self.effects(f, Operation.MERGE), {})
+                self.assertEqual(sum(m == 'PUT' for m,_,_ in f.server.calls), 0)
+                self.assertEqual(f.runtime.dispatch_count, workers)
+            finally:
+                claim.write_bytes(original);claim.chmod(0o600)
+        self.assertEqual(f.flow.advance(f.admission, f.generation), 'COMPLETE')
+        self.assertEqual(f.conductor._task(f.admission)['review'], review)
+        self.assertEqual((len(f.server.pulls), len(f.server.comments)), (1, 1))
+
+    def test_report_unavailable_refresh_preserves_merge_then_cold_resume_finishes(self):
+        f = self.fixture(maximum_observations=5);review = self.ready(f)
+        target, refused = self.refuse(f, Operation.REPORT)
+        with target, self.assertRaises((ADPError, OSError)):f.flow.advance(f.admission, f.generation)
+        self.assertEqual(len(refused), 1)
+        merged = f.flow._flow(f.admission)['merge_result']
+        workers, pull, revision = f.runtime.dispatch_count, f.server.pulls[0]['id'], f.conductor._task(f.admission)['revision']
+        f.now += 6;f.native_unavailable = True
+        with self.assertRaises(ADPError):f.flow.advance(f.admission, f.generation)
+        self.assertEqual(f.flow._flow(f.admission)['phase'], 'PENDING_VALIDATION')
+        self.assertEqual(f.flow._flow(f.admission)['merge_result'], merged)
+        self.assertEqual(f.conductor._task(f.admission)['review'], review)
+        self.assertEqual(len(f.server.comments), 0)
+        negative = deepcopy(self.effects(f, Operation.REPORT))
+        self.assertEqual(len(negative), 2)
+        f.native_unavailable = False
+        c = self.cold(f)
+        self.assertEqual(c.resume((f.admission,), maximum_parallel=1, authorized=True)['status'], 'COMPLETE')
+        self.assert_complete(f, review, workers, pull, revision)
+        for identifier, original in negative.items():self.assertEqual(self.effects(f, Operation.REPORT)[identifier], original)
+        self.assertEqual(len(self.effects(f, Operation.REPORT)), 3)
+
     def test_stale_same_material_ci_rebinds_final_merge_or_report_on_third_attempt(self):
         for operation in (Operation.MERGE, Operation.REPORT):
             with self.subTest(operation=operation):
