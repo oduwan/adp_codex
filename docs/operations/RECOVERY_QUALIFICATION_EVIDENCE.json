@@ -269,6 +269,7 @@
     "commit": "da77383d5b12b61b08b960eeb1c9c572560611bf",
     "format_patch_sha256": "d1d830eb6a4fae6dc026e6ea203ea0cb0be03eca2bd1fb7f9d604821b81ba958"
   },
+  "exact_private_command_record_sha256": "276f28d2a8716fb4ee94a962bac005e6e26e307bf47ca7b70649066dfd1e1d2c",
   "findings": [
     {
       "accepted_disposition_or_residual": "A retained Code replan; D Worker stages; F actual history controls",
@@ -667,6 +668,12 @@
     }
   ],
   "production_tree": "3c61a3b88bba74c256f35b48cda8e1a49d12cc54",
+  "retained_log_integrity": {
+    "hashed": 62,
+    "hashed_without_prior_expected_digest": 10,
+    "mismatches": 0,
+    "prior_expected_digest_matches": 52
+  },
   "reused_logs": [
     {
       "expected_digest_checked": true,
@@ -1685,6 +1692,28 @@
       "sha256": "968134e02b0510c28410b8fe1a57d4d9d4f8f518071bed0ceb8ab7b738b01e19"
     }
   ],
+  "scaffold": [
+    {
+      "evidence_id": "scaffold-311.log",
+      "exit_status": 0,
+      "outcome": "PASS",
+      "python": "3.11.18 (main, Dec  1 2026, 15:54:26) [Clang 23.1.3 ]",
+      "sha256": "90ec40eb15c0b50dfcc9762b74aa7325e27fded26e8ca958fd62481a90f6133b",
+      "source": "07adce7686da5091804934c5f6167e9b6a90890a",
+      "unit_methods": 5,
+      "validator": "PASS"
+    },
+    {
+      "evidence_id": "scaffold-312.log",
+      "exit_status": 0,
+      "outcome": "PASS",
+      "python": "3.12.16 (main, Dec  1 2026, 15:53:36) [Clang 23.1.3 ]",
+      "sha256": "aaa75b49302c1f815724b7f8fa68f5f77afa8b8c4c98a8f9df77c9791cc343b7",
+      "source": "07adce7686da5091804934c5f6167e9b6a90890a",
+      "unit_methods": 5,
+      "validator": "PASS"
+    }
+  ],
   "scope": "Final composed engineering qualification; no accepted production changes",
   "selected_lifecycle_evidence": {
     "3.11": {
@@ -1714,8 +1743,9 @@
         "status": "PASS"
       },
       "test_lifecycle_consumers.GeneralConsumers.test_existing_productflow_settled_parents_and_all_effect_predecessors_complete_once": {
-        "accepted_group": "original_51",
-        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "accepted_group": "R1_R4_18",
+        "evidence": "frozen-1db-all-311.log",
+        "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
         "status": "PASS"
       },
       "test_lifecycle_consumers.LocalHistoryConsumers.test_safe_local_predecessor_survives_wait_status_and_expired_cancel": {
@@ -1729,8 +1759,9 @@
         "status": "PASS"
       },
       "test_lifecycle_consumers.TrackHistoryConsumers.test_authentic_unsuccessful_roster_survives_acceptance_history_and_interrupted_next": {
-        "accepted_group": "original_51",
-        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "accepted_group": "R1_R4_18",
+        "evidence": "frozen-1db-all-311.log",
+        "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
         "status": "PASS"
       },
       "test_lifecycle_corrections.GeneralLifecycleCorrections.test_current_native_review_fence_on_cold_merge_successor": {
@@ -1743,6 +1774,12 @@
         "accepted_group": "R1a_4",
         "evidence_id": "frozen-e41-311.log",
         "source": "e41f78a88ed06e43dacd83f34affe5dbd6f56b51",
+        "status": "PASS"
+      },
+      "test_lifecycle_report_correction.ReportHistoryCorrection.test_native_applied_report_without_response_reconciles_then_history_and_next": {
+        "accepted_group": "R1_R4_18",
+        "evidence": "frozen-1db-all-311.log",
+        "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
         "status": "PASS"
       }
     },
@@ -1773,8 +1810,9 @@
         "status": "PASS"
       },
       "test_lifecycle_consumers.GeneralConsumers.test_existing_productflow_settled_parents_and_all_effect_predecessors_complete_once": {
-        "accepted_group": "original_51",
-        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "accepted_group": "R1_R4_18",
+        "evidence": "frozen-1db-remaining-312.log",
+        "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
         "status": "PASS"
       },
       "test_lifecycle_consumers.LocalHistoryConsumers.test_safe_local_predecessor_survives_wait_status_and_expired_cancel": {
@@ -1788,8 +1826,9 @@
         "status": "PASS"
       },
       "test_lifecycle_consumers.TrackHistoryConsumers.test_authentic_unsuccessful_roster_survives_acceptance_history_and_interrupted_next": {
-        "accepted_group": "original_51",
-        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "accepted_group": "R1_R4_18",
+        "evidence": "frozen-1db-remaining-312.log",
+        "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
         "status": "PASS"
       },
       "test_lifecycle_corrections.GeneralLifecycleCorrections.test_current_native_review_fence_on_cold_merge_successor": {
@@ -1802,6 +1841,12 @@
         "accepted_group": "R1a_4",
         "evidence_id": "frozen-e41-312.log",
         "source": "e41f78a88ed06e43dacd83f34affe5dbd6f56b51",
+        "status": "PASS"
+      },
+      "test_lifecycle_report_correction.ReportHistoryCorrection.test_native_applied_report_without_response_reconciles_then_history_and_next": {
+        "accepted_group": "R1_R4_18",
+        "evidence": "frozen-6df-r3-312.log",
+        "source": "6df71d9bcd594335b72e76021756cbf22e13ee27",
         "status": "PASS"
       }
     }

@@ -47,10 +47,15 @@ method reruns PASS. No production change or weakened assertion follows. Exact
 sources, log hashes, recorded fixture counts and source reuse are in
 [the manifest](RECOVERY_QUALIFICATION_EVIDENCE.json).
 
+Both scaffold validators and five scaffold unit methods per interpreter PASS at
+`07adce7686da5091804934c5f6167e9b6a90890a`; later evidence-only descendants retain
+production/test correspondence and unchanged validated link structure.
+
 ## Reused owner evidence
 
 No B–F suite is rerun or summed into a new green denominator. The manifest
-retains 62 checked raw-log hashes, original mixed outcomes and exact source
+retains 62 raw-log hashes (52 compared with prior expected digests; ten newly
+hashed without prior expected digests), original mixed outcomes and exact source
 correspondence. Earlier shared-contract Open labels and F stop/issue statuses
 remain historical at their named checkpoints; current operator acceptance
 supersedes their status without rewriting evidence.
