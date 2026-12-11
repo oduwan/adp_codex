@@ -10,10 +10,11 @@ from pathlib import Path
 import re
 import secrets
 
+from .personal_read_frame import qualified as historical_operation
 from .config import Config
 from .discovery_schema import digest, typed
 from .errors import ADPError
-from .execution_memory import ExecutionJournal, invocation_lock
+from .execution_memory import ExecutionJournal, EffectReceiptError, invocation_lock
 from .execution_policy import ReservedSafety
 from .execution_types import ExternalObservation
 from .github_product import DelegationProfile, GitHubProductForge, delegation_subject
@@ -21,15 +22,14 @@ from .guard import ProgressGuard
 from .guard_schema import requirement_id
 from .guard_types import Action, ActionKind, DecisionKind, Observation, Outcome, Permit, Requirement, data
 from .network_git import GitHubCAS, GitHubPolicyAdapter
-from .personal_ci import native_inventory, prescribed_checks
+from .personal_ci import github_ci_required, native_inventory, not_requested, prescribed_checks
 from .personal_enrollment import governance
-from .personal_git import administration
 from .personal_github import owned_repository
 from .personal_product_http import PersonalProductTransport, PersonalProjectRead
 from .personal_product_policy import closing_directive, observe_policy, product_text
 from .github_rules import PLAN_ASSENT
 from .personal_publication import PersonalPublication, WARRANT
-from .personal_storage import LIMIT, PersonalBlocked, create_private, read_private
+from .personal_storage import LIMIT, PersonalBlocked, create_private, read_private, guard_observation
 from .policy import PolicyProvider
 from .policy_schema import sha, fingerprint
 from .policy_types import (Authorization, Effect, Operation, Permission, ProjectCheck, ProjectQualifications,
@@ -39,8 +39,9 @@ from .project_validation_github import GitHubEvidenceSource
 from .project_validation_types import EvidenceGate, EvidencePolicy, Phase, PullIdentity, RequiredCheck
 from .schema import encode, fields, key, require, string
 from .storage import atomic
+from .runtime_limits import BudgetRefusal, bind_consent, consent_limits, consent_scope, current_budget, measured, network_operation, reached
 
-TOKEN = re.compile(r"product1\.([0-9]{1,12})\.([0-9]{1,12})\.([0-9a-f]{32})\.([0-9a-f]{64})\Z")
+TOKEN = re.compile(r"product[12]\.([0-9]{1,12})\.([0-9]{1,12})\.([0-9a-f]{32})\.([0-9a-f]{64})\Z")
 ASSENT = "I reviewed the current supplied project governance and approve this exact operation without waiving any project requirement."
 ENVELOPE = "HEAD_ATOMIC_BASE_OBSERVED"
 
@@ -50,14 +51,14 @@ class PersonalProduct:
         self.c, self.personal, self.clock = coordinator, coordinator.personal, coordinator.clock
         self.publication = PersonalPublication(coordinator, transport=transport) if transport is not None else PersonalPublication(coordinator)
         self.target = self.publication.target
-        self.journal = ExecutionJournal(self.c.memory)
+        self.journal = ExecutionJournal(self.c.memory, clock=self.clock)
         self.path = self.personal.state / "product.json"
         self._writing = None
         self.active = None
         self.transport = transport or PersonalProductTransport(self.target,
             protected_roots=(self.personal.feature, Path(self.personal.plan["checkout"]["path"]),
                 self.personal.directory, Path(__file__).resolve().parents[1]), authorize_write=self.write_authorized)
-        self.service = GitHubCAS(self.target, self.transport)
+        self.service = GitHubCAS(self.target, self.transport, clock=self.clock)
         self.service.bind_control(self.c.memory.control)
         self.read = PersonalProjectRead(self.service)
         self.c.transport = self.read
@@ -66,94 +67,519 @@ class PersonalProduct:
         self.c.authority = ProductAuthority(self.c)
         self.c.guard = ProgressGuard(self.c.memory, authority=self.c.authority, clock=self.clock)
         self.guard = ProgressGuard(self.c.memory, authority=self.c.authority, clock=self.clock)
-        self.forge = GitHubProductForge(self.service, self.journal, self.c.authority)
+        self.forge = GitHubProductForge(self.service, self.journal, self.c.authority, personal=True)
+        self.forge.actor_id = self.personal.plan['owner']['account_id']
         self.cfg = Config.discover(self.personal.feature, remote=self.personal.plan["checkout"]["remote"], repository_id=self.personal.repository_id)
         self.port = self.publication.port
         self.specification = Requirement(self.c.task_id, "personal-product-effects", ("exact-effects-observed",))
         self.ci_specification = Requirement(self.c.task_id, "personal-post-pr-validation", ("prescribed-ci-qualified",))
 
-    def record(self):
-        row = read_private(self.path, optional=True)
+    @staticmethod
+    def retained_record(c, *, _observed=None):
+        row = read_private(c.personal.state / "product.json", optional=True)
+        observed = c.memory.observation() if _observed is None else _observed
         if row is None:
-            require(not any(a["operation"] in (Operation.PR, Operation.MERGE) and a["task_key"] == key(self.c.task_id)
-                for a in self.journal.inspect()["state"]["execution"]["actions"].values()),
+            require(observed["health"] == "SYNCED" and observed["state"]["schema_version"] == 3,
+                    "Execution needs synchronized explicitly upgraded memory")
+            require(not any(a["operation"] in (Operation.PR, Operation.MERGE) and a["task_key"] == key(c.task_id)
+                for a in observed["state"]["execution"]["actions"].values()),
                 "Missing product intent history cannot authorize replacement effects")
             return None
         fields(row, "schema_version setup generation intents pull gates review execution correction publications")
-        require(type(row["schema_version"]) is int and row["schema_version"] == 1
-                and row["setup"] == self.personal.intent["approval"]
-                and row["generation"] == self.c.memory.inspect()["state"]["generation"]
-                and type(row["intents"]) is list and len(row["intents"]) <= 4
-                and type(row["execution"]) is list and len(row["execution"]) <= 8
-                and type(row["gates"]) is list and len(row["gates"]) <= self.personal.plan["window"]["maximum_check_observations"]
+        require(type(row["schema_version"]) is int and row["schema_version"] == (2 if c.episode else 1)
+                and row["setup"] == c.personal.intent["approval"]
+                and row["generation"] == observed["state"]["generation"]
+                and type(row["intents"]) is list
+                and type(row["execution"]) is list
+                and type(row["gates"]) is list and len(row["gates"]) <= c.personal.plan["window"]["maximum_check_observations"]
                 and type(row["publications"]) is list and len(row["publications"]) <= 2,
                 "Product identity, generation or finite history differs")
         for intent in row["intents"]:
             fields(intent, "view approval binding action requirement reservation observation")
             require(intent["view"]["operation"] in ("PR", "MERGE")
-                    and intent["approval"] == self.token(intent["view"], intent["binding"])
-                    and intent["action"] == digest({"personal-product": intent["view"]}), "Product consent changed")
+                    and intent["approval"] == PersonalProduct.token(intent["view"], intent["binding"])
+                    and ExecutionJournal.effect_identity(observed["state"]["execution"]["actions"],
+                        intent["action"], digest({"personal-product":intent["view"]})), "Product consent changed")
             require("availability" not in intent["view"]["facts"]["policy"]
                     or intent["view"].get("plan_disabled_rules_assent") == PLAN_ASSENT,
                     "Exact product plan-disabled rules warrant is missing")
         for execution in row["execution"]:
             fields(execution, "view approval binding phase checks result reservation")
             require(execution["view"]["operation"] in ("CI", "REVIEW", "CORRECT")
-                    and execution["approval"] == self.token(execution["view"], execution["binding"])
-                    and execution["phase"] in ("PREPARED", "SUBMITTED", "COMPLETE")
+                    and execution["approval"] == PersonalProduct.token(execution["view"], execution["binding"])
+                    and execution["phase"] in ("PREPARED", "SUBMITTED", "COMPLETE", "INTERRUPTED")
                     and type(execution["checks"]) is list and len(execution["checks"]) <= 32, "Malformed retained execution")
             for check in execution["checks"]:
                 typed(RequiredCheck, check)
+            if execution["phase"] == "INTERRUPTED":
+                worker = c.worker(execution["reservation"]["request_id"])
+                require(execution["result"] == PersonalProduct.nonexecution_result(c, worker, execution, row),
+                        "Retained interrupted execution differs")
         for publication in row["publications"]:
             fields(publication, "revision action legacy")
             sha(publication["revision"]); fingerprint(publication["action"])
             require(type(publication["legacy"]) is bool, "Malformed publication history")
         return row
 
+    def record(self, *, _observed=None):
+        return self.retained_record(self.c, _observed=_observed)
+
+    @staticmethod
+    def save_record(c, row):
+        from .personal_read_frame import forbid_writes
+        forbid_writes()
+        create_private(c.personal.state)
+        atomic(c.personal.state / "product.json", encode(row, LIMIT))
+
     def save(self, row):
-        create_private(self.personal.state)
-        atomic(self.path, encode(row, LIMIT))
+        self.save_record(self.c, row)
+
+    @staticmethod
+    def nonexecution_result(c, worker, entry, row):
+        require(worker["phase"] == "RETIRED" and c.workers.settled(worker)
+                and entry["reservation"] == PersonalProduct.review_binding(worker)
+                and entry["view"]["operation"] in ("REVIEW", "CORRECT")
+                and entry["view"]["setup"] == c.personal.intent["approval"]
+                and entry["view"]["generation"] == worker["request"]["generation"]
+                and entry["approval"] == PersonalProduct.token(entry["view"], entry["binding"]),
+                "Exact interrupted operation/Worker binding differs")
+        if entry["view"]["operation"] == "REVIEW":
+            require(worker["purpose"] == "product" and entry["view"]["revision"] == worker["request"]["revision"]
+                    and entry["view"]["validation"] == worker["context"]["validation_binding"]
+                    and entry["view"]["pull"] == worker["context"]["pull"]
+                    and entry["view"].get("reassessment") == worker["context"].get("reassessment"),
+                    "Original interrupted REVIEW selection differs")
+        else:
+            correction = row["correction"]
+            require(worker["purpose"] in ("develop", "candidate", "code") and correction is not None
+                    and correction["approval"] == entry["approval"]
+                    and correction["from"] == entry["view"]["revision"]
+                    and correction["feedback"] in worker["context"]["feedback"],
+                    "Original CORRECT intent/nested Worker differs")
+            nested = worker
+            if worker["purpose"] != "develop":
+                nested = c.worker(worker["context"]["developer"])
+                require(nested["purpose"] == "develop" and nested["phase"] == "ACCOUNTED"
+                        and nested["observation"]["result"] == worker["context"]["developer_local_result"]
+                        and correction["feedback"] in nested["context"]["feedback"],
+                        "CORRECT nested source author differs")
+            attempt = nested["context"]["development_attempt"]
+            require(attempt["kind"] == "CORRECTION" and attempt["finding"] == digest(correction["feedback"])
+                    and nested["request"]["revision"] == correction["from"],
+                    "Original CORRECT source/finding differs")
+            if worker["purpose"] == "code":
+                commit = c.record()["actions"].get("commit:" + nested["request"]["id"])
+                require(commit is not None and commit["status"] == "OBSERVED"
+                        and commit["operation"] == Operation.COMMIT
+                        and commit["observation"]["revision"] == worker["request"]["revision"],
+                        "CORRECT committed source differs")
+            else:
+                require(worker["request"]["revision"] == nested["request"]["revision"], "CORRECT uncommitted source differs")
+        return {"status": "INTERRUPTED_NONEXECUTION", "operation": entry["view"]["operation"],
+            "revision": worker["request"]["revision"], "request_id": worker["request"]["id"],
+            "settlement": worker["retirement"]["settlement"], "accounting": "SETTLED_NONEXECUTION",
+            "execution_completion": "INTERRUPTED", "permission_to_continue": "NOT_GRANTED_BY_RESULT"}
+
+    @staticmethod
+    def retire_worker(c, worker):
+        """Local owner projection; cold recovery constructs no network ports."""
+        row = PersonalProduct.retained_record(c)
+        entries = [e for e in row["execution"] if e["view"]["operation"] == "REVIEW"
+            and e["reservation"] == PersonalProduct.review_binding(worker)]
+        correction = row["correction"]
+        if correction is not None and worker["purpose"] in ("develop", "candidate", "code"):
+            entries += [e for e in row["execution"] if e["view"]["operation"] == "CORRECT"
+                and e["approval"] == correction["approval"] and e["phase"] != "COMPLETE"
+                and correction["feedback"] in worker["context"]["feedback"]]
+        if not entries:
+            require(worker["purpose"] != "product", "Original Product Worker has no exact owning execution")
+            return
+        require(len(entries) == 1, "Ambiguous interrupted Product operation")
+        entry = entries[0]
+        if entry["phase"] == "INTERRUPTED":
+            return  # retained_record already authenticates the exact settlement.
+        require(entry is row["execution"][-1] and entry["phase"] == "PREPARED" and entry["result"] is None
+                and c.actions_settled()
+                and c.record()["coordination"] is None,
+                "Original Product operation or surrounding effects remain unsettled")
+        if entry["view"]["operation"] == "CORRECT":
+            require(entry["reservation"] is None and entry["view"]["revision"] == correction["from"]
+                    and worker["context"]["original"] == data(c.contract_issue())
+                    and worker["request"]["revision"] == c.record()["revision"],
+                    "Original interrupted CORRECT intent/context differs")
+            entry["reservation"] = PersonalProduct.review_binding(worker)
+        else:
+            require(digest({**row, "execution": row["execution"][:-1]}) == entry["view"]["journal"]
+                    and (entry["view"].get("reassessment") is None
+                        or row["review"] == entry["view"]["reassessment"]["request_id"]),
+                    "Original interrupted REVIEW journal/predecessor differs")
+        entry.update(phase="INTERRUPTED", result=PersonalProduct.nonexecution_result(c, worker, entry, row))
+        PersonalProduct.save_record(c, row)
+
+    @staticmethod
+    def review_binding(worker):
+        return {"request_id": worker["request"]["id"], "request_digest": digest(worker["request"]),
+            "context_digest": digest(worker["context"])}
+
+    def review_selection(self, view, worker):
+        return (view.get("reassessment") == worker["context"].get("reassessment")
+            or (view.get("reassessment") is None and worker["phase"] == "ACCOUNTED"
+                and self.record()["review"] == worker["request"]["id"]))
+
+    @staticmethod
+    def review_result(worker):
+        observed = worker["observation"]
+        result = observed["result"]
+        approved = result["approved"] and result["outcome"] == Outcome.PASS and result["criteria"] == ["product"]
+        return {"status": "PRODUCT_REVIEWED" if approved else "REQUIRES_CORRECTION" if result["outcome"] == Outcome.FAIL else "UNKNOWN",
+            "revision": worker["request"]["revision"], "request_id": worker["request"]["id"],
+            "receipt": observed["receipt"], "verdict": result, "stopped": observed["stopped"],
+            "accounting": "ACCOUNTED", "execution_completion": "COMPLETE"}
+
+    def bind_review_execution(self, approval, worker):
+        """Bind the selected original operation before dispatch/accounting."""
+        row = self.record()
+        entries = [e for e in row["execution"] if e["approval"] == approval]
+        require(len(entries) == 1, "Original Product execution is missing or ambiguous")
+        entry = entries[0]
+        view = entry["view"]
+        require(worker["purpose"] == "product" and view["operation"] == "REVIEW"
+                and entry["phase"] == "PREPARED" and entry["result"] is None
+                and view["revision"] == worker["request"]["revision"] == worker["context"]["revision"]
+                and view["generation"] == worker["request"]["generation"]
+                and view["validation"] == worker["context"]["validation_binding"]
+                and view["pull"] == worker["context"]["pull"]
+                and self.review_selection(view, worker),
+                "Selected original Product execution/context differs")
+        binding = self.review_binding(worker)
+        if worker["context"]["prompt_version"] in (7, 9):
+            policy = worker["context"]["acceptance_policy"]
+            require(policy["native_policy"] == view["facts"]["policy"]
+                    and policy["base"] == {"ref": view["facts"]["base_ref"], "sha": view["facts"]["base_sha"]},
+                    "Original Product stage policy/base changed")
+        previous = entry['reservation']
+        if previous not in (None, binding):
+            predecessor = self.c.worker(previous['request_id'])
+            require(self.c.recoverable() and worker['phase'] == 'SEED'
+                and worker.get('attempt',{}).get('predecessor') == predecessor['request']['id']
+                and predecessor['phase'] == 'SETTLED' and self.c.workers.settled(predecessor)
+                and self.c.guard.retryable(predecessor['attempt']['facts'])
+                and self.review_binding(predecessor) == previous
+                and worker['context'] == predecessor['context'],
+                'Original Product request can select only its eligible physical successor')
+        if previous != binding:
+            entry["reservation"] = binding
+            self.save(row)
+
+    def accounted_review(self, worker, entry, *, original_last):
+        """Authenticate a completed fact without asking for future Guard ALLOW."""
+        observed = self.c.workers.actual(worker)
+        current = self.c.memory.observation()
+        state, task = current["state"], current["tasks"][key(self.c.task_id)]
+        assignment = task["assignments"].get(worker["assignment"]["assignment_id"])
+        view = entry["view"]
+        require(worker["purpose"] == "product" and worker["phase"] == "ACCOUNTED"
+                and entry["reservation"] == self.review_binding(worker)
+                and view["operation"] == "REVIEW" and entry["approval"] == self.token(view, entry["binding"])
+                and view["setup"] == self.personal.intent["approval"]
+                and view["generation"] == worker["request"]["generation"] == state["generation"]
+                and view["revision"] == worker["request"]["revision"]
+                and (not original_last or view["revision"] == task["source_revision"] == self.c.revision())
+                and view["validation"] == worker["context"]["validation_binding"]
+                and view["pull"] == worker["context"]["pull"]
+                and (self.review_selection(view, worker) or (not original_last and entry["phase"] == "COMPLETE"
+                    and view.get("reassessment") is None))
+                and current["health"] == "SYNCED" and current["local_owner"]
+                and assignment is not None and assignment["status"] == "accepted"
+                and assignment["result"] == self.c.workers.result(worker),
+                "Exact accepted Product execution/result binding differs")
+        item = self.guard._get(state, task, worker["requirement"])
+        if original_last:
+            last = item["last"]
+            require(item["active"] is None and last is not None
+                    and last["context"] == worker["guard_context"]
+                    and last["action"]["hypothesis"] == "worker:" + worker["request"]["id"]
+                    and last["action"]["kind"] == ActionKind.REVIEW
+                    and last["observation"]["evidence"] == [observed.receipt]
+                    and last["observation"]["outcome"] == (Outcome.FAIL if observed.result.outcome == Outcome.PASS and not (observed.result.approved
+                            and observed.result.criteria == ("product",)) else observed.result.outcome),
+                    "Original Product Guard accounting differs")
+        return observed, self.guard._decision(worker["requirement"], state, task, item), guard_observation(item, self.clock())["disposition"]
+
+    def finalize_review(self, worker):
+        """Existing accounting hook: one save for pointer and exact completion."""
+        row = self.record()
+        if row is None:
+            return False
+        binding = self.review_binding(worker)
+        matches = [e for e in row["execution"] if e["view"]["operation"] == "REVIEW"
+            and e["reservation"] == binding and e["phase"] == "PREPARED"]
+        if not matches:
+            return False  # Old/unbound records are readable, never migrated here.
+        require(len(matches) == 1 and matches[0] is row["execution"][-1], "Unrelated or newer Product execution exists")
+        entry = matches[0]
+        observed, _, _ = self.accounted_review(worker, entry, original_last=True)
+        predecessor = (entry["view"].get("reassessment") or {}).get("request_id")
+        require(digest({**row, "execution": row["execution"][:-1]}) == entry["view"]["journal"],
+                "Approved original Product journal changed; a newer result cannot be rewound")
+        if predecessor is not None:
+            require(self.reassessment(predecessor) == entry["view"]["reassessment"], "Original reassessment predecessor differs")
+        require(entry["result"] is None, "Incomplete Product projection has a conflicting result")
+        result = self.review_result(worker)
+        row["review"] = worker["request"]["id"]
+        entry.update(phase="COMPLETE", result=result)
+        self.save(row)
+        return True
+
+    def review_response(self, entry):
+        worker = self.c.worker(entry["reservation"]["request_id"])
+        _, decision, disposition = self.accounted_review(worker, entry, original_last=False)
+        require(entry["phase"] == "COMPLETE" and entry["result"] == self.review_result(worker), "Retained Product result differs")
+        blockers = []
+        if decision.kind != DecisionKind.ALLOW:
+            blockers.append({"code": "PERSONAL_FORENSIC_RECOVERY_UNSUPPORTED" if decision.kind == DecisionKind.FORENSIC_REQUIRED
+                else "PROGRESS_GUARD_STOPPED", "subreason": disposition})
+        if self.clock() >= self.personal.plan["window"]["expires_at"]:
+            blockers.append({"code": "WINDOW_EXPIRED"})
+        if worker["request"]["revision"] != self.c.revision():
+            blockers.append({"code": "SOURCE_CHANGED"})
+        result = {**entry["result"], "progress_guard": decision.kind, "blockers": blockers,
+            "permission_to_continue": "NOT_GRANTED_BY_RESULT"}
+        if blockers:
+            result["status"] = blockers[0]["code"]
+        return result
+
+    def review_status(self):
+        """Read-only retained result and local projection, including after expiry."""
+        observed = self.c.memory.observation()
+        result = self._review_status(observed)
+        self.c.memory._view_boundary(observed)
+        return result
+
+    def _review_status(self, observed):
+        row = self.record(_observed=observed)
+        entries = [e for e in row["execution"] if e["view"]["operation"] == "REVIEW"] if row else []
+        if not entries:
+            return {"status": "NOT_RECORDED"}
+        entry = entries[-1]
+        if entry["reservation"] is None:
+            return {"status": "HISTORICAL_UNBOUND_EXECUTION", "phase": entry["phase"], "review_pointer": row["review"],
+                "permission_to_continue": "NOT_GRANTED_BY_RESULT"}
+        worker = self.c.worker(entry["reservation"]["request_id"])
+        if entry["phase"] == "INTERRUPTED":
+            return {**self.nonexecution_result(self.c, worker, entry, row), "review_pointer": row["review"]}
+        if worker["phase"] != "ACCOUNTED":
+            return {"status": "UNACCOUNTED", "phase": entry["phase"], "request_id": worker["request"]["id"]}
+        observed, decision, _ = self.accounted_review(worker, entry, original_last=entry["phase"] != "COMPLETE")
+        require(entry["phase"] != "COMPLETE" or entry["result"] == self.review_result(worker), "Retained Product result differs")
+        return {"status": "RETAINED_OBSERVATION", "verdict": data(observed.result), "receipt": observed.receipt,
+            "request_id": worker["request"]["id"], "revision": worker["request"]["revision"], "stopped": observed.stopped,
+            "accounting": "ACCOUNTED", "execution_completion": entry["phase"], "review_pointer": row["review"],
+            "projection": ("COMPLETE" if row["review"] == worker["request"]["id"] else "HISTORICAL") if entry["phase"] == "COMPLETE" else "INCOMPLETE",
+            "source_relation": "CURRENT" if worker["request"]["revision"] == self.c.revision() else "HISTORICAL",
+            "progress_guard": decision.kind, "window": "EXPIRED" if self.clock() >= self.personal.plan["window"]["expires_at"] else "ACTIVE",
+            "permission_to_continue": "NOT_GRANTED_BY_RESULT"}
 
     def initialize(self):
         row = self.record()
         if row is None:
-            row = {"schema_version": 1, "setup": self.personal.intent["approval"],
-                "generation": self.c.memory.inspect()["state"]["generation"], "intents": [], "pull": None,
+            row = {"schema_version": 2 if self.c.episode else 1, "setup": self.personal.intent["approval"],
+                "generation": self.c.memory.observation()["state"]["generation"], "intents": [], "pull": None,
                 "gates": [], "review": None, "execution": [], "correction": None, "publications": []}
             self.save(row)
+        require(not self.c.episode or row["schema_version"] == 2, "Legacy Product history is observation-only")
         return row
 
     @staticmethod
     def token(view, binding):
-        return ".".join(("product1", str(view["issued_at"]), str(view["expires_at"]), view["nonce"], digest({"view": view, "credential": binding})))
+        names = ("historical_basis",)
+        present = [name in view for name in names]
+        require(not any(present) or all(present), "Incomplete accounting writer binding")
+        return ".".join(("product2" if all(present) else "product1", str(view["issued_at"]), str(view["expires_at"]), view["nonce"], digest({"view": view, "credential": binding})))
 
-    def local(self, *, genuine=True):
-        self.c.live()
-        self.c.workers.fence()
-        require(self.c.record()["phase"] == "LOCAL_DRAFT_CODE_REVIEWED", "Finish the exact reviewed local draft first")
+    def local(self, *, genuine=True, _history_capture=None, _observed=None):
         if genuine:
-            self.c.fresh()
+            from .personal_read_frame import forbid_writes
+            forbid_writes()  # Cold admission may verify/admit canonical approval.
+        observed = _observed
+        if observed is None or genuine:
+            observed = self.c.live(_history_capture=_history_capture) if _history_capture is not None else self.c.live()
+        run = self.c.record()
+        require(run["phase"] == "LOCAL_DRAFT_CODE_REVIEWED" and run["feature_administration"] is not None,
+                "Finish the exact reviewed local draft and admitted worktree first")
+        if genuine:  # Explicit cold consent/execution entry, never nested live.
+            self.c.workers.fence()
             self.c.original_approval()
             self.c.verify_local_review()
-        require(self.port._value("rev-parse", "HEAD") == self.c.revision()
-                and not self.port._value("status", "--porcelain", "--untracked-files=all")
-                and digest(governance(self.personal.feature)) == self.personal.plan["governance_digest"],
-                "Current product source/governance changed")
-        return self.review_seal()
+            observed = self.c.memory.observation()  # These cold callbacks may checkpoint.
+        require(observed["tasks"][key(self.c.task_id)]["source_revision"] == self.c.revision(),
+                "Accepted canonical source and run revision differ")
+        return self.review_seal(_observed=observed)
 
-    def review_seal(self, *, review_worker=None):
-        state = self.c.memory.inspect()
+    def effect_state(self, intent, *, publication=False, observed=None, current=None):
+        """Original external accounting is neither presence nor new authority."""
+        observed = self.journal.inspect() if observed is None else observed
+        identifier = intent["action_id" if publication else "action"]
+        action = observed["state"]["execution"]["actions"].get(identifier)
+        reservation = intent["reservation"]
+        if reservation is None or publication and reservation["permit"] is None:
+            if intent["requirement"] is None:
+                return "PENDING", None
+            task = observed["tasks"][key(self.c.task_id)]
+            item = self.guard._get(observed["state"], task, intent["requirement"])
+            return ("UNRESOLVED_TERMINAL" if item["mode"] in ("unsafe", "operator") else "PENDING",
+                self.guard._decision(intent["requirement"], observed["state"], task, item).kind)
+        permit = typed(Permit, reservation["permit"] if publication else reservation)
+        if action is not None:
+            require(action["revision"] == intent["view"]["revision"] and action["source_ref"] == intent["view"]["source_ref"]
+                    and action["operation"] == intent["view"]["operation"], "Original predecessor source/operation differs")
+            if action["status"] == "OBSERVED":
+                binding = self.publication.effect_binding(intent, action) if publication else self.effect_binding(intent, action)
+                self.journal._claim(identifier, action, binding)
+                native = action["observation"]
+                expected = {"status": "PRESENT", "revision": action["revision"],
+                    "reference": action["target"] if publication else native["reference"],
+                    "body_digest": None if publication else digest(action["payload"]["body"])}
+                if native != expected or not publication and intent["observation"] not in (None, native):
+                    return "UNKNOWN", None
+                if not publication:
+                    row = self.report_record() if action["operation"] == "REPORT" else self.record(_observed=observed)
+                    identity = row["comment"] if action["operation"] == "REPORT" else row["pull"]
+                    if identity is None or native["reference"] != (identity["html_url"] if action["operation"] == "REPORT" else identity["url"]):
+                        return "UNKNOWN", None
+        return self.journal.effect_accounting(identifier, self.guard, permit,
+            "personal:published:" + identifier if publication else "personal:" + ("report" if intent["view"]["operation"] == "REPORT" else "pr") + ":" + identifier,
+            observed=observed, current=current, expected_action=reservation["action"] if publication else None)
+
+    def predecessors(self, *, current=None, _observed=None):
+        """One forward boundary over known PUSH/PR attempts, never a writer.
+
+        Current dispatch is excluded only by its exact original id/permit.
+        Historical source contexts remain valid for an ordinary correction.
+        Missing legacy attempts are not invented; known incomplete attempts stop.
+        """
+        observed = self.journal.inspect() if _observed is None else _observed
+        require(observed["local_owner"], "Current predecessor owner required")
+        row, pubs = self.record(_observed=observed), []
+        path = self.personal.state / "publication.json"
+        if path.exists():
+            pubs.append(self.publication.record(_observed=observed, _path=path))
+        for ref in row["publications"] if row else ():
+            path = self.personal.state / ("publication.json" if ref["legacy"] else "publication-revisions/" + ref["revision"] + ".json")
+            receipt = self.publication.record(_observed=observed, _path=path)
+            require(receipt is not None and receipt["action_id"] == ref["action"] and receipt["view"]["revision"] == ref["revision"],
+                    "PREDECESSOR_EVIDENCE_UNVERIFIED: publication history changed")
+            if not any(p["action_id"] == receipt["action_id"] for p in pubs):pubs.append(receipt)
+        actions = observed["state"]["execution"]["actions"]
+        require(all(a["operation"] != "PUSH" or a["task_key"] != key(self.c.task_id)
+                    or any(p["action_id"] == identifier for p in pubs) or self.journal.retired_effect(identifier,self.guard) for identifier, a in actions.items()),
+                "PREDECESSOR_EVIDENCE_UNVERIFIED: retain original PUSH intent")
+        current_id, permit = current if current is not None else (None, None)
+        intents = row["intents"] if row else []
+        coordination = self.c.record()["coordination"]
+        if coordination is not None and coordination["label"].startswith("personal-merge:"):
+            require(coordination["label"] == "personal-merge:" + str(current_id)
+                    and any(i["action"] == current_id and i["view"]["operation"] == "MERGE" for i in intents)
+                    and (permit is None or coordination["permit"] == data(permit)),
+                    "PREDECESSOR_ACCOUNTING_PENDING: MERGE")
+        require(all(a["operation"] != "PR" or a["task_key"] != key(self.c.task_id)
+                    or any(i["action"] == identifier for i in intents) for identifier, a in actions.items()),
+                "PREDECESSOR_EVIDENCE_UNVERIFIED: retain original PR intent")
+        for spec, receipts in ((self.publication.specification, pubs),
+                (self.specification, [i for i in intents if i["view"]["operation"] == "PR"])):
+            identifier = requirement_id(spec.contract, spec.gate)
+            item = observed["state"]["progress_guard"]["requirements"].get(identifier)
+            require(item is None or key(self.c.task_id) not in item["tasks"] or receipts
+                    or item["mode"] == "normal" and item["active"] is None and item["last"] is None,
+                    "PREDECESSOR_EVIDENCE_UNVERIFIED: retain original effect reservation")
+        if current is not None:
+            matches = [(p["action_id"], p["reservation"]["permit"] if p["reservation"] else None) for p in pubs]
+            matches += [(p["action"], p["reservation"]) for p in intents]
+            require((current_id, data(permit) if permit else None) in matches, "Current operation is not its exact original reservation")
+            if permit is None:
+                original = next((p for p in pubs if p["action_id"] == current_id), None)
+                publication = original is not None
+                original = original or next(p for p in intents if p["action"] == current_id)
+                if original["requirement"] is not None:
+                    task = observed["tasks"][key(self.c.task_id)]
+                    item = self.guard._get(observed["state"], task, original["requirement"])
+                    require(item["mode"] == "normal" and (item["active"] is not None
+                            or self.guard._decision(original["requirement"], observed["state"], task, item).kind == DecisionKind.ALLOW),
+                            "Current effect reservation stopped or expired")
+                    if item["active"] is not None:
+                        active = item["active"]
+                        reservation = original["reservation"]
+                        require((publication and reservation is not None and active["context"] == reservation["context"]
+                                and active["action"] == reservation["action"] and item["sequence"] == reservation["sequence"] + 1)
+                                or (not publication and active["action"]["hypothesis"] == (current_id if original["view"]["operation"] == "PR"
+                                        else "personal:personal-merge:" + current_id)
+                                    and active["action"]["actor"] == "personal:coordinator" and active["action"]["kind"] == "CHECK"),
+                                "Unrelated original effect reservation")
+                        if original["view"]["operation"] == "MERGE":
+                            require(active["action"] == coordination["action"] and active["context"] == coordination["context"]
+                                    and item["sequence"] == coordination["sequence"] + 1, "Unrelated original MERGE reservation")
+                        permit = Permit(active["id"], self.guard._decision(original["requirement"], observed["state"], task, item))
+            if permit is not None:
+                baseline = permit.decision.baseline
+                task = observed["tasks"][baseline.task_key]
+                item = self.guard._get(observed["state"], task, baseline.requirement_id)
+                active = self.guard._active(observed["state"], task, item, permit.token)
+                require(item['mode'] == 'normal', 'Current effect reservation stopped')
+                if 'lineage' in active:
+                    remaining = min(self.guard._attempt_remaining(active['dispatch_clock'] or active['preparation_clock']),
+                        self.guard._task_remaining(task,require_active=True)) / 1000
+                    if current_budget() is not None:current_budget().tighten(seconds=remaining)
+                else:
+                    require(item["sequence"] == baseline.sequence and active["started"] <= self.clock() < active["deadline"],
+                        "Current effect reservation stopped or expired")
+            current_action=actions.get(current_id)
+            unadmitted=(current_action is not None and 'effect' in current_action and current_action['effect']['permit'] is None
+                and permit is None and (current_action['status'] == 'PREPARED' or
+                    current_action['status'] == 'OBSERVED' and (current_action.get('observation') or {}).get('reference') == 'network:unadmitted')
+                and not self.forge._claim_path(current_id).exists())
+            require(current_action is None or current_action['status'] == 'SUBMITTED' or unadmitted,
+                "Only the exact unadmitted or submitted effect may be excluded")
+        selected = [(p, True) for p in pubs if p["action_id"] != current_id][-1:]
+        selected += [(p, False) for p in intents if p["view"]["operation"] == "PR" and p["action"] != current_id]
+        for intent, publication in selected:
+            if self.journal.retired_effect(intent["action_id" if publication else "action"],self.guard):continue
+            disposition, decision = self.effect_state(intent, publication=publication, observed=observed, current=permit)
+            require(disposition == "RECORDED" and decision == DecisionKind.ALLOW,
+                    "PREDECESSOR_ACCOUNTING_" + (disposition if disposition != "RECORDED" else str(decision)) + ": " + intent["view"]["operation"])
+        return observed
+
+    def history_binding(self, *, capture=None, view=None, _observed=None):
+        if not getattr(self.c, "episode", False):
+            return {}
+        from .personal_history import _reader_binding
+        if capture is None:
+            capture = {}
+            self.c.live(_history_capture=capture)
+        binding = _reader_binding(capture)
+        if view is not None:
+            row = self.record(_observed=_observed)
+            require(row is None or row["schema_version"] == 2, "Legacy Product history is observation-only")
+            require(all(view.get(k) == v for k, v in binding.items()), "Legacy or changed accounting writer; observe only")
+        return binding
+
+    def review_seal(self, *, review_worker=None, _observed=None):
+        state = self.c.memory.observation() if _observed is None else _observed
+        require(state["health"] == "SYNCED" and state["local_owner"], "Current owning review observation required")
         task, run = state["tasks"][key(self.c.task_id)], self.c.record()
+        workers = self.c.workers.records()
         reviews = []
         for name in ("original_review", "code_review"):
-            worker = self.c.worker(run[name])
+            worker = self.c.worker(run[name], _records=workers)
+            require(name != "code_review" or worker["request"]["revision"] == task["source_revision"],
+                    "Independent code review is for a different canonical SHA")
             assignment = task["assignments"].get(worker["assignment"]["assignment_id"])
             require(assignment is not None and assignment["status"] == "accepted"
                     and assignment["result"] == self.c.workers.result(worker)
                     and assignment["generation"] == state["state"]["generation"], "Canonical review assignment changed")
-            s, t, guard = self.c.guard._snapshot(self.c.task_id, worker["requirement"])
+            s, t = state["state"], task
+            guard = self.c.guard._get(s, t, worker["requirement"])
             if guard["active"] is None:
-                self.c.allowed(worker["requirement"])
+                self.c.allowed(worker["requirement"], _observed=state)
             else:
                 coordination = run["coordination"]
                 if coordination is None and review_worker is not None:
@@ -171,21 +597,25 @@ class PersonalProduct:
         return digest({"reviews": reviews, "source": task["source_revision"], "generation": state["state"]["generation"],
             "epoch": state["state"]["progress_guard"]["task_epochs"][key(self.c.task_id)]})
 
+    def original(self, *, _capture=None, _qualified=None, _dispatch=False):
+        return self.publication.original(_capture=_capture, _qualified=_qualified, _dispatch=_dispatch)
+
+    @measured("product.facts")
     def facts(self, *, merge=False):
         p = self.personal.plan
-        owner = owned_repository(self.read, p["repository"]["name"], self.personal.repository_id)
-        repo_response = self.read.get(self.target.api)
-        repo = repo_response.body
-        require(repo_response.status == 200 and type(repo) is dict and owner == p["owner"] and owner["push_access"]
+        repo = {}
+        owner = owned_repository(self.read, p["repository"]["name"], self.personal.repository_id, _repository=repo)
+        require(type(repo) is dict and owner == p["owner"] and owner["push_access"]
                 and repo.get("node_id") == self.target.node_id and repo.get("default_branch") == p["repository"]["default_branch"],
                 "Repository, account, permissions or default branch changed")
-        refs = {r.name: r.revision for r in self.service.refs()}
         base_ref = "refs/heads/" + p["repository"]["default_branch"]
+        from .personal_rules import product_refs
+        refs = product_refs(self.service, base_ref)
         require(refs.get(self.target.ref) == self.c.revision() and base_ref in refs,
                 "Exact published HEAD and current base required")
         policy = observe_policy(self.read, self.target, base_ref, personal=(p["repository"], p["owner"]),
-            expected_sha=refs[base_ref], service=self.service, expected_head=self.c.revision())
-        names = sorted(set(p["required_check_names"]) | set(policy["checks"]))
+            expected_sha=refs[base_ref], service=self.service, expected_head=self.c.revision(), _identity=(repo, owner))
+        names = sorted((set(p["required_check_names"]) if github_ci_required(p) else set()) | set(policy["checks"]))
         require(len(names) <= 32, "Project checks exceed accepted capacity")
         methods = []
         if merge:
@@ -194,6 +624,12 @@ class PersonalProduct:
             methods = [m for m, k in (("merge", "allow_merge_commit"), ("squash", "allow_squash_merge"))
                 if repo[k] and m in policy["methods"]]
         return {"base_ref": base_ref, "base_sha": refs[base_ref], "policy": policy, "checks": names, "methods": methods}
+
+    def pr_intent(self, row=None):
+        rows = [i for i in (row or self.record())['intents'] if i['view']['operation'] == 'PR'
+            and not self.journal.retired_effect(i['action'],self.guard)]
+        require(len(rows) == 1, 'Exact contributing PR intent is missing or ambiguous')
+        return rows[0]
 
     def pull(self, *, expected_base=None, allow_merged=False, published_revision=None):
         row = self.record()
@@ -205,7 +641,7 @@ class PersonalProduct:
         require(item is not None and item.get("node_id") == identity["node_id"]
                 and (item["state"] == "open" and not item["merged"] or allow_merged and item["merged"]),
                 "PR identity, source, base or disposition changed")
-        original = next(i for i in row["intents"] if i["view"]["operation"] == "PR")
+        original = self.pr_intent(row)
         require(item.get("title") == original["view"]["title"]
                 and item.get("body") == original["view"]["body"] + "\n\n" + self.forge.marker(original["action"]),
                 "Current PR text differs from exact publication consent")
@@ -216,8 +652,17 @@ class PersonalProduct:
                 and str(matches[0]["id"]) == identity["id"], "Alternate or duplicate source PR")
         return item
 
-    def proposed(self, operation, *, approved=None, title=None, body=None, method=None, delegate=False):
+    def merge_ready(self, item, facts):
+        # GitHub's unstable state is mergeable with non-passing commit status.
+        # It is not a waiver of required native checks or unknown mergeability.
+        states = ("clean", "unstable") if not github_ci_required(self.personal.plan) and not facts["policy"]["checks"] else ("clean",)
+        return item["draft"] is False and item.get("mergeable") is True and item.get("mergeable_state") in states
+
+    @network_operation("product.proposed")
+    @historical_operation
+    def proposed(self, operation, *, approved=None, title=None, body=None, method=None, delegate=False, _original=None):
         require(operation in ("PR", "MERGE"), "Unsupported product operation")
+        self.predecessors()
         now = self.clock()
         if approved is None:
             issued, expires, nonce = now, min(now + 300, self.personal.plan["window"]["expires_at"]), secrets.token_hex(16)
@@ -227,13 +672,16 @@ class PersonalProduct:
             issued, expires, nonce = int(match[1]), int(match[2]), match[3]
         require(0 <= issued <= now < expires and 0 < expires - issued <= 300
                 and expires <= self.personal.plan["window"]["expires_at"], "Original product window expired")
+        bind_consent({"runtime_limits": self.service.limits.values(), "expires_at": expires}, now)
         with self.service.bounded():
-            seal = self.local()
+            capture = {} if self.c.episode else None
+            seal = self.local(_history_capture=capture)
             facts = self.facts(merge=operation == "MERGE")
-            original = self.publication.current_original()
+            original = self.original(_capture=_original)
+            retained = self.record()
             if operation == "PR":
                 product_text(title, body)
-                require(self.record() is None or self.record()["pull"] is None, "One original PR only")
+                require(retained is None or retained["pull"] is None, "One original PR only")
                 payload = {"body": body}
                 inventory = self.forge.inventory(Operation.PR, payload)
                 require(inventory is not None and not any(type(r.get("head")) is not dict
@@ -242,57 +690,146 @@ class PersonalProduct:
             else:
                 require(type(delegate) is bool and method in ("merge", "squash"), "Explicit supported merge method required")
                 item = self.pull(expected_base=facts["base_sha"])
-                self.qualified()
-                self.verify_review()
+                latest = self.qualified()
+                if not github_ci_required(self.personal.plan):
+                    if facts["policy"]["checks"]:
+                        raise PersonalBlocked("NATIVE_CI_REQUIRED", "GitHub branch protection independently requires CI; the optional selection cannot waive it.")
+                    require(latest["native_policy"] == facts["policy"]["digest"], "Native policy changed; reassess approved review scope")
+                self.verify_review(_latest=latest)
                 require(not closing_directive(self.port._value("log", "--format=%B", facts["base_sha"] + "..HEAD")),
                         "Merge would cause undelegated issue closure")
                 self.native_reviews(item, facts)
                 require(method in facts["methods"], "Current project forbids this merge method")
                 require(self.port._value("merge-base", facts["base_sha"], self.c.revision()) == facts["base_sha"],
                         "Native merge requires observed base ancestry; no fetch or rewrite")
-                if item["draft"] or item.get("mergeable") is not True or item.get("mergeable_state") != "clean":
+                if not self.merge_ready(item, facts):
                     return {"status": "WAITING_HUMAN_APPROVAL", "reason": "PR_READINESS_OR_NATIVE_MERGEABILITY", "approval": None}
-            view = {"operation": operation, "setup": self.personal.intent["approval"], "repository": self.personal.plan["repository"],
+            view = {"operation": operation, "runtime_limits": self.service.limits.values(),
+                "setup": self.personal.intent["approval"], "repository": self.personal.plan["repository"],
                 "issue_id": self.personal.plan["issue_id"], "original_digest": self.personal.plan["original_digest"],
                 "original_observation": original, "revision": self.c.revision(), "source_ref": self.target.ref,
-                "source_tree": self.port._value("rev-parse", "HEAD^{tree}"), "review_binding": seal,
-                "administration": digest(administration(self.personal.feature)), "facts": facts,
+                "source_tree": self.port._value("--no-replace-objects", "rev-parse", self.c.revision() + "^{tree}"), "review_binding": seal,
+                "administration": digest(self.c.record()["feature_administration"]), "facts": facts,
                 "title": title if operation == "PR" else None, "body": body if operation == "PR" else None,
                 "method": method if operation == "MERGE" else None, "merge_mode": "DELEGATED" if delegate else "MANUAL",
-                "pull": self.record()["pull"] if self.record() is not None else None,
-                "validation": self.validation_binding() if operation == "MERGE" else None,
-                "product_review": self.record()["review"] if operation == "MERGE" else None,
+                "pull": retained["pull"] if retained is not None else None,
+                "validation": self.validation_binding(_latest=latest) if operation == "MERGE" else None,
+                "product_review": retained["review"] if operation == "MERGE" else None,
                 "policy_assent": ASSENT, "administrative_quiescence_warrant": WARRANT,
-                "merge_envelope": ENVELOPE, "generation": self.c.memory.inspect()["state"]["generation"],
-                "checkpoint": self.c.memory.inspect()["local_head"], "issued_at": issued, "expires_at": expires, "nonce": nonce}
+                "merge_envelope": ENVELOPE}
+            # Observe after all preceding callbacks, at the original first-read
+            # position. Generation and checkpoint belong to this same snapshot.
+            observed = self.c.memory.observation()
+            view.update(generation=observed["state"]["generation"], checkpoint=observed["checkpoint"],
+                issued_at=issued, expires_at=expires, nonce=nonce)
             if "availability" in facts["policy"]:
                 view["plan_disabled_rules_assent"] = PLAN_ASSENT
+            if capture is not None:
+                from .personal_episode import same_observation
+                same_observation(capture["subject"], observed)
+                view.update(self.history_binding(capture=capture))
             binding = self.transport.credential_binding
             require(self.clock() < expires, "Proposal expired during observation")
         return {"status": "WAITING_HUMAN_APPROVAL" if operation == "MERGE" and not delegate else operation + "_PROPOSED",
             "result": view, "approval": self.token(view, binding), "binding": binding}
 
-    def live(self, *, genuine=False):
+    @measured("product.live")
+    @historical_operation
+    def live(self, *, _observed=None, _history_capture=None):
+        if self.c.episode:
+            from .personal_read_frame import product_live
+            return product_live(self, _observed=_observed, _history_capture=_history_capture)
+        from .personal_read_frame import forbid_writes
+        forbid_writes()
+        return self._live_current(_observed=_observed, _history_capture=_history_capture)
+
+    def _live_current(self, *, _observed=None, _history_capture=None):
         require(self.active is not None, "Exact operation consent required")
         view = self.active["view"]
-        self.local(genuine=genuine)
+        bind_consent(view, self.clock())
+        capture = _history_capture if _history_capture is not None else ({} if self.c.episode else None)
+        observed = _observed
+        if observed is None:
+            observed = self.c.live(_history_capture=capture) if capture is not None else self.c.live()
+        elif self.c.episode and _history_capture is None:
+            # A caller without the actual historical capture cannot replace
+            # that live qualification by supplying a canonical dictionary.
+            observed = self.c.live(_history_capture=capture)
+        seal = self.local(genuine=False, _observed=observed)
+        self.history_binding(capture=capture, view=view, _observed=observed)
         require(view["issued_at"] <= self.clock() < view["expires_at"]
-                and view["generation"] == self.c.memory.inspect()["state"]["generation"]
-                and view["revision"] == self.c.revision() and view["source_tree"] == self.port._value("rev-parse", "HEAD^{tree}")
-                and view["review_binding"] == self.review_seal()
-                and view["administration"] == digest(administration(self.personal.feature))
+                and view["generation"] == observed["state"]["generation"]
+                and view["revision"] == self.c.revision()
+                and view["source_ref"] == "refs/heads/" + self.personal.plan["feature"]["branch"]
+                and view["review_binding"] == seal
                 and self.transport.credential_binding == self.active["binding"], "Exact operation owner/source/review/credential/consent changed")
         return view
 
     def write_authorized(self):
-        view = self.live()
-        require(self._writing == self.active["action"], "Fresh one-use product dispatch required")
-        row = self.journal.inspect()["state"]["execution"]["actions"].get(self._writing)
-        require(row is not None and row["status"] == "SUBMITTED" and row["operation"] == view["operation"], "Canonical submitted effect differs")
+        from .personal_read_frame import forbid_writes
+        forbid_writes()
+        # Only the actual transport callback owns an in-flight request. Final
+        # pre-effect completion verification runs before this marker exists.
+        require(self.service._live_unknown is True and read_private(self.service._hazard_path(), optional=True) ==
+                self.service.request_marker(), "Current request stop boundary changed")
+        return self._submitted_authorized()
+
+    def _submitted_authorized(self, *, _observed=None):
+        """Exact current dispatch reservation, not authority to start a POST."""
+        if self.c.episode:
+            from .personal_read_frame import _CURRENT
+            require(_CURRENT.get() is not None and _CURRENT.get()["c"] is self.c, "No active historical invocation")
+        require(self.active is not None, "Exact operation consent required")
+        view = self.active["view"]
+        bind_consent(view, self.clock())
+        require(type(self._writing) is tuple and len(self._writing) == 3
+                and self._writing[0] == self.active["action"], "Fresh one-use product dispatch required")
+        identifier, expected, subject = self._writing
+        require(self.target == self.service.target and self.forge.service is self.service
+                and self.service.transport is self.transport
+                and view["repository"] == self.personal.plan["repository"]
+                and (self.target.node_id, self.target.database_id, self.target.memory_id, self.target.ref)
+                == (view["repository"]["node_id"], view["repository"]["database_id"], self.personal.repository_id, view["source_ref"])
+                and view["revision"] == self.c.revision(), "Current effect recipient/source/transport differs")
+        original = (self.report_record(_observed=subject) if view["operation"] == "REPORT" else
+            next((i for i in self.record(_observed=subject)["intents"] if i["action"] == identifier), None))
+        require(original == self.active, "Current product intent changed")
+        claim = {"intent": identifier, "generation": expected["generation"], "payload": digest(expected["payload"]),
+                 "operation": expected["operation"], "repository": self.forge.repository_id}
+        require(read_private(self.forge._claim_path(identifier)) == claim, "Original forge dispatch claim changed")
+        require(self.transport.credential_binding == self.active["binding"], "Current effect credential changed")
+        if self.c.episode:
+            self.c.episode_fence()
+            from .personal_read_frame import _identity
+            require(_identity(self.c) == _CURRENT.get()["identity"], "Historical invocation identity changed")
+        # The transport takes its single late snapshot after all callbacks.
+        # Historical acceptance shares its actual same-stage canonical subject;
+        # the subsequent changing request still requires a fresh late read.
+        observed = self.c.memory.observation() if _observed is None else _observed
+        from .personal_episode import same_observation
+        same_observation(subject, observed)
+        state, task = observed["state"], observed["tasks"][key(self.c.task_id)]
+        row = state["execution"]["actions"].get(identifier)
+        require(observed["health"] == "SYNCED" and observed["local_owner"]
+                and state["generation"] == view["generation"] and task["source_revision"] == view["revision"]
+                and row == expected and row["status"] == "SUBMITTED" and row["operation"] == view["operation"],
+                "Current canonical submitted effect/owner/source differs")
         permit = typed(Permit, self.active["reservation"])
-        state, task, item = self.guard._snapshot(self.c.task_id, self.active["requirement"])
+        item = self.guard._get(state, task, self.active["requirement"])
         active = self.guard._active(state, task, item, permit.token)
-        require(self.clock() < active["deadline"] and item["mode"] in ("normal", "running"), "Effect M2 deadline/stop")
+        if self.c.episode:
+            self.c.episode_fence()
+        now = self.clock()
+        require(item["mode"] in ("normal", "running") and view["issued_at"] <= now < view["expires_at"],
+            "Effect consent interval/stop changed")
+        if 'lineage' in active:
+            remaining = min(self.guard._attempt_remaining(active['dispatch_clock'] or active['preparation_clock']),
+                self.guard._task_remaining(task,require_active=True)) / 1000
+            current_budget().tighten(seconds=remaining)
+        else:require(active['started'] <= now < active['deadline'], 'Legacy effect reservation expired')
+        budget = self.service._budget.get()
+        require(budget is not None and budget is current_budget(), "Original effect operation budget required")
+        budget.check()
         return True
 
     def rules(self):
@@ -302,12 +839,82 @@ class PersonalProduct:
             pr_title_template="{summary}", pr_draft=True, merge_method=v["method"],
             checks=tuple(v["facts"]["checks"]), reviews=1)
 
-    def proof(self, purpose, subject, kind, payload, *, principal="personal:operator"):
-        return self.c.authority._proof(purpose, subject, "product-" + kind, payload, principal)
+    def proof(self, purpose, subject, kind, payload, *, principal="personal:operator", _authority=None, _observed=None):
+        return (_authority or self.c.authority)._proof(purpose, subject, "product-" + kind, payload, principal, _observed=_observed)
 
-    def provider(self, permit):
+    def attempt_proof(self, purpose, subject, payload):
+        return self.proof(purpose, subject, 'attempt', payload)
+
+    def reserve_network(self, intent, requirement):
+        """Existing product/report intent plus the shared C attempt/clock."""
+        self.c.open_task_clock()
+        operation = intent['view']['operation']
+        logical = self.report_key() if operation == 'REPORT' else digest({'personal-product':intent['view']})
+        predecessor = self.journal.effect_predecessor(intent['action'], logical)
+        if operation in ('MERGE','REPORT'):
+            coordination = self.c.reserve('personal-' + operation.lower() + ':' + intent['action'], allocate=False)
+            proposal = typed(Action,coordination['action'])
+        else:
+            proposal = Action('personal:coordinator', ActionKind.CHECK, intent['action'],
+                'One authenticated exact product effect', seconds=min(consent_limits(intent['view']).operation_timeout_seconds,
+                    intent['view']['expires_at'] - self.clock()))
+        actions = self.journal.inspect()['state']['execution']['actions']
+        if intent['action'] not in actions:
+            view = intent['view']
+            stub = dict(task_key=key(self.c.task_id), generation=view['generation'], operation=operation,
+                revision=view['revision'], source_ref=view['source_ref'], target=view['source_ref'],
+                expected_target=None, payload={}, status='PREPARED', observation=None, plan_digest=digest(view))
+            self.journal.declare_effect(intent['action'],stub,self.guard,self.c.task_id,requirement,logical,proposal,
+                predecessor=predecessor)
+        permit = self.journal.reserve_effect(intent['action'],self.guard,self.attempt_proof)
+        intent['requirement'] = requirement
+        intent['reservation'] = data(permit)
+        if operation == 'REPORT':self.save_report(intent)
+        else:self.save_intent(intent)
+        if operation in ('MERGE','REPORT'):
+            run = self.c.record()
+            require(run['coordination']['permit'] in (None,data(permit)), 'Original network coordination permit differs')
+            run['coordination']['permit'] = data(permit);self.c.save(run)
+        return permit
+
+    def network_recovery(self, intent):
+        """Original physical facts only; caller decides whether to seek a successor."""
+        identifier = intent['action']
+        action = self.journal.inspect()['state']['execution']['actions'][identifier]
+        if 'effect' not in action:return None
+        effect = action['effect']
+        if effect['permit'] is None:
+            _,_,item = self.guard._snapshot(self.c.task_id,effect['seed']['requirement'])
+            if item['active'] is None:
+                require(item['sequence'] == effect['seed']['sequence'], 'Original unadmitted effect history changed')
+                return dict(status='NETWORK_UNADMITTED')
+            self.journal.reserve_effect(identifier,self.guard,self.attempt_proof,clock=False,admit=False)
+            action = self.journal.inspect()['state']['execution']['actions'][identifier]
+            effect = action['effect']
+        if intent['reservation'] is None:
+            intent['reservation'] = effect['permit']
+            intent['requirement'] = effect['seed']['requirement']
+            if intent['view']['operation'] == 'REPORT':self.save_report(intent)
+            else:self.save_intent(intent)
+        if (self.service.effect_path(identifier)/'owner.json').exists():self.service.recover_request(identifier)
+        return None
+
+    def stopped_network(self, intent):
+        facts = self.journal.settle_effect(intent['action'],self.guard,self.service,self.attempt_proof)
+        safe = self.guard.retryable(facts)
+        if safe:
+            run = self.c.record();coordination = run['coordination']
+            if coordination is not None:
+                require(coordination['label'] == 'personal-' + intent['view']['operation'].lower()+':'+intent['action']
+                    and coordination['permit'] in (None,intent['reservation']), 'Another coordination retains its original fence')
+                run['coordination'] = None;self.c.save(run)
+        return dict(status='NETWORK_ATTEMPT_STOPPED' if safe else 'NETWORK_UNRESOLVED',facts=facts,
+            attempt=facts['attempt'],product_acceptance='NOT_ACCEPTED')
+
+    def provider(self, permit, request):
         v = self.live()
-        adapter = GitHubPolicyAdapter(self.cfg, self.service, governance=tuple(d["path"] for d in self.personal.intent["governance"]))
+        adapter = GitHubPolicyAdapter(self.cfg, self.service, product_base=v["facts"]["base_ref"],
+            governance=tuple(d["path"] for d in self.personal.intent["governance"]))
         provider = PolicyProvider(adapter, authority=self.c.authority, safety=ReservedSafety(self.c.guard, permit), clock=self.clock)
         snapshot = adapter.inspect()
         claims = [SourceClaim(SourceKind.OPERATOR, "personal:exact-product-policy", digest(v), self.rules(), v["issued_at"], v["expires_at"])]
@@ -321,24 +928,27 @@ class PersonalProduct:
             v["issued_at"], v["expires_at"], mergeable_methods=tuple(f["methods"]))
         provider.protections = (replace(protection, evidence=self.proof("policy/protection", provider.protection_subject(protection, snapshot),
             "protection", {"protection": data(protection), "snapshot": data(snapshot)})),)
-        state = self.c.memory.inspect()
+        state = self.c.memory.observation()
         task = Task(self.personal.repository_id, self.c.task_id, self.target.branch.split("/")[-1], self.c.revision(), self.target.ref,
             permit.decision.baseline.requirement_id, state["state"]["generation"], state["state"]["progress_guard"]["task_epochs"][key(self.c.task_id)],
-            state["tasks"][key(self.c.task_id)]["iteration"], ("worker:" + self.c.record()["developer"],))
-        return provider, task
+            state["tasks"][key(self.c.task_id)]["iteration"], self.c.source_authors())
+        return provider, provider.plan(task, request, _snapshot=snapshot)
 
     def authorize(self, provider, plan, qualifications=Qualifications()):
         return Authorization(self.proof("policy/operation", provider.authorization_subject(plan, qualifications), "operation",
             {"plan": data(plan), "qualifications": data(qualifications)}), qualifications)
 
-    def final_boundary(self):
-        v = self.live(genuine=True)
-        require(self.publication.current_original() == v["original_observation"]
+    def final_boundary(self, *, _original=None):
+        self.predecessors(current=(self.active["action"], typed(Permit, self.active["reservation"])))
+        v = self.live()
+        require(self.original(_qualified=_original, _dispatch=True) == v["original_observation"]
                 and self.facts(merge=v["operation"] == "MERGE") == v["facts"], "Current original ticket/project policy/head/base changed")
+        self.publication.require_current_dispatch()
         if v["operation"] == "MERGE":
             item = self.pull(expected_base=v["facts"]["base_sha"])
-            require(not item["draft"] and item.get("mergeable") is True and item.get("mergeable_state") == "clean", "PR readiness changed")
-            self.qualified(); self.verify_review(); self.native_reviews(item, v["facts"])
+            require(self.merge_ready(item, v["facts"]), "PR readiness changed")
+            latest = self.qualified()
+            self.verify_review(_latest=latest); self.native_reviews(item, v["facts"])
         else:
             inventory = self.forge.inventory(Operation.PR, {"body": v["body"]})
             require(inventory is not None and not any(type(r.get("head")) is not dict
@@ -346,21 +956,62 @@ class PersonalProduct:
         require(callable(getattr(self, "_policy_final", None)) and self._policy_final() is True,
                 "Current exact M3 final authorization required")
 
+    def create_pr(self, **choices):
+        """One actual PR operation and its existing optional post-accounting hook."""
+        prior = (self.record() or {}).get("pull")
+        result = self.intent("PR", **choices)
+        if (prior is None and not choices.get("reconcile_only", False)
+                and result["status"] == "PR_PRESENT" and result.get("accounting") == "RECORDED"):
+            from .backup import personal as export
+            backup = export(self.c, "PR_OPEN")
+            if backup is not None:
+                result["backup"] = backup
+        return result
+
+    @network_operation("product.intent")
+    @historical_operation
     def intent(self, operation, *, reviewed, authorized, authorize_memory, assume_quiescence, confirm_rules,
-               title=None, body=None, method=None, delegate=False, accept_envelope=False, accept_plan_unavailable=False):
-        require(authorized is True and authorize_memory is True and assume_quiescence is True and confirm_rules is True,
+               title=None, body=None, method=None, delegate=False, accept_envelope=False, accept_plan_unavailable=False,
+               reconcile_only=False, _lease=None):
+        require(reconcile_only is True and authorize_memory is True
+                or not reconcile_only and authorized is True and authorize_memory is True and assume_quiescence is True and confirm_rules is True,
                 "Separate exact operator effect, memory migration, project rules and quiescence approvals required")
-        require(operation != "MERGE" or delegate is True and accept_envelope is True,
+        require(reconcile_only or operation != "MERGE" or delegate is True and accept_envelope is True,
                 "Merge defaults MANUAL; separately delegate the observed-base envelope")
-        with invocation_lock(self.c.memory.control):
+        with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory):
+            original = {}
             row = self.record()
-            old = next((r for r in row["intents"] if r["approval"] == reviewed), None) if row else None
+            old = next((r for r in reversed(row["intents"]) if r["approval"] == reviewed), None) if row else None
+            if old is not None:
+                require(old["view"]["operation"] == operation and title in (None, old["view"]["title"])
+                        and body in (None, old["view"]["body"]) and method in (None, old["view"]["method"]),
+                        "Resume cannot change approved effect operands")
+            if old is not None and old["action"] in self.journal.inspect()["state"]["execution"]["actions"]:
+                require(reconcile_only or self.clock() < old["view"]["expires_at"],
+                        "Expired effect needs explicit observation-only local accounting authorization")
+                require(old["view"]["operation"] == operation, "Original effect operation changed")
+                self.active = old
+                bind_consent(old["view"])
+                result = self.reconcile(old)
+                if reconcile_only or result['status'] not in ('NETWORK_ATTEMPT_STOPPED','NETWORK_UNADMITTED'):return result
+                if result['status'] == 'NETWORK_ATTEMPT_STOPPED':
+                    old_action = self.journal.inspect()['state']['execution']['actions'][old['action']]
+                    logical = old_action['effect']['logical_step']
+                    successor = digest(dict(logical_step=logical,predecessor=old_action['effect']['permit']['token']))
+                    require(not any(i['action'] == successor for i in row['intents']), 'Successor already owns the predecessor')
+                    old = {**old,'action':successor,'reservation':None,'observation':None}
+                    row['intents'].append(old);self.save(row)
+            require(not reconcile_only, "Observation-only reconciliation cannot create an intent")
+            self.predecessors(current=(old["action"], typed(Permit, old["reservation"]) if old["reservation"] else None) if old else None)
+            require(not self.c.episode or row is None or row["schema_version"] == 2, "Legacy Product effects are observation-only")
             previous = [r for r in row["intents"] if r["view"]["operation"] == operation] if row else []
             if old is None and previous:
                 require(operation == "MERGE" and all(r["action"] not in self.journal.inspect()["state"]["execution"]["actions"] for r in previous)
                         and self.c.record()["coordination"] is None, "Observe original effect only; no replacement authorization")
+            retained = old is not None
             if old is None:
-                proposed = self.proposed(operation, approved=reviewed, title=title, body=body, method=method, delegate=delegate)
+                proposed = self.proposed(operation, approved=reviewed, title=title, body=body, method=method, delegate=delegate,
+                    _original=original)
                 require(proposed["approval"] == reviewed and proposed.get("result") is not None, "Product proposal changed")
                 require("plan_disabled_rules_assent" not in proposed["result"] or accept_plan_unavailable is True,
                         "PLAN_UNAVAILABLE: separately accept this exact operation's plan-disabled rules warrant")
@@ -370,27 +1021,43 @@ class PersonalProduct:
                 row["intents"].append(old); self.save(row)
             else:
                 require(old["approval"] == reviewed, "Only observation of the original intent is supported")
-            require(old["view"]["operation"] == operation and title in (None, old["view"]["title"])
-                    and body in (None, old["view"]["body"]) and method in (None, old["view"]["method"]),
-                    "Resume cannot change approved effect operands")
             self.active = old
+            bind_consent(old["view"])
             with self.service.bounded():
-                self.local(); self.facts(merge=operation == "MERGE")
-                self.live(genuine=True)
-            self.journal.upgrade_product_flow(authorized=True)
-            if old["requirement"] is None:
-                if operation == "PR":
+                self.live()
+                if retained:
+                    self.local()  # Explicit cold/restart review qualification.
+                    # A durable action can only be observed below, never sent
+                    # again. Legacy wider receipt maps must not block that
+                    # reconciliation or be rewritten into new write authority.
+                    if old["action"] not in self.journal.inspect()["state"]["execution"]["actions"]:
+                        require(self.original() == old["view"]["original_observation"]
+                                and self.facts(merge=operation == "MERGE") == old["view"]["facts"], "Retained product subject changed")
+            observed = self.journal.inspect()
+            if operation == "PR":
+                requirement = self.guard._registered(observed["state"], observed["tasks"][key(self.c.task_id)], self.specification)
+                if requirement is None:
+                    require(old["requirement"] is None and old["reservation"] is None
+                            and not any(i["requirement"] is not None and i["view"]["operation"] == "PR" for i in row["intents"])
+                            and not any(a["task_key"] == key(self.c.task_id) and a["operation"] == Operation.PR
+                                        for a in observed["state"]["execution"]["actions"].values()), "Original PR requirement is missing")
                     admission = self.proof("admission", self.guard.admission_subject(self.c.task_id, self.specification), "admission", data(self.specification))
-                    old["requirement"] = self.guard.register(self.c.task_id, self.specification, admission)
-                else:
-                    old["requirement"] = self.c.requirement("develop")
+                    requirement = self.guard.register(self.c.task_id, self.specification, admission)
+            else:
+                requirement = self.c.requirement("develop")
+            require(old["requirement"] in (None, requirement), "Original product requirement changed")
+            if old["requirement"] is None:
+                old["requirement"] = requirement
                 self.save_intent(old)
-            action = self.journal.inspect()["state"]["execution"]["actions"].get(old["action"])
-            if action is not None:
-                with self.service.bounded():
-                    return self.settle(self.forge.observe(old["action"], operation, action["payload"], attempted=True))
+            pending = self.journal.inspect()['state']['execution']['actions'].get(old['action'])
+            require(pending is None or 'effect' in pending and pending['effect']['permit'] is None
+                    and (pending['status'] == 'PREPARED' or pending['status'] == 'OBSERVED'
+                        and (pending.get('observation') or {}).get('reference') == 'network:unadmitted'),
+                    "An original action appeared before preparation; observe only")
             if old["reservation"] is None:
-                if operation == "MERGE":
+                if self.c.recoverable():
+                    permit = self.reserve_network(old,requirement)
+                elif operation == "MERGE":
                     permit = self.c.reserve("personal-merge:" + old["action"])
                 else:
                     state, task, item = self.guard._snapshot(self.c.task_id, old["requirement"])
@@ -399,19 +1066,23 @@ class PersonalProduct:
                         permit = Permit(item["active"]["id"], self.guard.inspect(self.c.task_id, old["requirement"]))
                     else:
                         permit = self.guard.begin(self.c.task_id, old["requirement"], Action("personal:coordinator", ActionKind.CHECK,
-                            old["action"], "One authenticated exact product effect", seconds=min(45, old["view"]["expires_at"] - self.clock())))
+                            old["action"], "One authenticated exact product effect", seconds=min(consent_limits(old["view"]).operation_timeout_seconds, old["view"]["expires_at"] - self.clock())))
                 old["reservation"] = data(permit); self.save_intent(old)
             permit = typed(Permit, old["reservation"])
             if operation == "MERGE":
                 self.refresh_merge_ci(permit)
-                with self.service.bounded():
-                    self.native_reviews(self.pull(expected_base=old["view"]["facts"]["base_sha"]), old["view"]["facts"])
+                if retained:
+                    # Fresh proposed() already observed these native operands
+                    # in this invocation. Restart has no such qualification.
+                    with self.service.bounded():
+                        self.native_reviews(self.pull(expected_base=old["view"]["facts"]["base_sha"]), old["view"]["facts"])
             with self.service.bounded():
-                provider, task = self.provider(permit)
-                plan = provider.plan(task, Request(Operation(operation), summary=old["view"]["title"] or ""))
+                provider, plan = self.provider(permit, Request(Operation(operation), summary=old["view"]["title"] or ""))
+                task = plan.task
                 qualifications = self.qualifications(provider, plan) if operation == "MERGE" else Qualifications()
                 authorization = self.authorize(provider, plan, qualifications)
-                require(provider.decide(plan, authorization).effect == Effect.ALLOW, "Actual M3 refused product operation")
+                require(provider._decide(plan, replace(plan, safety=provider._safety(task)), authorization).effect == Effect.ALLOW,
+                        "Actual M3 refused product operation")
                 payload = data(plan.payload)
                 if operation == "PR":
                     payload.update(body=old["view"]["body"], revision=task.revision)
@@ -423,29 +1094,45 @@ class PersonalProduct:
                 action = {"task_key": key(self.c.task_id), "generation": task.generation, "operation": operation,
                     "revision": task.revision, "source_ref": task.source_ref, "target": plan.target_ref,
                     "expected_target": plan.expected_target, "payload": payload, "status": "PREPARED", "observation": None, "plan_digest": digest(plan)}
-                self.journal.change(lambda e, s, t: e["actions"].update({old["action"]: action}))
+                if self.c.recoverable():
+                    self.journal.change(lambda e,s,t:e['actions'][old['action']].update(action))
+                    action = self.journal.inspect()['state']['execution']['actions'][old['action']]
+                else:
+                    self.journal.change(lambda e, s, t: e["actions"].update({old["action"]: action}))
+                reached("intent.prepared")
                 dispatch = self.forge.prepare_dispatch(old["action"], action)
+                reached("dispatch.claimed")
                 self.journal.change(lambda e, s, t: e["actions"][old["action"]].update(status="SUBMITTED"))
+                reached("intent.submitted")
                 current = provider.plan(task, plan.request)
                 require(replace(current, safety=plan.safety) == plan, "Product plan changed after durable checkpoint")
                 plan = current
                 authorization = self.authorize(provider, plan, qualifications)
-                require(provider.decide(plan, authorization).effect == Effect.ALLOW, "Fresh checkpoint-bound M3 refused effect")
+                # The new checkpoint has its own actual plan and exact auth.
+                # Final default decide independently reobserves it after the
+                # forge prechecks, immediately before the external mutation.
+                require(plan.policy_effect == Effect.ALLOW, "Fresh checkpoint-bound M3 refused effect")
                 effect = self.proof("execution/effect", digest({"id": old["action"], "plan": digest(plan), "payload": payload}),
                     "effect", {"id": old["action"], "plan": digest(plan), "payload": payload})
                 self._policy_final = lambda: provider.decide(plan, authorization).effect == Effect.ALLOW
-            self._writing = old["action"]
+            from .personal_read_frame import current_source
+            current_source(self, old, product=True)  # One immutable handoff.
+            self._writing = (old["action"], {**action, "status": "SUBMITTED"}, self.c.memory.observation())
             try:
                 # Accepted forge owns its unchanged dispatch bound.
                 observation = self.forge.submit(old["action"], Operation(operation), payload, authorization=effect,
-                    plan_digest=digest(plan), dispatch=dispatch, validate=self.final_boundary)
+                    plan_digest=digest(plan), dispatch=dispatch, validate=lambda: self.final_boundary(_original=original or None),
+                    baseline=permit.decision.baseline, on_observation=self.retain_observation)
+            except (BudgetRefusal, EffectReceiptError):
+                raise
             except (ADPError, OSError):
                 observation = None
             finally:
                 self._writing = None
+                if 'effect' in action:self.journal.settle_effect(old['action'],self.guard,self.service,self.attempt_proof)
             with self.service.bounded():
                 if observation is None:
-                    observation = self.forge.observe(old["action"], operation, payload, attempted=True)
+                    observation = self.forge.observe(old["action"], operation, payload, attempted=True, on_observation=self.retain_observation)
                 return self.settle(observation)
 
     def save_intent(self, intent):
@@ -459,38 +1146,108 @@ class PersonalProduct:
         intent, v = self.active, self.active["view"]
         require(observation.status == "PRESENT" and not self.service.unconfirmed_contexts(),
                 "UNKNOWN_PRODUCT_EFFECT: observe only; never retry the write")
-        if v["operation"] == "PR":
-            require(self.facts() == v["facts"], "Base/policy changed after PR creation")
-            match = re.fullmatch(r"https://github\.com/[^/]+/[^/]+/pull/([1-9][0-9]*)", observation.reference or "")
-            require(match is not None, "Invalid observed PR URL")
-            item = self.service.request("GET", self.target.api + "/pulls/" + match[1])
-            require(type(item.get("id")) is int and item["id"] > 0 and type(item.get("node_id")) is str and 0 < len(item["node_id"]) <= 256, "Both actual PR identities required")
-            identity = {"id": str(item["id"]), "node_id": item["node_id"], "number": int(match[1]),
-                "repository_id": self.personal.repository_id, "url": observation.reference}
-            row = self.record()
-            require(row["pull"] in (None, identity), "Original PR identity changed")
-            row["pull"] = identity; self.save(row)
-            self.pull(expected_base=v["facts"]["base_sha"])
-        self.journal.change(lambda e, s, t: e["actions"][intent["action"]].update(status="OBSERVED", observation=data(observation)))
+        action = self.journal.inspect()["state"]["execution"]["actions"][intent["action"]]
+        require(action["status"] == "OBSERVED" and action["observation"] == data(observation),
+                "Retain the independently qualified native effect before accounting")
         permit = typed(Permit, intent["reservation"])
+        if 'effect' in action:
+            self.journal.settle_effect(intent['action'],self.guard,self.service,self.attempt_proof)
+        binding = self.effect_binding(intent, action)
+        receipt = self.journal.response(intent["action"], action, binding[1], binding[2], target=self.target, baseline=permit.decision.baseline)
         if v["operation"] == "MERGE":
-            if self.c.record()["coordination"] is not None:
-                self.c.conclude(permit, "personal:merge:" + observation.revision)
+            measured, decision = self.account_coordination(intent, action, observation, permit, receipt,
+                "personal:merge:" + observation.revision)
         else:
-            _, _, item = self.guard._snapshot(self.c.task_id, intent["requirement"])
-            measured = Observation(Outcome.PASS, ("personal:pr:" + intent["action"],), tuple(item["unresolved"]))
-            if item["active"] is not None:
-                self.guard.observe(self.c.task_id, intent["requirement"], permit, measured)
-            else:
-                require(item["last"] is not None and item["last"]["observation"] == data(measured), "Original PR accounting missing")
-        intent["observation"] = data(observation); self.save_intent(intent)
-        disposition = self.guard.inspect(self.c.task_id, intent["requirement"]).kind
-        return {"status": ("PR_PRESENT" if disposition == DecisionKind.ALLOW else "PR_PRESENT_GUARD_STOPPED") if v["operation"] == "PR" else "MERGED_DELEGATED_VERIFIED",
+            measured, decision = self.journal.account_effect(intent["action"], action, observation, self.guard, permit,
+                "personal:pr:" + intent["action"], receipt, binding=binding)
+        if measured is not None:
+            reached("effect.settled")
+        disposition = decision.kind
+        return {"status": ("PR_PRESENT" if disposition == DecisionKind.ALLOW else "PR_PRESENT_GUARD_STOPPED") if v["operation"] == "PR" else
+                ("MERGED_DELEGATED_VERIFIED" if disposition == DecisionKind.ALLOW else "MERGE_PRESENT_GUARD_STOPPED"),
             "progress_guard": disposition,
-            "pull": self.record()["pull"], "revision": observation.revision, "next_issue": "NOT_AUTHORIZED", "runtime_qualification": "NOTRUN"}
+            "pull": self.record()["pull"], "revision": observation.revision, "next_issue": "NOT_AUTHORIZED", "runtime_qualification": "NOTRUN",
+            "product_acceptance": "NOT_ASSESSED", "accounting": "RECORDED" if measured is not None else "UNRESOLVED_TERMINAL",
+            "accounted_outcome": str(measured.outcome) if measured is not None else "UNKNOWN",
+            "accounted_risk": measured.risk if measured is not None else None}
 
-    def ci_identity(self):
-        pull = self.record()["pull"]
+    def effect_binding(self, intent, action):
+        claim = {"intent": intent["action"], "generation": action["generation"], "payload": digest(action["payload"]),
+            "operation": action["operation"], "repository": self.forge.repository_id}
+        return self.target, self.forge._claim_path(intent["action"]), claim
+
+    def retain_observation(self, observation, witness):
+        intent = self.active
+        action = self.journal.inspect()["state"]["execution"]["actions"][intent["action"]]
+        permit = typed(Permit, intent["reservation"])
+        row = self.record()
+        expected = read_private(self.path)
+        if intent["view"]["operation"] == "PR":
+            identity = {"id": str(witness["id"]), "node_id": witness["node_id"], "number": witness["number"],
+                "repository_id": self.personal.repository_id, "url": observation.reference}
+            require(row["pull"] in (None, identity), "Original observed PR identity changed")
+            row["pull"] = identity
+        selected = next(i for i in row["intents"] if i["action"] == intent["action"])
+        require(selected["observation"] in (None, data(observation)), "Original native observation changed")
+        selected["observation"] = data(observation)
+        def persist():
+            require(read_private(self.path) == expected, "Product evidence changed before native handoff")
+            atomic(self.path, encode(row, LIMIT))
+        self.journal.observe_effect(intent["action"], action, observation, permit.decision.baseline,
+            binding=self.effect_binding(intent, action), witness=witness, persist=persist,
+            actor=self.personal.plan['owner']['account_id'], service=self.service)
+        self.active = selected
+
+    def account_coordination(self, intent, action, observation, permit, receipt, reference):
+        row = self.c.record()
+        coordination = row["coordination"]
+        binding = self.effect_binding(intent, action)
+        if coordination is not None:
+            require(coordination["permit"] == data(permit)
+                    and coordination["label"] == "personal-" + intent["view"]["operation"].lower() + ":" + intent["action"],
+                    "Original coordinator accounting reservation differs")
+        def pending(value):
+            require(self.c.record() == row, "Coordinator changed before accounting handoff")
+            coordination["observation"] = value
+            atomic(self.c.path, encode(row, LIMIT))
+        result = self.journal.account_effect(intent["action"], action, observation, self.c.guard, permit, reference, receipt,
+            pending=coordination["observation"] if coordination else None,
+            persist_pending=pending if coordination else None, expected_action=coordination["action"] if coordination else None,
+            binding=binding)
+        if result[0] is not None and coordination is not None:
+            expected = read_private(self.c.path)
+            require(self.c.record() == row, "Coordinator changed after accounting")
+            row["coordination"] = None
+            def complete():
+                require(read_private(self.c.path) == expected, "Original coordinator accounting changed")
+                atomic(self.c.path, encode(row, LIMIT))
+            self.journal.update_effect(intent["action"], action, observation, permit.decision.baseline, complete, binding=binding)
+        return result
+
+    def reconcile(self, intent):
+        recovery=self.network_recovery(intent)
+        if recovery is not None:return recovery
+        original=self.journal.inspect()['state']['execution']['actions'][intent['action']]
+        if 'effect' in original and original['effect']['permit'] is not None:
+            self.journal.settle_effect(intent['action'],self.guard,self.service,self.attempt_proof)
+        self.c.check_administration(self.c.record())
+        from .personal_read_frame import source_checkout
+        source_checkout(self, intent["view"], intent["view"]["source_tree"])
+        action = self.journal.inspect()["state"]["execution"]["actions"][intent["action"]]
+        recovery = self.network_recovery(intent)
+        if recovery is not None:return recovery
+        if 'effect' in action and action['status'] == 'PREPARED':return self.stopped_network(intent)
+        require(action["status"] in ("SUBMITTED", "OBSERVED"), "Only the original submitted effect can reconcile")
+        if action["status"] == "OBSERVED" and intent["observation"] is not None and (intent["view"]["operation"] != "PR" or self.record()["pull"] is not None):
+            observation = typed(ExternalObservation, action["observation"])
+        else:
+            observation = self.forge.observe(intent["action"], intent["view"]["operation"], action["payload"],
+                attempted=True, on_observation=self.retain_observation)
+        if observation.status != 'PRESENT' and 'effect' in action:return self.stopped_network(intent)
+        return self.settle(observation)
+
+    def ci_identity(self, *, _observed=None):
+        pull = self.record(_observed=_observed)["pull"]
         return PullIdentity(pull["node_id"], pull["number"], pull["repository_id"])
 
     def checks(self):
@@ -498,8 +1255,15 @@ class PersonalProduct:
         execution = next((r for r in reversed(row["execution"]) if r["view"]["operation"] == "CI"), None)
         return tuple(typed(RequiredCheck, c) for c in execution["checks"]) if execution is not None else ()
 
-    def execution_preview(self, operation, *, approved=None, accept_native=False, confirm_no_checks=False):
+    @network_operation("product.execution_preview")
+    @historical_operation
+    def execution_preview(self, operation, *, approved=None, accept_native=False, confirm_no_checks=False, reassess_review=None):
         require(operation in ("CI", "REVIEW", "CORRECT"), "Unsupported one-issue execution")
+        require(reassess_review is None or operation == "REVIEW", "Reassessment requires explicit REVIEW")
+        self.predecessors()
+        if operation == 'CI' and github_ci_required(self.personal.plan):
+            require(self.c.record()['observations'] < self.personal.plan['window']['maximum_check_observations'],
+                'Original check-observation allowance exhausted; retain completed work for an operator decision')
         now = self.clock()
         if approved:
             m = TOKEN.fullmatch(approved)
@@ -509,88 +1273,169 @@ class PersonalProduct:
             issued, expires, nonce = now, min(now + 300, self.personal.plan["window"]["expires_at"]), secrets.token_hex(16)
         require(0 <= issued <= now < expires and 0 < expires - issued <= 300
                 and expires <= self.personal.plan["window"]["expires_at"], "Original execution window expired")
+        bind_consent({"runtime_limits": self.service.limits.values(), "expires_at": expires}, now)
         with self.service.bounded():
-            seal = self.local()
+            capture = {} if self.c.episode else None
+            seal = self.local(_history_capture=capture)
+            self.original()  # Scope/dependency consent boundary, not local re-admission.
             facts = self.facts()
             self.pull(expected_base=facts["base_sha"])
             if operation == "REVIEW":
-                self.qualified()
+                latest = self.qualified()
+                if not github_ci_required(self.personal.plan):
+                    require(latest["native_policy"] == facts["policy"]["digest"], "Native policy changed; reassess approved review scope")
+                if reassess_review is not None:
+                    reassessment = self.reassessment(reassess_review, proposing=True)
             if operation == "CORRECT":
                 require(self.correction_feedback() is not None, "Only actual in-scope failure/rejection permits correction")
-            view = {"operation": operation, "setup": self.personal.intent["approval"], "revision": self.c.revision(),
-                "source_tree": self.port._value("rev-parse", "HEAD^{tree}"), "source_ref": self.target.ref,
-                "facts": facts, "review_binding": seal, "generation": self.c.memory.inspect()["state"]["generation"],
-                "administration": digest(administration(self.personal.feature)), "pull": self.record()["pull"],
+            observed = self.c.memory.observation()
+            view = {"operation": operation, "runtime_limits": self.service.limits.values(),
+                "setup": self.personal.intent["approval"], "revision": self.c.revision(),
+                "source_tree": self.port._value("--no-replace-objects", "rev-parse", self.c.revision() + "^{tree}"), "source_ref": self.target.ref,
+                "facts": facts, "review_binding": seal, "generation": observed["state"]["generation"],
+                "administration": digest(self.c.record()["feature_administration"]), "pull": self.record()["pull"],
                 "journal": digest(self.record()), "workers": digest(self.c.workers.records()),
-                "checkpoint": self.c.memory.inspect()["local_head"], "accept_native_records": accept_native,
+                "checkpoint": observed["checkpoint"], "accept_native_records": accept_native,
                 "confirm_no_required_checks": confirm_no_checks,
                 "validation": self.validation_binding() if operation == "REVIEW" else None,
                 "original_relation_delta": getattr(self.c, "original_relation_delta", []),
                 "issued_at": issued, "expires_at": expires, "nonce": nonce}
+            if reassess_review is not None:
+                view["reassessment"] = reassessment
+            if capture is not None:
+                from .personal_episode import same_observation
+                same_observation(capture["subject"], observed)
+                view.update(self.history_binding(capture=capture))
             binding = self.transport.credential_binding
         return {"status": operation + "_PROPOSED", "result": view, "binding": binding, "approval": self.token(view, binding)}
 
-    def execute(self, operation, *, reviewed, authorized, accept_native=False, confirm_no_checks=False):
+    @network_operation("product.execute_ci", enabled=lambda self, operation, **k: operation == "CI")
+    @historical_operation
+    def execute(self, operation, *, reviewed, authorized, accept_native=False, confirm_no_checks=False, reassess_review=None, _lease=None):
         require(authorized is True, "Separately authorize this finite personal execution")
-        with invocation_lock(self.c.memory.control):
+        with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory):
             row = self.record()
             require(row is not None and row["pull"] is not None, "Original PR required")
             entry = next((r for r in row["execution"] if r["approval"] == reviewed), None)
+            admitted = entry is None
             if entry is None:
-                proposal = self.execution_preview(operation, approved=reviewed, accept_native=accept_native, confirm_no_checks=confirm_no_checks)
+                require(not self.c.episode or row["schema_version"] == 2, "Legacy execution is observation-only")
+                proposal = self.execution_preview(operation, approved=reviewed, accept_native=accept_native,
+                    confirm_no_checks=confirm_no_checks, reassess_review=reassess_review)
                 require(proposal["approval"] == reviewed, "Execution proposal changed")
-                require(all(e["phase"] == "COMPLETE" for e in row["execution"]), "Reconcile the original local execution first")
-                require(len(row["execution"]) < 8, "Finite execution history exhausted")
+                if operation == 'REVIEW' and reassess_review is None and row['review'] is not None:
+                    selected = self.c.worker(row['review'])
+                    existing = [e for e in row['execution'] if e['view']['operation'] == 'REVIEW'
+                        and e['phase'] == 'COMPLETE' and e['reservation'] == self.review_binding(selected)]
+                    if (len(existing) == 1 and selected['request']['revision'] == self.c.revision()
+                            and selected['context']['validation_binding'] == proposal['result']['validation']
+                            and selected['context'] == self.review_context(_worker=selected)):
+                        return self.review_response(existing[0])  # Same judgment, not another execution journal row.
+                require(all(e["phase"] in ("COMPLETE", "INTERRUPTED") for e in row["execution"]), "Reconcile the original local execution first")
                 entry = {"view": proposal["result"], "approval": reviewed, "binding": proposal["binding"],
                     "phase": "PREPARED", "checks": [], "result": None, "reservation": None}
                 row["execution"].append(entry); self.save(row)
             require(entry["view"]["operation"] == operation and entry["approval"] == self.token(entry["view"], entry["binding"]), "Execution identity changed")
-            if entry["phase"] == "COMPLETE":
+            require((entry["view"].get("reassessment") or {}).get("request_id") == reassess_review,
+                    "Original reassessment selection changed")
+            if not admitted and entry["phase"] not in ("COMPLETE", "INTERRUPTED"):
+                self.c.workers.fence()  # Original factual recovery precedes forward authority.
+                entry = next(e for e in self.record()["execution"] if e["approval"] == reviewed)
+            if entry["phase"] == "INTERRUPTED":
                 return {"status": "RETAINED_OBSERVATION", "observation": entry["result"],
+                    "freshness": "NOT_REOBSERVED", "execution": "NOT_REPEATED"}
+            if entry["phase"] == "COMPLETE":
+                observation = self.review_response(entry) if operation == "REVIEW" and entry["reservation"] is not None else entry["result"]
+                return {"status": "RETAINED_OBSERVATION", "observation": observation,
                     "freshness": "NOT_REOBSERVED", "observed_revision": entry["view"]["revision"],
                     "execution": "NOT_REPEATED"}
+            if operation == "REVIEW" and entry["reservation"] is not None:
+                worker = self.c.worker(entry["reservation"]["request_id"])
+                if worker["phase"] == "ACCOUNTED":
+                    self.finalize_review(worker)
+                    entry = next(e for e in self.record()["execution"] if e["approval"] == reviewed)
+                    return self.review_response(entry)
+            if operation == 'CI' and entry['phase'] == 'SUBMITTED':
+                result = self.observe_ci(entry)  # Original facts; no new observation.
+                row = self.record()
+                retained = next(e for e in row['execution'] if e['approval'] == reviewed)
+                retained.update(phase='COMPLETE', result=result);self.save(row)
+                if retained['reservation'] is not None:self.c.allowed(retained['reservation']['requirement'])
+                return result
+            self.predecessors()
+            self.history_binding(view=entry["view"])
             require(entry["view"]["issued_at"] <= self.clock() < entry["view"]["expires_at"], "Original execution consent expired")
-            if operation == "CI":
-                require(entry["view"]["revision"] == self.c.revision(), "Original CI consent source changed")
-                result = self.observe_ci(entry)
-            else:
-                try:
-                    if operation == "REVIEW":
-                        require(entry["view"]["revision"] == self.c.revision(), "Original review consent source changed")
-                        with self.service.bounded():
-                            require(self.facts() == entry["view"]["facts"], "Current product policy or base changed")
-                            self.pull(expected_base=entry["view"]["facts"]["base_sha"])
-                        require(self.validation_binding() == entry["view"]["validation"], "Approved CI binding changed")
-                        worker = self.c.resume_product_review(entry)
-                        if worker is None:
-                            self.local()
-                            context = self.review_context()
-                            worker = self.c.workers.execute("product", context, self.personal.feature)
-                        self.local()  # Normal approval must hold after accounting.
+            with consent_scope(entry["view"]):
+                return self._execute_selected(operation, entry, reviewed, _admitted=admitted)
+
+    def _execute_selected(self, operation, entry, reviewed, *, _admitted=False):
+        if operation == "CI":
+            if entry["phase"] == "PREPARED" and not _admitted:
+                self.local()
+                self.original()  # A new check consumes current original scope.
+            require(entry["view"]["revision"] == self.c.revision(), "Original CI consent source changed")
+            result = self.observe_ci(entry)
+        else:
+            try:
+                if operation == "REVIEW":
+                    require(entry["view"]["revision"] == self.c.revision(), "Original review consent source changed")
+                    with self.service.bounded():
+                        require(self.facts() == entry["view"]["facts"], "Current product policy or base changed")
+                        self.pull(expected_base=entry["view"]["facts"]["base_sha"])
+                    require(self.validation_binding() == entry["view"]["validation"], "Approved CI binding changed")
+                    worker = self.c.resume_product_review(entry)
+                    if worker is None:
+                        if not _admitted:
+                            self.local()  # Restart needs its own cold qualification.
+                            self.original()
+                        context = self.review_context(_facts=entry["view"]["facts"],
+                            reassess_review=(entry["view"].get("reassessment") or {}).get("request_id"))
+                        if context.get("reassessment") != entry["view"].get("reassessment"):
+                            retained = self.c.worker(self.record()["review"])
+                            require(entry["view"].get("reassessment") is None and retained["phase"] == "ACCOUNTED"
+                                    and retained["context"] == context, "Original reassessment evidence changed")
+                            # Default REVIEW may retain this exact prior request;
+                            # it cannot authorize a fresh reassessment dispatch.
+                        worker = self.c.workers.execute("product", context, self.personal.feature,
+                            **({"execution": reviewed} if not self.c.episode else {}))
+                    if self.c.episode:
+                        # Preserve the existing historical episode execution
+                        # contract; this repair qualifies ordinary current work.
+                        self.local(genuine=False)
                         observed = self.c.workers.actual(worker, accounted=True)
                         row = self.record()
                         row["review"] = worker["request"]["id"]; self.save(row)
                         result = {"status": "PRODUCT_REVIEWED" if observed.result.approved else "REQUIRES_CORRECTION", "revision": self.c.revision()}
                     else:
-                        result = self.correct(entry)
-                finally:
-                    self.c.stop_workers()
-            row = self.record()
-            retained = next(r for r in row["execution"] if r["approval"] == reviewed)
-            retained.update(phase="COMPLETE", result=result); self.save(row)
-            return result
+                        retained = next(e for e in self.record()["execution"] if e["approval"] == reviewed)
+                        require(retained["phase"] == "COMPLETE" and retained["reservation"] == self.review_binding(worker),
+                                "Original Product result projection is incomplete")
+                        return self.review_response(retained)
+                else:
+                    if self.record()["correction"] is None and not _admitted:
+                        self.local()
+                        self.original()
+                    result = self.correct(entry)
+            finally:
+                self.c.stop_workers()
+        row = self.record()
+        retained = next(r for r in row["execution"] if r["approval"] == reviewed)
+        retained.update(phase="COMPLETE", result=result); self.save(row)
+        if operation == 'CI' and retained['reservation'] is not None:self.c.allowed(retained['reservation']['requirement'])
+        return result
 
-    def validation_context(self, entry, permit):
+    def validation_context(self, entry, permit, *, _observation=None):
         # A local observation receives no forge mutation capability. Reuse M3
         # against the exact newly approved current published source and policy.
         v = entry["view"]
+        bind_consent(v, self.clock())
         view = {**v, "operation": "VALIDATE", "method": None}
         self.active = {"view": view, "binding": entry["binding"], "action": None}
-        provider, task = self.provider(permit)
-        plan = provider.plan(task, Request(Operation.VALIDATE))
+        provider, plan = self.provider(permit, Request(Operation.VALIDATE))
+        task = plan.task
         auth = self.authorize(provider, plan)
         rules = self.checks()
-        policy = EvidencePolicy(plan.policy_digest, rules, v["issued_at"], v["expires_at"], result_maximum_age=300)
+        policy = EvidencePolicy(plan.policy_digest, rules, v["issued_at"], v["expires_at"])
         policy = replace(policy, evidence=self.proof("project-validation/policy", policy_subject(plan, policy), "check-policy",
             {"plan": data(plan), "policy": data(policy)}))
         def attest(query, observed):
@@ -601,12 +1446,25 @@ class PersonalProduct:
         validation = ProjectValidation(provider, task, policy, source, directory=self.personal.state / "product-checks",
             protected_roots=(self.personal.feature,), maximum_observations=self.personal.plan["window"]["maximum_check_observations"],
             clock=self.clock, retain_requests=True)
+        if _observation is not None:
+            from .personal_product_review import ProductAuthority
+            _observation.append((current_budget(), provider, plan) if type(provider.authority) is ProductAuthority else None)
         return validation, auth
 
     def reserve_ci(self, entry):
-        proof = self.proof("admission", self.guard.admission_subject(self.c.task_id, self.ci_specification), "admission", data(self.ci_specification))
-        requirement = self.guard.register(self.c.task_id, self.ci_specification, proof)
-        state, task, item = self.guard._snapshot(self.c.task_id, requirement)
+        recovering = entry['phase'] == 'SUBMITTED'
+        observed = self.c.factual() if recovering and self.c.recoverable() else self.c.live()
+        state, task = observed["state"], observed["tasks"][key(self.c.task_id)]
+        requirement = self.guard._registered(state, task, self.ci_specification)
+        if requirement is None:
+            row = self.record(_observed=observed)
+            require(not recovering and entry["reservation"] is None and not row["gates"]
+                    and not any(e["view"]["operation"] == "CI" and e["reservation"] is not None
+                                for e in row["execution"]), "Original CI requirement is missing")
+            proof = self.proof("admission", self.guard.admission_subject(self.c.task_id, self.ci_specification), "admission", data(self.ci_specification))
+            requirement = self.guard.register(self.c.task_id, self.ci_specification, proof)
+            state, task, _ = self.guard._snapshot(self.c.task_id, requirement)
+        item = self.guard._get(state, task, requirement)
         if entry["reservation"] is None:
             entry["reservation"] = {"requirement": requirement, "context": self.guard._context(state, task), "sequence": item["sequence"], "permit": None, "observation": None}
             self.save_execution(entry)
@@ -619,21 +1477,24 @@ class PersonalProduct:
             else:
                 require(item["sequence"] == reservation["sequence"], "CI guard history changed")
                 permit = self.guard.begin(self.c.task_id, requirement, Action("personal:coordinator", ActionKind.CHECK,
-                    digest(entry["view"]), "One actual project CI disposition", seconds=min(45, entry["view"]["expires_at"] - self.clock())))
+                    digest(entry["view"]), "One actual project CI disposition", seconds=min(consent_limits(entry["view"]).operation_timeout_seconds, entry["view"]["expires_at"] - self.clock())))
             reservation["permit"] = data(permit); self.save_execution(entry)
+            state, task, item = self.guard._snapshot(self.c.task_id, requirement)
         permit = typed(Permit, reservation["permit"])
-        state, task, current = self.guard._snapshot(self.c.task_id, requirement)
+        current = item
         if current["active"] is None:
             require(entry["phase"] == "SUBMITTED" and reservation["observation"] is not None
                     and current["last"] is not None and current["last"]["context"] == reservation["context"]
                     and current["last"]["observation"] == reservation["observation"], "Original CI accounting missing")
         else:
             active = self.guard._active(state, task, current, permit.token)
-            require(current["mode"] in ("normal", "running") and active["started"] <= self.clock() < active["deadline"]
+            require(current["mode"] in ("normal", "running") and (recovering or active["started"] <= self.clock() < active["deadline"])
                     and active["action"]["hypothesis"] == digest(entry["view"]), "Original CI permit expired or changed")
         return permit
 
     def charge_ci(self, entry):
+        if getattr(self.c, "episode", False):
+            self.c.charge_check("post-pr:" + digest(entry["view"]))
         run = self.c.record()
         reservation = entry["reservation"]
         if "observation_before" not in reservation:
@@ -656,19 +1517,32 @@ class PersonalProduct:
             reservation["observation"] = data(Observation(outcome, ("personal:post-pr-ci:" + digest(result),), tuple(item["unresolved"])))
             self.save_execution(entry)
         if item["active"] is not None:
-            self.guard.observe(self.c.task_id, reservation["requirement"], typed(Permit, reservation["permit"]), typed(Observation, reservation["observation"]))
+            measured = typed(Observation, reservation['observation'])
+            neutral = self.c.recoverable() and (measured.outcome == Outcome.UNKNOWN
+                or self.clock() > item['active']['deadline'] or self.clock() >= entry['view']['expires_at'])
+            observe = (self.guard.observe_stage if neutral or not self.c.episode and result["status"] == "PASS"
+                and result.get("qualified") is True else self.guard.observe)
+            observe(self.c.task_id, reservation["requirement"], typed(Permit, reservation["permit"]), typed(Observation, reservation["observation"]), **({"factual":True} if neutral else {}))
         else:
             require(item["last"] is not None and item["last"]["observation"] == reservation["observation"], "Original CI accounting missing")
-        self.c.allowed(reservation["requirement"])
 
     def observe_ci(self, entry):
         v = entry["view"]
+        if entry['phase'] != 'SUBMITTED':bind_consent(v)
+        if not github_ci_required(self.personal.plan):
+            self.c.live()
+            require(entry["reservation"] is None, "An original CI reservation must be reconciled")
+            return self.qualified()
         permit = self.reserve_ci(entry)
         if entry["phase"] == "SUBMITTED":
+            self.service._check_stop()
+            from .network_http import native_read_contexts
+            require(not native_read_contexts(self.c.memory.control), 'Original CI native stop remains unknown')
+            self.charge_ci(entry)  # Finish the original before/before+1 projection exactly once.
             # A consumed observation is never restarted, even when its caller
             # result was lost. Already-accounted results may reconcile locally.
             result = entry["result"] or {"status": "UNKNOWN", "qualified": False, "reason": "LOST_CHECK_DELIVERY",
-                "revision": self.c.revision(), "observed_at": self.clock()}
+                "revision": self.c.revision(), "observed_at": self.clock(), "policy": v["facts"]["policy"]["digest"]}
             self.retain_ci(entry, result)
             self.conclude_ci(entry, result)
             return result
@@ -676,9 +1550,11 @@ class PersonalProduct:
             facts = self.facts()
             require(facts["policy"] == v["facts"]["policy"] and facts["base_sha"] == v["facts"]["base_sha"], "CI project policy/base changed")
             self.pull(expected_base=v["facts"]["base_sha"])
+            self.charge_ci(entry)  # Every admitted required-CI disposition has one durable charge.
             if not v["facts"]["checks"]:
                 require(not self.personal.plan["required_check_names"], "Unknown original check requirements")
-                if self.personal.plan["check_requirements"] != "VERIFIED_ABSENT" and v.get("confirm_no_required_checks") is not True:
+                if (self.personal.plan["check_requirements"] == "PRESENT"
+                    or (self.personal.plan["check_requirements"] != "VERIFIED_ABSENT" and v.get("confirm_no_required_checks") is not True)):
                     result = {"status": "UNKNOWN", "qualified": False, "reason": "PROJECT_CHECK_REQUIREMENTS_UNVERIFIED",
                         "revision": self.c.revision(), "policy": v["facts"]["policy"]["digest"], "observed_at": self.clock()}
                 else:
@@ -689,7 +1565,6 @@ class PersonalProduct:
                 self.retain_ci(entry, result)
                 self.conclude_ci(entry, result)
                 return result
-            self.charge_ci(entry)
             try:
                 inventory = native_inventory(self.personal.plan["repository"]["name"], self.personal.repository_id,
                     self.target.ref, self.c.revision(), self.read)
@@ -708,8 +1583,10 @@ class PersonalProduct:
             entry["checks"] = [data(replace(check, phase=Phase.AFTER_PR)) for check in checks]
             self.save_execution(entry)
         with self.service.bounded():
-            validation, authorization = self.validation_context(entry, permit)
-            gate = validation.observe(Phase.AFTER_PR, authorization=authorization, pull=self.ci_identity(), budget_ms=5000)
+            observed = []
+            validation, authorization = self.validation_context(entry, permit, _observation=observed)
+            gate = validation.observe(Phase.AFTER_PR, authorization=authorization, pull=self.ci_identity(), budget_ms=5000,
+                _plan=observed[0])
         result = {"status": str(gate.status), "qualified": gate.qualified, "gate": data(gate), "observed_at": self.clock(), "policy": v["facts"]["policy"]["digest"]}
         self.retain_ci(entry, result)
         self.conclude_ci(entry, result)
@@ -722,7 +1599,7 @@ class PersonalProduct:
         if not row["gates"] or row["gates"][-1] != result:
             require(len(row["gates"]) < self.personal.plan["window"]["maximum_check_observations"], "Original CI disposition history exhausted")
             row["gates"].append(result)
-        if result["status"] != "PASS":
+        if result["status"] in ('FAIL', 'ERROR', 'TIMEOUT', 'CANCELLED'):
             row["review"] = None
         self.save(row)
 
@@ -732,50 +1609,279 @@ class PersonalProduct:
         self.save(row)
 
     def qualified(self):
-        row = self.record()
+        observed = self.c.memory.observation()
+        row = self.record(_observed=observed)
+        if not github_ci_required(self.personal.plan):
+            require(row is not None and row["pull"] is not None, "Exact published PR identity required")
+            original = self.pr_intent(row)
+            return {**not_requested(self.personal.plan, self.c.revision(), selection=self.personal.ci_selection if not self.c.episode else None), "pull": row["pull"],
+                    "native_policy": original["view"]["facts"]["policy"]["digest"]}
         require(row is not None and row["gates"], "Actual current post-PR evidence missing")
         latest = row["gates"][-1]
-        self.c.allowed(requirement_id(self.ci_specification.contract, self.ci_specification.gate))
+        self.c.allowed(requirement_id(self.ci_specification.contract, self.ci_specification.gate), _observed=observed)
         require(0 <= self.clock() - latest.get("observed_at", -1000) <= 300, "Project evidence is stale")
         if latest["status"] == "NOT_REQUIRED":
             require(latest["verified_absence"] is True and latest["revision"] == self.c.revision(), "No-check policy is not verified")
             return latest
-        require(latest["status"] == "PASS" and latest.get("qualified") is True, "Current exact PR CI is not qualified")
-        gate = typed(EvidenceGate, latest["gate"])
-        require(gate.qualified and gate.request.revision == self.c.revision() and gate.request.pull == self.ci_identity()
-                and gate.request.repository_id == self.personal.repository_id, "Current exact PR CI is not qualified")
-        state = read_private(self.personal.state / "product-checks" / (digest(gate.request) + ".json"))
-        require(state["inflight"] is False and state["last_digest"] == gate.evidence.split(":", 1)[1]
-                and state["request"] == digest(gate.request) and state["original_request"] == data(gate.request), "Actual #21 evidence receipt differs")
+        self.qualified_ci_receipt(latest, observed)
         return latest
 
-    def validation_binding(self):
-        latest = self.qualified()
+    def qualified_ci_receipt(self, latest, observed, *, _at=None):
+        """Authenticate retained positive #21 evidence, without CI ALLOW recursion."""
+        require(latest["status"] == "PASS" and latest.get("qualified") is True, "Current exact PR CI is not qualified")
+        gate = self.ci_receipt(latest, observed, _at=_at)
+        require(gate.qualified, "Current exact PR CI is not qualified")
+        return gate
+
+    def ci_receipt(self, latest, observed, *, _at=None):
+        """Original #21 receipt identity, distinct from current qualification."""
+        at = self.clock() if _at is None else _at
+        gate = typed(EvidenceGate, latest["gate"])
+        require(gate.status == latest['status'] and gate.request.revision == self.c.revision() and gate.request.pull == self.ci_identity(_observed=observed)
+                and gate.request.repository_id == self.personal.repository_id, "Current exact PR CI is not qualified")
+        state = read_private(self.personal.state / "product-checks" / (digest(gate.request) + ".json"))
+        ProjectValidation._validate_state(state)
+        require(state["inflight"] is False and state["last_digest"] == gate.evidence.split(":", 1)[1]
+                and state["request"] == digest(gate.request) and state["original_request"] == data(gate.request), "Actual #21 evidence receipt differs")
+        require(1 <= state["observations"] <= state["maximum_observations"]
+                == self.personal.plan["window"]["maximum_check_observations"]
+                and 0 <= at - state["last_observed"] <= 300
+                and state["last_observed"] <= latest["observed_at"] <= at,
+                "Actual #21 observation is unfinished or stale")
+        return gate
+
+    def settled_merge(self, *, _observed=None):
+        """Authenticate one completed ordinary MERGE, without reviving its permit.
+
+        The accepted-completion reader may supply its already authenticated M1
+        checkpoint. This is a bounded receipt read, not historical execution.
+        Current authority and fresh native presence remain the caller's gates.
+        """
+        require(not self.c.episode, "Accounting episodes retain current completion qualification")
+        observed = self.journal.inspect() if _observed is None else _observed
+        row = self.record(_observed=observed)
+        intents = [i for i in row["intents"] if i["view"]["operation"] == "MERGE"
+            and not self.journal.retired_effect(i["action"],self.guard)]
+        require(len(intents) == 1, "Exact original settled MERGE required")
+        intent = intents[0]; view = intent["view"]
+        action = observed["state"]["execution"]["actions"].get(intent["action"])
+        require(action is not None and action["status"] == "OBSERVED"
+                and type(intent["observation"]) is dict
+                and action["observation"] == intent["observation"] and intent["observation"]["status"] == "PRESENT"
+                and view["revision"] == action["revision"] == self.c.revision()
+                and view["product_review"] == row["review"], "Original merge presence/source/review is unqualified")
+        permit = typed(Permit, intent["reservation"])
+        baseline = permit.decision.baseline
+        task = observed["tasks"][baseline.task_key]
+        item = self.guard._get(observed["state"], task, baseline.requirement_id)
+        last = item["last"]
+        require(last is not None and last["action"]["actor"] == "personal:coordinator"
+                and last["action"]["kind"] == "CHECK"
+                and last["action"]["hypothesis"] == "personal:personal-merge:" + intent["action"],
+                "Original MERGE accounting action differs")
+        accounting, decision = self.journal.effect_accounting(intent["action"], self.guard, permit,
+            "personal:merge:" + intent["observation"]["revision"], observed=observed, expected_action=last["action"])
+        require(accounting == "RECORDED" and decision == DecisionKind.ALLOW, "Original MERGE accounting is unsettled")
+        binding = self.effect_binding(intent, action)
+        self.journal._claim(intent["action"], action, binding)
+        receipt = read_private(self.journal._response_path(intent["action"]))
+        self.journal._validate_response(receipt)
+        if 'effect' in action:
+            facts=self.journal.effect_prior(intent['action'],self.guard)
+            require(action['effect']['permit'] == intent['reservation'] and facts is not None
+                and facts['attempt'] == permit.token and facts['stop'] == 'STOPPED' and facts['effect'] == 'PRESENT'
+                and receipt['action'] == intent['action'] and receipt['subject'] == self.journal.effect_subject(action)
+                and receipt['repository'] == self.personal.repository_id and receipt['owner'] == digest(observed['state']['owner'])
+                and receipt['context'] == self.guard._context(observed['state'],task) and receipt['claim'] == digest(binding[2])
+                and receipt['stop']['confirmed'], 'Original C-bound MERGE facts/response differ')
+            # Keep the original stop/observation witness used by CI-at-merge;
+            # later factual accounting time cannot replace missing historical time.
+            return intent,receipt['stop']['observed_at']
+        from .codex_runtime import _host_identity
+        stop = receipt["stop"]
+        require(receipt["action"] == intent["action"] and receipt["subject"] == self.journal.effect_subject(action)
+                and receipt["repository"] == self.personal.repository_id
+                and receipt["owner"] == digest(observed["state"]["owner"])
+                and receipt["context"] == self.guard._context(observed["state"], task)
+                and receipt["claim"] == digest(binding[2])
+                and receipt["guard"] is not None and receipt["guard"]["token"] == permit.token
+                and receipt["guard"]["requirement"] == baseline.requirement_id
+                and receipt["guard"]["sequence"] == baseline.sequence
+                and receipt["guard"]["started"] <= stop["observed_at"] <= receipt["guard"]["deadline"]
+                and stop["domain"] == digest(_host_identity()) and stop["confirmed"]
+                and stop["request_timely"] and stop["operation_timely"]
+                and view["issued_at"] <= stop["observed_at"] <= view["expires_at"],
+                "Original MERGE response/stop/window differs")
+        return intent, stop["observed_at"]
+
+    def merge_ci(self, intent, at, *, _observed=None):
+        """Retained CI at the authenticated completed merge, never fresh ALLOW."""
+        observed = self.journal.inspect() if _observed is None else _observed
+        row = self.record(_observed=observed)
+        latest = row["gates"][-1] if github_ci_required(self.personal.plan) else self.qualified()
+        if github_ci_required(self.personal.plan):
+            require(0 <= at - latest.get("observed_at", -1000) <= 300, "CI was stale at the original MERGE")
+            if latest["status"] == "NOT_REQUIRED":
+                require(latest["verified_absence"] is True and latest["revision"] == self.c.revision(), "Original no-check policy unverified")
+            else:
+                self.qualified_ci_receipt(latest, observed, _at=at)
+        require(self.validation_binding(_latest=latest) == intent["view"]["validation"],
+                "Original MERGE CI selection/provenance changed")
+        return latest
+
+    def completion_ci(self):
+        row = self.record()
+        if not self.c.episode and any(i["view"]["operation"] == "MERGE" for i in row["intents"]):
+            intent, at = self.settled_merge()
+            latest = self.merge_ci(intent, at)
+        else:
+            latest = self.qualified()  # Existing external/manual and episode contract.
+        self.verify_review(_latest=latest)
+        return latest
+
+    def validation_binding(self, *, _latest=None):
+        latest = self.qualified() if _latest is None else _latest
         if latest["status"] == "NOT_REQUIRED":
+            if not github_ci_required(self.personal.plan):
+                return digest(latest)
             return digest({"status": "NOT_REQUIRED", "policy": latest["policy"], "revision": latest["revision"]})
         gate = typed(EvidenceGate, latest["gate"])
         return digest({"policy": latest["policy"], "revision": gate.request.revision, "pull": data(gate.request.pull),
             "results": [data(result) for result in gate.results], "checks": [data(c) for c in self.checks()]})
 
-    def review_context(self):
-        self.qualified()
-        context = self.c.context("code")
-        return {**context, "purpose": "product", "criterion": self.personal.plan["criterion"],
-            "pull": self.record()["pull"], "validation_binding": self.validation_binding(),
-            "actual_post_pr_evidence": self.record()["gates"][-1],
-            "original_relation_delta": getattr(self.c, "original_relation_delta", [])}
+    def reassessment(self, request_id, *, proposing=False):
+        """Authenticate the stopped predecessor; this supplies no new approval."""
+        require(not self.c.episode, "Accounting episodes cannot authorize a fresh reassessment")
+        worker = self.c.worker(request_id)
+        observed = self.c.workers.actual(worker)
+        current = self.c.memory.observation()
+        task = current["tasks"][key(self.c.task_id)]
+        assignment = task["assignments"].get(worker["assignment"]["assignment_id"])
+        # This is the old accepted fact, not an old ALLOW. The new review may
+        # legitimately own the shared Guard reservation while reading it.
+        require(current["health"] == "SYNCED" and current["local_owner"] and worker["phase"] == "ACCOUNTED"
+                and task["source_revision"] == worker["request"]["revision"]
+                and assignment is not None and assignment["status"] == "accepted"
+                and assignment["worker"] == "worker:" + request_id
+                and assignment["generation"] == worker["request"]["generation"] == current["state"]["generation"]
+                and assignment["source_revision"] == worker["request"]["revision"]
+                and assignment["result"] == self.c.workers.result(worker), "Original Product delivery is not accepted")
+        require(worker["purpose"] == "product" and worker["request"]["revision"] == self.c.revision()
+                and not observed.result.approved and observed.result.outcome in (Outcome.FAIL, Outcome.UNKNOWN),
+                "Only an actual unsuccessful stopped same-SHA Product Review can be reassessed")
+        if proposing:
+            row = self.record()
+            require(row["review"] == request_id, "Select the current unsuccessful Product Review")
+            require(all(e["phase"] in ("COMPLETE", "INTERRUPTED") for e in row["execution"]), "Reconcile the original local execution first")
+            require(self.c.workers.role_usage()["code_reviewers"]
+                    < self.personal.plan["window"]["code_reviewers"], "Original review capacity exhausted")
+            self.c.allowed(worker["requirement"])
+        return {"request_id": request_id, "revision": worker["request"]["revision"], "result": worker["observation"]["result"],
+            "receipt": worker["observation"]["receipt"],
+            "binding": digest({"request": worker["request"], "observation": worker["observation"]})}
 
-    def verify_review(self):
+    def review_stage_facts(self, latest, worker=None):
+        """Reuse admitted facts, never rescan GitHub or create policy authority.
+
+        Dispatch supplies its exact admitted view. Reconstruction of v7 must
+        authenticate the same immutable request/context reservation. A standalone
+        prospective projection can use retained facts but grants no dispatch.
+        """
+        row = self.record()
+        if worker is not None:
+            binding = self.review_binding(worker)
+            candidates = [e["view"]["facts"] for e in row["execution"]
+                if e["view"]["operation"] == "REVIEW" and e.get("reservation") == binding]
+            require(candidates and all(f == candidates[0] for f in candidates),
+                    "Original Product stage facts missing or ambiguous")
+            return candidates[0]
+        policy = latest.get("native_policy", latest.get("policy"))
+        candidates = [e["view"]["facts"] for e in [*row["intents"], *row["execution"]]
+            if e["view"]["revision"] == self.c.revision() and e["view"]["facts"]["policy"]["digest"] == policy]
+        require(candidates, "Admitted Product stage facts missing")
+        return candidates[-1]
+
+    def review_context(self, *, _latest=None, _worker=None, _facts=None, reassess_review=None):
+        code = self.c.worker(self.c.record()["code_review"])
+        latest = self.qualified() if _latest is None else _latest
+        if _worker is None and reassess_review is None and self.record()["review"] is not None:
+            selected = self.c.worker(self.record()["review"])
+            if (selected["request"]["revision"] == self.c.revision()
+                    and selected["context"]["validation_binding"] == self.validation_binding(_latest=latest)):
+                # A template release is never a new attempt. Ordinary repeated
+                # REVIEW retains the existing exact context/request.
+                _worker = selected
+        context = self.c.context("code", _worker=_worker)
+        if not self.c.episode and self.personal.grant is not None and not github_ci_required(self.personal.plan):
+            # Waiving a CI gate does not hide actual retained failed-check facts
+            # from the independent product judgment.
+            context["feedback"] = [*context["feedback"], *(gate for gate in self.record()["gates"]
+                if gate["status"] in ("FAIL", "ERROR", "TIMEOUT", "CANCELLED") and gate not in context["feedback"])]
+        result = {**context, "purpose": "product", "criterion": self.personal.plan["criterion"],
+            "source_base": self.personal.plan["checkout"]["head"],
+            "prior_code_review": {"request_id": code["request"]["id"], "revision": code["request"]["revision"],
+                "purpose": code["purpose"], "result": code["observation"]["result"],
+                "receipt": code["observation"]["receipt"],
+                "binding": digest({"request": code["request"], "observation": code["observation"]})},
+            "pull": self.record()["pull"], "validation_binding": self.validation_binding(_latest=latest),
+            "actual_post_pr_evidence": latest,
+            "original_relation_delta": getattr(self.c, "original_relation_delta", [])}
+        from .personal_workers import PRODUCT_PROMPT_VERSION
+        version = _worker["context"]["prompt_version"] if _worker is not None else (5 if self.c.episode else PRODUCT_PROMPT_VERSION)
+        result["prompt_version"] = version
+        if version in (6, 7, PRODUCT_PROMPT_VERSION):
+            result["acceptance_policy"] = {"github_ci": "REQUIRED" if github_ci_required(self.personal.plan) else "NOT_REQUIRED",
+                "prescribed_checks": context["prescribed_checks"],
+                "historical_project_gates": "Retained historical observations; missing CI under superseded operator policy is not a current requirement or PASS.",
+                "local_validation": "Mandatory; assess actual failures and original acceptance requirements.",
+                "native_restrictions": "Binding; PLAN_UNAVAILABLE is not verified absence."}
+            if version in (7, PRODUCT_PROMPT_VERSION):
+                facts = self.review_stage_facts(latest, _worker) if _worker is not None or _facts is None else _facts
+                require(_facts is None or facts == _facts, "Original Product stage facts changed")
+                history = list(context["project_gates"])
+                for gate in self.record()["gates"]:
+                    if gate not in history:
+                        history.append(gate)
+                if _worker is not None:
+                    retained = _worker["context"]["project_gates"]
+                    require(history[:len(retained)] == retained, "Original Product gate history changed")
+                    history = retained  # Later same-source CI reobservations did not inform this judgment.
+                result["project_gates"] = history
+                result["evidence_limit"] = (
+                    "Assess complete original requirements at pre-merge Product REVIEW using mandatory stage evidence. "
+                    "Explicit original/governance prerequisites before Product approval and actual local failures remain binding. "
+                    "Current CI REQUIRED needs qualified evidence; NOT_REQUIRED is neither PASS nor absence, including after an earlier "
+                    "REQUIRED-CI UNKNOWN. Retain historical/adverse observations. Qualified personal plan-disabled policy permits "
+                    "independent product judgment with its observation limitation; it proves no native absence. Generic unavailable "
+                    "policy has no fallback. Known merge-only checks, approvals, Draft readiness, mergeability, method and exact-operation "
+                    "assent remain requirements of MERGE; Product PASS supplies none of them or actual post-merge acceptance.")
+                result["acceptance_policy"].update(
+                    stage="EXACT_SHA_PRE_MERGE_PRODUCT_REVIEW",
+                    native_policy=facts["policy"], base={"ref": facts["base_ref"], "sha": facts["base_sha"]},
+                    native_profile="SUPPORTED_PERSONAL_PLAN_DISABLED" if "availability" in facts["policy"] else "OBSERVED_NATIVE_POLICY",
+                    product_prerequisites="All explicit original/governance requirements before Product approval and mandatory local validation remain binding.",
+                    native_restrictions="Retain observed requirements and observation limitations. Known merge-only requirements bind MERGE; Product PASS grants no operation assent or native absence.",
+                    post_merge_acceptance="Separate actual completion qualification required.")
+            if _worker is not None:
+                reassess_review = (_worker["context"].get("reassessment") or {}).get("request_id")
+            if reassess_review is not None:
+                result["reassessment"] = self.reassessment(reassess_review)
+        else:
+            require(version == 5 and reassess_review is None, "Unsupported historical Product prompt")
+        return result
+
+    def verify_review(self, *, _latest=None):
         row = self.record()
         require(row is not None and row["review"] is not None, "Independent current product review missing")
         worker = self.c.worker(row["review"])
-        current = self.review_context()
+        current = self.review_context(_latest=_latest, _worker=worker)
         # A reobservation may have a new query nonce but must prove identical
         # native result identities/provenance/outcomes and current policy.
         require(worker["purpose"] == "product" and worker["request"]["revision"] == self.c.revision()
                 and {k: v for k, v in worker["context"].items() if k != "actual_post_pr_evidence"}
                 == {k: v for k, v in current.items() if k != "actual_post_pr_evidence"}, "Changed SHA/checks invalidate independent review")
         self.c.workers.actual(worker, approval=True, accounted=True)
+        return worker
 
     def native_reviews(self, item, facts):
         rows = self.forge.reviews(self.record()["pull"], self.c.revision())
@@ -793,6 +1899,8 @@ class PersonalProduct:
                 require(type(login) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", login), "Native reviewer login unavailable")
                 response = self.read.get(self.target.api + "/collaborators/" + login + "/permission")
                 permission = response.body
+                if response.status != 200 or type(permission) is not dict:
+                    response.raise_cause()
                 require(response.status == 200 and type(permission) is dict
                         and type(permission.get("user")) is dict and type(permission["user"].get("id")) is int
                         and permission["user"]["id"] > 0 and permission["user"]["id"] == row["user"]["id"], "Native reviewer eligibility unknown")
@@ -806,8 +1914,8 @@ class PersonalProduct:
         row = self.record()
         return {"worker:" + row["review"]} | {"github-user:" + str(r["user"]["id"]) for r in getattr(self, "_native", [])}
 
-    def check_matches(self, check):
-        latest = self.qualified()
+    def check_matches(self, check, *, _latest=None):
+        latest = self.qualified() if _latest is None else _latest
         if latest["status"] == "NOT_REQUIRED":
             return False
         gate = typed(EvidenceGate, latest["gate"])
@@ -818,14 +1926,18 @@ class PersonalProduct:
             and check.observation_digest == gate.evidence.split(":", 1)[1] for r in gate.results)
 
     def qualifications(self, provider, plan):
-        self.verify_review()
         latest = self.qualified()
+        worker = self.verify_review(_latest=latest)
+        # Only typed evidence operands, never an ALLOW or persistent authority.
+        from .personal_product_review import ProductAuthority
+        provider.authority = ProductAuthority(self.c, qualification=(digest(self.active["view"]), latest, worker))
+        observed = self.c.live()  # One actual subject for these immutable proof writes only.
         now = self.clock()
         reviews = []
         for principal in sorted(self.review_principals()):
             r = Review(principal, self.c.revision(), True, now, min(now + 300, self.personal.plan["window"]["expires_at"]))
             reviews.append(replace(r, evidence=self.proof("policy/review", provider.review_subject(plan, r), "review",
-                {"plan": data(plan), "value": data(r)}, principal=principal)))
+                {"plan": data(plan), "value": data(r)}, principal=principal, _authority=provider.authority, _observed=observed)))
         if latest["status"] == "NOT_REQUIRED":
             return Qualifications(reviews=tuple(reviews))
         gate = typed(EvidenceGate, latest["gate"])
@@ -834,9 +1946,9 @@ class PersonalProduct:
             c = ProjectCheck(r.name, r.revision, str(gate.request.phase), digest(gate.request), gate.evidence.split(":", 1)[1],
                 r.provider, r.origin, r.run_id, r.attempt_id, str(r.status), r.denominator, r.counts, r.quarantined,
                 latest["observed_at"], min(latest["observed_at"] + 300, self.personal.plan["window"]["expires_at"]))
-            results.append(replace(c, evidence=self.proof("policy/project-check", provider.project_check_subject(plan, c), "project-check", {"plan": data(plan), "value": data(c)})))
+            results.append(replace(c, evidence=self.proof("policy/project-check", provider.project_check_subject(plan, c), "project-check", {"plan": data(plan), "value": data(c)}, _authority=provider.authority, _observed=observed)))
         q = ProjectQualifications(tuple(results), tuple(reviews), tuple((c.name, str(c.phase)) for c in self.checks()))
-        return replace(q, policy_evidence=self.proof("policy/project-validation", provider.project_policy_subject(plan, q), "project-policy", {"plan": data(plan), "value": data(q)}))
+        return replace(q, policy_evidence=self.proof("policy/project-validation", provider.project_policy_subject(plan, q), "project-policy", {"plan": data(plan), "value": data(q)}, _authority=provider.authority, _observed=observed))
 
     def delegation(self, plan):
         v = self.active["view"]
@@ -847,23 +1959,30 @@ class PersonalProduct:
 
     def correction_feedback(self):
         row = self.record()
-        if row["gates"] and row["gates"][-1]["status"] in ("FAIL", "ERROR", "TIMEOUT", "CANCELLED"):
+        if github_ci_required(self.personal.plan) and row["gates"] and row["gates"][-1]["status"] == "FAIL":
             return row["gates"][-1]
         if row["review"] is not None:
             worker = self.c.worker(row["review"])
-            if worker["observation"]["result"]["approved"] is False:
-                return worker["observation"]["result"]
+            result = worker["observation"]["result"]
+            if result["approved"] is False and result["outcome"] in (Outcome.FAIL, Outcome.PASS):
+                entries = [e for e in row["execution"] if e["view"]["operation"] == "REVIEW"]
+                require(entries and entries[-1]["phase"] == "COMPLETE"
+                    and entries[-1]["reservation"] == self.review_binding(worker),
+                    "Current latest Product finding is not projected/accounted")
+                self.accounted_review(worker, entries[-1], original_last=False)
+                require(worker["request"]["revision"] == self.c.revision(), "Product finding belongs to another source")
+                return result
         return None
 
     def correct(self, entry):
+        self.predecessors()
         row = self.record()
         if row["correction"] is None:
             feedback = self.correction_feedback()
             require(feedback is not None and self.c.record()["coordination"] is None
-                    and all(a["status"] == "OBSERVED" for a in self.journal.inspect()["state"]["execution"]["actions"].values()
-                        if a["task_key"] == key(self.c.task_id)), "Reconcile uncertain effects before correction")
-            require(sum(r["purpose"] == "develop" for r in self.c.workers.records()) < self.personal.plan["window"]["developers"], "Original Developer budget exhausted")
-            require(sum(r["purpose"] in ("code", "product") for r in self.c.workers.records())
+                    and self.c.actions_settled(), "Reconcile uncertain effects before correction")
+            require(self.c.workers.role_usage()["developers"] < self.personal.plan["window"]["developers"], "Original Developer budget exhausted")
+            require(self.c.workers.role_usage()["code_reviewers"]
                     < self.personal.plan["window"]["code_reviewers"], "Original independent role budget exhausted before correction")
             row["correction"] = {"from": self.c.revision(), "feedback": feedback, "approval": entry["approval"]}
             original = read_private(self.personal.state / "publication.json")
@@ -892,7 +2011,7 @@ class PersonalProduct:
         original_active = self.active
         v = original_active["view"]
         row = self.record()
-        if not v["facts"]["checks"]:
+        if not github_ci_required(self.personal.plan) or not v["facts"]["checks"]:
             self.qualified()
             return
         previous = next(e for e in reversed(row["execution"]) if e["view"]["operation"] == "CI")
@@ -900,7 +2019,6 @@ class PersonalProduct:
         approval = self.token(view, original_active["binding"])
         entry = next((e for e in row["execution"] if e["approval"] == approval), None)
         if entry is None:
-            require(len(row["execution"]) < 8, "Finite execution history exhausted")
             entry = {"view": view, "approval": approval, "binding": original_active["binding"],
                 "phase": "PREPARED", "checks": [], "result": None, "reservation": None}
             row["execution"].append(entry); self.save(row)
@@ -912,17 +2030,24 @@ class PersonalProduct:
             self.active = original_active
         if result["status"] != "PASS":
             self.c.conclude(permit, "personal:merge-ci:" + digest(result), Outcome.FAIL if result["status"] in ("FAIL", "ERROR", "TIMEOUT", "CANCELLED") else Outcome.UNKNOWN)
-            raise PersonalBlocked("CURRENT_CI_NOT_QUALIFIED", "Use the actual current project result as same-ticket feedback while original budgets remain; no merge was submitted.", status="REQUIRES_CORRECTION" if result["status"] in ("FAIL", "ERROR") else "PENDING_VALIDATION")
+            raise PersonalBlocked("CURRENT_CI_NOT_QUALIFIED", "Retain the actual current project result and original limits. Only concrete FAIL justifies source correction; unavailable observation needs its bounded evidence disposition. No merge was submitted.", status="REQUIRES_CORRECTION" if result["status"] == "FAIL" else "PENDING_VALIDATION")
         require(self.validation_binding() == v["validation"], "Changed current CI invalidates product review and merge approval")
 
+    @network_operation("product.status")
+    @historical_operation
     def status(self, *, manual_method="merge"):
         row = self.record()
         if row is None:
             return {"status": "NOT_DELEGATED", "merge": "MANUAL", "runtime_qualification": "NOTRUN"}
+        # Resource caps only, before choosing a current native observation.
+        # Do not reinterpret expired historical facts as fresh authorization.
+        for intent in row["intents"]:
+            bind_consent(intent["view"])
         with self.service.bounded():
             self.c.check_administration(self.c.record())
             self.service._check_stop()
-            require({r.name: r.revision for r in self.service.refs()}.get(self.target.ref) == self.c.revision(), "Published current ref unavailable")
+            from .personal_rules import inspect_ref
+            require(inspect_ref(self.service, writable=False) == self.c.revision(), "Published current ref unavailable")
             if row["pull"] is None:
                 return {"status": "PRODUCT_EFFECT_UNCERTAIN", "mutation_retry": "NOT_AUTHORIZED"}
             item = self.pull(allow_merged=True)
@@ -930,11 +2055,11 @@ class PersonalProduct:
                 require(manual_method in ("merge", "squash"), "Supported manual merge method required")
                 actions = self.journal.inspect()["state"]["execution"]["actions"]
                 intent = next((r for r in reversed(row["intents"]) if r["view"]["operation"] == "MERGE" and r["action"] in actions), None)
-                original = next(r for r in row["intents"] if r["view"]["operation"] == "PR")
+                original = self.pr_intent(row)
                 v = intent["view"] if intent else original["view"]
                 payload = {"pull": {k: row["pull"][k] for k in ("id", "number", "repository_id", "url")},
                     "revision": self.c.revision(), "head_ref": self.target.ref, "base_ref": v["facts"]["base_ref"],
-                    "expected_base": v["facts"]["base_sha"], "source_tree": self.port._value("rev-parse", "HEAD^{tree}"),
+                    "expected_base": v["facts"]["base_sha"], "source_tree": self.port._value("--no-replace-objects", "rev-parse", self.c.revision() + "^{tree}"),
                     "method": v["method"] if intent else manual_method, "envelope": ENVELOPE}
                 observed = self.forge.observe(intent["action"] if intent else original["action"], Operation.MERGE, payload, attempted=True)
                 require(type(item.get("merged_by")) is dict, "External merge actor unknown")
@@ -942,18 +2067,35 @@ class PersonalProduct:
                 require(observed.status == "PRESENT" and type(actor) is int and actor > 0, "External merge result/actor is UNKNOWN")
                 unresolved = intent is not None and (intent["observation"] is None or actions[intent["action"]]["status"] != "OBSERVED")
                 qualified = intent is not None
+                guard_kind = None
+                if intent is not None:
+                    permit = typed(Permit, intent["reservation"])
+                    _, _, item_guard = self.guard._snapshot(self.c.task_id, intent["requirement"])
+                    unresolved = unresolved or item_guard["active"] is not None
+                    guard_kind = self.guard.inspect(self.c.task_id, intent["requirement"]).kind
                 if intent is None:
                     try:
                         self.qualified(); self.verify_review()
                         qualified = True
                     except (ADPError, OSError, KeyError, TypeError, ValueError):
                         qualified = False
-                return {"status": "MERGED_WITH_UNRESOLVED_DELEGATED_INTENT" if unresolved else "MERGED_DELEGATED_VERIFIED" if intent else "MERGED_EXTERNALLY_VERIFIED" if qualified else "EXTERNAL_MERGE_OBSERVED_UNQUALIFIED",
-                    "qualification": "CURRENT_BOUND_RECEIPTS" if qualified else "UNKNOWN",
+                return {"status": "MERGED_WITH_UNRESOLVED_DELEGATED_INTENT" if unresolved else
+                        "MERGE_PRESENT_GUARD_STOPPED" if intent and guard_kind != DecisionKind.ALLOW else
+                        "MERGED_DELEGATED_VERIFIED" if intent else "MERGED_EXTERNALLY_VERIFIED" if qualified else "EXTERNAL_MERGE_OBSERVED_UNQUALIFIED",
+                    "qualification": "ORIGINAL_EFFECT_ACCOUNTING_ONLY" if intent else "CURRENT_BOUND_RECEIPTS" if qualified else "UNKNOWN",
+                    "accounting": "PENDING" if unresolved else "RECORDED", "progress_guard": guard_kind, "product_acceptance": "NOT_ASSESSED",
                     "attribution": "UNKNOWN" if unresolved else "RECORDED_DELEGATED_EFFECT" if intent else "EXTERNAL_EFFECT",
                     "actor": "github-user:" + str(actor), "physical_human_identity": "NOT_ASSERTED", "revision": observed.revision,
                     "pull": row["pull"], "next_issue": "NOT_AUTHORIZED", "runtime_qualification": "NOTRUN"}
             state = "PR_DRAFT" if item["draft"] else "WAITING_HUMAN_APPROVAL"
-            return {"status": state, "pull": row["pull"], "revision": self.c.revision(),
-                "ci": row["gates"][-1]["status"] if row["gates"] else "NOTRUN", "merge": "MANUAL",
+            intent = self.pr_intent(row)
+            observed = self.journal.inspect()
+            accounting, decision = self.effect_state(intent, observed=observed)
+            action = observed["state"]["execution"]["actions"].get(intent["action"])
+            status = state if accounting == "RECORDED" and decision == DecisionKind.ALLOW else (
+                "PR_PRESENT_GUARD_STOPPED" if accounting == "UNRESOLVED_TERMINAL" or accounting == "RECORDED" else "PRODUCT_EFFECT_UNCERTAIN")
+            return {"status": status, "native_state": state, "pull": row["pull"], "revision": self.c.revision(),
+                "external_observation": "PRESENT", "canonical_status": action["status"] if action else "NOT_SUBMITTED",
+                "accounting": accounting, "progress_guard": decision, "subsequent_operations": "NOT_AUTHORIZED", "product_acceptance": "NOT_ASSESSED",
+                "ci": "NOT_REQUIRED" if not github_ci_required(self.personal.plan) else row["gates"][-1]["status"] if row["gates"] else "NOTRUN", "merge": "MANUAL",
                 "mutation_retry": "NOT_AUTHORIZED", "runtime_qualification": "NOTRUN"}

@@ -165,7 +165,7 @@ class PlannerTests(unittest.TestCase):
         refreshed = self.planner.plan((edited,), previous=track)
         self.assertEqual(refreshed.candidates[0].status, Status.NEEDS_SPEC)
         self.assertEqual(refreshed.candidates[0].reviews, reviews)
-        self.assertEqual(len(refreshed.candidates[0].observation_history), 2)
+        self.assertEqual(len(refreshed.candidates[0].observation_history), 1)
         absent = replace(snapshot, issues=())
         missing = self.planner.plan((absent,), previous=track)
         self.assertEqual(missing.candidates[0].status, Status.UNKNOWN)

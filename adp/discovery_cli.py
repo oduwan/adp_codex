@@ -7,7 +7,6 @@ from pathlib import Path
 
 from .config import Config, load_json
 from .guard_types import data
-from .memory import Memory
 from .schema import fields, require
 from .discovery import DependencyPlanner, MemoryProgressAdapter, complete_snapshot
 from .discovery_github import FixtureTransport, GitHubDiscoveryAdapter, GitHubHTTPTransport, Response
@@ -54,8 +53,7 @@ def run(args):
     if args.snapshot:
         snapshots = tuple(load_snapshot(load_json(path, MAX_BYTES)) for path in args.snapshot)
     else:
-        config = Config.discover(args.repo, remote=args.remote, repository_id=args.repository_id,
-            branch=args.branch, storage=args.storage, config=args.config)
+        config = Config.discover(args.repo, remote=args.remote, repository_id=args.repository_id, config=args.config)
         from .git import value
         endpoint = value(config.root, "remote", "get-url", config.remote)
         match = re.fullmatch(r"(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)([^/]+/[^/]+?)(?:\.git)?", endpoint)
@@ -73,13 +71,13 @@ def run(args):
     ports = ()
     if args.memory_bindings:
         if config is None:
-            config = Config.discover(args.repo, remote=args.remote, repository_id=args.repository_id,
-                branch=args.branch, storage=args.storage, config=args.config)
+            config = Config.discover(args.repo, remote=args.remote, repository_id=args.repository_id, config=args.config)
         payload = load_json(args.memory_bindings)
         fields(payload, "schema_version bindings")
         require(type(payload["schema_version"]) is int and payload["schema_version"] == 1, "Unsupported memory binding version")
         bindings = typed(tuple[MemoryBinding, ...], payload["bindings"])
-        ports = (MemoryProgressAdapter(Memory(config), bindings),)
+        from .cli import local_memory
+        ports = (MemoryProgressAdapter(local_memory(config, args), bindings),)
     # CLI deliberately has no self-asserted review/verifier switch. Extensions
     # supply independent authenticated readiness through the importable API.
     track = DependencyPlanner().plan(snapshots, previous=previous, memory=ports)

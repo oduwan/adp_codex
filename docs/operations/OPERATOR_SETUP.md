@@ -19,8 +19,7 @@ Their refresh is not an ADP background service or authority renewal.
 ## Trust and installation
 
 Select an operator-owned installation directory outside every product checkout,
-shared Git administration directory, coordination repository/remote, memory
-worktree and private execution-evidence directory. JSON files and verifier keys
+shared Git administration directory, canonical M1 namespace and private execution-evidence directory. JSON files and verifier keys
 must be owned, regular, single-link files with mode `0600`; directories should be
 `0700`. Paths are absolute and normalized; symlinks are refused. Never put these
 files in Git, worker prompts, shell arguments containing a token, or portable
@@ -74,8 +73,9 @@ imports, shell expressions, arbitrary endpoints, callbacks or extra keys exist:
 {
   "id":"project-window-1", "repository_id":"123", "authority":"installed-automation",
   "repository":{"name":"owner/project","node_id":"R_actual","database_id":123,"remote":"origin"},
-  "memory":{"repo":"/owned/coordination","remote":"memory","branch":"coordination/track",
-    "storage":"/owned/memory","private_state":"/owned/private-evidence","owner":"operator-session"},
+  "memory":{"directory":"/owned/m1","ref":"refs/heads/coordination/track",
+    "author":["Approved identity","approved@example.org"],
+    "private_state":"/owned/private-evidence","owner":"operator-session","backup_repository":null},
   "window":{"id":"<64 hex>","issued_at":1,"expires_at":301,
     "maximum_rounds":8,"maximum_tasks":1,"maximum_parallel":1},
   "delegation":{"issues":["I_actual"],"operations":["INSPECT","EDIT","STAGE","COMMIT","VALIDATE","PUSH","PR","REPORT"],
@@ -103,21 +103,21 @@ unique. Existing isolated checkouts must already be on explicitly delegated
 feature branches with the correct canonical HTTPS GitHub remote. This interface
 does not create worktrees or give a worker Git-administration access.
 
-Memory uses an existing owned local Git coordination checkout and local bare
-remote, separately from all product sources. This preserves #14's current network
-M1 limitation. For an owned new project on Linux/WSL Bash, an operator can prepare
-those locations using normal Git, for example:
+The current profile selects one owned local M1 namespace outside product
+sources and independent authority/evidence directories. Setup creates
+`coordination.git/` (one bare store), `control/` and `inbox/`. The approved author
+is explicit data; no coordination checkout, index, mirror remote or manual Git
+initialization is needed. The one direct ref is the canonical checkpoint.
+Unsupported previous profiles and guided intents are refused before setup
+writes; there is no migration or historical state adoption.
 
-```bash
-git init --bare --initial-branch=trunk /owned/coordination.git
-git init --initial-branch=trunk /owned/coordination
-git -C /owned/coordination config user.name 'Approved identity'
-git -C /owned/coordination config user.email 'approved@example.org'
-git -C /owned/coordination remote add memory /owned/coordination.git
-```
-
-These are operator preparation commands, not commands inferred from the target
-issue or run by `preview`. Use the project's own approved author identity.
+`backup_repository: null` is the default. A signed proposal may explicitly select
+`owner/repo`; guided enrollment accepts `--use-redundant-copy` and optional
+`--backup-repository owner/repo` (destination alone is rejected). The signed
+selection must match the request. Existing installation credentials remain
+confined to their original immutable repository; a destination without that
+binding reports `UNAVAILABLE` without widening permissions. See
+[optional backup](CURRENT_M1_INTEGRATION.md#optional-export).
 
 ## Provider data and provenance
 

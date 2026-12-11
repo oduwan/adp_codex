@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from .errors import ADPError, ConfigurationError
-from .git import git, value
+from .git import value
 
 
 def safe_path(path: Path) -> Path:
@@ -31,6 +31,8 @@ def load_json(path: Path, limit: int = 65536, *, protected: bool = False) -> dic
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > limit:
             raise ADPError("JSON must be a regular bounded file")
         raw = os.read(descriptor, limit + 1)
+        if protected and len(raw) != metadata.st_size:
+            raise ADPError("Protected JSON must contain the complete opened file")
         if len(raw) > limit:
             raise ADPError("JSON payload exceeds size limit")
     finally:
@@ -87,19 +89,19 @@ class Config:
     root: Path
     remote: str
     identity: str
-    branch: str | None
-    storage: Path | None
 
     @classmethod
     def discover(cls, repo: Path, *, remote: str | None = None,
-                 repository_id: str | None = None, branch: str | None = None,
-                 storage: Path | None = None, config: Path | None = None) -> Config:
+                 repository_id: str | None = None, config: Path | None = None) -> Config:
         root = Path(value(repo, "rev-parse", "--show-toplevel"))
         config_path = config if config is not None else root / ".adp.json"
-        data = load_json(config_path) if config_path.exists() or config_path.is_symlink() else {}
+        if config_path.exists() or config_path.is_symlink():
+            data = load_json(config_path)
+        else:
+            data = {}
         if config is not None and not config_path.exists():
             raise ConfigurationError("Explicit configuration file does not exist")
-        if set(data) - {"schema_version", "remote", "repository_id", "memory_branch", "storage"}:
+        if set(data) - {"schema_version", "remote", "repository_id"}:
             raise ConfigurationError("Unknown configuration key")
         if data and (type(data.get("schema_version")) is not int or data["schema_version"] != 1):
             raise ConfigurationError("Configuration requires schema_version 1")
@@ -121,36 +123,4 @@ class Config:
         identity = repository_id or data.get("repository_id") or "repo:" + hashlib.sha256(normalized.encode()).hexdigest()
         if len(identity) > 256 or not identity.strip() or any(ord(c) < 32 for c in identity):
             raise ConfigurationError("Repository identity must be a compact opaque identifier")
-        selected_branch = branch or data.get("memory_branch")
-        if selected_branch:
-            try:
-                git(root, "check-ref-format", "refs/heads/" + selected_branch)
-            except ADPError as exc:
-                raise ConfigurationError("Invalid memory branch") from exc
-        location = storage if storage is not None else data.get("storage")
-        target = safe_path(root / location) if location is not None else None
-        if target:
-            worktrees = value(root, "worktree", "list", "--porcelain").splitlines()
-            for line in worktrees:
-                if line.startswith("worktree "):
-                    other = Path(line[9:])
-                    if other != target and (target.is_relative_to(other) or other.is_relative_to(target)):
-                        raise ConfigurationError("Memory storage must be outside every product worktree")
-                    if other == target and other == root:
-                        raise ConfigurationError("Memory storage cannot be the product worktree")
-            common = Path(value(root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
-            if target.is_relative_to(common) or common.is_relative_to(target):
-                raise ConfigurationError("Memory storage cannot overlap Git administrative data")
-        return cls(root, selected, identity, selected_branch, target)
-
-    def require_storage(self) -> tuple[str, Path]:
-        if not self.branch or self.storage is None:
-            raise ConfigurationError("Select --memory-branch and --storage explicitly (suggestion: adp/state)")
-        return self.branch, self.storage
-
-    def remote_head(self) -> str | None:
-        branch, _ = self.require_storage()
-        lines = value(self.root, "ls-remote", "--refs", self.remote, "refs/heads/" + branch).splitlines()
-        if len(lines) > 1:
-            raise ADPError("Ambiguous memory ref")
-        return lines[0].split()[0] if lines else None
+        return cls(root, selected, identity)

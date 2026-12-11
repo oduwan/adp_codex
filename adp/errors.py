@@ -21,3 +21,7 @@ class GitError(ADPError):
 
 class AuthorityError(ADPError):
     code = 6
+
+
+class CanonicalPermissionError(ADPError):
+    """An actual canonical directory violates the existing ownership/mode guard."""

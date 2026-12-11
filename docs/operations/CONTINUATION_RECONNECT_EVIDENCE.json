@@ -1,0 +1,313 @@
+{
+  "baseline": "001092cacfa9f6b21436e3bfa06b3281049e0ad3",
+  "current_inventory": 142,
+  "execution_source": "641e0bb1a275a1e91bc5ac4e6bb07b9c6ca17ea8",
+  "full_qualification": "NOTRUN",
+  "kind": "DERIVED_FOCUSED_EVIDENCE_INDEX",
+  "lanes": {
+    "311": {
+      "fresh_selected_PASS": 2,
+      "outside_selection_NOTRUN": 140,
+      "preflight": {
+        "inventory": 142,
+        "source": "641e0bb1a275a1e91bc5ac4e6bb07b9c6ca17ea8",
+        "tests_executed": 0
+      },
+      "preflight_stdout_sha256": "112bfc8a20601706d709a0191d7e55e3db1863ef6364f4edafd70b5d242e3ea1",
+      "records": [
+        {
+          "completion_sha256": "1d1c949729ff999379cf41bfcb039fa6ed5930da5e6f6d88778da9ec3a3da16f",
+          "full_inventory": {
+            "counts": {
+              "ERROR": 0,
+              "FAIL": 0,
+              "NOTRUN": 141,
+              "PASS": 1,
+              "SKIP": 0,
+              "TIMEOUT": 0,
+              "UNKNOWN": 0,
+              "UNSUPPORTED": 0
+            },
+            "denominator": 142,
+            "status": "FAIL"
+          },
+          "inventory_bindings": {
+            "docs/operations/CURRENT_CORE_TEST_INVENTORY.json": {
+              "counts": {
+                "ERROR": 0,
+                "FAIL": 0,
+                "NOTRUN": 141,
+                "PASS": 1,
+                "SKIP": 0,
+                "TIMEOUT": 0,
+                "UNKNOWN": 0,
+                "UNSUPPORTED": 0
+              },
+              "original_denominator": 142,
+              "sha256": "a172b0be47dcda93ebb2334fae09b27734658254aef6ddb423edbb4a696fca4b",
+              "status": "FAIL"
+            }
+          },
+          "label": "entry",
+          "log_sha256": "cb7c89c650ae366b12164a6cb18548cc5906175d4f6e6cf9b4ffc3f5dc2fc044",
+          "product": "330fd360ae9e9fdde65bc781c420d4fcb1b728ed",
+          "python": "3.11.10",
+          "selected": {
+            "counts": {
+              "ERROR": 0,
+              "FAIL": 0,
+              "NOTRUN": 0,
+              "PASS": 1,
+              "SKIP": 0,
+              "TIMEOUT": 0,
+              "UNKNOWN": 0,
+              "UNSUPPORTED": 0
+            },
+            "original_denominator": 1,
+            "status": "PASS",
+            "tests": {
+              "test_personal_continuation.GrantTests.test_real_cli_preview_apply_and_reconnect_protocol": "PASS"
+            }
+          },
+          "source": "641e0bb1a275a1e91bc5ac4e6bb07b9c6ca17ea8",
+          "stdout_sha256": "705937c6fbeafba13b9c373a3e66c5f761f239132a083ab1c3a76760b13eba55",
+          "suite_sha256": "bbac15f839e22e20002f7731c9c746a4ec77777c855debdbf9e2ed0f912b686c",
+          "supervised_wall_seconds": 13.417875593993813,
+          "supervisor": {
+            "cli_exit": 0,
+            "request_digest": "0c687f83eddc1e99177a52ee909f2d2932fbb66d44e68e57e7125f255a7f70fb",
+            "status": "EXITED",
+            "stopped": true
+          },
+          "supervisor_sha256": "8138b8ea060a7cbadc0e36b03d11cabcfee5e081763101cc8917a8f2e246333b",
+          "unittest_wall_seconds": 11.913
+        },
+        {
+          "completion_sha256": "1e10b8ca1829e5f5865d4cbc7cdb4fa69450d3979290d5d3e74fc92d6dedc339",
+          "full_inventory": {
+            "counts": {
+              "ERROR": 0,
+              "FAIL": 0,
+              "NOTRUN": 141,
+              "PASS": 1,
+              "SKIP": 0,
+              "TIMEOUT": 0,
+              "UNKNOWN": 0,
+              "UNSUPPORTED": 0
+            },
+            "denominator": 142,
+            "status": "FAIL"
+          },
+          "inventory_bindings": {
+            "docs/operations/CURRENT_CORE_TEST_INVENTORY.json": {
+              "counts": {
+                "ERROR": 0,
+                "FAIL": 0,
+                "NOTRUN": 141,
+                "PASS": 1,
+                "SKIP": 0,
+                "TIMEOUT": 0,
+                "UNKNOWN": 0,
+                "UNSUPPORTED": 0
+              },
+              "original_denominator": 142,
+              "sha256": "a172b0be47dcda93ebb2334fae09b27734658254aef6ddb423edbb4a696fca4b",
+              "status": "FAIL"
+            }
+          },
+          "label": "post-pr",
+          "log_sha256": "bff80a88b28b39f6e90b5cdf26f2f3a1c2e2482f8f67b7cc86a4cca17545ba0e",
+          "product": "330fd360ae9e9fdde65bc781c420d4fcb1b728ed",
+          "python": "3.11.10",
+          "selected": {
+            "counts": {
+              "ERROR": 0,
+              "FAIL": 0,
+              "NOTRUN": 0,
+              "PASS": 1,
+              "SKIP": 0,
+              "TIMEOUT": 0,
+              "UNKNOWN": 0,
+              "UNSUPPORTED": 0
+            },
+            "original_denominator": 1,
+            "status": "PASS",
+            "tests": {
+              "test_personal_continuation.RetainedPilotTests.test_actual_cli_post_pr_reconnect_doctor_and_preview_preserve_continuation": "PASS"
+            }
+          },
+          "source": "641e0bb1a275a1e91bc5ac4e6bb07b9c6ca17ea8",
+          "stdout_sha256": "6900d04110cd4859c15c17dbfb2fb52fc8a39253a3fba697a42402c212e0911d",
+          "suite_sha256": "c608c3a4cf137b13724b24c35e9cbfb6b21e033a5b0a52681d916a592767f27e",
+          "supervised_wall_seconds": 328.408318110276,
+          "supervisor": {
+            "cli_exit": 0,
+            "request_digest": "fbc11459258584ab417d7d80f3d6f5532a885c7ffbadf006304e2da90865d75b",
+            "status": "EXITED",
+            "stopped": true
+          },
+          "supervisor_sha256": "2cb93836c3f397f586dae80998e1ecd51e2098965ec24f8201686fba0073d683",
+          "unittest_wall_seconds": 326.753
+        }
+      ]
+    },
+    "312": {
+      "fresh_selected_PASS": 2,
+      "outside_selection_NOTRUN": 140,
+      "preflight": {
+        "inventory": 142,
+        "source": "641e0bb1a275a1e91bc5ac4e6bb07b9c6ca17ea8",
+        "tests_executed": 0
+      },
+      "preflight_stdout_sha256": "112bfc8a20601706d709a0191d7e55e3db1863ef6364f4edafd70b5d242e3ea1",
+      "records": [
+        {
+          "completion_sha256": "456e65e8d67dab0f60eb366654e247a38d8dbfeaf2191c1d3f7d32c81b1a353e",
+          "full_inventory": {
+            "counts": {
+              "ERROR": 0,
+              "FAIL": 0,
+              "NOTRUN": 141,
+              "PASS": 1,
+              "SKIP": 0,
+              "TIMEOUT": 0,
+              "UNKNOWN": 0,
+              "UNSUPPORTED": 0
+            },
+            "denominator": 142,
+            "status": "FAIL"
+          },
+          "inventory_bindings": {
+            "docs/operations/CURRENT_CORE_TEST_INVENTORY.json": {
+              "counts": {
+                "ERROR": 0,
+                "FAIL": 0,
+                "NOTRUN": 141,
+                "PASS": 1,
+                "SKIP": 0,
+                "TIMEOUT": 0,
+                "UNKNOWN": 0,
+                "UNSUPPORTED": 0
+              },
+              "original_denominator": 142,
+              "sha256": "a172b0be47dcda93ebb2334fae09b27734658254aef6ddb423edbb4a696fca4b",
+              "status": "FAIL"
+            }
+          },
+          "label": "entry",
+          "log_sha256": "e3a3ce8c2885845a4998d00fb9ac4fbe5939a0b6675d61d72007f152a1dceb0e",
+          "product": "330fd360ae9e9fdde65bc781c420d4fcb1b728ed",
+          "python": "3.12.16",
+          "selected": {
+            "counts": {
+              "ERROR": 0,
+              "FAIL": 0,
+              "NOTRUN": 0,
+              "PASS": 1,
+              "SKIP": 0,
+              "TIMEOUT": 0,
+              "UNKNOWN": 0,
+              "UNSUPPORTED": 0
+            },
+            "original_denominator": 1,
+            "status": "PASS",
+            "tests": {
+              "test_personal_continuation.GrantTests.test_real_cli_preview_apply_and_reconnect_protocol": "PASS"
+            }
+          },
+          "source": "641e0bb1a275a1e91bc5ac4e6bb07b9c6ca17ea8",
+          "stdout_sha256": "8b100eb23d6d33fdfcafd7c8deea7e2566f8c9b9a88ac26fd70c9fdba631abc8",
+          "suite_sha256": "4550d76f7cf90ead3fb9480cd3b8a5cb0848b2f8ae4622466443eeef7c4ce019",
+          "supervised_wall_seconds": 19.11633469024673,
+          "supervisor": {
+            "cli_exit": 0,
+            "request_digest": "67d5bec708761964b64b64308178636bfb607c1fd187f74db766b96531f5ea13",
+            "status": "EXITED",
+            "stopped": true
+          },
+          "supervisor_sha256": "9e04d8d0c88fda86ccb1add2fc51a5e9eccfe0dd28072420b32bb5ef4763d481",
+          "unittest_wall_seconds": 16.922
+        },
+        {
+          "completion_sha256": "6511c1a4b1ab545c738e354fc4a284613d216a56e03fd06808180377b93e7cfd",
+          "full_inventory": {
+            "counts": {
+              "ERROR": 0,
+              "FAIL": 0,
+              "NOTRUN": 141,
+              "PASS": 1,
+              "SKIP": 0,
+              "TIMEOUT": 0,
+              "UNKNOWN": 0,
+              "UNSUPPORTED": 0
+            },
+            "denominator": 142,
+            "status": "FAIL"
+          },
+          "inventory_bindings": {
+            "docs/operations/CURRENT_CORE_TEST_INVENTORY.json": {
+              "counts": {
+                "ERROR": 0,
+                "FAIL": 0,
+                "NOTRUN": 141,
+                "PASS": 1,
+                "SKIP": 0,
+                "TIMEOUT": 0,
+                "UNKNOWN": 0,
+                "UNSUPPORTED": 0
+              },
+              "original_denominator": 142,
+              "sha256": "a172b0be47dcda93ebb2334fae09b27734658254aef6ddb423edbb4a696fca4b",
+              "status": "FAIL"
+            }
+          },
+          "label": "post-pr",
+          "log_sha256": "54a64d71a843be56df8689b50e63315e8b16a09b0c36e6c0c8f65edfd631362e",
+          "product": "330fd360ae9e9fdde65bc781c420d4fcb1b728ed",
+          "python": "3.12.16",
+          "selected": {
+            "counts": {
+              "ERROR": 0,
+              "FAIL": 0,
+              "NOTRUN": 0,
+              "PASS": 1,
+              "SKIP": 0,
+              "TIMEOUT": 0,
+              "UNKNOWN": 0,
+              "UNSUPPORTED": 0
+            },
+            "original_denominator": 1,
+            "status": "PASS",
+            "tests": {
+              "test_personal_continuation.RetainedPilotTests.test_actual_cli_post_pr_reconnect_doctor_and_preview_preserve_continuation": "PASS"
+            }
+          },
+          "source": "641e0bb1a275a1e91bc5ac4e6bb07b9c6ca17ea8",
+          "stdout_sha256": "2d261cb0190184b2183678fefb6de19031fe36eb82645b950fc9f63c81c7a336",
+          "suite_sha256": "6c52dbc871060673e54431d77eea067d564230dd63d14479788c7af5d59376ea",
+          "supervised_wall_seconds": 320.724563840311,
+          "supervisor": {
+            "cli_exit": 0,
+            "request_digest": "07de7ff194d3c46a2ef316be740a01317c3fd0dff03a78f8c5ff231fec490d37",
+            "status": "EXITED",
+            "stopped": true
+          },
+          "supervisor_sha256": "9e6fcdd88d4146e2c1733583d0452b154f9a30c6692a69b00faf5c8fb07211c9",
+          "unittest_wall_seconds": 318.273
+        }
+      ]
+    }
+  },
+  "new_methods": 1,
+  "observation_nonpass": "Strict recorded-inventory preservation assertion failed after real own-PR read because control directory mtime changed; original receipt remains false; no canonical or retained-file change.",
+  "original_inventory_ids_preserved": 141,
+  "original_private_ledger_sha256": "66fe976a86ced674bc9802072f6c514c8fcdaf2fd24524952e10e1d54480c2a3",
+  "own_pr_authentication_sha256": "499faa976a21a0d28993353ed0b8c6a3fa851aaf6b246795ea33bca545d216a3",
+  "primary_cause_sha256": "1f934a50d5566e46a67ee4ee85c7b2d8f075c0472e38209f7d832e8e7d8d5567",
+  "product": "330fd360ae9e9fdde65bc781c420d4fcb1b728ed",
+  "synthetic": "Worker and HTTP responses plus fixture clock; real disposable Git/M1/M2 and authority checks",
+  "uninventoried_metadata": [
+    "atime",
+    "ctime"
+  ]
+}

@@ -71,7 +71,7 @@ class FixtureRuntime:
     def capabilities(self):
         return Capabilities("fixture-runtime", self.host, "synthetic", True, True, True, True, 4)
 
-    def dispatch(self, request):
+    def dispatch(self, request, *, dispatch_clock=None):
         if request.id in self.observations:
             return self.observations[request.id]
         self.dispatch_count += 1
@@ -97,7 +97,7 @@ class FixtureRuntime:
         else:
             result = WorkerResult(Outcome.PASS, False, (), "Synthetic research")
         observation = RuntimeObservation(request.id, self.host, RuntimeStatus.COMPLETED, "fixture-context:" + request.id,
-            result, "fixture:runtime-receipt:" + request.id, 0, digest(request))
+            result, "fixture:runtime-receipt:" + request.id, 0, digest(request), stopped=True)
         self.observations[request.id] = observation
         if self.lose_response:
             self.lose_response = False
@@ -150,12 +150,11 @@ class ExecutionFixture(unittest.TestCase):
         run(self.control, "remote", "add", "team", str(self.remote))
         run(self.control, "push", "team", "trunk")
         self.initial = run(self.control, "rev-parse", "HEAD")
-        self.config = Config.discover(self.control, remote="team", branch="coordination/current", storage=self.base / "memory")
-        self.memory = Memory(self.config)
+        self.config = Config.discover(self.control, remote="team")
+        self.memory = Memory(self.base / "memory", self.config.identity,
+            ref="refs/heads/coordination/current", author=("Fixture", "fixture@example.org"))
         self.memory.initialize(authorized=True)
         self.memory.claim("fixture-conductor")
-        self.memory.upgrade_guard(authorized=True)
-        ExecutionJournal(self.memory).upgrade(authorized=True)
         self.authority, self.runtime = FixtureAuthority(), FixtureRuntime()
         self.authority.runtime = self.runtime
         self.now = 100

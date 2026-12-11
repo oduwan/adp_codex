@@ -1,0 +1,192 @@
+"""Both late renewal positions with real M1/M2, controlled native/runtime ports."""
+from copy import deepcopy
+from dataclasses import replace
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.extend((str(Path(__file__).resolve().parents[1] / 'tests'),
+                 str(Path(__file__).resolve().parents[1] / 'tests_m7')))
+from adp.discovery_types import Issue
+from adp.discovery_schema import typed
+from adp.errors import ADPError
+from adp.personal_continuation import preview, apply
+from adp.personal_product import PersonalProduct
+from adp.personal_product_review import ProductCoordinator
+from adp.personal_report import PersonalReport
+from adp.personal_storage import load_state
+from personal_fixtures import NativePersonalReads
+from personal_ci_diagnostic import stage1_operations
+from test_personal_advance import AdvanceFixture
+
+
+class LateContinuationTests(AdvanceFixture):
+    def reconnect(self):
+        self.personal = load_state(self.personal.directory)
+        self.c = ProductCoordinator(self.personal, self.transport, NativePersonalReads(self), runtime=self.runtime, clock=lambda: self.now)
+        self.track = self.c.track
+        self.product = PersonalProduct(self.c, transport=self.http)
+
+    def usage(self):
+        state = self.c.memory.inspect()['state']
+        return {'assignments': state['assignment_sequence'], 'checks': self.c.record()['observations'],
+            'counters': {k: v['counters'] for k, v in state['progress_guard']['requirements'].items()}}
+
+    def renew(self):
+        self.now = self.personal.plan['window']['expires_at'] + 1
+        before = self.c.memory.inspect()
+        marker = self.c.memory.control / 'network-stop-controlled.json'
+        marker.write_text('{}')
+        try:
+            with self.assertRaisesRegex(ADPError, 'confirmed transport stops'): preview(self.c, seconds=3600)
+        finally: marker.unlink()  # Deliberately injected prerequisite restored; no unknown effect retried.
+        proposal = preview(self.c, seconds=3600)
+        self.assertEqual(self.c.memory.inspect(), before)
+        with self.assertRaises(ADPError): apply(self.c, reviewed=proposal['approval'] + 'x', authorized=True, seconds=3600)
+        result = apply(self.c, reviewed=proposal['approval'], authorized=True, seconds=3600)
+        self.assertEqual((result['status'], result['execution']), ('CONTINUATION_AUTHORIZED', 'NOT_STARTED'))
+        checkpoint = self.c.memory.inspect()['checkpoint']
+        self.reconnect()
+        retained = apply(self.c, reviewed=proposal['approval'], authorized=True, seconds=3600)
+        self.assertEqual((retained['status'], retained['expires_at']), ('CONTINUATION_RETAINED', result['expires_at']))
+        self.assertEqual(self.c.memory.inspect()['checkpoint'], checkpoint)
+        return proposal
+
+    def closed_stage_refusals(self, required):
+        flow = self.product
+        before = self.c.memory.inspect(); effects = deepcopy(self.http.effects); requests = len(self.requests)
+        intent, at = flow.settled_merge()
+        action = before['state']['execution']['actions'][intent['action']]
+        response = flow.journal._response_path(intent['action'])
+        claim = flow.effect_binding(intent, action)[1]
+        # Restore only deliberately injected fixture corruption, never repair
+        # an unknown live effect or reset canonical accounting.
+        for path in (response, claim):
+            raw = path.read_bytes(); held = path.with_name(path.name + '.controlled-held')
+            path.rename(held)
+            try:
+                with self.assertRaises((ADPError, OSError)): flow.settled_merge()
+            finally: held.rename(path)
+            wrong = json.loads(raw)
+            if path == response:
+                wrong['guard']['token'] = 'wrong-original-permit'
+            else: wrong['generation'] += 1
+            path.write_text(json.dumps(wrong))
+            try:
+                with self.assertRaises(ADPError): flow.settled_merge()
+            finally: path.write_bytes(raw)
+        raw = response.read_bytes(); wrong = json.loads(raw)
+        wrong['stop'].update(confirmed=False, request_timely=False, operation_timely=False)
+        response.write_text(json.dumps(wrong))
+        try:
+            with self.assertRaisesRegex(ADPError, 'response/stop/window'): flow.settled_merge()
+        finally: response.write_bytes(raw)
+        changed = deepcopy(before)
+        changed['state']['execution']['actions'][intent['action']]['status'] = 'SUBMITTED'
+        with self.assertRaisesRegex(ADPError, 'presence/source/review'): flow.settled_merge(_observed=changed)
+        changed = deepcopy(before)
+        changed['state']['progress_guard']['requirements'][intent['requirement']]['last']['observation']['outcome'] = 'UNKNOWN'
+        with self.assertRaisesRegex(ADPError, 'accounting is unsettled'): flow.settled_merge(_observed=changed)
+        wrong = deepcopy(intent); wrong['view']['validation'] = 'f' * 64
+        with self.assertRaisesRegex(ADPError, 'CI selection/provenance'): flow.merge_ci(wrong, at)
+        if required:
+            wrong = deepcopy(flow.record()); wrong['gates'][-1].update(status='UNKNOWN', qualified=False)
+            with patch.object(flow, 'record', return_value=wrong):
+                with self.assertRaisesRegex(ADPError, 'not qualified'): flow.merge_ci(intent, at)
+        self.assertEqual(self.c.memory.inspect(), before)
+        self.assertEqual((len(self.requests), self.http.effects), (requests, effects))
+        print('ACTUAL_CLOSED_STAGE_REFUSALS', json.dumps({'ci': required, 'source': self.c.revision(),
+            'response_claim_missing_or_changed': True, 'unconfirmed_stop': True, 'unaccounted_or_unknown_merge': True,
+            'changed_validation': True, 'unknown_required_ci': required, 'canonical_effects_requests_unchanged': True}), flush=True)
+
+    def late_positions(self, required):
+        self.choices = replace(self.choices, github_ci=required)
+        if required: self.capture_ci()
+        choices = self.start()
+        if not required: choices = replace(choices, operations=tuple(x for x in choices.operations if x != 'CI'))
+        self.assertEqual(self.advance(choices)['status'], 'PRODUCT_REVIEWED')
+        self.all_pulls[0]['draft'] = False  # Separate controlled project actor, never an engine operation.
+        merged = self.advance(replace(choices, operations=('MERGE',), stop_after='MERGE', delegate_merge=True, accept_envelope=True))
+        self.assertEqual(merged['status'], 'MERGED_DELEGATED_VERIFIED')
+        self.product = self.c.product
+        self.closed_stage_refusals(required)
+        identity = typed(Issue, self.personal.intent['original']).identity
+        workers = {p.name: p.read_bytes() for p in self.c.workers.directory.glob('*.json')}
+        usage = self.usage(); gates = deepcopy(self.product.record()['gates']); effects = deepcopy(self.http.effects)
+        product_bytes = self.product.path.read_bytes(); requests = len(self.requests); source = self.c.revision()
+        # A finite time-only window at settled MERGE must not requalify CI,
+        # reopen the PR or consume another model context.
+        first = self.renew()
+        self.assertEqual(self.usage(), usage)
+        with (patch.object(self.runtime, 'dispatch', side_effect=AssertionError('No late Worker')),
+              patch.object(PersonalProduct, 'observe_ci', side_effect=AssertionError('No repeated settled CI'))):
+            waiting = self.advance(replace(choices, operations=('COMPLETE',), stop_after='COMPLETE'))
+            self.assertEqual(waiting['status'], 'AWAITING_ACCEPTANCE')
+            self.assertFalse(self.track.completion_path(identity).exists())
+            proposal = self.track.completion_preview(self.c.product)
+            actual = replace(choices, operations=('COMPLETE',), stop_after='COMPLETE',
+                confirm_acceptance=True, completion_reviewed=proposal['approval'])
+            accepted = self.advance(actual)
+            self.assertEqual(accepted['status'], 'ACCEPTED_COMPLETION')
+            path = self.track.completion_path(identity); receipt_bytes = path.read_bytes(); receipt = json.loads(receipt_bytes)
+            self.assertEqual(receipt['ci']['status'], 'PASS' if required else 'NOT_REQUIRED')
+            self.assertEqual(self.advance(actual)['status'], 'ACCEPTED_COMPLETION')
+            self.assertEqual(path.read_bytes(), receipt_bytes)
+            self.assertEqual(self.usage(), usage)
+            self.assertEqual(self.http.effects, effects)
+            # A second time-only window at accepted completion must authenticate
+            # the ORIGINAL acceptance checkpoint/grant, not today's timestamp.
+            second = self.renew()
+            self.assertEqual(self.usage(), usage)
+            self.assertEqual(self.track.accepted(identity, transport=self.http, runtime=self.runtime), receipt)
+            report = replace(choices, operations=('REPORT',), stop_after='REPORT')
+            qualify = PersonalReport.qualifications
+            def qualified_report(flow, provider, plan):
+                if required:
+                    with self.assertRaisesRegex(ADPError, 'explicit REPORT check constraint'):
+                        qualify(flow, provider, replace(plan, required_checks=('explicit-report-check',)))
+                value = qualify(flow, provider, plan)
+                if required:
+                    self.assertEqual(value.checks, ())
+                    self.assertEqual(len(value.reviews), 1)
+                    self.assertEqual(value.reviews[0].revision, receipt['source'])
+                    print('ACTUAL_ACCEPTED_REPORT_QUALIFICATION', json.dumps({'required_current_checks': list(plan.required_checks),
+                        'historical_ci': receipt['ci']['status'], 'review_principal': value.reviews[0].reviewer,
+                        'current_report_view': flow.active['view']['completion'], 'explicit_constraint_refused': True}), flush=True)
+                return value
+            with patch.object(PersonalReport, 'qualifications', qualified_report):
+                result = self.advance(report)
+            self.assertEqual(result['status'], 'REPORTED')
+            count = len(self.all_comments)
+            self.assertEqual(self.advance(report)['status'], 'REPORTED')
+            self.assertEqual(len(self.all_comments), count)
+            self.assertEqual(path.read_bytes(), receipt_bytes)
+            self.assertEqual(self.track.accepted(identity, transport=self.http, runtime=self.runtime), receipt)
+            # The next native base remains a separate operator prerequisite.
+            next_choice = replace(report, operations=('NEXT',), stop_after='NEXT', next_choices=self.next_choices(2))
+            before = self.c.memory.inspect()
+            with self.assertRaisesRegex(ADPError, 'Synchronize'): self.advance(next_choice)
+            self.assertEqual(self.c.memory.inspect(), before)
+        self.assertEqual(len(self.requests), requests)
+        self.assertEqual(self.c.revision(), source)
+        self.assertEqual({p.name: p.read_bytes() for p in self.c.workers.directory.glob('*.json')}, workers)
+        self.assertEqual(self.c.product.record()['gates'], gates)
+        self.assertEqual(self.c.product.path.read_bytes(), product_bytes)
+        self.assertEqual(len(self.http.effects), len(effects) + 1)
+        self.assertEqual(self.http.effects[-1][0], 'POST')
+        self.assertEqual(self.c.record()['observations'], usage['checks'])
+        print('ACTUAL_LATE_CONTINUATION', json.dumps({'ci': required, 'source': source, 'merge': receipt['merge'],
+            'workers': requests, 'old_usage': usage, 'final_usage': self.usage(), 'acceptance_checkpoint': receipt['checkpoint'],
+            'grant1': first['approval'], 'grant2': second['approval'], 'report_count': count,
+            'result': 'BOTH_LATE_POSITIONS_COMPLETED'}, sort_keys=True), flush=True)
+
+    @stage1_operations
+    def test_optional_ci_both_late_positions_and_exact_report(self): self.late_positions(False)
+
+    @stage1_operations
+    def test_required_ci_both_late_positions_and_exact_report(self): self.late_positions(True)
+
+
+if __name__ == '__main__': unittest.main()

@@ -1,5 +1,54 @@
 # Progress Guard — mandatory anti-loop contract
 
+The [#115 shared recovery contract](operations/RECOVERABLE_EXECUTION.md) assigns
+clock primitives to B and factual settlement/successor transitions to C.
+The [#117 clock contract](operations/EXECUTION_CLOCKS.md) implements cumulative
+active time and a representative ordinary personal continuation boundary.
+Remaining adapter/lifecycle composition belongs to the separately assigned children.
+The new explicit `settle` entry records authenticated factual outcomes after
+expiry, and `accept_settled` separately requires current independent progress.
+The legacy `observe`/`abandon` contract below remains unchanged for old callers
+until the assigned adapters consume the new shared interface; historical
+terminal records are never normalized or reset.
+
+Clock quiescence is independent of judgment acceptance. An `incomplete`
+assignment can be a safely stopped unsuccessful or positively nonexecuted
+predecessor. The clock authority must authenticate every assignment against its
+original native settled row and canonical ancestry; an incomplete status alone
+proves nothing. General pending parent bookkeeping may pause only when its exact task/repository,
+assignment/request/generation/source and logical step map to an authenticated
+canonical C stop. This neither completes that bookkeeping nor accepts a result.
+Unproven pending assignments, active Guard work, unsettled external effects/
+validation, inbox deliveries and network-stop hazards still refuse a pause. Factual clock accounting grants no execution ALLOW or product acceptance.
+
+Prospective factual reconciliation may retain an original active record under
+STOP_UNSAFE only when authenticated risk and unresolved stop/effect facts fence
+it. This is a nonactionable record: dispatch, successor admission and task pause
+remain refused. Later authentic stop/effect facts can close it without clearing
+the genuine risk. Per-attempt measured usage and the existing process containment remain; authentic
+overrun is retained rather than capped or refunded. Prospective attempts have no
+cumulative output reservation or Issue-wide HTTP meter. Historical meter records
+keep their original meanings.
+
+The #118 fixed physical policy allows three total admissions for one stable
+logical step (initial plus two successors), using its existing lineage ordinal.
+Positive nonlaunch consumes an admission; only actual launch consumes a Worker
+role slot. Settlement/reconciliation does not consume another admission or a
+semantic Forensic round. Exhaustion preserves progress for an operator decision.
+There is no new configuration, extension mechanism or separate retry counter.
+See the [shared attempt and compatibility contract](operations/RECOVERABLE_EXECUTION.md#shared-physical-attempt-policy-118).
+
+D also admits the existing synchronous ProjectValidation bookkeeping boundary
+under its exact lifecycle/private receipt and current authority. It uses no Worker
+dispatch clock or invented process-stop fact. Native Workers/local validation
+settle through C; their old UTC metadata does not become a consumer watchdog.
+Closed D followup ownership can carry an authenticated completed bounded
+Developer through its declared local/check stages and current Reviewer. The
+original execution-step binding and counters remain; only an exact observed owned
+COMMIT may bridge source context. Another Developer cannot reuse that exception.
+A genuine judgment consumes the old plan and current independent progress alone
+resets counters. See [D owner coverage](operations/GENERAL_EXECUTION_RECOVERY.md).
+
 **Status:** binding contract with the accepted M2 implementation described below (PR #8). Safety and honesty invariants remain mandatory; accepted M5 finite execution calls this boundary before work.
 
 ## Goal
@@ -90,6 +139,29 @@ an admitted pending dependency. CORRECTION_APPROVED binds the exact source SHA,
 task iteration, incarnation and ownership generation. Source drift, including a
 change away and back to the same SHA, invalidates current approval.
 
+Personal development protocol 2 prospectively identifies one logical attempt
+using the existing Developer request and canonical actions. Initial implementation
+is CHECK; CORRECTION requires retained concrete failed evaluation evidence. The
+Developer's locally validated, unapproved PASS and the observed independently
+scoped local commit are internal stages, not independent progress. The narrow
+`observe_stage` entry refuses by default: the personal authority must authenticate
+one of those fixed stages, its accepted M1 result or observed Git effect, and its
+exact active canonical subject while the original mutation lock is held. A
+successful stage closes its reservation without charging a failed correction or
+stall, resetting counters, removing acceptance criteria, or issuing approval.
+It still records the real observation and lifetime resource usage. All unsafe,
+overdue and exceeded-resource paths retain ordinary terminal accounting.
+
+Each stage has its own finite original permit; a Developer deadline is never
+extended through review. Commit accounting closes before the actual M1 source
+transition; exact-SHA review receives a new current-source permit within the same
+original role/window ceilings. A failed Developer, staged review or exact-SHA
+evaluation charges the corresponding logical attempt normally. Only verified
+independent progress resets counters. Once an evaluation reaches a threshold,
+no subsequent Developer may dispatch. Interrupted stage delivery reconciles the
+same original context/receipt and preserves the accounted result pointer before
+returning a terminal refusal. No second ledger or recovery grant is introduced.
+
 The first forensic request admits at most one reviewed discriminating action. If
 it produces no verified narrowing, one renewed independent review can admit one
 final bounded action. A second inconclusive proof produces the terminal
@@ -111,3 +183,53 @@ leave remaining cases NOTRUN. Original inventory order and denominator never
 shrink. Quarantined observations retain raw outcomes and are counted separately
 from effective PASS. Campaigns are diagnostic censuses, never formal acceptance.
 Only one census is admitted without new independently verified progress.
+
+## Explicit accounting-expiry successor policy
+
+The named Issue #50 `ACCOUNTING_EXPIRY_CONTINUATION` policy is a narrow opt-in
+terminal admission, not an unsafe reset. Only the exact original first personal
+Issue #1, confirmed stopped unapproved NOTRUN Developer, independently approved
+original scope, unchanged request/receipt/host/source/owner/generation, native
+#1→#2→#3 graph and pristine original reservation qualify. Request measurements
+must fit both original Worker and reservation caps. Other recorded hazards or
+unknown stops refuse; absolute stop timeliness remains UNKNOWN.
+
+Historical accounting performs the existing guard-first UNKNOWN/STOP_UNSAFE
+abandonment at current time, then the exact original M1 UNKNOWN delivery. Its
+latch, counters and history remain immutable. A separate finite operator grant
+can install one explicit same-Issue child whose product counters, thresholds,
+authors, facts and forensic history carry forward. Exactly one additive scope
+Reviewer is allocated; no fresh forensic grant is created. Per-role requests,
+checks and measured resource usage accumulate canonically alongside historical
+consumption. New semantic/source revalidation uses only existing personal M7
+gates, and every action still needs the unchanged Guard.
+
+Only new independently verified progress can clear the child's ordinary
+anti-loop counters. The old terminal and lifetime usage never clear. Exhausted
+correction/stall/role/time limits still stop; starting another episode cannot
+avoid them. Expired or revoked activation grants do not authorize execution.
+Every interrupted effect must match its exact durable intent and checkpoint;
+reconciliation grants account only for that effect, never a new attempt or
+execution window. Full boundaries and operator steps are in
+[personal recovery](operations/PERSONAL_RECOVERY.md).
+
+Issue #120 prospective network/effect adapters reuse these B/C/D owners. See
+[network effect recovery](operations/NETWORK_EFFECT_RECOVERY.md) for original
+native stop/claim facts, three-attempt successors, late settlement, provider
+guarantees and legacy boundaries. This engineering candidate grants no live
+execution, installation, acceptance or release authority.
+
+## Lifecycle CI bookkeeping (#121)
+
+The existing nonexecuting intermediate-stage qualifier can factually settle an
+original personal CI observation after its dispatch window. It authenticates the
+original permit/context, retained result and exact charge; it cannot attach new
+progress, findings, risk or unresolved changes. Actual adverse native outcomes
+retain semantic failure accounting. Availability/PENDING/UNKNOWN do not. This
+never authorizes another query or accepts stale CI as current qualification.
+General pending CI settles the original nonexecuting coordination through C;
+#21/native owners retain observation charges and unknown-stop fences.
+Rechecking an already fulfilled Scope/Candidate fact retains its authentic new
+judgment without replaying REQUIREMENT_VERIFIED progress. Existing role limits
+and source/applicability checks remain effective. See
+[lifecycle recovery](operations/LIFECYCLE_RECOVERY.md).

@@ -13,13 +13,19 @@ import math
 import re
 import ssl
 import sys
+from pathlib import Path
 from urllib.parse import quote, unquote
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
 MAX_INPUT_BYTES = MAX_BODY_BYTES + 8192
 MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
-MAX_SECONDS = 5
+# -I children import only this trusted sibling's pure resource definitions.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from runtime_limits import request_allowance
+else:
+    from .runtime_limits import request_allowance
 UPDATE_REFS_MUTATION = "mutation ADPUpdateRefs($input: UpdateRefsInput!) { updateRefs(input: $input) { clientMutationId } }"
 
 
@@ -37,8 +43,28 @@ def _branch(value: object) -> bool:
 
 def validate_request(method: object, path: object, body: object, seconds: object) -> bytes:
     """Reject unrepresentable routes before looking up a credential or spawning."""
-    if (type(seconds) not in (int, float) or not math.isfinite(seconds)
-            or not 0 < seconds <= MAX_SECONDS or not _text(path, 1024)
+    request_allowance(seconds)
+    # The optional export has one fixed service branch/path and a bounded body.
+    # It does not widen the ordinary Git Data mutation grammar below.
+    if type(path) is str and re.fullmatch(
+            r"/repos/[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}/contents/\.adp/backup/[0-9a-f]{64}/[0-9a-f]{64}/snapshot\.json(?:\?ref=adp%2Fbackup)?", path):
+        if method == "GET" and path.endswith("?ref=adp%2Fbackup") and body is None:
+            return b"null"
+        if method != "PUT" or "?" in path or type(body) is not dict or set(body) not in (
+                {"message", "branch", "content"}, {"message", "branch", "content", "sha"}):
+            raise ValueError("Invalid backup request")
+        if (body["message"] != "ADP portable snapshot" or body["branch"] != "adp/backup"
+                or type(body["content"]) is not str or len(body["content"]) > 87384
+                or "sha" in body and re.fullmatch(r"[0-9a-f]{40}", str(body["sha"])) is None):
+            raise ValueError("Invalid backup operands")
+        content = base64.b64decode(body["content"], validate=True)
+        if len(content) > 65536 or base64.b64encode(content).decode() != body["content"]:
+            raise ValueError("Invalid bounded snapshot")
+        return json.dumps(body, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    if (method == "GET" and body is None and type(path) is str and re.fullmatch(
+            r"/repos/[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}", path)):
+        return b"null"
+    if (not _text(path, 1024)
             or any(c in path for c in ("?", "#", "\\", "\x00"))):
         raise ValueError("Invalid bounded HTTP request")
     if type(method) is not str or method not in ("GET", "POST"):

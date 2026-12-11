@@ -21,7 +21,7 @@ from adp.guard_types import DecisionKind, Outcome, data
 from adp.lifecycle import TaskLifecycle
 from adp.network_http import Response, NetworkTransportError
 from adp.policy_types import CandidateValidationRequest, Operation, OutcomeCount, Qualifications, Request
-from adp.project_validation import capture_candidate, action_subject, policy_subject
+from adp.project_validation import ReportedEvidence, capture_candidate, action_subject, policy_subject
 from adp.project_validation_types import CandidateEvidenceGate, EvidenceGate, Phase, ResultStatus
 from adp.schema import key
 from adp.ticket_http_child import validate_request
@@ -284,8 +284,10 @@ class AutonomousLifecycleTests(Cases):
         second = run(f.root, "rev-parse", "HEAD")
         self.assertNotEqual(first, second)
         self.assertEqual(f.guard.inspect(f.admission.task_id, f.conductor._requirement(f.admission)).kind,
-                         DecisionKind.FORENSIC_REQUIRED)
-        f.conductor._forensic(f.admission, f.generation)
+                         DecisionKind.ALLOW)
+        # Unapproved Developer activity is factual completion, not a second
+        # semantic stall. Only the authentic project failure was counted.
+        self.assertEqual(f.guard._snapshot(f.admission.task_id, f.conductor._requirement(f.admission))[2]['counters']['failures'], 1)
         self.assertTrue(f.life.before_review(f.admission, f.generation))
         self.assertEqual(f.queries[-1].request.revision, second)
 
@@ -365,11 +367,9 @@ class AutonomousLifecycleTests(Cases):
 
     def test_restart_between_check_commit_and_delivery_reconciles_exact_effect(self):
         f = self.fixture(attach=True)
-        deliver = f.conductor._deliver
         def interrupted(*args, **kwargs):
-            deliver(*args, **kwargs)
-            raise OSError("synthetic crash after immutable delivery")
-        with patch.object(f.conductor, "_deliver", side_effect=interrupted):
+            raise OSError("synthetic crash after commit before lifecycle source projection")
+        with patch.object(f.life, "_finish", side_effect=interrupted):
             with self.assertRaises(OSError):
                 f.conductor._develop(f.admission, f.generation)
         revision, queries = run(f.root, "rev-parse", "HEAD"), len(f.queries)
@@ -378,13 +378,112 @@ class AutonomousLifecycleTests(Cases):
         self.assertEqual(len(f.queries), queries)
         self.assertEqual(f.runtime.dispatch_count, 1)
 
+    def test_project_check_uses_current_permit_after_actual_developer_settlement(self):
+        f = self.fixture(attach=True)
+        assignment, job = f.conductor._job(f.admission, Role.DEVELOPER, f.generation)
+        result, job = f.conductor._worker(f.admission, assignment, job, f.generation)
+        original = f.memory.observation()['tasks'][key(f.admission.task_id)]['assignments'][assignment]
+        self.assertEqual(original['status'], 'accepted')
+        self.assertIsNotNone(job['facts_checkpoint'])
+        self.assertIsNone(f.guard._snapshot(f.admission.task_id, f.conductor._requirement(f.admission))[2]['active'])
+        validator = f.life._validator
+        observed_permits = []
+        def current(*args, **kwargs):
+            permit = kwargs['permit']
+            self.assertNotEqual(permit.token, job['permit']['token'])
+            observed_permits.append(permit.token)
+            return validator(*args, **kwargs)
+        with patch.object(f.life, '_validator', side_effect=current):
+            gate = f.life._check(f.admission, assignment, job, capture_candidate(f.root))
+        self.assertTrue(gate.qualified)
+        self.assertTrue(observed_permits)
+        self.assertEqual(f.runtime.dispatch_count, 1)
+        self.assertEqual(f.memory.observation()['tasks'][key(f.admission.task_id)]['assignments'][assignment], original)
+
+    def test_completed_project_gate_records_after_preparation_clock_expiry(self):
+        import time
+        from adp.runtime_limits import PARAMETERS, RuntimeLimits, RuntimeSettings
+        f = self.fixture(attach=True)
+        assignment, job = f.conductor._job(f.admission, Role.DEVELOPER, f.generation)
+        _, job = f.conductor._worker(f.admission, assignment, job, f.generation)
+        now = [time.monotonic()]
+        observe, expired = f.life._observe, []
+        def delayed(*args, **kwargs):
+            active = f.guard._snapshot(f.admission.task_id, f.conductor._requirement(f.admission))[2]['active']
+            now[0] += active['preparation_clock']['limit_ms'] / 1000 + 1
+            with self.assertRaises(ADPError):
+                f.guard._attempt_remaining(active['preparation_clock'])
+            expired.append(active['id'])
+            return observe(*args, **kwargs)
+        settings = RuntimeSettings(RuntimeLimits(operation_timeout_seconds=PARAMETERS['operation_timeout_seconds'].minimum))
+        with patch('adp.runtime_limits.settings_for', return_value=settings), patch('time.monotonic', side_effect=lambda: now[0]), \
+                patch.object(f.life, '_observe', side_effect=delayed):
+            gate = f.life._check(f.admission, assignment, job, capture_candidate(f.root))
+        self.assertTrue(expired)
+        self.assertTrue(gate.qualified)
+        item = f.guard._snapshot(f.admission.task_id, f.conductor._requirement(f.admission))[2]
+        self.assertIsNone(item['active'])
+        self.assertNotEqual(item['mode'], 'unsafe')
+        self.assertEqual(f.runtime.dispatch_count, 1)
+        self.assertEqual(len(f.queries), 1)
+
+    def test_lost_check_bookkeeping_reply_reuses_original_developer_and_gate(self):
+        f = self.fixture(attach=True)
+        with patch.object(f.life, '_observe', side_effect=OSError('controlled loss after gate persisted')):
+            with self.assertRaises(OSError):
+                f.conductor._develop(f.admission, f.generation)
+        gate = f.life.record(f.admission)['gate']
+        self.assertIsNotNone(gate)
+        queries = len(f.queries)
+        f.conductor._develop(f.admission, f.generation)
+        self.assertEqual(f.runtime.dispatch_count, 1)
+        self.assertEqual(len(f.queries), queries)
+        self.assertEqual(f.life.record(f.admission)['gate'], gate)
+        self.assertEqual(f.conductor._task(f.admission)['stage'], 'REVIEW')
+
+    def test_unavailable_project_observation_keeps_developer_and_semantic_counters(self):
+        f = self.fixture(attach=True)
+        validator = f.life._validator
+        def unavailable(*args, **kwargs):
+            provider, plan, authorization, validation = validator(*args, **kwargs)
+            validation.source = ReportedEvidence(lambda query: (_ for _ in ()).throw(OSError('controlled provider unavailable')))
+            return provider, plan, authorization, validation
+        with patch.object(f.life, '_validator', side_effect=unavailable):
+            f.conductor._develop(f.admission, f.generation)
+            before = f.guard._snapshot(f.admission.task_id, f.conductor._requirement(f.admission))[2]['counters']
+            f.conductor._develop(f.admission, f.generation)
+        after = f.guard._snapshot(f.admission.task_id, f.conductor._requirement(f.admission))[2]
+        self.assertEqual(f.runtime.develop_count, 1)
+        self.assertEqual(after['counters'], before)
+        self.assertIsNone(after['active'])
+        self.assertEqual(f.life.record(f.admission)['phase'], 'PENDING_VALIDATION')
+        self.assertIsNone(f.conductor._task(f.admission)['review'])
+
+    def test_project_stage_rejects_gate_changed_from_original_observation(self):
+        f = self.fixture(attach=True)
+        observe = f.life._observe
+        def changed(admission, job, outcome, gate):
+            gate = replace(gate, complete=False, status=ResultStatus.UNKNOWN)
+            f.life._save(admission, gate=data(gate))
+            return observe(admission, job, Outcome.UNKNOWN, gate)
+        with patch.object(f.life, '_observe', side_effect=changed):
+            with self.assertRaisesRegex(ADPError, 'Actual controlled project gate differs'):
+                f.conductor._develop(f.admission, f.generation)
+        self.assertEqual(f.runtime.dispatch_count, 1)
+        self.assertIsNotNone(f.guard._snapshot(f.admission.task_id, f.conductor._requirement(f.admission))[2]['active'])
+
     def test_restart_pending_ci_does_not_manufacture_pass(self):
         f = self.fixture(attach=True)
         f.check_status = ResultStatus.PENDING
         f.conductor._develop(f.admission, f.generation)
         self.assertEqual(f.life.record(f.admission)["phase"], "PENDING_VALIDATION")
-        f.conductor._develop(f.admission, f.generation)
+        counters = f.guard._snapshot(f.admission.task_id, f.conductor._requirement(f.admission))[2]['counters']
+        for _ in range(3):
+            f.conductor._develop(f.admission, f.generation)
         self.assertEqual(f.runtime.develop_count, 1)
+        self.assertEqual(f.runtime.dispatch_count, 1)
+        self.assertEqual(len(f.queries), 4)
+        self.assertEqual(f.guard._snapshot(f.admission.task_id, f.conductor._requirement(f.admission))[2]['counters'], counters)
         self.assertEqual(run(f.root, "rev-parse", "HEAD"), f.initial)
         self.assertIsNone(f.conductor._task(f.admission)["review"])
 

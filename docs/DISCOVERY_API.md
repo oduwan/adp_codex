@@ -1,5 +1,8 @@
 # Read-only GitHub discovery and dependency planning
 
+Current semantic freshness is defined by [#101 current work](operations/CURRENT_WORK_CONTRACT.md).
+Historical raw observations remain evidence; they are not universal work-version keys.
+
 Issue #4 provides the accepted Python 3.11+ implementation for observation and
 planning (PR #10). M1 memory, M2 Progress Guard and M3 policy decisions are accepted through
 PRs #7–#9. No worker, Conductor, mutation executor or execution authorization is
@@ -125,8 +128,7 @@ not a recursive ignore rule; repository objects in other slots are unchanged.
 
 The transport response and its original bounds/validation remain intact. No raw
 token is stored in a personal snapshot, approval or semantic receipt. Callers
-must continue treating raw transport bodies as private. Full fresh-plan equality
-in personal apply and later exact observation checks remain mandatory. A real
+must continue treating raw transport bodies as private. Personal setup and later dispatch bind current semantic work and their actual source/owner/grant/payload; raw observation churn is provenance. A real
 semantic change still invalidates approval; M1/M2, checks, independent reviews
 and operation authority are unchanged.
 
@@ -175,7 +177,7 @@ references, optional confirmed dependencies/canonical task/current PRs,
 disposition, conflicts and freshness. `ReadinessAuthority.verify` must authenticate
 the independent canonical reviewer, role, provenance and exact
 `discovery/readiness` subject. The issue/comment authors cannot self-approve.
-`review_subject` binds the entire selected snapshot set and review payload.
+`review_subject` binds the selected task, required dependency closure, relevant native operands and review payload.
 It is separate from M2/M3 purpose domains. Receipts expire after at most one hour;
 changed issue bodies, links, PR HEADs or repository contexts invalidate them.
 Claims read from a JSON file are not independently verified by their presence.
@@ -217,12 +219,16 @@ M1 state/task versions, M2 guard schemas/counters/migration and M3 plans are unc
 
 There are at most 16 selected repositories and 256 combined proposed tasks,
 256 issues/PRs per inventory, 20 pages per endpoint, 2048 total requests,
-100 items per page, 1 MiB per API response, 30 seconds per HTTP request and
+100 items per page, 1 MiB per API response and
 16 MiB per normalized snapshot/track. Untrusted text is limited to 64 KiB per
 body. Native relationships/comments are bounded at 256 per issue. Each candidate
-retains at most eight progress records, eight reviews, eight issue observation
-digests and 64 PR HEAD observations. Capacity exhaustion refuses rather than
+retains at most eight progress records, eight reviews, one coalesced current Issue observation digest and 64 PR HEAD observations. Historical tracks with up to eight observation digests remain readable. Capacity exhaustion refuses rather than
 discarding accepted evidence. No unbounded diagnostic log is stored.
+
+Live HTTP consumes the centralized [runtime profile](operations/RUNTIME_LIMITS.md),
+which can tighten the adapter's data-inventory ceiling: defaults are10 seconds
+per request,150 seconds and128 requests per outer operation. Unknown/incomplete
+observations never become acceptance or authority.
 
 Qualification uses synthetic API responses and disposable Git remotes/worktrees.
 It exercises pagination, rate/permission failures, native versus inferred edges,
@@ -238,3 +244,15 @@ API references: [issue dependencies](https://docs.github.com/en/rest/issues/issu
 [sub-issues](https://docs.github.com/en/rest/issues/sub-issues),
 [timeline events](https://docs.github.com/en/rest/using-the-rest-api/issue-event-types),
 [rate-limit handling](https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api).
+
+
+Current-backlog selection (#106): `DependencyPlanner.plan(..., selection=Selection(...))`
+uses native optional milestone and all membership labels; NUMBER order is default.
+PRIORITY_LABELS requires an explicit ordered mapping, then Issue number/identity.
+`eligible(track, scope=True)` orders the ready set independently of DAG waves;
+context Issues stay visible and hierarchy adds no blocked-by edges. Missing
+required selector fields produce `selection_complete=False`. Personal track
+registration/index 2 persist this policy, while existing links/archive retain
+admitted history. Scoped GitHub discovery `selection=` / `task=` reads inventory
+and hydrates only actual tasks/dependency closure; default read-only full discovery
+remains available. No Projects ordering or arbitrary prose inference is implemented.

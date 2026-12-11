@@ -1,5 +1,6 @@
 """Product-comment identity, least authority and actual-component recovery."""
 import copy
+from contextlib import nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
 import unittest
@@ -11,7 +12,7 @@ from adp.discovery_types import Identity, Issue, Relation, Target, Text
 from adp.errors import ADPError
 from adp.execution_github import GitHubForgeBackend
 from adp.execution_types import ExternalObservation
-from adp.personal_report import PersonalReport, own_report_delta
+from adp.personal_report import PersonalReport, report_target_witness
 from adp.personal_report_child import validate_report
 from personal_track_fixtures import TrackFixture
 
@@ -23,27 +24,26 @@ class PersonalReportReceiptTests(unittest.TestCase):
             "html_url": "https://github.com/personal/project/issues/2#issuecomment-500",
             "issue_url": API + "/repos/personal/project/issues/2"}
 
-    def test_opaque_comment_and_author_delta_preserves_original_native_dependencies(self):
+    def test_post_effect_target_witness_preserves_result_after_relevant_work_changes(self):
+        from adp.discovery_schema import contract_digest, digest
         raw = {"id": 1002, "node_id": "I2", "number": 2, "url": API + "/repos/personal/project/issues/2",
-            "title": "Original", "body": "Original acceptance", "state": "open", "state_reason": None,
-            "updated_at": "2026-11-09T08:00:00Z", "user": {"id": 71, "node_id": "U_original"}, "labels": [], "assignees": []}
-        edge = Relation("BLOCKED_BY", Target("personal/project", 1, "I1"), "NATIVE", "native:source")
+            "title": "Original", "body": "Original acceptance", "state": "open", "updated_at": "2026-11-09T08:00:00Z"}
         before = Issue(Identity("17", "I2"), 2, "https://github.com/personal/project/issues/2", raw["title"], raw["body"],
-            "open", None, raw["updated_at"], _issue_revision(raw), (), (), ("github-user:U_original",), (), (edge,))
-        comment = self.comment()
-        raw = dict(raw, updated_at=comment["created_at"])
-        text = Text(_id(comment), comment["body"], _author(comment), comment["updated_at"],
-            API + "/repos/personal/project/issues/2/comments#" + _id(comment))
-        after = replace(before, updated_at=raw["updated_at"], revision=_issue_revision(raw), comments=(text,),
-            authors=tuple(sorted((*before.authors, text.author))))
-        self.assertTrue(own_report_delta(before, after, comment, raw))
-        for changed in (replace(after, body="Extra unapproved scope"), replace(after, relations=()),
-                replace(after, comments=(replace(text, body="Changed product claim"),)), replace(after, revision="0" * 64)):
-            with self.subTest(changed=changed.revision), self.assertRaises(ADPError):
-                own_report_delta(before, changed, comment, raw)
-        wrong = dict(raw, updated_at="2026-11-09T08:00:02Z")
+            "open", None, raw["updated_at"], "a" * 64, (), (), ("github-user:U_original",), (), ())
+        contract = contract_digest(before)
+        witness = report_target_witness(before, raw, contract=contract)
+        changed = dict(raw, body="Changed acceptance after actual comment delivery", state="closed", updated_at="later")
+        after = report_target_witness(before, changed, contract=contract)
+        self.assertNotEqual(witness["native_digest"], after["native_digest"])
+        self.assertEqual(after["native_digest"], digest(changed))
+        self.assertEqual(after["work_applicability"], "NOT_ASSESSED_BY_EFFECT_SETTLEMENT")
+        self.assertEqual(after["permission_to_continue"], "NOT_GRANTED_BY_RESULT")
+        self.assertEqual(before.body, "Original acceptance")
+        for malformed in (dict(raw, node_id="I_foreign"), dict(raw, number=3), dict(raw, url=API + "/repos/foreign/project/issues/2")):
+            with self.subTest(raw=malformed), self.assertRaises(ADPError):
+                report_target_witness(before, malformed, contract=contract)
         with self.assertRaises(ADPError):
-            own_report_delta(before, after, comment, wrong)
+            report_target_witness(replace(before, body="Tampered old witness"), raw, contract=contract)
 
     def test_exact_report_identity_foreign_actor_alias_and_split_inventory_fail_closed(self):
         f = object.__new__(PersonalReport)
@@ -52,7 +52,7 @@ class PersonalReportReceiptTests(unittest.TestCase):
             "permissions": {"pull": True, "push": True, "admin": True}}
         f.personal = SimpleNamespace(repository_id="17", plan={"issue": 2, "owner": owner})
         f.target = SimpleNamespace(api="/repos/personal/project", node_id="R_opaque")
-        f.service = SimpleNamespace(unconfirmed_contexts=lambda: (), request=lambda *args: metadata)
+        f.service = SimpleNamespace(bounded=lambda **kw: nullcontext(), unconfirmed_contexts=lambda: (), request=lambda *args: metadata)
         f.read = SimpleNamespace(get=lambda path: Response(200, {"id": 91} if path == "/user" else metadata))
         row = {"action": "a" * 64, "view": {"body": "Implemented the original behavior.", "revision": "b" * 40}, "comment": None}
         comment = self.comment()
@@ -85,14 +85,17 @@ class PersonalReportReceiptTests(unittest.TestCase):
                 f.observed_report(row)
 
     def test_report_transport_cannot_create_pr_merge_upload_or_expand_request_bounds(self):
-        validate_report("POST", "/repos/personal/project/issues/2/comments", {"body": "Exact outcome"}, 5)
+        from adp.runtime_limits import PARAMETERS
+        request = PARAMETERS["request_timeout_seconds"]
+        for seconds in (request.minimum, request.default, request.maximum):
+            validate_report("POST", "/repos/personal/project/issues/2/comments", {"body": "Exact outcome"}, seconds)
         for method, path, body, seconds in (
             ("POST", "/repos/personal/project/pulls", {"body": "x"}, 5),
             ("PUT", "/repos/personal/project/pulls/10/merge", {"sha": "a" * 40, "merge_method": "merge"}, 5),
             ("POST", "/repos/personal/project/git/blobs", {"content": "x", "encoding": "utf-8"}, 5),
             ("PATCH", "/repos/personal/project/issues/2", {"state": "closed"}, 5),
             ("POST", "/graphql", {"query": "mutation { closeIssue }", "variables": {}}, 5),
-            ("POST", "/repos/personal/project/issues/2/comments", {"body": "x"}, 6)):
+            ("POST", "/repos/personal/project/issues/2/comments", {"body": "x"}, request.maximum + 1)):
             with self.subTest(method=method, path=path), self.assertRaises((ADPError, ValueError, TypeError)):
                 validate_report(method, path, body, seconds)
 

@@ -14,7 +14,7 @@ from .guard_types import data
 from .schema import JOB, KEY, bundle, encode, integer, require, string
 from .git import SHA
 from .discovery_types import (Candidate, Coverage, Identity, Issue, ProgressRecord,
-    ReadinessReview, Repository, Snapshot, Status, Target, Track)
+    ReadinessReview, Repository, Selection, Snapshot, Status, Target, Track)
 
 MAX_BYTES = 16 * 1024 * 1024
 MAX_ITEMS = 256
@@ -24,6 +24,85 @@ COVERAGE = {"COMPLETE", "PARTIAL", "UNKNOWN", "FORBIDDEN", "RATE_LIMITED", "NOTR
 
 def digest(value: object) -> str:
     return hashlib.sha256(encode(data(value) if is_dataclass(value) else value, MAX_BYTES)).hexdigest()
+
+
+def governing_references(body):
+    """Explicit native comment links and declared authoritative Issue sources.
+
+    Other Issue links stay context, never inferred requirements or dependencies.
+    Authoritative/architecture/decision lines and an Authoritative references
+    section are a supported explicit declaration, not a prose priority parser.
+    """
+    comments = set(re.findall(r'https://github\.com/[\w.-]+/[\w.-]+/issues/[1-9][0-9]*#issuecomment-[0-9]+', body))
+    declared, section = [], False
+    for line in body.splitlines():
+        if line.lstrip().startswith('#'):
+            section = bool(re.fullmatch(r'\s*#+\s+Authoritative references\s*', line, re.I))
+        if section or re.match(r'\s*(?:[-*]\s+)?(?:Authoritative(?: specification| references| decisions)?|Architecture|Decision)\s*:', line, re.I):
+            declared.extend(re.findall(r'https://github\.com/[\w.-]+/[\w.-]+/issues/[1-9][0-9]*(?:#issuecomment-[0-9]+)?', line))
+    references = tuple(sorted(comments | set(declared)))
+    require(len(references) <= 16, "Explicit governing reference inventory exceeds bounds")
+    return references
+
+
+def referenced_decisions(issue):
+    pending, visited, decisions = list(governing_references(issue.body)), set(), []
+    while pending:
+        reference = pending.pop(0)
+        if reference in visited:
+            continue
+        visited.add(reference)
+        require(len(visited) <= 16, "Required governing reference closure exceeds bounds")
+        number = reference.rsplit('issuecomment-', 1)[-1]
+        matches = [c for c in issue.comments if c.source == reference or
+            '#issuecomment-' in reference and reference.startswith(issue.url + '#') and (c.id == number or c.source.endswith('#' + number))]
+        require(len(matches) == 1, "Required referenced decision is unavailable: " + reference)
+        value = matches[0]
+        require(value.author != "UNKNOWN", "Required referenced decision author is unavailable: " + reference)
+        decisions.append((reference, value.author, value.body))
+        pending.extend(governing_references(value.body))
+    return sorted(decisions)
+
+
+def work_contract(issue: Issue, *, governing_labels=(), governing_assignees=False):
+    """Current work meaning, independent of transport/history observations.
+
+    Title/body edits are conservatively relevant. Native prerequisites bind by
+    identity, never timeline payload/source. A comment explicitly linked from
+    the body is governing; arbitrary conversation is not. Project selection
+    fields are supplied explicitly by the caller, not inferred from prose.
+    The complete raw Issue remains the immutable assignment/effect witness.
+    """
+    require(not governing_labels or issue.labels_observed, "Required governing label observation is unavailable")
+    require(not governing_assignees or issue.assignees_observed, "Required governing assignee observation is unavailable")
+    decisions = referenced_decisions(issue)
+    return {"identity": data(issue.identity), "number": issue.number, "url": issue.url,
+        "title": issue.title, "body": issue.body, "decisions": decisions,
+        "disposition_notices": sorted(issue.notices),
+        "prerequisites": sorted({(r.target.repository.lower(), r.target.number, r.target.issue_id)
+            for r in issue.relations if r.kind == "BLOCKED_BY" and r.confidence == "NATIVE"}, key=str),
+        "labels": sorted(set(issue.labels) & set(governing_labels)),
+        "assignees": sorted(issue.assignees) if governing_assignees else []}
+
+
+def contract_digest(issue: Issue, **policy):
+    return digest(work_contract(issue, **policy))
+
+
+def contract_changes(before: Issue, after: Issue, **policy):
+    old, current = work_contract(before, **policy), work_contract(after, **policy)
+    return tuple(name for name in old if old[name] != current[name])
+
+
+def contract_authors(issue: Issue):
+    """Independent semantic judgments exclude actual governing authors only."""
+    return tuple(sorted(set(issue.authors) | {row[1] for row in work_contract(issue)["decisions"]}))
+
+
+def pull_operands_complete(pull):
+    """Historical identity/disposition and live PR operands have distinct needs."""
+    return pull.state == "closed" and pull.merged is False or None not in (
+        pull.head_sha, pull.head_ref, pull.head_repository_id, pull.base_sha, pull.base_ref, pull.merged, pull.draft)
 
 
 def key(identity: Identity) -> str:
@@ -69,6 +148,17 @@ def typed(cls, value):
         require(type(value) is str and value in set(cls), "Invalid discovery enum")
         return cls(value)
     if is_dataclass(cls):
+        from .discovery_types import PullRequest
+        if cls is PullRequest and type(value) is dict:
+            value = {"merge_sha": None, "merged_at": None, "merged_by": None, **value}
+        if cls is ReadinessReview and type(value) is dict:
+            value = {"governing_labels": [], "governing_assignees": False, "executable": True, **value}
+        if cls is Issue and type(value) is dict:
+            value = {"milestone": None, "milestone_observed": False, "labels_observed": True, "assignees_observed": True, **value}
+        if cls is Candidate and type(value) is dict:
+            value = {"selected": True, "executable": True, **value}
+        if cls is Track and type(value) is dict:
+            value = {"selection": None, "selection_complete": True, **value}
         require(type(value) is dict and set(value) == {f.name for f in dc_fields(cls)}, "Invalid closed discovery fields")
         hints = get_type_hints(cls)
         return cls(**{name: typed(hints[name], v) for name, v in value.items()})
@@ -128,6 +218,8 @@ def validate_issue(issue, repo):
     string(issue.updated_at, 64)
     require(KEY.fullmatch(issue.revision), "Invalid issue revision")
     compact(issue.labels, 64, 128)
+    if issue.milestone is not None:
+        integer(issue.milestone, 1)
     compact(issue.assignees, 32, 128)
     compact(issue.authors, 64, 128)
     compact(issue.notices, 256, 512)
@@ -170,6 +262,7 @@ def validate_snapshot(snapshot):
         require(KEY.fullmatch(pr.revision), "Invalid PR revision")
         exact(pr.head_sha)
         exact(pr.base_sha)
+        exact(pr.merge_sha)
         for field in (pr.head_ref, pr.base_ref, pr.head_repository_id):
             if field is not None:
                 string(field)
@@ -191,6 +284,7 @@ def validate_review(review):
     text(review.scope, 2048)
     compact(review.acceptance, 16, 512)
     compact(review.policy_references, 16, 512)
+    compact(review.governing_labels, 64, 128)
     require(review.specification in {"KNOWN", "AMBIGUOUS", "UNKNOWN"}
             and review.policy in {"KNOWN", "DENIED", "UNKNOWN"}, "Invalid readiness assessment")
     require(len(review.confirmed_dependencies) <= 64 and len(review.active_prs) <= 32, "Too many confirmed dependencies/PRs")
@@ -234,6 +328,8 @@ def validate_track(track):
     require(type(track) is Track and track.schema_version == 1 and track.kind == "TRACK"
             and track.mode == "READ_ONLY" and track.execution_authority == "UNKNOWN", "Invalid read-only track")
     typed(Track, data(track))
+    if track.selection is not None:
+        validate_selection(track.selection)
     require(len(track.snapshots) <= 16 and len(track.candidates) <= MAX_ITEMS, "Track exceeds bounds")
     for snapshot in track.snapshots:
         validate_snapshot(snapshot)
@@ -250,7 +346,7 @@ def validate_track(track):
         for dependency in candidate.prerequisites:
             validate_identity(dependency)
         require(len(candidate.progress) <= 8 and len(candidate.reviews) <= 8, "Retained evidence capacity exhausted")
-        require(len(candidate.head_history) <= 64 and len(candidate.observation_history) <= 8, "Retained observation capacity exhausted")
+        require(len(candidate.head_history) <= 64 and len(candidate.observation_history) <= 8, "Invalid current/historical observation view")
         for pr_key, sha in (*candidate.pull_heads, *candidate.head_history):
             require(KEY.fullmatch(pr_key), "Invalid retained PR identity")
             exact(sha)
@@ -268,6 +364,24 @@ def validate_track(track):
     if track.previous_digest is not None:
         require(KEY.fullmatch(track.previous_digest), "Invalid previous track digest")
     encode(data(track), MAX_BYTES)
+
+
+def validate_selection(selection):
+    require(type(selection) is Selection, "Select a supported native backlog policy")
+    typed(Selection, data(selection))
+    string(selection.repository_id)
+    if selection.milestone is not None:
+        integer(selection.milestone, 1)
+    compact(selection.labels, 64, 128)
+    compact(selection.priority_labels, 64, 128)
+    require(selection.order in ("NUMBER", "PRIORITY_LABELS"), "Unsupported backlog ordering field; supported: NUMBER, PRIORITY_LABELS")
+    require(selection.order != "PRIORITY_LABELS" or selection.priority_labels, "Declare priority-label order explicitly")
+    integer(selection.maximum_tasks, 1)
+    require(selection.maximum_tasks <= 8, "The finite track admits at most eight distinct task identities")
+    require(len(selection.context) <= MAX_ITEMS and len(set(selection.context)) == len(selection.context), "Invalid contextual Issue selection")
+    for identity in selection.context:
+        validate_identity(identity)
+        require(identity.repository_id == selection.repository_id, "Context Issue belongs to another selected repository")
 
 
 def load_snapshot(value) -> Snapshot:

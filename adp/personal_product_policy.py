@@ -7,6 +7,8 @@ from urllib.parse import quote
 from .discovery_schema import digest
 from .schema import integer, require, string
 
+_UNOBSERVED_HEAD = object()
+
 
 def product_text(title, body):
     string(title, 256)
@@ -109,12 +111,15 @@ def constraints(branch, rules, legacy=None):
     return {"checks": sorted(checks), "origins": origins, "native_reviews": reviews, "methods": sorted(methods)}
 
 
-def observe_policy(read, target, base_ref, *, personal=None, expected_sha=None, service=None, expected_head=None):
-    """Bounded complete native pages through the accepted authenticated read port."""
+def observe_policy(read, target, base_ref, *, personal=None, expected_sha=None, service=None,
+                   expected_head=_UNOBSERVED_HEAD, _identity=None):
+    """Exact None is observed prepublication absence, never an omitted operand."""
     branch = base_ref.removeprefix("refs/heads/")
     prefix = target.api
     from .github_rules import checked, plan_error
     current = checked(read, target.owner + "/" + target.name, prefix + "/branches/" + quote(branch, safe=""))
+    if current.status != 200 or type(current.body) is not dict:
+        current.raise_cause()
     require(current.status == 200 and type(current.body) is dict and current.body.get("name") == branch,
             "UNKNOWN: current base branch is unavailable")
     rules, ids = [], set()
@@ -131,8 +136,8 @@ def observe_policy(read, target, base_ref, *, personal=None, expected_sha=None, 
                     and repository["repository_id"] == str(target.database_id) == target.memory_id
                     and repository["name"] == target.owner + "/" + target.name
                     and base_ref == "refs/heads/" + repository["default_branch"], "Plan capability targets a different base/repository")
-            identity = private_repository(read, repository, owner)
-            require(type(service) is GitHubCAS and service.target == target and expected_head is not None,
+            identity = private_repository(read, repository, owner, _identity=_identity)
+            require(type(service) is GitHubCAS and service.target == target and expected_head is not _UNOBSERVED_HEAD,
                     "PLAN_UNAVAILABLE: current authenticated source/ref service required")
             repo = service._repository(PERSONAL_REF_QUERY, {"ref": target.ref})
             require(repo.get("viewerPermission") == "ADMIN" and ref_value(repo, target.branch) == expected_head
@@ -140,7 +145,10 @@ def observe_policy(read, target, base_ref, *, personal=None, expected_sha=None, 
                     "UNKNOWN: independent current GraphQL owner/base/source evidence differs")
             supported_branch(current, branch, expected_sha)
             classic_path = prefix + "/branches/" + quote(branch, safe="") + "/protection"
-            classic = plan_error(checked(read, repository["name"], classic_path), classic_path)
+            classic_response = checked(read, repository["name"], classic_path)
+            classic = plan_error(classic_response, classic_path)
+            if classic is None:
+                classic_response.raise_cause()
             require(classic is not None, "UNKNOWN: classic protection is not verified plan-disabled")
             availability = {"rules": unavailable, "classic": classic,
                 "protection_absence": "NOT_INDEPENDENTLY_OBSERVED", "identity": identity}
@@ -148,6 +156,8 @@ def observe_policy(read, target, base_ref, *, personal=None, expected_sha=None, 
             # assent, not an observed-empty native rule/check/review inventory.
             return {"checks": [], "origins": {}, "native_reviews": 0, "methods": ["merge", "squash"],
                 "availability": availability, "digest": digest({"branch": current.body, "rules": None, "availability": availability})}
+        if result.status != 200 or type(result.body) is not list:
+            result.raise_cause()
         require(result.status == 200 and type(result.body) is list and len(result.body) <= 100,
                 "UNKNOWN: current native rules are unavailable")
         for row in result.body:
@@ -163,6 +173,8 @@ def observe_policy(read, target, base_ref, *, personal=None, expected_sha=None, 
     legacy = None
     if current.body.get("protected") is True:
         observed = checked(read, target.owner + "/" + target.name, prefix + "/branches/" + quote(branch, safe="") + "/protection")
+        if observed.status != 200:
+            observed.raise_cause()
         require(observed.status == 200, "UNKNOWN: required classic protection access unavailable")
         legacy = observed.body
     value = constraints(current.body, rules, legacy)

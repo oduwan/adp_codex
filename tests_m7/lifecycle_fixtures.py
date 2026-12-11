@@ -7,7 +7,7 @@ from execution_fixtures import FixtureRuntime
 from adp.autonomous_track import AutonomousTrack, PreparationInputs, TaskSpec, TrackWindow
 from adp.discovery_schema import digest
 from adp.execution_types import Role, RuntimeObservation, RuntimeStatus, WorkerResult
-from adp.guard_types import Outcome, Classification, ForensicPlan, ForensicReport
+from adp.guard_types import Outcome, Classification, ForensicPlan, ForensicReport, data
 from adp.policy_types import CandidateValidationRequest, Operation, Request
 from adp.project_validation import ProjectValidation, ReportedEvidence, observation_subject, policy_subject
 from adp.project_validation_types import (CandidateProjectObservation, CandidateProjectResult, EvidencePolicy,
@@ -17,7 +17,7 @@ from adp.ticket_types import Clause, OriginalScope, Part, PreparationReview, Pro
 
 
 class LifecycleRuntime(FixtureRuntime):
-    def dispatch(self, request):
+    def dispatch(self, request, *, dispatch_clock=None):
         if request.role != Role.FORENSIC:
             return super().dispatch(request)
         if request.id in self.observations:
@@ -30,7 +30,7 @@ class LifecycleRuntime(FixtureRuntime):
         result = WorkerResult(Outcome.PASS, False, (), "Synthetic finite independent reassessment",
             ForensicReport(req["id"], Classification.PRODUCT_DEFECT, ("fixture:forensic",), "bounded correction", plan))
         observed = RuntimeObservation(request.id, self.host, RuntimeStatus.COMPLETED, "fixture-context:" + request.id,
-            result, "fixture:runtime-receipt:" + request.id, 0, digest(request))
+            result, "fixture:runtime-receipt:" + request.id, 0, digest(request), stopped=True)
         self.observations[request.id] = observed
         return observed
 
@@ -41,11 +41,15 @@ class LifecycleFixture(ProductFixture):
         self.runtime = LifecycleRuntime()
         self.authority.runtime = self.runtime
         self.conductor.runtime = self.runtime
-        self.conductor.journal.upgrade_track(authorized=True)
+        self.assertEqual(self.conductor.journal.inspect()["state"]["execution"]["schema_version"], 3)
         self.statuses = []
         self.queries = []
         self.action_count = 0
         self.action_id = None
+        self.observed_gates = {}
+        self.authority.qualify_stage = lambda state,task,identifier,permit,measured: self.life.qualify_stage(
+            state,task,identifier,permit,measured)
+        self.authority.validate_gates = self.validate_gates
         self.complete = True
         self.coverage = "COMPLETE"
         self.foreign = False
@@ -85,11 +89,27 @@ class LifecycleFixture(ProductFixture):
                 counts=self.counts, provider_status="synthetic-project", **extra)
             obs = (CandidateProjectObservation if candidate else ProjectObservation)(digest(query), self.now,
                 self.complete, (result,), self.coverage, action_key=query.action_key)
-            return replace(obs, evidence=self.authority.grant(purpose="project-validation/candidate-observation" if candidate else "project-validation/observation",
+            result = replace(obs, evidence=self.authority.grant(purpose="project-validation/candidate-observation" if candidate else "project-validation/observation",
                 subject=observation_subject(query, obs)))
-        return ProjectValidation(provider, task, policy, ReportedEvidence(observer), directory=self.validation_dir,
-            protected_roots=(self.root, self.memory.path), maximum_observations=32, clock=lambda: self.now,
+            self.observed_gates[observation_subject(query, result)] = (query, result, validation)
+            return result
+        validation = ProjectValidation(provider, task, policy, ReportedEvidence(observer), directory=self.validation_dir,
+            protected_roots=(self.root, self.memory.directory), maximum_observations=32, clock=lambda: self.now,
             candidate=candidate, candidate_root=candidate_root)
+        return validation
+
+    def validate_gates(self, context):
+        """Re-evaluate actual controlled signed observation, never a PASS flag."""
+        from adp.discovery_schema import typed
+        from adp.project_validation_types import CandidateEvidenceGate, EvidenceGate
+        from adp.schema import require
+        raw = context['gate']
+        gate = typed(CandidateEvidenceGate | EvidenceGate, raw)
+        query, observed, validator = self.observed_gates[gate.evidence.split(':',1)[1]]
+        original_policy,current_policy = data(validator.policy),dict(context['policy'])
+        original_policy.pop('evidence');current_policy.pop('evidence')
+        require(original_policy==current_policy and data(validator._evaluate(query,observed))==raw,
+            'Actual controlled project gate differs')
 
     def attach(self, *, mode="CANDIDATE", action=None):
         self.spec = replace(self.spec, mode=mode, action=action)
@@ -147,7 +167,7 @@ class LifecycleFixture(ProductFixture):
             def discover(lane):
                 return replace(self.discovery.snapshot, repository=replace(self.discovery.snapshot.repository,
                     checkout_ref="refs/heads/work/two", checkout_sha=second_admission.expected_revision))
-        archive = TicketArchive(self.base / "scope-two", protected_roots=(root, self.memory.path))
+        archive = TicketArchive(self.base / "scope-two", protected_roots=(root, self.memory.directory))
         policy_factory = lambda: self.projects["two"].policy_factory(second_admission, None)
         preparer = TicketPreparer(adapters=(Lane(),), planner=self.readiness.planner, policy=policy_factory(),
             authority=self.authority, archive=archive, clock=lambda: self.now)

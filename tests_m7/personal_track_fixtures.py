@@ -1,5 +1,6 @@
 """Only owned disposable Git + synthetic native API/worker evidence, NOT M8."""
 import copy
+from dataclasses import replace
 import json
 from pathlib import Path
 import re
@@ -98,9 +99,9 @@ class TrackFixture(ProductFixture):
             adapter.clock = lambda: fixture.now
         patch.object(GitHubDiscoveryAdapter, "__init__", with_clock).start()
         actual_accepted = PersonalTrack.accepted
-        def accepted(track, identity, *, transport=None, runtime=None):
+        def accepted(track, identity, *, transport=None, runtime=None, **kwargs):
             return actual_accepted(track, identity, transport=fixture.http_by_identity.get(identity, transport),
-                runtime=fixture.runtime_by_identity.get(identity, runtime))
+                runtime=fixture.runtime_by_identity.get(identity, runtime), **kwargs)
         patch.object(PersonalTrack, "accepted", accepted).start()
         self.addCleanup(patch.stopall)
 
@@ -111,18 +112,23 @@ class TrackFixture(ProductFixture):
         if purpose == "develop":
             (Path(request.workspace) / "product").write_text("original ticket " + str(context["original"]["number"]) + " implemented\n")
         result = WorkerResult(Outcome.PASS, purpose != "develop", () if purpose == "develop" else (purpose,), "Synthetic offline fixture verdict")
+        if purpose == "develop":
+            result = replace(result, summary=json.dumps({"change": "Synthetic in-scope fixture change",
+                "checks": [{"command": "fixture-local-check", "outcome": "PASS", "result": "Synthetic validation; not real Codex or CI"}],
+                "limitations": "Patched runtime fixture only"}))
         observed = RuntimeObservation(request.id, self.runtime.host, RuntimeStatus.COMPLETED, "synthetic-context:" + request.id,
             result, "runtime:synthetic:" + request.id, 1, digest(request), 1, 100, True)
         self.observed[request.id] = observed
         return observed
 
-    def enroll_track(self):
+    def enroll_track(self, numbers=(1, 2, 3), *, selector=None):
         from dataclasses import replace
         self.transport.api.responses[self.prefix].body.update(allow_merge_commit=True, allow_squash_merge=True)
-        self.choices = replace(self.choices, checks=("unit",), accept_native_job_records=True)
+        self.choices = replace(self.choices, checks=("unit",) if self.choices.github_ci else (),
+                               accept_native_job_records=self.choices.github_ci is True)
         self.enroll(NativePersonalReads(self))
-        _, token = PersonalTrack.registration(self.c, (1, 2, 3))
-        self.track = PersonalTrack.register(self.c, (1, 2, 3), reviewed=token, authorized=True)
+        _, token = PersonalTrack.registration(self.c, numbers, selector=selector)
+        self.track = PersonalTrack.register(self.c, numbers, reviewed=token, authorized=True, selector=selector)
         identity = next(i for i, o in self.track.originals.items() if o.issue.number == 1)
         self.runtime_by_identity[identity] = self.runtime
         patch.object(CodexExecRuntime, "observe", lambda runtime, identity: self.observed.get(identity,
@@ -155,9 +161,9 @@ class TrackFixture(ProductFixture):
         self.http.authorize_write = pub.write_authorized
         proposed = pub.preview()
         original_dispatch = pub.validate_dispatch
-        def retain_dispatch_failure():
+        def retain_dispatch_failure(*args, **kwargs):
             try:
-                return original_dispatch()
+                return original_dispatch(*args, **kwargs)
             except Exception as error:
                 # Capture the already rejected callback's actual budget while
                 # its original ContextVar is still available. No new read.

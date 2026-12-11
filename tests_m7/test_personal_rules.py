@@ -22,6 +22,8 @@ from adp.personal_publication import PersonalPublication
 from adp.personal_product import PersonalProduct
 from adp.personal_product_policy import observe_policy
 from personal_fixtures import PersonalFixture
+from adp.runtime_limits import DEFAULTS
+from adp.memory import Memory
 
 HEAD = "a" * 40
 BASE = "b" * 40
@@ -66,7 +68,7 @@ class Native:
         return self.entries.get(path, Response(404, None))
 
     def request(self, method, path, body, *, seconds):
-        assert 0 < seconds <= 5
+        assert 0 < seconds <= DEFAULTS.request_timeout_seconds
         if path == "/graphql":
             self.calls.append((method, path))
             item = None if self.current is None else {"name": "work/task", "prefix": "refs/heads/",
@@ -267,15 +269,26 @@ class PersonalRulesTests(unittest.TestCase):
     def test_separate_publication_and_product_assent_precedes_durable_intent(self):
         pub = PersonalPublication.__new__(PersonalPublication)
         pub.record = lambda: None
-        pub.proposed = lambda _: ({"plan_disabled_rules_assent": PLAN_ASSENT}, "exact", "binding")
+        pub.proposed = lambda _, **kw: ({"plan_disabled_rules_assent": PLAN_ASSENT}, "exact", "binding")
         pub.save = Mock()
-        with self.assertRaisesRegex(ADPError, "PLAN_UNAVAILABLE"):
-            pub.publish(reviewed="exact", authorized=True, assume_quiescence=True, confirm_project_rules=True)
+        with TemporaryDirectory() as directory:
+            memory = Memory(Path(directory) / 'namespace', 'fixture:assent', ref='refs/heads/adp/current',
+                author=('Fixture', 'fixture@example.org'))
+            memory.initialize(authorized=True); memory.claim('explicit-fixture-owner')
+            pub.c = SimpleNamespace(episode=False, memory=memory)
+            pub.service = Native().service
+            with self.assertRaisesRegex(ADPError, "PLAN_UNAVAILABLE"):
+                pub.publish(reviewed="exact", authorized=True, assume_quiescence=True, confirm_project_rules=True)
         pub.save.assert_not_called()
         with TemporaryDirectory() as directory:
             for operation in ("PR", "MERGE"):
                 f = PersonalProduct.__new__(PersonalProduct)
-                f.c = SimpleNamespace(memory=SimpleNamespace(control=Path(directory)))
+                memory = Memory(Path(directory) / operation, 'fixture:assent', ref='refs/heads/adp/current',
+                    author=('Fixture', 'fixture@example.org'))
+                memory.initialize(authorized=True); memory.claim('explicit-fixture-owner')
+                f.c = SimpleNamespace(episode=False, memory=memory)
+                f.predecessors = Mock()  # This control isolates the separate operation assent boundary.
+                f.service = Native().service
                 f.record = lambda: None
                 f.proposed = lambda *a, **kw: {"approval": "exact", "result": {"plan_disabled_rules_assent": PLAN_ASSENT}}
                 f.initialize = Mock()
@@ -325,7 +338,7 @@ class PersonalRulesTests(unittest.TestCase):
             with self.assertRaises((ValueError, ADPError)):
                 validator("GET", "/repos/owned/project/branches/work%2ftask/protection", None, 5)
             with self.assertRaises(ValueError):
-                validator("GET", "/repos/owned/project/branches/work%2Ftask/protection", None, 6)
+                validator("GET", "/repos/owned/project/branches/work%2Ftask/protection", None, 31)
         f = Native()
         for budget in (_Budget(time.monotonic() - 1), _Budget(time.monotonic() + 45, 128)):
             token = f.service._budget.set(budget)
@@ -394,7 +407,7 @@ class PersonalPlanRulesTests(PersonalFixture):
         before = snapshot(self.base)
         plan, original, _ = self.plan()
         self.assertEqual(plan["branch_rules"][0]["rules"], "PLAN_UNAVAILABLE")
-        self.assertEqual(plan["check_requirements"], "UNKNOWN")
+        self.assertEqual(plan["check_requirements"], "PRESENT")  # Explicit required CI remains unqualified without identities.
         self.assertEqual(plan["merge_mode"], "MANUAL")
         self.assertEqual(plan["publication"], "NOT_DELEGATED")
         observation, _ = self.observe()
