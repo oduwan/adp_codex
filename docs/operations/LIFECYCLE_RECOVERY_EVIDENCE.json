@@ -609,6 +609,345 @@
       "unique_pass": 51
     }
   },
+  "operator_corrections_r1_r4": {
+    "boundaries": {
+      "full_58": "DEFERRED",
+      "installation_live_pilot_worker_publication_reset_acceptance_merge_release": "NOT_RUN",
+      "issue_121": "OPEN; stop for independent operator review",
+      "issue_122": "NOT_STARTED",
+      "package_qualification": "Owned by #122, NOT_RUN"
+    },
+    "case_evidence": {
+      "3.11": {
+        "test_general_effect_corrections.GeneralOperandCorrections.test_changed_fast_forward_ancestor_cannot_rebind_original_effect": {
+          "evidence": "frozen-1db-all-311.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_general_effect_corrections.GeneralOperandCorrections.test_identical_operands_successor_and_applied_lost_response": {
+          "evidence": "frozen-1db-all-311.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_general_effect_corrections.GeneralOperandCorrections.test_later_external_presence_cannot_become_negative_original_success": {
+          "evidence": "frozen-1db-all-311.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_github_product_flow.ProductFlowTests.test_changed_policy_and_divergent_base_invalidate_gates": {
+          "evidence": "frozen-1db-all-311.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_github_product_flow.ProductFlowTests.test_foreign_or_changed_pr_head_refuses": {
+          "evidence": "frozen-1db-all-311.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_github_product_flow.ProductFlowTests.test_missing_corrupt_private_claim_cannot_replay": {
+          "evidence": "frozen-1db-all-311.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_github_product_flow.ProductFlowTests.test_unique_draft_retained_across_source_correction": {
+          "evidence": "frozen-918-corrected-311.log",
+          "source": "91809d746baaec8b992f0feb98e0e3561be0877e",
+          "status": "PASS"
+        },
+        "test_github_product_flow.ProductFlowTests.test_unknown_transport_stop_blocks_http_and_handoff": {
+          "evidence": "frozen-1db-all-311.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_lifecycle_consumers.GeneralConsumers.test_existing_productflow_settled_parents_and_all_effect_predecessors_complete_once": {
+          "evidence": "frozen-1db-all-311.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_lifecycle_consumers.TrackHistoryConsumers.test_authentic_unsuccessful_roster_survives_acceptance_history_and_interrupted_next": {
+          "evidence": "frozen-1db-all-311.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_lifecycle_corrections.GeneralLifecycleCorrections.test_bound_ready_pr_requires_original_claim_before_merge": {
+          "evidence": "frozen-1db-all-311.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_lifecycle_corrections.GeneralLifecycleCorrections.test_first_pr_pending_and_unknown_retire_current_coordination_then_cold_poll": {
+          "evidence": "frozen-1db-all-311.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_lifecycle_corrections.GeneralLifecycleCorrections.test_ready_pr_cold_resume_recovers_original_merge_nonlaunch_or_applied_lost_observation": {
+          "evidence": "frozen-918-corrected-311.log",
+          "source": "91809d746baaec8b992f0feb98e0e3561be0877e",
+          "status": "PASS"
+        },
+        "test_lifecycle_corrections.GeneralLifecycleCorrections.test_report_unavailable_refresh_preserves_merge_then_cold_resume_finishes": {
+          "evidence": "frozen-918-corrected-311.log",
+          "source": "91809d746baaec8b992f0feb98e0e3561be0877e",
+          "status": "PASS"
+        },
+        "test_lifecycle_corrections.GeneralLifecycleCorrections.test_stale_ci_cannot_admit_fourth_merge_attempt_or_consume_last_observation": {
+          "evidence": "frozen-918-corrected-311.log",
+          "source": "91809d746baaec8b992f0feb98e0e3561be0877e",
+          "status": "PASS"
+        },
+        "test_lifecycle_corrections.GeneralLifecycleCorrections.test_stale_refresh_refuses_changed_failed_unavailable_old_result_and_exhausted_observations": {
+          "evidence": "frozen-918-corrected-311.log",
+          "source": "91809d746baaec8b992f0feb98e0e3561be0877e",
+          "status": "PASS"
+        },
+        "test_lifecycle_corrections.GeneralLifecycleCorrections.test_stale_same_material_ci_rebinds_final_merge_or_report_on_third_attempt": {
+          "evidence": "frozen-918-corrected-311.log",
+          "source": "91809d746baaec8b992f0feb98e0e3561be0877e",
+          "status": "PASS"
+        },
+        "test_lifecycle_report_correction.ReportHistoryCorrection.test_native_applied_report_without_response_reconciles_then_history_and_next": {
+          "evidence": "frozen-1db-all-311.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        }
+      },
+      "3.12": {
+        "test_general_effect_corrections.GeneralOperandCorrections.test_changed_fast_forward_ancestor_cannot_rebind_original_effect": {
+          "evidence": "frozen-1db-remaining-312.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_general_effect_corrections.GeneralOperandCorrections.test_identical_operands_successor_and_applied_lost_response": {
+          "evidence": "frozen-1db-remaining-312.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_general_effect_corrections.GeneralOperandCorrections.test_later_external_presence_cannot_become_negative_original_success": {
+          "evidence": "frozen-1db-remaining-312.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_github_product_flow.ProductFlowTests.test_changed_policy_and_divergent_base_invalidate_gates": {
+          "evidence": "frozen-1db-remaining-312.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_github_product_flow.ProductFlowTests.test_foreign_or_changed_pr_head_refuses": {
+          "evidence": "frozen-1db-remaining-312.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_github_product_flow.ProductFlowTests.test_missing_corrupt_private_claim_cannot_replay": {
+          "evidence": "frozen-1db-remaining-312.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_github_product_flow.ProductFlowTests.test_unique_draft_retained_across_source_correction": {
+          "evidence": "frozen-918-source-correction-312.log",
+          "source": "91809d746baaec8b992f0feb98e0e3561be0877e",
+          "status": "PASS"
+        },
+        "test_github_product_flow.ProductFlowTests.test_unknown_transport_stop_blocks_http_and_handoff": {
+          "evidence": "frozen-1db-remaining-312.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_lifecycle_consumers.GeneralConsumers.test_existing_productflow_settled_parents_and_all_effect_predecessors_complete_once": {
+          "evidence": "frozen-1db-remaining-312.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_lifecycle_consumers.TrackHistoryConsumers.test_authentic_unsuccessful_roster_survives_acceptance_history_and_interrupted_next": {
+          "evidence": "frozen-1db-remaining-312.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_lifecycle_corrections.GeneralLifecycleCorrections.test_bound_ready_pr_requires_original_claim_before_merge": {
+          "evidence": "frozen-1db-remaining-312.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_lifecycle_corrections.GeneralLifecycleCorrections.test_first_pr_pending_and_unknown_retire_current_coordination_then_cold_poll": {
+          "evidence": "frozen-1db-r4-312.log",
+          "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+          "status": "PASS"
+        },
+        "test_lifecycle_corrections.GeneralLifecycleCorrections.test_ready_pr_cold_resume_recovers_original_merge_nonlaunch_or_applied_lost_observation": {
+          "evidence": "frozen-ab52-corrected-312.log",
+          "source": "ab52b9d3ed296508dc678e1a03301f24e8dedd0c",
+          "status": "PASS"
+        },
+        "test_lifecycle_corrections.GeneralLifecycleCorrections.test_report_unavailable_refresh_preserves_merge_then_cold_resume_finishes": {
+          "evidence": "frozen-ab52-corrected-312.log",
+          "source": "ab52b9d3ed296508dc678e1a03301f24e8dedd0c",
+          "status": "PASS"
+        },
+        "test_lifecycle_corrections.GeneralLifecycleCorrections.test_stale_ci_cannot_admit_fourth_merge_attempt_or_consume_last_observation": {
+          "evidence": "frozen-ab52-corrected-312.log",
+          "source": "ab52b9d3ed296508dc678e1a03301f24e8dedd0c",
+          "status": "PASS"
+        },
+        "test_lifecycle_corrections.GeneralLifecycleCorrections.test_stale_refresh_refuses_changed_failed_unavailable_old_result_and_exhausted_observations": {
+          "evidence": "frozen-ab52-corrected-312.log",
+          "source": "ab52b9d3ed296508dc678e1a03301f24e8dedd0c",
+          "status": "PASS"
+        },
+        "test_lifecycle_corrections.GeneralLifecycleCorrections.test_stale_same_material_ci_rebinds_final_merge_or_report_on_third_attempt": {
+          "evidence": "frozen-ab52-corrected-312.log",
+          "source": "ab52b9d3ed296508dc678e1a03301f24e8dedd0c",
+          "status": "PASS"
+        },
+        "test_lifecycle_report_correction.ReportHistoryCorrection.test_native_applied_report_without_response_reconciles_then_history_and_next": {
+          "evidence": "frozen-6df-r3-312.log",
+          "source": "6df71d9bcd594335b72e76021756cbf22e13ee27",
+          "status": "PASS"
+        }
+      }
+    },
+    "fixture_inputs": {
+      "admission_and_physical_native_cleanup_watchdogs": "Unchanged; original finite task allowance admitted authentically before activity, not refilled",
+      "initial_general_task_allowance_ms": 3600000,
+      "observations": "Existing original finite per-case #21 bounds; no renewal across attempts or cold continuation",
+      "policy_provenance": "Original still-valid source/protection times retained and re-attested against each fresh native snapshot; CI/provider time advances. Matches operator_providers.policy signed-row contract."
+    },
+    "independent_source_reviews": [
+      {
+        "evidence_id": "ci-exact-correction-review-1db6524.md",
+        "scope": "Independent exact-source/assertion review against all four criteria; no reviewer dynamic rerun or operator acceptance",
+        "sha256": "a983db78e95dbd20180b17a97c1b3d3c743c1a483e3c9995f4e62cd41e0533d6"
+      },
+      {
+        "evidence_id": "review-r1-r4-1db6524.md",
+        "scope": "Independent exact-source/assertion review against all four criteria; no reviewer dynamic rerun or operator acceptance",
+        "sha256": "634686b0d344d23aab6ae1e530f8bb5675acd20dea48e1b0eece7967652ee532"
+      },
+      {
+        "evidence_id": "ci-exact-correction-review-ab52b9d.md",
+        "scope": "Independent exact-source/assertion review against all four criteria; no reviewer dynamic rerun or operator acceptance",
+        "sha256": "f8b543f3dc9a7eb8b57eedaed348e5cdd41d8b0f13c4852aaf7880413509c4cf"
+      },
+      {
+        "evidence_id": "review-r1-r4-ab52b9d.md",
+        "scope": "Independent exact-source/assertion review against all four criteria; no reviewer dynamic rerun or operator acceptance",
+        "sha256": "b48afc2334747e195ee124c5f301dc83b6671593b14e7518df82ed96af328735"
+      },
+      {
+        "evidence_id": "ci-exact-correction-review-91809d7.md",
+        "scope": "Independent exact-source/assertion review against all four criteria; no reviewer dynamic rerun or operator acceptance",
+        "sha256": "ab9bb93ae7d02a8e95bfc9b2bfa929451ddb1a0328b93d034d4a1d1e5648b602"
+      },
+      {
+        "evidence_id": "review-r1-r4-91809d7.md",
+        "scope": "Independent exact-source/assertion review against all four criteria; no reviewer dynamic rerun or operator acceptance",
+        "sha256": "2880c5ddeff25bd25e3b8148c494528df4513c688afc417e371926d4cb47bf77"
+      }
+    ],
+    "issue": 121,
+    "production_checkpoint": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+    "production_tree": "890b44e0ad838ed3bf3ab649d737150e9f1be2e7",
+    "raw_runs": [
+      {
+        "disposition": "Mixed run retained; only explicitly successful method identities selected",
+        "evidence_id": "frozen-1db-all-311.log",
+        "python": "3.11.18",
+        "sha256": "e1cc77406298460a915c346ae3db7bb21e7721b82aff510abeecf880c1ebd17c",
+        "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+        "summary": [
+          "Ran 18 tests in 3444.047s",
+          "FAILED (failures=2, errors=3)"
+        ]
+      },
+      {
+        "disposition": "PASS",
+        "evidence_id": "frozen-1db-r4-312.log",
+        "python": "3.12.16",
+        "sha256": "2942bece1a288cbb916d9583cfc0d57f2b7fd91072d51da41cb9e5466687517a",
+        "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+        "summary": [
+          "Ran 1 test in 134.327s",
+          "OK"
+        ]
+      },
+      {
+        "disposition": "Mixed run retained; only explicitly successful method identities selected",
+        "evidence_id": "frozen-1db-remaining-312.log",
+        "python": "3.12.16",
+        "sha256": "cc7f6befdac4af0e2f578126364da7e34b5512eb960fb253df3b18eaf7955f8f",
+        "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+        "summary": [
+          "Ran 16 tests in 3133.023s",
+          "FAILED (failures=2, errors=3)"
+        ]
+      },
+      {
+        "disposition": "PASS",
+        "evidence_id": "frozen-6df-r3-312.log",
+        "python": "3.12.16",
+        "sha256": "a5185e69f7c0a246fd5efb1e7ec37a046f4312552e86d0b1c7606521bddd7a25",
+        "source": "6df71d9bcd594335b72e76021756cbf22e13ee27",
+        "summary": [
+          "Ran 1 test in 119.728s",
+          "OK"
+        ]
+      },
+      {
+        "disposition": "PASS",
+        "evidence_id": "frozen-918-corrected-311.log",
+        "python": "3.11.18",
+        "sha256": "0231831306f8b7715f396d2117e394f2fc50b1ede58e2d9e3a81483c1dfacef0",
+        "source": "91809d746baaec8b992f0feb98e0e3561be0877e",
+        "summary": [
+          "Ran 6 tests in 2436.284s",
+          "OK"
+        ]
+      },
+      {
+        "disposition": "PASS",
+        "evidence_id": "frozen-918-source-correction-312.log",
+        "python": "3.12.16",
+        "sha256": "261bb86cca60c72a912017da9f2a41d20b564578ca739587c9c4975580539952",
+        "source": "91809d746baaec8b992f0feb98e0e3561be0877e",
+        "summary": [
+          "Ran 1 test in 116.135s",
+          "OK"
+        ]
+      },
+      {
+        "disposition": "PASS",
+        "evidence_id": "frozen-ab52-corrected-312.log",
+        "python": "3.12.16",
+        "sha256": "049d3be5fbe7f0f161be7503a24803d8bd0f0cce98f64f576eaaf87ba8c74d38",
+        "source": "ab52b9d3ed296508dc678e1a03301f24e8dedd0c",
+        "summary": [
+          "Ran 5 tests in 2024.962s",
+          "OK"
+        ]
+      }
+    ],
+    "retained_failures": [
+      "Uncommitted development task/attempt exhaustion and corrected loaded WIP profile error remain raw ERROR evidence, excluded from qualification.",
+      "Original frozen applied-MERGE fixture FAIL: transport loss was immediately reconciled in the original invocation; corrected hook proves applied STOPPED/SUBMITTED before response retention.",
+      "Original frozen ordinal-three MERGE/REPORT ERROR: CI-clock advancement renewed exact policy provenance and correctly hit the immutable-policy fence; corrected input retains valid original policy.",
+      "Original frozen REPORT-outage STOPPED exact caught reason was not retained; no exact retrospective attribution is claimed. Corrected owning path passes.",
+      "Original adjacent source-correction ERROR used stale coordination after accepted E replacement; corrected test uses authentic current settlement/retirement and asserts actual revised remote SHA.",
+      "Both previously documented baseline expectation failures remain retained and unremediated."
+    ],
+    "reviewed_base": "d66f1514db40b32b114710522d7f2ef19457da0b",
+    "scaffold": {
+      "3.11": "PASS",
+      "3.12": "PASS",
+      "source": "1db6524383f688a307420e0fd930d10bc3c0abcc"
+    },
+    "selected_methods_per_interpreter": 18,
+    "source_reuse": [
+      "All production modules are identical from 1db6524 through 91809d7 and the documentation-only handback descendant.",
+      "The R3 test and direct personal/journal/clock/conductor sources are identical from 6df71d9; intervening General ProductFlow changes are not executed by that personal case.",
+      "Earlier successful adjacent controls retain their original source attribution; fixture-corrected R1/R2 and source-correction controls use their successful targeted reruns.",
+      "Original 51-method-per-interpreter evidence above remains attributed to its original checkpoints, without blanket requalification."
+    ],
+    "status": "CORRECTION_REVIEW_READY",
+    "test_checkpoint": "91809d746baaec8b992f0feb98e0e3561be0877e",
+    "test_checkpoint_tree": "0b29ee4ec8919f3b3cb28af2029e08941a890fea"
+  },
   "preserved_baseline_expectations": [
     {
       "disposition": "Separate documented preexisting NOT_REQUIRED-versus-UNKNOWN expectation; not counted PASS.",

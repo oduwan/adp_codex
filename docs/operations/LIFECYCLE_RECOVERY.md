@@ -169,3 +169,37 @@ task allowance before activity, through the actual clock authority. Existing
 per-attempt, native transport and cleanup watchdogs are unchanged. The earlier
 300s development task/attempt exhaustion results remain private ERROR evidence;
 these controls make no timing or 300s lifecycle performance claim.
+
+### Correction evidence and exact review gate
+
+The production checkpoint is `1db6524383f688a307420e0fd930d10bc3c0abcc`,
+with `adp` tree `890b44e0ad838ed3bf3ab649d737150e9f1be2e7`. The reviewed
+test checkpoint is `91809d746baaec8b992f0feb98e0e3561be0877e`, full tree
+`0b29ee4ec8919f3b3cb28af2029e08941a890fea`. The handback descendant changes
+only this document and portable evidence metadata; its exact hash is recorded
+in #121, Draft PR #62 and the private handoff.
+
+The manifest's `operator_corrections_r1_r4` object records **18 selected PASS
+methods per interpreter**, Python 3.11.18 and 3.12.16, plus both scaffold PASS
+results. Every method retains its actual frozen source and raw-log digest.
+Selection combines applicable successful controls with targeted fixture-corrected
+reruns; both original mixed runs remain FAIL/ERROR evidence. No whole-run green
+claim or blanket requalification follows from the selected count. The original
+51-method evidence and previously documented baseline failures remain unchanged.
+
+The corrected applied-MERGE control interrupts the actual post-stop response
+handoff, rather than a transport loss that the original invocation immediately
+reconciles. CI-age controls retain original valid policy provenance while
+advancing observation/result age, matching the signed-row contract in
+`adp/operator_providers.py`. The adjacent source-correction fixture closes the
+actual current nonexecuting coordination through its existing owners and proves
+the revised SHA reached the remote; it does not weaken stale-delivery refusal.
+All original failed controls and development errors remain retained separately.
+
+Two independent exact-source/assertion reviewers approve all four criteria;
+their receipt digests and qualification boundary are retained in the manifest.
+Final handback requires separate exact documentation/evidence review. The
+correction is **CORRECTION_REVIEW_READY for #121 only**, pending the operator
+decision. Keep #121 open.
+No #122 work, package qualification, installation, live pilot/Worker/publication,
+reset, actual target acceptance, merge or release ran. Full #58 remains deferred.
