@@ -809,6 +809,13 @@ class Conductor:
             provider, context = self._policy(admission, permit, forensic=forensic)
             plan = provider.plan(context, request)
             current_qualifications = qualifications(provider, plan) if callable(qualifications) else qualifications
+            if (callable(qualifications) and plan.safety is not None
+                    and self.memory.observation()['checkpoint'] != plan.safety.memory_head):
+                # CI qualification may commit a fresh observation. Bind that
+                # resulting checkpoint within this same admitted attempt before
+                # issuing M3 authority; final decide still rejects later drift.
+                plan = provider.plan(context, request)
+                current_qualifications = qualifications(provider, plan)
             authorizer = self._project(admission).policy_authorizer
             authorization = authorizer.authorize(plan, current_qualifications)
             decision = provider.decide(plan, authorization)

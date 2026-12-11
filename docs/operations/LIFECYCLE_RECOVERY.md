@@ -138,7 +138,29 @@ and operator acceptance. A documentation-only descendant may carry this summary;
 its production sources are identical to the named checkpoint. Raw private logs,
 runtime evidence and host paths are not public artifacts.
 
-Implementation is **REVIEW_READY for #121 only**. Keep the issue open and stop
+That checkpoint was handed back **REVIEW_READY for #121 only**. The operator
+subsequently required the four consumer corrections below. Keep the issue open and stop
 for independent operator architectural/source review. Operator acceptance and a
 separate explicit assignment are prerequisites for any #122 work. No main-branch,
 release, live pilot or target acceptance follows from this engineering evidence.
+
+## R1–R4 consumer corrections
+
+| Finding | Existing owner and correction | Focused owner control |
+| --- | --- | --- |
+| R1 | General advance resumes the original unfinished MERGE before Draft/check stages. A bound PR uses the exact current reader, retaining original creation, author, title/body and head/base identity while allowing Draft to become Ready. A source correction still needs its own successful PUSH. | Cold Conductor resume after safe MERGE interruption or applied MERGE with lost observation; unchanged PR/SHA/review, immutable sequential predecessor and one merge/report. |
+| R2 | M3 authorization rebuilds its plan once after a qualification callback commits CI evidence, then regenerates qualifications at that checkpoint within the same admitted attempt. Final policy evaluation still rejects further drift. | Actual gated MERGE and REPORT with stale unchanged CI, including ordinal three; changed/failed/unavailable/aged/exhausted evidence still refuses. |
+| R3 | Completed personal REPORT history requires original canonical STOPPED/PRESENT accounting and protected claim. An absent acknowledgement is allowed; any retained response still receives its original exact validation. | Actual native applied REPORT interrupted before response retention, cold reconciliation, history and NEXT; no repeated POST/Worker, invented acknowledgement or refunded/double charge. Existing response-corruption and non-clock-change controls remain. |
+| R4 | Pending CI retires the exact current assignment returned by the existing nonexecution settlement owner. | Ordinary first PR followed by post-PR PENDING/UNKNOWN, immutable retired predecessors, finite cold polls and no unfinished coordination or semantic stall. |
+
+The focused controls are in `tests_core/test_lifecycle_corrections.py` and
+`tests_core/test_lifecycle_report_correction.py`. The correction adds no persistent
+field, state machine, ledger, scheduler, counter, configuration or resource policy.
+It replaces the stale transition ordering and consolidates current PR identity
+validation. Original source, ownership, policy, review, unknown-stop/effect and
+finite allowance fences remain. A missing acknowledgement does not relax legacy
+or episode restrictions, authentic native stop, or MERGE timing requirements.
+
+The earlier evidence manifest remains attributed to its original committed
+sources. Correction results and exact review revision are recorded separately at
+the correction handback; they do not imply blanket requalification or #122 work.

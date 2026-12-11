@@ -107,11 +107,7 @@ class GitHubProductFlow:
                 "Completed product lacks current exact review/PR")
         actions = {i:a for i,a in c.journal.inspect()['state']['execution']['actions'].items()
             if not c.journal.retired_effect(i,c.guard)}
-        creation = next(a for a in actions.values() if a["task_key"] == key(admission.task_id) and a["operation"] == Operation.PR
-            and a['status'] == 'OBSERVED' and a['observation']['status'] == 'PRESENT'
-            and a['observation']['reference'] == flow['pull']['url'])
-        require(project.forge.pull(flow["pull"], revision=task["revision"], source_ref=task["source_ref"],
-            base_ref=creation["payload"]["base_ref"]) is not None, "Completed current PR head/ref/identity changed")
+        self._current_pull(admission)
         if flow["merge_result"] is not None:
             merge_id, merge = next((k, a) for k, a in actions.items() if a["task_key"] == key(admission.task_id) and a["operation"] == Operation.MERGE
                 and a['status'] == 'OBSERVED' and a['observation']['status'] == 'PRESENT'
@@ -129,6 +125,24 @@ class GitHubProductFlow:
             and observed.status == 'PRESENT' and observed.revision == task['revision']
             and selected['body_digest'] == digest(action['payload']['body']) and selected['reference'] == observed.reference,
             'Completed exact REPORT changed')
+
+    def _current_pull(self, admission):
+        """Authenticate a bound PR's current identity, not its old Draft flag."""
+        c = self.conductor
+        task, project, pull = c._task(admission), c._project(admission), self._flow(admission)['pull']
+        creations = [(i,a) for i,a in c.journal.inspect()['state']['execution']['actions'].items()
+            if a['task_key'] == key(admission.task_id) and a['operation'] == Operation.PR
+            and a['status'] == 'OBSERVED' and a['observation']['status'] == 'PRESENT'
+            and a['observation']['reference'] == pull['url']
+            and not c.journal.retired_effect(i,c.guard)]
+        require(len(creations) == 1, 'Bound PR lacks its exact successful creation')
+        identifier, creation = creations[0]
+        item = project.forge.pull(pull, revision=task['revision'], source_ref=task['source_ref'],
+            base_ref=creation['payload']['base_ref'])
+        require(item is not None and item.get('title') == creation['payload']['title']
+            and item.get('body') == creation['payload']['body'] + '\n\n' + project.forge.marker(identifier)
+            and project.forge._actor_matches(identifier,item), 'Current bound PR identity/head/base/author/body changed')
+        return pull
 
     def _context(self, admission, job, generation, *, reserved=True):
         c = self.conductor
@@ -368,6 +382,14 @@ class GitHubProductFlow:
         task, project, packet, provider, context, permit = self._context(admission, job, generation, reserved=not settled)
         if task["kind"] == "INTERNAL":
             return None
+        published = any(a['task_key'] == key(admission.task_id) and a['operation'] == Operation.PUSH
+            and a['revision'] == task['revision'] and a['source_ref'] == task['source_ref']
+            and a['status'] == 'OBSERVED' and a['observation']['status'] == 'PRESENT'
+            for a in c.journal.inspect()['state']['execution']['actions'].values())
+        if self._flow(admission)['pull'] is not None and published:
+            # A legitimate Ready transition does not undo authenticated Draft
+            # creation. Do not yield an unfinished MERGE's retry frontier.
+            return self._current_pull(admission)
         recovered = None
         if settled:
             actions = c.journal.inspect()['state']['execution']['actions']
@@ -400,9 +422,7 @@ class GitHubProductFlow:
         require(plan.payload is not None and plan.payload.draft is True, "UNSUPPORTED: product flow creates Draft PRs only")
         flow = self._flow(admission)
         if flow["pull"] is not None:
-            require(project.forge.pull(flow["pull"], revision=task["revision"], source_ref=task["source_ref"],
-                base_ref=profile.base_ref) is not None, "Existing PR head/base changed")
-            return flow["pull"]
+            return self._current_pull(admission)
         observed = c._action(admission, job, plan.request, generation,
             payload_extra={"revision": task["revision"], "body": packet.goal},
             qualifications=lambda p, current: self.effect_qualifications(admission, job, generation, p, current))
@@ -527,6 +547,7 @@ class GitHubProductFlow:
         existing = [a for a in c.journal.inspect()["state"]["execution"]["actions"].values()
                     if a.get('effect',{}).get('logical_step') == logical]
         if existing:
+            self._current_pull(admission)
             original = next((a['payload'] for a in existing if a['payload']),None)
             if original is None:
                 original = {'pull':self._flow(admission)['pull'],'source_tree':value(project.root,'rev-parse','HEAD^{tree}'),
@@ -625,7 +646,7 @@ class GitHubProductFlow:
     def advance(self, admission, generation):
         """One finite publication step; external waiting never launches a loop."""
         c = self.conductor
-        assignment, job = c._job(admission, Role.COORDINATION, generation)
+        _, job = c._job(admission, Role.COORDINATION, generation)
         task = c._task(admission)
         flow = c.journal.inspect()["state"]["execution"]["product_flows"].get(key(admission.task_id))
         opened = False
@@ -651,6 +672,14 @@ class GitHubProductFlow:
         elif flow is not None and flow['merge_result'] is not None:
             self.report(admission,job,generation)
             phase = self._flow(admission)['phase']
+        elif flow is not None and any(a.get('effect',{}).get('logical_step') == c._network_logical(admission,Operation.MERGE)
+                for a in c.journal.inspect()['state']['execution']['actions'].values()):
+            # Resume the original MERGE owner before any Draft/check stage can
+            # retire its settled parent or replace its sequential retry frontier.
+            phase = self.merge(admission,job,generation)
+            if phase in ('MERGED','WAITING_HUMAN_APPROVAL'):
+                self.report(admission,job,generation)
+                phase = self._flow(admission)['phase']
         else:
             pull = self.draft(admission, job, generation)
             opened = prior_pull is None and pull is not None
@@ -675,8 +704,8 @@ class GitHubProductFlow:
             # This coordination unit launched no Worker. The existing #21
             # receipt/native transport owns its reads and finite poll charge.
             # Availability is not a semantic stalled product attempt.
-            c._effect_parent(admission, job)
-            c.journal.retire_coordination(admission.task_id, assignment)
+            current_assignment = c._effect_parent(admission, job)
+            c.journal.retire_coordination(admission.task_id, current_assignment)
             return phase
         settled_parent = job.get('facts_checkpoint') is not None
         if settled_parent:
