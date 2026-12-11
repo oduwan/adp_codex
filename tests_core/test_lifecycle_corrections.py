@@ -36,12 +36,20 @@ class GeneralLifecycleCorrections(unittest.TestCase):
         admitted = f.guard.task_clock(f.admission.task_id, 'admit', operands, proof)
         self.assertEqual((admitted['allowance_ms'], admitted['charged_ms'], admitted['open']), (3600000, 0, None))
         factory = f.projects['one'].policy_factory
+        policy_at = f.now  # Expire CI observations without renewing exact M3 policy operands.
         def merge_capable(admission, safety):
             provider = factory(admission, safety);snapshot = provider.adapter.inspect()
+            sources = []
+            for old in provider.sources:
+                current = replace(old, observed_at=policy_at, expires_at=policy_at + 300, evidence=None)
+                current = replace(current, evidence=f.authority.grant(purpose='policy/operator',
+                    subject=provider.source_subject(current, snapshot)))
+                sources.append(current)
+            provider.sources = tuple(sources)
             protections = []
             for old in provider.protections:
                 current = replace(old, merge_allowed=True, merge_methods=('merge', 'squash'),
-                    mergeable_methods=('merge', 'squash'), evidence=None)
+                    mergeable_methods=('merge', 'squash'), observed_at=policy_at, expires_at=policy_at + 300, evidence=None)
                 current = replace(current, evidence=f.authority.grant(purpose='policy/protection',
                     subject=provider.protection_subject(current, snapshot)))
                 protections.append(current)
@@ -227,7 +235,8 @@ class GeneralLifecycleCorrections(unittest.TestCase):
         self.assertEqual(len(negative), 2)
         f.native_unavailable = False
         c = self.cold(f)
-        self.assertEqual(c.resume((f.admission,), maximum_parallel=1, authorized=True)['status'], 'COMPLETE')
+        result = c.resume((f.admission,), maximum_parallel=1, authorized=True)
+        self.assertEqual(result['status'], 'COMPLETE', result)
         self.assert_complete(f, review, workers, pull, revision)
         for identifier, original in negative.items():self.assertEqual(self.effects(f, Operation.REPORT)[identifier], original)
         self.assertEqual(len(self.effects(f, Operation.REPORT)), 3)
@@ -259,6 +268,7 @@ class GeneralLifecycleCorrections(unittest.TestCase):
                 rows = self.effects(f, operation);self.assertEqual(len(rows), 3)
                 for aid, old in negative.items():self.assertEqual(rows[aid], old)
                 selected = next(a for aid,a in rows.items() if aid not in negative)
+                self.assertEqual({a['plan_digest'] for a in rows.values()}, {selected['plan_digest']})
                 original, _ = f.memory._read_ref(selected['effect']['facts_checkpoint'])
                 item = original['progress_guard']['requirements'][selected['effect']['seed']['requirement']]
                 self.assertEqual(item['last']['settlement']['lineage']['ordinal'], 3)
