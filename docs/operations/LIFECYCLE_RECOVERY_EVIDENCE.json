@@ -609,6 +609,174 @@
       "unique_pass": 51
     }
   },
+  "operator_correction_r1a": {
+    "case_evidence": {
+      "3.11.18": {
+        "test_github_product_flow.ProductFlowTests.test_method_protection_and_missing_review_refuse": {
+          "evidence_id": "frozen-e41-311.log",
+          "source": "e41f78a88ed06e43dacd83f34affe5dbd6f56b51",
+          "status": "PASS"
+        },
+        "test_lifecycle_corrections.GeneralLifecycleCorrections.test_current_native_review_fence_on_cold_merge_successor": {
+          "evidence_id": "frozen-49a-corrected-311.log",
+          "source": "49a12c5e8ebb82df9fcaf594c92b636f3284f69f",
+          "status": "PASS"
+        },
+        "test_lifecycle_corrections.GeneralLifecycleCorrections.test_native_review_change_after_final_ready_read_blocks_initial_merge": {
+          "evidence_id": "frozen-e41-311.log",
+          "source": "e41f78a88ed06e43dacd83f34affe5dbd6f56b51",
+          "status": "PASS"
+        },
+        "test_lifecycle_corrections.GeneralLifecycleCorrections.test_ready_pr_cold_resume_recovers_original_merge_nonlaunch_or_applied_lost_observation": {
+          "evidence_id": "frozen-e41-311.log",
+          "source": "e41f78a88ed06e43dacd83f34affe5dbd6f56b51",
+          "status": "PASS"
+        }
+      },
+      "3.12.16": {
+        "test_github_product_flow.ProductFlowTests.test_method_protection_and_missing_review_refuse": {
+          "evidence_id": "frozen-e41-312.log",
+          "source": "e41f78a88ed06e43dacd83f34affe5dbd6f56b51",
+          "status": "PASS"
+        },
+        "test_lifecycle_corrections.GeneralLifecycleCorrections.test_current_native_review_fence_on_cold_merge_successor": {
+          "evidence_id": "frozen-49a-corrected-312.log",
+          "source": "49a12c5e8ebb82df9fcaf594c92b636f3284f69f",
+          "status": "PASS"
+        },
+        "test_lifecycle_corrections.GeneralLifecycleCorrections.test_native_review_change_after_final_ready_read_blocks_initial_merge": {
+          "evidence_id": "frozen-e41-312.log",
+          "source": "e41f78a88ed06e43dacd83f34affe5dbd6f56b51",
+          "status": "PASS"
+        },
+        "test_lifecycle_corrections.GeneralLifecycleCorrections.test_ready_pr_cold_resume_recovers_original_merge_nonlaunch_or_applied_lost_observation": {
+          "evidence_id": "frozen-e41-312.log",
+          "source": "e41f78a88ed06e43dacd83f34affe5dbd6f56b51",
+          "status": "PASS"
+        }
+      }
+    },
+    "code_checkpoint": "49a12c5e8ebb82df9fcaf594c92b636f3284f69f",
+    "code_checkpoint_tree": "95871c01354dda4becf9a79e8f681e0eee08c5a7",
+    "independent_reviews": [
+      {
+        "evidence_id": "review-e41-source-tests.md",
+        "sha256": "f0e6dd8716d0095cebcc98c0c14776b4191d54b66087102758dcdcb1ed0dda9f"
+      },
+      {
+        "evidence_id": "review-49a-source-tests.md",
+        "sha256": "61e823eff607c056dc64a07f8f40a5ead94d92e94f44949203490058e27ff509"
+      }
+    ],
+    "mechanisms": {
+      "added": "No production policy, review Worker, persistent field, counter or recovery framework.",
+      "consolidated": "Existing native review gate moved to authorize_effect MERGE, reached by both existing mutation validations.",
+      "removed": "Duplicate initial-stage native review gate.",
+      "retained": "Existing native inventory, github-product/reviews authority, current-SHA veto, independent evidence, M3/scope/delegation, sequential three-attempt settlement and observation-only applied-effect adoption."
+    },
+    "production_tree": "3c61a3b88bba74c256f35b48cda8e1a49d12cc54",
+    "raw_runs": [
+      {
+        "disposition": "Retained original test assertion failure; only explicitly successful unchanged methods reused",
+        "evidence_id": "frozen-e41-311.log",
+        "python": "3.11.18",
+        "sha256": "8af0635e3332c1a8c0d3f2b3887db1f5442f11482edc6cad04ad5b1e16d04195",
+        "source": "e41f78a88ed06e43dacd83f34affe5dbd6f56b51",
+        "summary": [
+          "Ran 4 tests in 1114.355s",
+          "FAILED (failures=1)"
+        ]
+      },
+      {
+        "disposition": "PASS",
+        "evidence_id": "frozen-49a-corrected-311.log",
+        "python": "3.11.18",
+        "sha256": "6da2cb8987da4ac789d8671ec2e6605c5edb3926627af024f0b103615151b5c2",
+        "source": "49a12c5e8ebb82df9fcaf594c92b636f3284f69f",
+        "summary": [
+          "Ran 1 test in 671.208s",
+          "OK"
+        ]
+      },
+      {
+        "disposition": "Retained original test assertion failure; only explicitly successful unchanged methods reused",
+        "evidence_id": "frozen-e41-312.log",
+        "python": "3.12.16",
+        "sha256": "a94dd2e48b4831563983240ae2664243a253161edaf853a2f2f8395af2092b2b",
+        "source": "e41f78a88ed06e43dacd83f34affe5dbd6f56b51",
+        "summary": [
+          "Ran 4 tests in 1099.419s",
+          "FAILED (failures=1)"
+        ]
+      },
+      {
+        "disposition": "PASS",
+        "evidence_id": "frozen-49a-corrected-312.log",
+        "python": "3.12.16",
+        "sha256": "3ee4b0afef96c13bb2553cbfd686f7956c061ab4745653269621f19616706417",
+        "source": "49a12c5e8ebb82df9fcaf594c92b636f3284f69f",
+        "summary": [
+          "Ran 1 test in 656.327s",
+          "OK"
+        ]
+      }
+    ],
+    "retained_failure": "Original e41 paired runs preserve the incorrect HTTP503 reason expectation as FAIL; native unavailable refusal was correct. No production error rewrite or weakened no-PUT, immutable predecessor, same-review or ordinal-three assertion.",
+    "review_qualification": "Independent source/assertion review under all four #115 criteria; no reviewer dynamic rerun or operator acceptance implied.",
+    "reviewed_base": "23c5204a82822d868f9830b394ebbaa8a6e846d5",
+    "scaffold": [
+      {
+        "python": "3.11.18",
+        "tests": {
+          "disposition": "PASS",
+          "evidence_id": "scaffold-tests-e41-311.log",
+          "python": "3.11.18",
+          "sha256": "a2181e1b567f6e108b37ec5c893b0f3b1001b99f321cbc32267f3527e6131992",
+          "source": "e41f78a88ed06e43dacd83f34affe5dbd6f56b51",
+          "summary": [
+            "Ran 5 tests in 0.623s",
+            "OK"
+          ]
+        },
+        "validator": {
+          "attribution": "Header listed both intended checks; validator exits via SystemExit after PASS. Five scaffold tests executed separately in the accompanying self-describing log.",
+          "evidence_id": "scaffold-e41-311.log",
+          "sha256": "0f3c133a6b126cff238c4f7c1662d8eea206488e12fe099abace43d6f653c9be",
+          "source": "e41f78a88ed06e43dacd83f34affe5dbd6f56b51",
+          "status": "PASS"
+        }
+      },
+      {
+        "python": "3.12.16",
+        "tests": {
+          "disposition": "PASS",
+          "evidence_id": "scaffold-tests-e41-312.log",
+          "python": "3.12.16",
+          "sha256": "e308eb9e88c12df803a11ae462d8e917d7d26401de58df6ffebce556d92674f3",
+          "source": "e41f78a88ed06e43dacd83f34affe5dbd6f56b51",
+          "summary": [
+            "Ran 5 tests in 0.694s",
+            "OK"
+          ]
+        },
+        "validator": {
+          "attribution": "Header listed both intended checks; validator exits via SystemExit after PASS. Five scaffold tests executed separately in the accompanying self-describing log.",
+          "evidence_id": "scaffold-e41-312.log",
+          "sha256": "6f97345fac9910eb0a1c41c5d63dd5501ca0857f6c6fa1be047546a4d11353ce",
+          "source": "e41f78a88ed06e43dacd83f34affe5dbd6f56b51",
+          "status": "PASS"
+        }
+      }
+    ],
+    "scope": "Issue #121 R1a only; operator-accepted R2/R3/R4 unchanged",
+    "selected_methods_per_interpreter": 4,
+    "source_reuse": [
+      "All production modules are identical from e41f78a through 49a12c5; later handback descendants are documentation/evidence only.",
+      "Only the HTTP-503 refusal expectation in test_current_native_review_fence_on_cold_merge_successor changes at 49a12c5; the other three selected methods, fixture/helper methods and adjacent native review test retain identical source.",
+      "Existing B\u2013E and earlier lifecycle results retain original source attribution; no blanket requalification or new target acceptance is claimed."
+    ],
+    "status": "CORRECTION_REVIEW_READY"
+  },
   "operator_corrections_r1_r4": {
     "boundaries": {
       "full_58": "DEFERRED",

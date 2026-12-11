@@ -219,3 +219,27 @@ Original applied MERGE observation/accounting returns before this dispatch
 boundary. A later review change cannot erase authentic applied facts or demand
 fresh MERGE dispatch authority merely for exact reconciliation. No policy,
 review Worker, persistent field, counter or recovery mechanism is added.
+
+R1a code/test checkpoint is `49a12c5e8ebb82df9fcaf594c92b636f3284f69f`,
+tree `95871c01354dda4becf9a79e8f681e0eee08c5a7`; production `adp` tree
+`3c61a3b88bba74c256f35b48cda8e1a49d12cc54` matches `e41f78a`.
+The handback descendant adds only documentation/evidence. Earlier evidence
+sections remain historical and keep their original source attribution.
+
+| Focused control | Actual result on Python 3.11.18 and 3.12.16 |
+| --- | --- |
+| Cold successor after safe nonlaunch, then native veto / HTTP 503 / incomplete inventory | Each refusal retains the predecessor, issues no PUT/comment and repeats no Worker/review; newer legitimate approval completes on ordinal three with one merge/report at the same PR/SHA. |
+| Native veto after final Ready-PR read | Existing final validation refuses before PUT. |
+| Safe nonlaunch or applied/stopped MERGE with missing original response, then cold resume | Same PR/SHA and completed work retained. Later native veto cannot demand new MERGE authority for original applied readback; original facts settle STOPPED/PRESENT without a response or new attempt. |
+| Existing initial native-review refusal | No MERGE PUT. |
+
+The manifest's `operator_correction_r1a` records four selected PASS method
+identities per interpreter, both scaffold validators and five scaffold tests
+per interpreter. Three unchanged methods retain their frozen `e41f78a` source;
+the corrected cold-successor method passes at `49a12c5`. Original paired runs
+remain FAILED with one wrong HTTP-503 reason assertion each. The correction
+preserves the native unavailable-observation cause separately from incomplete
+inventory; production errors and all mutation/lineage assertions are unchanged.
+Independent exact-source/assertion review approves all four criteria; raw-log
+and receipt digests remain in the portable manifest. No blanket requalification
+or operator acceptance is implied. Keep #121 OPEN and stop for operator review.
