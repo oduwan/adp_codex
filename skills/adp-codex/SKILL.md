@@ -280,6 +280,16 @@ use `publication-status` and retain the original intent; never republish blindly
 Report actual `PUBLISHED_UNACCEPTED`, guard stop or UNKNOWN. This slice grants no
 PR, merge, report, issue-change or next-ticket operation and no M8 pilot authority.
 
+For prospective recoverable execution, standalone `publish` closes task timing
+before returning only after authenticated quiescence, including a positively
+settled unsuccessful attempt or original-only `--reconcile-only
+--authorize-memory-write`. Reconnect and operator delay preserve that closed
+clock. An active reservation or unknown stop/effect remains fenced and timed;
+an error alone does not pause it. Nested `advance` retains its outer interval and
+decision boundary. Later actual publication work uses the remaining cumulative
+allowance; no retry or reconciliation resets or refunds prior charges. See the
+[clock contract](../../docs/operations/EXECUTION_CLOCKS.md).
+
 For one already published personal issue, follow the separate
 [PR/check/merge protocol](../../docs/operations/PERSONAL_PRODUCT.md). Discover
 `pr-preview` in personal capabilities. Preview the exact title/body, repository,

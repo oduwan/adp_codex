@@ -316,7 +316,7 @@ class PersonalPublication:
 
     @network_operation("publication.proposed")
     @historical_operation
-    def proposed(self, approved=None, *, _qualification=None):
+    def proposed(self, approved=None, *, _qualification=None, _checkpoint=None):
         now = self.clock()
         if approved is None:
             issued, expires, nonce = now, min(now + 300, self.personal.plan["window"]["expires_at"]), secrets.token_hex(16)
@@ -343,7 +343,7 @@ class PersonalPublication:
                 "issue_id": self.personal.plan["issue_id"], "original_digest": self.personal.plan["original_digest"],
                 "original_observation": original_observation,
                 "canonical_review_binding": review_binding,
-                "setup_approval": self.personal.intent["approval"], "checkpoint": state["checkpoint"],
+                "setup_approval": self.personal.intent["approval"], "checkpoint": _checkpoint or state["checkpoint"],
                 "generation": state["state"]["generation"], "source_ref": self.target.ref,
                 "revision": self.c.revision(), "tree": self.port._value("rev-parse", "HEAD^{tree}"),
                 "expected_old": old, "absence": "VERIFIED" if old is None else "NOT_APPLICABLE",
@@ -789,7 +789,15 @@ class PersonalPublication:
         require(reconcile_only is True and authorize_memory is True
                 or not reconcile_only and authorized is True and assume_quiescence is True and confirm_project_rules is True,
                 "Separately confirm the exact publication, project rules and finite quiescence warrant")
-        with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory):
+        with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory) as lease, \
+                self.c.task_clock_boundary(lease, nested=_lease is not None):
+            checkpoint = None
+            if self.c.recoverable() and not reconcile_only:
+                # Only our clock admission may advance M1 before revalidating
+                # the exact proposal. Retain its actual pre-clock checkpoint;
+                # all material source/owner/review/authority reads stay current.
+                checkpoint = self.c.memory.observation()['checkpoint']
+                self.c.open_task_clock()
             qualification = {}
             existing = self.record()
             if existing is not None:
@@ -804,7 +812,7 @@ class PersonalPublication:
                     # The predecessor is immutable and positively settled. A
                     # distinct C successor still needs current exact authority.
                     if result['status'] == 'NETWORK_ATTEMPT_STOPPED':
-                        self.live();self.c.open_task_clock()
+                        self.live()
                         original = self.journal.inspect()['state']['execution']['actions'][existing['action_id']]
                         predecessor = original['effect']['permit']['token']
                         logical = original['effect']['logical_step']
@@ -830,7 +838,7 @@ class PersonalPublication:
             if existing is None:
                 # The operator token seals this entire fresh view and actual
                 # credential. A second pre-lock full proposal added no gate.
-                view, token, binding = self.proposed(reviewed, _qualification=qualification)
+                view, token, binding = self.proposed(reviewed, _qualification=qualification, _checkpoint=checkpoint)
                 require(token == reviewed, "Publication changed under invocation lock")
                 require("plan_disabled_rules_assent" not in view or accept_plan_unavailable is True,
                         "PLAN_UNAVAILABLE: separately accept this exact publication's plan-disabled rules warrant")
@@ -844,7 +852,6 @@ class PersonalPublication:
                     self.remote()  # Observe current credentials without granting replay.
                 self.live()
             prospective = self.c.recoverable()
-            if prospective:self.c.open_task_clock()
             permit = self.initialize(reserve=not prospective)
             row = self.record()
             pending = self.journal.inspect()['state']['execution']['actions'].get(row['action_id'])

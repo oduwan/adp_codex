@@ -113,7 +113,7 @@ def publication_commands(stages, *, codex=False):
             parser.add_argument("--personal", action="store_true", required=True)
         if action == "publish":
             parser.add_argument("--reviewed", required=True)
-            parser.add_argument("--reconcile-only", action="store_true", help="Observe/account only the original effect; never dispatch")
+            parser.add_argument("--reconcile-only", action="store_true", help="Observe/account only the original effect; close task timing only on authenticated quiescence; never dispatch or refill")
             parser.add_argument("--authorize-memory-write", action="store_true", help="Explicit local accounting approval; no renewed GitHub authority")
             parser.add_argument("--authorize-publication", action="store_true")
             parser.add_argument("--assume-administrative-quiescence", action="store_true")

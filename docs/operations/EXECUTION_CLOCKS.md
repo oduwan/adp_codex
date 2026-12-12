@@ -115,6 +115,25 @@ Original enrollment, grants, receipts, budgets and outcomes are never rewritten.
 
 ## Quiescence and clock domains
 
+Standalone prospective `publish` owns one inclusive task interval through its
+preparation, transfer and factual cleanup. Before returning, it closes that
+interval under the same invocation lease only if the existing coordinator and
+Guard authenticate quiescence. This also applies to positively settled failure
+or nonexecution and `publish --reconcile-only --authorize-memory-write`; factual
+settlement is not successful publication. An active reservation, unknown native
+stop/effect, Worker, inbox or ownership fence leaves the interval open. An
+exception alone is never permission to pause.
+
+The reusable coordinator return boundary leaves a nested consumer's interval to
+its outer owner (for example `advance`, which parks its own decision). A failed
+transaction's revoked observation may be replaced by a cold factual coordinator
+under the original held lease, without opening an unlocked gap or reviving
+execution authority. Closed timing persists across reconnect and operator delay;
+later publication work starts the existing finite preparation interval against
+the remaining allowance. Existing recorded charges, physical attempts and role
+charges are retained. This does not reset or refund time, replace an unchanged
+decision, relax a machine watchdog or integrate the remaining lifecycle owners.
+
 The authority authenticates native stopped/nonexecution evidence and original
 canonical settlement/assignment ancestry, including incomplete unsuccessful
 predecessors. Accepted/incomplete status is not process-stop evidence. The Guard

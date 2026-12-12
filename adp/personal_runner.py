@@ -7,6 +7,7 @@ project-evidence ports directly. Code review never implies product acceptance.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from contextlib import contextmanager
 from copy import deepcopy
 import hashlib
 import re
@@ -268,6 +269,31 @@ class PersonalCoordinator:
         operands = (dict(identity=interval['id'],elapsed_ms=clock_elapsed(interval,domain,int(time.monotonic()*1000)))
             if operation == 'charge' else dict(identity=interval['id'],domain=domain))
         self.guard.task_clock(self.task_id,operation,operands,self.authority.task_clock(operation,operands))
+
+    @contextmanager
+    def task_clock_boundary(self, lease, *, nested=False):
+        """Settle a foreground owner's interval before releasing its lease.
+
+        A nested consumer leaves the inclusive interval to its caller. Failure
+        alone proves nothing: the existing factual/quiescence checks must pass.
+        A refused transaction may revoke its M1 view; cold accounting still uses
+        the original held lease, without reviving that view or execution rights.
+        """
+        try:
+            yield
+        finally:
+            if not nested and self.recoverable():
+                try:
+                    self.close_task_clock()
+                except (ADPError, OSError, ValueError, TypeError, KeyError):
+                    try:
+                        from .personal_storage import load_state
+                        current = PersonalCoordinator(load_state(self.personal.directory), self.transport,
+                            self.ci_transport, runtime=self.runtime, clock=self.clock)
+                        with invocation_lock(current.memory.control, memory=current.memory, lease=lease):
+                            current.close_task_clock()
+                    except (ADPError, OSError, ValueError, TypeError, KeyError):
+                        pass  # Unknown facts/ownership retain the active clock and original outcome.
 
     def episode_fence(self):
         """Final nonblocking consent/owner check after full evidence validation."""
