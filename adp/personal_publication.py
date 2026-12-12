@@ -772,9 +772,18 @@ class PersonalPublication:
                 row['reservation']['permit'] = data(permit);self.save(row)
             if (self.service.effect_path(row['action_id'])/'owner.json').exists():
                 self.service.recover_request(row['action_id'])
+            if action['status'] == 'OBSERVED':
+                # Replay the original independently observed, natively settled
+                # presence; settle authenticates its claim and factual account.
+                return self.settle(typed(ExternalObservation, action['observation']))
+            if self.guard.settled_action(action):return self.stopped(row)
             # Readback has a separate finite operation; it never re-enters the
             # consumed attempt's transfer or renews that operation allowance.
             if action['status'] != 'PREPARED':
+                if self.c.recoverable():
+                    task = self.c.factual()['tasks'][key(self.c.task_id)]
+                    require(task['execution_clock']['open'] is not None,
+                        'Unsettled readback needs its original active task interval')
                 observation = self.port.observe(action, on_observation=self.retain_observation)
                 if observation.status == 'PRESENT':return self.settle(observation)
             return self.stopped(row)
@@ -798,6 +807,10 @@ class PersonalPublication:
                 # all material source/owner/review/authority reads stay current.
                 checkpoint = self.c.memory.observation()['checkpoint']
                 self.c.open_task_clock()
+                task = self.c.memory.observation()['tasks'][key(self.c.task_id)]
+                remaining = min(self.c.preparation_ms(task['execution_clock']),
+                    self.guard._task_remaining(task, require_active=True))
+                self.service._budget.get().tighten(seconds=remaining / 1000)
             qualification = {}
             existing = self.record()
             if existing is not None:

@@ -137,6 +137,25 @@ the remaining allowance. Existing recorded charges, physical attempts and role
 charges are retained. This does not reset or refund time, replace an unchanged
 decision, relax a machine watchdog or integrate the remaining lifecycle owners.
 
+Before publication preparation reads, the same operation/request Budget is
+intersected with the current task remainder and existing preparation profile.
+Its end can only tighten, including when nested in an earlier outer Budget;
+opening the task interval alone is not a request-time bound. Authentic elapsed
+overrun remains charged even when preparation refuses before mutation admission.
+
+Original-only reconciliation reuses canonical observed presence or authentic
+settled negative facts without HTTP. It verifies the original native stop,
+claim, ownership and factual account, preserving current transport fences. This
+is a replay of the original effect, not a fresh remote-ref qualification. It
+needs no live execution consent or remaining task time and admits no successor.
+An unresolved original effect still needs a fresh readback under the existing
+finite network operation and its retained active task interval. This factual
+cleanup remains available after consent/time expiry; it does not restart an
+execution clock or extend the consumed attempt. Unknown stop/effect keeps that
+interval fenced. A missing original active interval refuses new readback rather
+than silently running it against a closed clock. PREPARED nonexecution remains
+an idempotent original factual replay.
+
 The authority authenticates native stopped/nonexecution evidence and original
 canonical settlement/assignment ancestry, including incomplete unsuccessful
 predecessors. Accepted/incomplete status is not process-stop evidence. The Guard

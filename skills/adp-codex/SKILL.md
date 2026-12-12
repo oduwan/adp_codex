@@ -290,6 +290,13 @@ decision boundary. Later actual publication work uses the remaining cumulative
 allowance; no retry or reconciliation resets or refunds prior charges. See the
 [clock contract](../../docs/operations/EXECUTION_CLOCKS.md).
 
+Publication preparation requests share the existing Budget capped by remaining
+task/preparation time. Original-only reconciliation can return authentic retained
+settlement without HTTP, including after consent expiry or task exhaustion; it
+does not refresh the remote ref. Unresolved readback uses the original active
+interval and finite cleanup operation, preserving unknown-stop fences. It grants
+no new execution consent, task allowance or physical attempt.
+
 For one already published personal issue, follow the separate
 [PR/check/merge protocol](../../docs/operations/PERSONAL_PRODUCT.md). Discover
 `pr-preview` in personal capabilities. Preview the exact title/body, repository,
