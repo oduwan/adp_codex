@@ -21,6 +21,14 @@ with the same clock transition rules. A fresh machine window at execution
 admission preserves the approved consent body/identity; preceding grants remain
 in ordinary M1 history. There is no second approval ledger.
 
+The explicit personal operator task-time reset adds one optional closed clock
+`reset={decision,checkpoint}` projection. It names the request and previous
+settled clock in the same canonical history, not a separate ledger. Only that
+authenticated operation restores original configured time. Clock sequence
+advances and open/waiting/last clear; other Task/Guard/execution records and
+authority remain unchanged. Old clock records stay readable without migration.
+See the [named reset boundary](operations/EXECUTION_CLOCKS.md#explicit-local-operator-reset-151).
+
 D2 implements the accepted [D1 specification](https://github.com/oduwan/adp_codex/issues/76#issuecomment-7280648094).
 This branch is under review. The previously accepted distributed implementations
 and qualification results remain historical at `2627d57`; they are not a second

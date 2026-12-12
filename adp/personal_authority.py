@@ -235,7 +235,7 @@ class PersonalAuthority:
         elif kind == "task-clock":
             fields(payload, "operation operands")
             operation, operands = payload["operation"], payload["operands"]
-            require(self.c.recoverable() and operation in ("admit", "start", "charge", "recover", "wait", "resume")
+            require(self.c.recoverable() and operation in ("admit", "start", "charge", "recover", "wait", "resume", "reset")
                     and purpose == "task-clock/" + operation and body["principal"] == "personal:operator"
                     and subject == self.c.guard.clock_subject(self.c.task_id, operation, operands),
                     "Current prospective clock admission differs")
@@ -243,6 +243,13 @@ class PersonalAuthority:
                 self.c.live()
                 require(operands == {"allowance_ms": self.c.personal.plan["execution_semantics"]["task_ms"]},
                         "Task clock differs from approved original cumulative allowance")
+            elif operation == "reset":
+                observed = _observed or self.c.factual()
+                self.c.quiescent(_observed=observed)
+                clock = observed['tasks'][key(self.c.task_id)]['execution_clock']
+                require(clock['open'] is None and operands['checkpoint'] == observed['checkpoint']
+                    and clock['allowance_ms'] == self.c.personal.admission_plan['execution_semantics']['task_ms'],
+                    'Reset requires the stopped original configured task allowance')
             elif operation == "start":
                 from .runtime_limits import clock_domain
                 import time

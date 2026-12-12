@@ -129,7 +129,11 @@ hypothesis, task alias, restart or source revision cannot bypass a pending
 reservation or its counters. Operator-verified contract/gate identity determines
 the requirement key; aliases bind the same durable record. Retirement retains
 that bounded record. Recreating a task creates a new incarnation and cannot make
-an old action or approval current. No reset or override API is provided.
+an old action or approval current. No ordinary reset or override API is provided.
+The separately authorized [personal task-time reset](operations/EXECUTION_CLOCKS.md#explicit-local-operator-reset-151)
+restores only original configured time under factual ownership/quiescence. It
+does not reset Guard modes, physical/role counters or unsafe/unknown fences and
+grants no execution or external authority.
 
 An independent, externally verified progress claim resets counters only after
 its exact baseline and measured transition are checked. Reused evidence and

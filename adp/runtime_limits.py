@@ -21,12 +21,15 @@ from .errors import ADPError
 def clock_record(value):
     """Closed canonical active-task accounting, independent of UTC validity."""
     from .schema import KEY, SHA, fields, integer, require
-    fields(value, "schema_version allowance_ms charged_ms sequence open waiting last")
+    fields(value, "schema_version allowance_ms charged_ms sequence open waiting last" + (" reset" if "reset" in value else ""))
     require(type(value["schema_version"]) is int and value["schema_version"] == 1,
             "Unsupported task clock")
     integer(value["allowance_ms"], 1)
     integer(value["charged_ms"])
     integer(value["sequence"])
+    if "reset" in value:
+        fields(value["reset"], "decision checkpoint")
+        _clock_decision(value["reset"])
     require(value["open"] is None or value["waiting"] is None, "Active work cannot be waiting")
     if value["open"] is not None:
         row = value["open"]
@@ -124,6 +127,17 @@ def clock_charge(clock, identity, elapsed_ms):
         closed["decision"] = value["open"]["decision"]
     value["charged_ms"] += elapsed_ms  # Authentic overrun is retained, never capped/refunded.
     value.update(open=None, last=closed, sequence=value["sequence"] + 1)
+    clock_record(value)
+    return value
+
+
+def clock_reset(clock, decision, checkpoint):
+    """Explicit stopped reset only; the previous clock remains in M1 history."""
+    from .schema import require
+    old = _clock_copy(clock)
+    require(old['open'] is None, 'Settle the original interval before resetting task time')
+    value = clock_new(old['allowance_ms'])
+    value.update(sequence=old['sequence'] + 1, reset=dict(decision=decision, checkpoint=checkpoint))
     clock_record(value)
     return value
 

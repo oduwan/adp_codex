@@ -290,6 +290,18 @@ decision boundary. Later actual publication work uses the remaining cumulative
 allowance; no retry or reconciliation resets or refunds prior charges. See the
 [clock contract](../../docs/operations/EXECUTION_CLOCKS.md).
 
+For the explicit operator task-time reset, use local `task-time-preview` with
+the original personal selectors. Show the selected existing Issue, checkpoint,
+old clock and original configured allowance. With that concrete request and
+local reset authorization, use `reset-task-time --reviewed <returned approval>
+--authorize-memory-write` (Codex verbs also require `--personal`). This deliberately
+restores only task time and leaves it stopped; it is not a refund calculation,
+new execution consent or authority to retry publication. Old execution and
+publication consent remain unchanged. Preserve all Workers/reviews, source,
+effect settlements and physical/role charges. Unknown stop/effect, active work
+or ownership conflict refuses the reset. Never reset automatically during retry
+or continuation; stale requests cannot replenish again after work resumes.
+
 Publication preparation requests share the existing Budget capped by remaining
 task/preparation time. Original-only reconciliation can return authentic retained
 settlement without HTTP, including after consent expiry or task exhaustion; it

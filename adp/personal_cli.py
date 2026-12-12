@@ -28,7 +28,8 @@ from .runtime_limits import (BUDGET_REFUSALS, DIAGNOSTIC_REASONS, REQUEST_STAGES
 
 ACTIONS = ("inspect", "plan", "apply", "status", "doctor", "preview", "reconnect", "run", "resume", "handoff", "cancel", "supersede")
 ADVANCE = ("advance-preview", "advance")
-STATUSES = ("status", "track-status", "publication-status", "product-status", "report-status")
+STATUSES = ("status", "track-status", "publication-status", "product-status", "report-status", "task-time-preview")
+TASK_TIME = ("task-time-preview", "reset-task-time")
 
 
 def _read_transports(token):
@@ -102,8 +103,8 @@ def publication_commands(stages, *, codex=False):
     track_commands(stages, codex=codex)
     from .personal_product_cli import commands as product_commands
     product_commands(stages, codex=codex)
-    for action in PUBLICATION:
-        parser = stages.add_parser(action, help="Separately approved personal GitHub feature publication")
+    for action in PUBLICATION + TASK_TIME:
+        parser = stages.add_parser(action, help="Local task-time reset" if action in TASK_TIME else "Separately approved personal GitHub feature publication")
         parser.add_argument("--repo", type=Path, required=True)
         parser.add_argument("--remote", required=True)
         parser.add_argument("--directory", type=Path, required=True)
@@ -119,6 +120,9 @@ def publication_commands(stages, *, codex=False):
             parser.add_argument("--assume-administrative-quiescence", action="store_true")
             parser.add_argument("--confirm-project-publication-rules", action="store_true")
             parser.add_argument("--accept-plan-unavailable", action="store_true", help="Separately accept the exact proposal's private personal plan limitation; waive no project requirement")
+        elif action == "reset-task-time":
+            parser.add_argument("--reviewed", required=True, help="Exact approval from task-time-preview")
+            parser.add_argument("--authorize-memory-write", action="store_true", help="Explicit task-time reset only; no execution or external authority")
 
 
 def advance_commands(stages, *, codex=False):
@@ -360,9 +364,9 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
 
 def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, publication_transport=None):
     action = args.enroll_command
-    operation = action if action in ACTIONS + ADVANCE + PUBLICATION + PRODUCT + TRACK + ARCHIVAL + RECOVERY else "UNKNOWN"
+    operation = action if action in ACTIONS + ADVANCE + PUBLICATION + PRODUCT + TRACK + ARCHIVAL + RECOVERY + TASK_TIME else "UNKNOWN"
     report = {"schema_version": 1, "backend": "PERSONAL", "command": action,
-        "mode": "MUTATING" if action in ("apply", "run", "resume", "handoff", "cancel", "supersede", "publish", "pr-create", "check-ci", "product-resume", "merge", "advance") + WRITES + RECOVERY_WRITES else "READ_ONLY",
+        "mode": "MUTATING" if action in ("apply", "run", "resume", "handoff", "cancel", "supersede", "publish", "pr-create", "check-ci", "product-resume", "merge", "advance", "reset-task-time") + WRITES + RECOVERY_WRITES else "READ_ONLY",
         "status": "UNKNOWN", "questions": [], "plan": None, "approval": None, "result": None, "blockers": [],
         "runtime_qualification": "NOTRUN"}
     c = None
@@ -378,16 +382,24 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
         return None
     try:
         if action == "capabilities":
-            report.update(status="AVAILABLE", result={"actions": list(ACTIONS + ADVANCE + PUBLICATION + PRODUCT + TRACK + ARCHIVAL + RECOVERY), "scope": "LOCAL_DRAFT",
+            report.update(status="AVAILABLE", result={"actions": list(ACTIONS + ADVANCE + PUBLICATION + PRODUCT + TRACK + ARCHIVAL + RECOVERY + TASK_TIME), "scope": "LOCAL_DRAFT",
                 "providers": "NOT_REQUIRED", "external_operations": "NOT_DELEGATED",
                 "publication": {"status": "AVAILABLE_UNDER_SEPARATE_EXACT_APPROVAL", "credential_envelope": "OPERATOR_ADMINISTRATIVE_QUIESCENCE"}})
             assert_public(report)
             return report, 0
-        require(action in ACTIONS + ADVANCE + PUBLICATION + PRODUCT + TRACK + ARCHIVAL + RECOVERY, "Unsupported personal command")
+        require(action in ACTIONS + ADVANCE + PUBLICATION + PRODUCT + TRACK + ARCHIVAL + RECOVERY + TASK_TIME, "Unsupported personal command")
         require(not any(getattr(args, name, None) for name in ("operator_trust", "operator_socket", "operator_profile")),
                 "Choose personal mode or the unchanged signed-provider mode; never convert an enrollment")
         require(getattr(args, "rounds", 1) == 1 and getattr(args, "maximum_parallel", 1) == 1,
                 "Personal mode admits exactly one issue, one task iteration and one concurrent worker")
+        if action in TASK_TIME:
+            from .personal_task_time import preview, reset
+            c = PersonalCoordinator(retained(args), None, None, runtime=runtime, clock=clock)
+            result = preview(c) if action == 'task-time-preview' else reset(c,
+                reviewed=args.reviewed, authorized=args.authorize_memory_write)
+            report.update(result)
+            assert_public(report)
+            return report, 0
         if action in ARCHIVAL:
             from .personal_archive import proposal
             c = PersonalCoordinator(retained(args), None, None, runtime=runtime, clock=clock)

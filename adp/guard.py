@@ -82,8 +82,8 @@ class ProgressGuard:
         The caller holds the existing canonical transaction and commits the
         returned value with its related consent change. This grants no dispatch.
         """
-        from .runtime_limits import clock_new, clock_start, clock_charge, clock_wait, clock_resume, clock_recover
-        require(operation in ("admit", "start", "charge", "recover", "wait", "resume"), "Unknown task clock operation")
+        from .runtime_limits import clock_new, clock_start, clock_charge, clock_wait, clock_resume, clock_recover, clock_reset
+        require(operation in ("admit", "start", "charge", "recover", "wait", "resume", "reset"), "Unknown task clock operation")
         self._verify(evidence, "task-clock/" + operation,
             self._clock_subject(head, state, task, operation, operands))
         old = task.get("execution_clock")
@@ -94,7 +94,13 @@ class ProgressGuard:
             updated = clock_new(operands["allowance_ms"])
         else:
             require(old is not None, "Explicit active-time admission is required")
-            if operation == "start":
+            if operation == "reset":
+                from .schema import fields
+                fields(operands, "decision checkpoint")
+                self._clock_quiescent(state, task)
+                require(operands['checkpoint'] == head, 'Task-time reset request is stale')
+                updated = clock_reset(old, **operands)
+            elif operation == "start":
                 from .schema import fields
                 fields(operands, "identity domain at_ms limit_ms" + (" recovery_ms" if "recovery_ms" in operands else ""))
                 updated = clock_start(old, **operands)

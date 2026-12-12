@@ -113,6 +113,47 @@ before that boundary and legacy `pc1` continuations keep their existing strict
 expiry semantics; broader setup/lifecycle composition remains separately owned.
 Original enrollment, grants, receipts, budgets and outcomes are never rewritten.
 
+## Explicit local operator reset (#151)
+
+The named personal `reset-task-time` operation is the deliberate operator
+exception to ordinary no-refill rules. It restores the existing Issue's original
+configured task allowance, read from its approved admission plan; there is no
+operator amount or generic budget editor. It grants no execution or external
+authority and leaves timing stopped until the next actual admission.
+
+Use `adp codex task-time-preview --personal --repo "$REPO" --remote "$REMOTE"
+--directory "$DIRECTORY"` to inspect the exact existing task/checkpoint/clock.
+Apply that request with `adp codex reset-task-time --personal --repo "$REPO"
+--remote "$REMOTE" --directory "$DIRECTORY" --reviewed "$RESET_APPROVAL"
+--authorize-memory-write`. The direct `adp personal` verbs use the same owner.
+Both operations are local and require no GitHub read credential. Preview changes
+no canonical state. Apply requires the exact preview and explicit local memory
+write assent; elapsed human delay does not renew execution/publication consent.
+
+Under one invocation lease, factual ownership and genuine native/Guard/inbox/
+effect quiescence are authenticated even after time exhaustion or consent expiry.
+The existing clock owner first settles any old active interval, retaining actual
+usage or its existing cross-domain bound in canonical history. The reset then
+commits an unopened original allowance. It preserves task/source/owner/epoch,
+Worker/review/effect records, physical lineage, role charges and all other limits.
+It neither resolves unknown effects nor clears unsafe Guard modes.
+
+The optional clock `reset={decision,checkpoint}` is one bounded projection of
+the explicit request and previous settled clock checkpoint. Before/after clocks
+and earlier reset projections remain in ordinary M1 Git parents. Sequence
+advances; pending timing decisions and the last-interval projection clear, so
+they cannot carry old responses into the reset. There is no second reset ledger.
+Stale, wrong-task/owner and replayed requests refuse after the checkpoint changes,
+including after work resumes. A fresh explicit request is a new operator action.
+
+If old-interval settlement commits but reset does not, old usage is retained;
+obtain the current preview rather than replaying a stale request. An interrupted
+reset checkpoint uses only existing exact M1 recovery. Lost responses do not
+authorize another reset. Ordinary admission, retry, continuation and reconnect
+remain nonrefilling. This is administrative replenishment, not a measured refund
+or historical idle-time reconstruction. Legacy/unadmitted clocks and accounting
+episodes are not converted by this operation.
+
 ## Quiescence and clock domains
 
 Standalone prospective `publish` owns one inclusive task interval through its
