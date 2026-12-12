@@ -123,6 +123,9 @@ or nonexecution and `publish --reconcile-only --authorize-memory-write`; factual
 settlement is not successful publication. An active reservation, unknown native
 stop/effect, Worker, inbox or ownership fence leaves the interval open. An
 exception alone is never permission to pause.
+If factual clock closure itself fails, a normal return becomes a refusal rather
+than silently claiming success with an open interval. An original operation
+failure is preserved; its authentic effect and timing evidence remain retained.
 
 The reusable coordinator return boundary leaves a nested consumer's interval to
 its outer owner (for example `advance`, which parks its own decision). A failed

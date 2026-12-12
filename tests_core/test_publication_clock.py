@@ -203,3 +203,25 @@ class PublicationClockTests(PublicationFixture):
         self.assertIsNone(self.clock()['open'])
         self.assertEqual(self.clock()['charged_ms'], original['charged_ms'] + int(at * 1000) - original['open']['started_ms'])
 
+    def test_clock_close_failure_is_reported_without_hiding_original_failure(self):
+        pub = self.ready(); approval = pub.preview()['approval']
+        with patch.object(PersonalCoordinator, 'close_task_clock', side_effect=ADPError('Controlled clock persistence refusal')) as close:
+            report, code = self.invoke(approval)
+            self.assertEqual((code, report['status']), (4, 'BLOCKED'), report)
+            self.assertEqual(close.call_count, 2)  # Original and cold owner, same lease.
+            cold = self.reopen()
+            action = cold.journal.effect_row(cold.record()['action_id'])
+            self.assertEqual(action['status'], 'OBSERVED')
+            self.assertEqual(self.http.server.refs()[cold.target.ref], self.c.revision())
+            self.assertIsNotNone(self.clock()['open'])
+            original = ADPError('Controlled original reconciliation refusal')
+            with patch.object(cold, 'reconcile', side_effect=original), self.assertRaises(ADPError) as failed:
+                cold.publish(reviewed=approval, authorized=False, assume_quiescence=False,
+                    confirm_project_rules=False, reconcile_only=True, authorize_memory=True)
+            self.assertIs(failed.exception, original)
+        report, code = self.invoke(approval, reconcile=True)
+        self.assertEqual((code, report['status']), (0, 'PUBLISHED_UNACCEPTED'), report)
+        self.reopen()
+        self.assertIsNone(self.clock()['open'])
+        self.assertEqual(sum(kind == 'ref' for kind, _ in self.http.server.mutations), 1)
+

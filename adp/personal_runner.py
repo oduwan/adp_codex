@@ -279,8 +279,12 @@ class PersonalCoordinator:
         A refused transaction may revoke its M1 view; cold accounting still uses
         the original held lease, without reviving that view or execution rights.
         """
+        failed = False
         try:
             yield
+        except BaseException:
+            failed = True
+            raise
         finally:
             if not nested and self.recoverable():
                 try:
@@ -293,7 +297,9 @@ class PersonalCoordinator:
                         with invocation_lock(current.memory.control, memory=current.memory, lease=lease):
                             current.close_task_clock()
                     except (ADPError, OSError, ValueError, TypeError, KeyError):
-                        pass  # Unknown facts/ownership retain the active clock and original outcome.
+                        # Retain the original failure, but never silently report
+                        # a successful return when factual clock closure failed.
+                        if not failed:raise
 
     def episode_fence(self):
         """Final nonblocking consent/owner check after full evidence validation."""
