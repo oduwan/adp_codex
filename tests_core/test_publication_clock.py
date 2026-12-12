@@ -126,8 +126,9 @@ class PublicationClockTests(PublicationFixture):
             report, code = self.invoke(approval, reconcile=True)
         self.assertEqual((code, report['status']), (4, 'NETWORK_ATTEMPT_STOPPED'), report)
         facts = report['result']['facts']
-        self.assertEqual(tuple(facts[n] for n in ('dispatch', 'stop', 'effect', 'verdict')),
+        self.assertEqual(tuple(facts[n] for n in ('dispatch', 'stop', 'effect', 'outcome')),
             ('NOT_DISPATCHED', 'NOT_STARTED', 'NONE', 'NOTRUN'))
+        self.assertIsNone(facts['verdict'])
         cold = self.reopen(); clock = deepcopy(self.clock())
         self.assertIsNone(clock['open'])
         self.assertIsNone(clock['waiting'])
@@ -168,7 +169,7 @@ class PublicationClockTests(PublicationFixture):
         approval = pub.preview()['approval']
         original = deepcopy(self.clock())
         at = [time.monotonic() + 10000]
-        def refused(p, **kwargs):
+        def refused(p, *args, **kwargs):
             at[0] += 2
             with p.c.memory.transaction():raise ADPError('Controlled preparation transaction refusal')
         with patch('time.monotonic', side_effect=lambda: at[0]), patch.object(PersonalPublication, 'proposed', refused):
