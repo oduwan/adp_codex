@@ -80,6 +80,32 @@ class TaskTimeResetTests(unittest.TestCase):
         self.assertEqual(f.clock(), spent)
         self.dispatch.assert_not_called()
 
+    def test_exhausted_stopped_clock_resets_after_consent_expiry(self):
+        f = self.f; f.at += 601
+        with invocation_lock(f.c.memory.control, memory=f.c.memory):f.c.close_task_clock()
+        f.reopen(); before = deepcopy(f.c.memory.observation()); old = deepcopy(f.clock())
+        self.assertIsNone(old['open']); self.assertGreater(old['charged_ms'], old['allowance_ms'])
+        consent = deepcopy(f.personal.grant); intent = deepcopy(f.personal.intent)
+        f.f.now += 100000
+        token = self.preview()
+        self.assertEqual(f.c.memory.observation(), before)
+        result, code = self.reset(token)
+        self.assertEqual((code, result['status']), (0, 'TASK_TIME_RESET'), result)
+        f.reopen(); after = f.c.memory.observation(); reset = deepcopy(f.clock())
+        self.assertEqual(result['result']['before'], old)
+        self.assertEqual(result['result']['before_checkpoint'], before['checkpoint'])
+        self.assertEqual(f.c.memory._read_ref(before['checkpoint'])[1], before['tasks'])
+        self.assertEqual(reset['allowance_ms'], f.personal.admission_plan['execution_semantics']['task_ms'])
+        self.assertEqual(reset['charged_ms'], 0); self.assertIsNone(reset['open'])
+        self.assertEqual({k:v for k,v in before['tasks'][key(f.c.task_id)].items() if k != 'execution_clock'},
+            {k:v for k,v in after['tasks'][key(f.c.task_id)].items() if k != 'execution_clock'})
+        self.assertEqual({k:v for k,v in before['state'].items() if k != 'revision'},
+            {k:v for k,v in after['state'].items() if k != 'revision'})
+        self.assertEqual(f.personal.grant, consent); self.assertEqual(f.personal.intent, intent)
+        f.at += 100000; f.f.now += 100000; f.reopen()
+        self.assertEqual(f.clock(), reset)
+        self.dispatch.assert_not_called()
+
     def test_stale_checkpoint_and_wrong_issue_refuse_without_refill(self):
         f = self.f; token = self.preview()
         bad, code = self.reset(token, '--issue', '2')
