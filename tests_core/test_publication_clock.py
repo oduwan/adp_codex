@@ -152,7 +152,7 @@ class PublicationClockTests(PublicationFixture):
         pub = self.ready(); approval = pub.preview()['approval']; request = self.http.request
         from test_network_recovery import NetworkRecoveryTests
         def nonlaunch(method, path, body, **kwargs):
-            if method == 'POST':
+            if method == 'POST' and '/git/' in path:
                 self.assertTrue(self.http.authorize_write())
                 NetworkRecoveryTests.nonlaunch()
             return request(method, path, body, **kwargs)
@@ -225,4 +225,3 @@ class PublicationClockTests(PublicationFixture):
         self.reopen()
         self.assertIsNone(self.clock()['open'])
         self.assertEqual(sum(kind == 'ref' for kind, _ in self.http.server.mutations), 1)
-
