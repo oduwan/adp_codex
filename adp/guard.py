@@ -27,10 +27,10 @@ MAX_STEP_ATTEMPTS = 3  # Fixed operator-approved #118 policy; initial plus two s
 class GuardRefusal(Conflict):
     """A denied boundary operation carries its exact accepted baseline."""
 
-    def __init__(self, decision: Decision):
+    def __init__(self, decision: Decision, *, phase="ADMISSION"):
         self.decision = decision
         super().__init__(decision.reason)
-        self.causal = (("reason", "PROGRESS_GUARD_STOPPED"), ("phase", "ADMISSION"), ("causal_clock", "NONE"))
+        self.causal = (("reason", "PROGRESS_GUARD_STOPPED"), ("phase", phase), ("causal_clock", "NONE"))
 
 
 class ProgressGuard:
@@ -1023,7 +1023,7 @@ class ProgressGuard:
             input_error = exc
         def transition(state: dict, task: dict, item: dict) -> None:
             if item["mode"] in ("unsafe", "operator"):
-                raise GuardRefusal(self._decision(identifier, state, task, item))
+                raise GuardRefusal(self._decision(identifier, state, task, item), phase="ACCOUNTING")
             active = item["active"]
             if active is None or active["id"] != permit.token:
                 raise Conflict("Attempt token is absent, stale or already terminal")
@@ -1124,7 +1124,7 @@ class ProgressGuard:
     def _abandon_transition(self, state, task, item, identifier, evidence_reference):
         """Existing lock-held transition, shared with exact archival fencing."""
         if item["mode"] in ("unsafe", "operator"):
-            raise GuardRefusal(self._decision(identifier, state, task, item))
+            raise GuardRefusal(self._decision(identifier, state, task, item), phase="ACCOUNTING")
         active = item["active"]
         require(active is not None, "There is no reserved attempt to abandon")
         require("facts" not in active, "Retained original facts require authenticated settlement refinement")

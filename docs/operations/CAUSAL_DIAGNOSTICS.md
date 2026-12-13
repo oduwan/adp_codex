@@ -50,7 +50,8 @@ Explicit publication proof predicates, execution-consent admission, Guard
 refusal and resource predicates carry fixed safe cause/phase/clock labels.
 `terminal_cause` in the private operation and public last-operation summary is
 the sanitized cause associated with the propagated exception. PROOF, ADMISSION
-and BUDGET are source-owned phases, separate from a measured work span or last
+and BUDGET are source-owned phases; Guard observation/abandonment refusals use
+ACCOUNTING. These are separate from a measured work span or last
 request event. Reporting labels preserve the original exception class and
 transport flags; in particular a labelled ordinary ADPError does not become an
 AuthorizationPredicate or typed nonlaunch proof. Unknown helper exceptions are

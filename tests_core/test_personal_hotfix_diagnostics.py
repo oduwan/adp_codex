@@ -40,6 +40,21 @@ class DiagnosticRetentionTests(unittest.TestCase):
         self.assertEqual(causal_details(error)['reason'], 'PROGRESS_GUARD_STOPPED')
         self.assertNotIn('PRIVATE_SECRET', json.dumps(causal_details(error)))
 
+    def test_guard_accounting_refusals_keep_their_own_phase_and_original_decision(self):
+        from adp.guard import GuardRefusal, ProgressGuard
+        from adp.guard_types import Decision, DecisionKind, Observation, Outcome
+        # Unit control of the actual rejecting accounting branches. The closed
+        # unsafe item/decision is supplied; no canonical transition is permitted.
+        decision = Decision(DecisionKind.STOP_UNSAFE, 'PRIVATE_SECRET', None)
+        guard = ProgressGuard.__new__(ProgressGuard)
+        guard._decision = lambda *a: decision
+        guard._change = lambda task, identifier, transition: transition({}, {}, {'mode': 'unsafe'})
+        for call in (lambda: guard._abandon_transition({}, {}, {'mode': 'unsafe'}, 'original', 'receipt'),
+                     lambda: guard.observe('task', 'original', None, Observation(Outcome.UNKNOWN, ('receipt',), ('unknown',)))):
+            with self.assertRaises(GuardRefusal) as caught: call()
+            self.assertIs(caught.exception.decision, decision)
+            self.assertEqual(causal_details(caught.exception)['phase'], 'ACCOUNTING')
+
     def test_bounded_digest_tail_protects_previous_latest_and_status_is_nonwriting(self):
         with TemporaryDirectory() as directory:
             personal = SimpleNamespace(state=Path(directory)); personal.state.chmod(0o700)
