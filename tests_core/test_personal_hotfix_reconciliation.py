@@ -12,7 +12,7 @@ from adp.personal_product import PersonalProduct
 from adp.personal_report import PersonalReport
 from adp.runtime_limits import clock_domain, clock_elapsed, current_budget
 from test_general_effect_corrections import nonlaunch
-from test_personal_hotfix_effects import RequiredLifecycleTests
+import test_personal_hotfix_effects as effects
 from test_personal_hotfix_lifecycle import LifecycleCLI
 
 
@@ -41,6 +41,72 @@ class ReconciliationCLI(LifecycleCLI):
 
 
 class FactualEffectTests(ReconciliationCLI, unittest.TestCase):
+    def test_closed_clock_original_pr_projection_readback_is_charged_and_exhaustion_refuses_reads(self):
+        from adp.execution_memory import invocation_lock
+        self.create_pr(); f = self.f; owner, intent = self.effect_owner('PR')
+        original = deepcopy(owner.journal.effect_row(intent['action']))
+        workers = deepcopy(f.c.workers.records()); mutations = deepcopy(f.http.effects)
+        def lose_projection():
+            # Only the disposable derived private projection is lost. Authentic
+            # canonical presence, native owner/response/stop and C facts remain.
+            product = self.reopen(); row = product.record(); row['pull'] = None
+            next(i for i in row['intents'] if i['action'] == intent['action'])['observation'] = None
+            product.save(row)
+        lose_projection(); before = deepcopy(self.clock()); self.assertIsNone(before['open'])
+        self.expire(intent); at = [time.monotonic() + 20000]; reads = []; request = f.http.request
+        def measured(method, path, body, **kw):
+            self.assertEqual(method, 'GET'); self.assertIsNotNone(self.clock()['open'])
+            self.assertIsNotNone(current_budget()); self.assertLessEqual(kw['seconds'], 10)
+            reads.append((path, self.clock()['open']['id']))
+            result = request(method, path, body, **kw); at[0] += 2
+            return result
+        with patch('time.monotonic', side_effect=lambda: at[0]), patch.object(f.http, 'request', measured):
+            self.ok('pr-create', '--reviewed', intent['approval'], '--reconcile-only',
+                '--authorize-memory-write', status='PR_PRESENT')
+        self.assertTrue(reads); self.assertIsNone(self.clock()['open'])
+        self.assertEqual(self.clock()['charged_ms'], before['charged_ms'] + 2000 * len(reads))
+        self.assertEqual(self.clock()['last']['id'], reads[0][1])
+        self.assertEqual(self.reopen().journal.effect_row(intent['action']), original)
+        lose_projection()
+        with patch('time.monotonic', side_effect=lambda: at[0]), invocation_lock(f.c.memory.control, memory=f.c.memory):
+            f.c.prepare_task_clock(); clock = self.clock()
+            at[0] = (clock['open']['started_ms'] + clock['allowance_ms'] - clock['charged_ms'] + 1000) / 1000
+            f.c.close_task_clock()
+        closed = deepcopy(self.clock())
+        with patch.object(f.http, 'request', side_effect=AssertionError('Exhaustion cannot admit a fresh read')):
+            result, code = self.command('pr-create', '--reviewed', intent['approval'],
+                '--reconcile-only', '--authorize-memory-write')
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+        self.assertEqual(self.clock(), closed); self.assertEqual(f.c.workers.records(), workers)
+        self.assertEqual(f.http.effects, mutations)
+        self.assertEqual(self.reopen().journal.effect_row(intent['action']), original)
+
+    def test_ci_off_manual_acceptance_retains_material_policy_without_worker_repeat(self):
+        f = self.f; branch = f.transport.api.responses[f.prefix + '/branches/trunk'].body
+        branch['protected'] = True
+        classic = {'required_status_checks': {'strict': False, 'contexts': [], 'checks': []}}
+        request = f.http.request
+        def protected(method, path, body, **kw):
+            if method == 'GET' and path == f.prefix + '/branches/trunk/protection':
+                return Response(200, json.dumps(classic).encode())
+            return request(method, path, body, **kw)
+        self.enterContext(patch.object(f.http, 'request', protected))
+        self.reviewed(); workers = deepcopy(f.c.workers.records()); self.manual_merge(); self.reopen()
+        self.ok('product-status', status='MERGED_EXTERNALLY_VERIFIED')
+        accepted = self.ok('completion-preview', status='COMPLETION_PROPOSED')
+        classic['required_status_checks']['strict'] = True
+        self.reopen(); f.product.original()
+        result, code = self.command('product-status')
+        self.assertEqual((code, result['status']), (4, 'EXTERNAL_MERGE_OBSERVED_UNQUALIFIED'), result)
+        result, code = self.command('complete', '--reviewed', accepted['approval'], '--authorize-memory-write',
+            '--confirm-project-acceptance')
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+        classic['required_status_checks']['strict'] = False
+        self.ok('complete', '--reviewed', accepted['approval'], '--authorize-memory-write',
+            '--confirm-project-acceptance', status='ACCEPTED_COMPLETION')
+        self.assertEqual(f.c.workers.records(), workers)
+        self.assertFalse(any(m == 'PUT' for m, _, _ in f.http.effects))
+
     def test_expired_unadmitted_and_physical_merge_report_settle_then_continue(self):
         self.reviewed(); f = self.f; f.all_pulls[0]['draft'] = False
         workers = deepcopy(f.c.workers.records()); source = f.c.revision()
@@ -178,8 +244,8 @@ class FactualEffectTests(ReconciliationCLI, unittest.TestCase):
 
 
 class ManualPolicyTests(ReconciliationCLI, unittest.TestCase):
-    fixture_type = RequiredLifecycleTests.fixture_type
-    reviewed_required = RequiredLifecycleTests.reviewed_required
+    fixture_type = effects.RequiredLifecycleTests.fixture_type
+    reviewed_required = effects.RequiredLifecycleTests.reviewed_required
 
     def test_fresh_pass_manual_merge_refuses_changed_classic_checks_and_origins(self):
         f = self.f; branch = f.transport.api.responses[f.prefix + '/branches/trunk'].body
