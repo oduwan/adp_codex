@@ -81,33 +81,6 @@ class FactualEffectTests(ReconciliationCLI, unittest.TestCase):
         self.assertEqual(f.http.effects, mutations)
         self.assertEqual(self.reopen().journal.effect_row(intent['action']), original)
 
-    def test_ci_off_manual_acceptance_retains_material_policy_without_worker_repeat(self):
-        f = self.f; branch = f.transport.api.responses[f.prefix + '/branches/trunk'].body
-        branch['protected'] = True
-        classic = {'required_status_checks': {'strict': False, 'contexts': [], 'checks': []}}
-        request = f.http.request
-        def protected(method, path, body, **kw):
-            if method == 'GET' and path == f.prefix + '/branches/trunk/protection':
-                raw = json.dumps(classic).encode(); f.http.last_response = (200, raw, ())
-                return Response(200, raw)
-            return request(method, path, body, **kw)
-        self.enterContext(patch.object(f.http, 'request', protected))
-        self.reviewed(); workers = deepcopy(f.c.workers.records()); self.manual_merge(); self.reopen()
-        self.ok('product-status', status='MERGED_EXTERNALLY_VERIFIED')
-        accepted = self.ok('completion-preview', status='COMPLETION_PROPOSED')
-        classic['required_status_checks']['strict'] = True
-        self.reopen(); f.product.original()
-        result, code = self.command('product-status')
-        self.assertEqual((code, result['status']), (4, 'EXTERNAL_MERGE_OBSERVED_UNQUALIFIED'), result)
-        result, code = self.command('complete', '--reviewed', accepted['approval'], '--authorize-memory-write',
-            '--confirm-project-acceptance')
-        self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
-        classic['required_status_checks']['strict'] = False
-        self.ok('complete', '--reviewed', accepted['approval'], '--authorize-memory-write',
-            '--confirm-project-acceptance', status='ACCEPTED_COMPLETION')
-        self.assertEqual(f.c.workers.records(), workers)
-        self.assertFalse(any(m == 'PUT' for m, _, _ in f.http.effects))
-
     def test_expired_unadmitted_and_physical_merge_report_settle_then_continue(self):
         self.reviewed(); f = self.f; f.all_pulls[0]['draft'] = False
         workers = deepcopy(f.c.workers.records()); source = f.c.revision()
@@ -244,13 +217,50 @@ class FactualEffectTests(ReconciliationCLI, unittest.TestCase):
         self.assertEqual(f.http.effects, effects); self.assertEqual(len(f.all_pulls), 1)
 
 
+class ManualNoCIPolicyTests(ReconciliationCLI, unittest.TestCase):
+    class Fixture(effects.consumers.TrackHistoryConsumers):
+        def setUp(self):
+            super().setUp()
+            self.transport.api.responses[self.prefix + '/branches/trunk'].body['protected'] = True
+    fixture_type = Fixture
+
+    def test_ci_off_manual_acceptance_retains_material_policy_without_worker_repeat(self):
+        f = self.f
+        classic = {'required_status_checks': {'strict': False, 'contexts': [], 'checks': []}}
+        request = f.http.request
+        def protected(method, path, body, **kw):
+            if method == 'GET' and path == f.prefix + '/branches/trunk/protection':
+                raw = json.dumps(classic).encode(); f.http.last_response = (200, raw, ())
+                return Response(200, raw)
+            return request(method, path, body, **kw)
+        self.enterContext(patch.object(f.http, 'request', protected))
+        self.reviewed(); workers = deepcopy(f.c.workers.records()); self.manual_merge(); self.reopen()
+        self.ok('product-status', status='MERGED_EXTERNALLY_VERIFIED')
+        accepted = self.ok('completion-preview', status='COMPLETION_PROPOSED')
+        classic['required_status_checks']['strict'] = True
+        self.reopen(); f.product.original()
+        result, code = self.command('product-status')
+        self.assertEqual((code, result['status']), (4, 'EXTERNAL_MERGE_OBSERVED_UNQUALIFIED'), result)
+        result, code = self.command('complete', '--reviewed', accepted['approval'], '--authorize-memory-write',
+            '--confirm-project-acceptance')
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+        classic['required_status_checks']['strict'] = False
+        self.ok('complete', '--reviewed', accepted['approval'], '--authorize-memory-write',
+            '--confirm-project-acceptance', status='ACCEPTED_COMPLETION')
+        self.assertEqual(f.c.workers.records(), workers)
+        self.assertFalse(any(m == 'PUT' for m, _, _ in f.http.effects))
+
+
 class ManualPolicyTests(ReconciliationCLI, unittest.TestCase):
-    fixture_type = effects.RequiredLifecycleTests.fixture_type
+    class Fixture(effects.RequiredLifecycleTests.fixture_type):
+        def setUp(self):
+            super().setUp()
+            self.transport.api.responses[self.prefix + '/branches/trunk'].body['protected'] = True
+    fixture_type = Fixture
     reviewed_required = effects.RequiredLifecycleTests.reviewed_required
 
     def test_fresh_pass_manual_merge_refuses_changed_classic_checks_and_origins(self):
-        f = self.f; branch = f.transport.api.responses[f.prefix + '/branches/trunk'].body
-        branch['protected'] = True
+        f = self.f
         classic = {'required_status_checks': {'strict': True, 'contexts': ['unit'],
             'checks': [{'context': 'unit', 'app_id': 9}]}}
         request = f.http.request
