@@ -88,7 +88,8 @@ class FactualEffectTests(ReconciliationCLI, unittest.TestCase):
         request = f.http.request
         def protected(method, path, body, **kw):
             if method == 'GET' and path == f.prefix + '/branches/trunk/protection':
-                return Response(200, json.dumps(classic).encode())
+                raw = json.dumps(classic).encode(); f.http.last_response = (200, raw, ())
+                return Response(200, raw)
             return request(method, path, body, **kw)
         self.enterContext(patch.object(f.http, 'request', protected))
         self.reviewed(); workers = deepcopy(f.c.workers.records()); self.manual_merge(); self.reopen()
@@ -255,7 +256,8 @@ class ManualPolicyTests(ReconciliationCLI, unittest.TestCase):
         request = f.http.request
         def protected(method, path, body, **kw):
             if method == 'GET' and path == f.prefix + '/branches/trunk/protection':
-                return Response(200, json.dumps(classic).encode())
+                raw = json.dumps(classic).encode(); f.http.last_response = (200, raw, ())
+                return Response(200, raw)
             return request(method, path, body, **kw)
         self.enterContext(patch.object(f.http, 'request', protected))
         self.reviewed_required(); workers = deepcopy(f.c.workers.records())
