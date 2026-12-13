@@ -979,7 +979,8 @@ class PersonalProduct:
                     and coordination['context'] == self.guard._context(state,task)
                     and coordination['sequence'] == item['sequence'] and item['active'] is None,
                     'Unadmitted effect has contradictory coordination')
-                run['coordination'] = None;self.c.save(run)
+                if self.c.recoverable():self.c.factual()
+                run['coordination'] = None;self.c.save(run,_factual=self.c.recoverable())
             return dict(status='NETWORK_UNADMITTED')
         effect = action['effect']
         if intent['reservation'] is None:
@@ -998,7 +999,8 @@ class PersonalProduct:
             if coordination is not None:
                 require(coordination['label'] == 'personal-' + intent['view']['operation'].lower()+':'+intent['action']
                     and coordination['permit'] in (None,intent['reservation']), 'Another coordination retains its original fence')
-                run['coordination'] = None;self.c.save(run)
+                if self.c.recoverable():self.c.factual()
+                run['coordination'] = None;self.c.save(run,_factual=self.c.recoverable())
         return dict(status='NETWORK_ATTEMPT_STOPPED' if safe else 'NETWORK_UNRESOLVED',facts=facts,
             attempt=facts['attempt'],product_acceptance='NOT_ACCEPTED')
 
@@ -1337,11 +1339,16 @@ class PersonalProduct:
         action = self.journal.inspect()["state"]["execution"]["actions"][intent["action"]]
         recovery = self.network_recovery(intent)
         if recovery is not None:return recovery
-        if 'effect' in action and action['status'] == 'PREPARED':return self.stopped_network(intent)
+        if 'effect' in action and (action['status'] == 'PREPARED'
+                or self.journal.retired_effect(intent['action'],self.guard)):
+            return self.stopped_network(intent)
         require(action["status"] in ("SUBMITTED", "OBSERVED"), "Only the original submitted effect can reconcile")
         if action["status"] == "OBSERVED" and intent["observation"] is not None and (intent["view"]["operation"] != "PR" or self.record()["pull"] is not None):
             observation = typed(ExternalObservation, action["observation"])
         else:
+            if self.c.recoverable():
+                clock = self.c.memory.observation()['tasks'][key(self.c.task_id)]['execution_clock']
+                if clock['open'] is None:self.c.prepare_task_clock()
             observation = self.forge.observe(intent["action"], intent["view"]["operation"], action["payload"],
                 attempted=True, on_observation=self.retain_observation)
         if observation.status != 'PRESENT' and 'effect' in action:return self.stopped_network(intent)
@@ -1866,6 +1873,10 @@ class PersonalProduct:
             "results": [data(result) for result in gate.results], "checks": [data(c) for c in self.checks()]})
 
     def validation_policy(self, latest):
+        if not github_ci_required(self.personal.plan):
+            policy = self.pr_intent()['view']['facts']['policy']
+            require(policy['digest'] == latest['native_policy'],'Original PR native policy binding differs')
+            return policy.get('material',policy['digest'])
         if not self.material_policy(self.c):return latest['policy']
         policies = [e['view']['facts']['policy'] for e in self.record()['execution']
             if e['view']['operation'] == 'CI' and e['result'] == latest]
@@ -2203,8 +2214,10 @@ class PersonalProduct:
                     guard_kind = self.guard.inspect(self.c.task_id, intent["requirement"]).kind
                 if intent is None:
                     try:
-                        self.qualified(); self.verify_review()
+                        latest = self.qualified(); self.verify_review(_latest=latest)
                         facts = self.facts(merge=True)
+                        require(self.validation_policy(latest) == facts['policy'].get('material',facts['policy']['digest']),
+                            'Current native policy invalidates retained CI/Product review')
                         require(github_ci_required(self.personal.plan) or not facts['policy']['checks'],
                             'Native required CI cannot be waived at manual acceptance')
                         require(manual_method in facts['methods'],'Current project forbids the observed merge method')

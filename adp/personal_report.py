@@ -427,7 +427,9 @@ class PersonalReport(PersonalProduct):
         if recovery is not None:return recovery
         with self.service.bounded():
             action = self.journal.inspect()["state"]["execution"]["actions"][row["action"]]
-            if 'effect' in action and action['status'] == 'PREPARED':return self.stopped_network(row)
+            if 'effect' in action and (action['status'] == 'PREPARED'
+                    or self.journal.retired_effect(row['action'],self.guard)):
+                return self.stopped_network(row)
             if action["status"] == "OBSERVED" and row["comment"] is not None and row["observation"] == action["observation"]:
                 observed, comment = typed(ExternalObservation, action["observation"]), row["comment"]
             else:

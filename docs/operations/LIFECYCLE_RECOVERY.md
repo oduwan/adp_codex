@@ -293,3 +293,17 @@ new effect/Worker authority and charges no intervening human wait. An original
 open cleanup interval remains with its original owner. Missing admissible task
 time refuses fresh reads while retaining positive original effect settlement;
 unknown cleanup stop retains the ordinary transport/clock fence.
+
+Original MERGE/REPORT nonexecution coordination clears through the existing
+factual owner after authentic unadmitted or stopped-attempt settlement, including
+after enclosing execution consent expires. This is private bookkeeping, not a
+new dispatch grant. PR/MERGE/REPORT reuse a positively settled negative result
+locally even when the canonical action remains SUBMITTED. Necessary original
+readback retains an open cleanup interval or admits existing bounded task
+preparation when closed; unknown stop still prevents parking or another read.
+
+Manual acceptance compares the authenticated retained CI/Product material policy
+with fresh native policy, including classic checks and check origins. A fresh
+historical PASS cannot cover changed requirements. The existing material witness
+allows ordinary base commit metadata movement without another applicable Product
+Worker; legacy missing-witness policy retains its strict original digest check.
