@@ -145,6 +145,16 @@ class ExecutionJournal:
                 and claim == expected and load_json(path, protected=True) == expected,
                 "Original one-use claim, path or effect identity changed")
 
+    def unclaimed_effect(self, identifier):
+        """Native contradiction fence only; the original seed proves nonadmission."""
+        from .config import safe_path
+        from .policy_schema import fingerprint
+        fingerprint(identifier)
+        paths = [self.memory.control/(prefix+identifier+'.json') for prefix in
+            ('network-cas-', 'forge-intent-', 'ticket-intent-', 'effect-response-')]
+        paths.append(self.memory.control/'network-effects'/identifier)
+        return not any(safe_path(p).exists() or p.is_symlink() for p in paths)
+
     def retain_response(self, identifier, expected, claim_path, claim, summary, stop, baseline, *, target):
         """One immutable original response fact, never a canonical status/ALLOW.
 

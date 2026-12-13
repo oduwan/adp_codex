@@ -122,19 +122,24 @@ class PersonalPublication:
             bound_git_directory=Path(administration(self.personal.feature)["directory"]["path"]))
         self.c.publication = self  # Existing admitted port, never an ALLOW or stored snapshot.
 
-    def record(self, *, _observed=None, _path=None):
-        row = read_private(self.path if _path is None else _path, optional=True)
+    @staticmethod
+    def retained_record(c, *, _observed=None, _path=None):
+        path = c.personal.state/'publication.json' if _path is None else _path
+        observed = _observed if _observed is not None else c.memory.observation()
+        journal = ExecutionJournal(c.memory, clock=c.clock)
+        actions = observed['state']['execution']['actions']
+        row = read_private(path, optional=True)
         if row is None:
-            require(not any(a["task_key"] == key(self.c.task_id) and a["operation"] == Operation.PUSH
-                for a in self.journal.inspect()["state"]["execution"]["actions"].values()),
+            require(not any(a["task_key"] == key(c.task_id) and a["operation"] == Operation.PUSH
+                for a in actions.values()),
                 "Missing personal publication history cannot authorize a replacement effect")
             return None
         fields(row, "schema_version view approval credential_binding action_id requirement reservation pending_observation")
-        require(type(row["schema_version"]) is int and row["schema_version"] == (2 if self.c.episode else 1)
-                and ExecutionJournal.effect_identity(self.journal.inspect()['state']['execution']['actions'],
+        require(type(row["schema_version"]) is int and row["schema_version"] == (2 if c.episode else 1)
+                and ExecutionJournal.effect_identity(actions,
                     row['action_id'], digest({'personal-publication':row['view']}))
-                and row["view"]["setup_approval"] == self.personal.intent["approval"]
-                and row["view"]["generation"] == (_observed if _observed is not None else self.c.memory.observation())["state"]["generation"],
+                and row["view"]["setup_approval"] == c.personal.intent["approval"]
+                and row["view"]["generation"] == observed["state"]["generation"],
                 "Publication identity, consent or ownership changed")
         view = row["view"]
         require(view.get("plan_policy") is None or view.get("plan_disabled_rules_assent") == PLAN_ASSENT,
@@ -142,11 +147,43 @@ class PersonalPublication:
         require(view["administrative_quiescence_warrant"] == WARRANT and view["project_policy_assent"] == POLICY_ASSENT
                 and view["operation"] == "PUSH" and view["force"] is False
                 and row["approval"] == (decision_token(view, row['credential_binding'])
-                    if self.c.recoverable() and DECISION.fullmatch(row['approval']) else
+                    if c.recoverable() and DECISION.fullmatch(row['approval']) else
                     ".".join(("publish" + str(row["schema_version"]), str(view["issued_at"]), str(view["expires_at"]), view["nonce"],
                     digest({"view": view, "private_credential": row["credential_binding"]})))),
                 "Retained publication consent was altered")
+        action = actions.get(row['action_id'])
+        if action is None:
+            require(row['pending_observation'] is None and journal.unclaimed_effect(row['action_id']),
+                'Undeclared publication has contradictory native ownership')
+            if c.recoverable() and path == c.personal.state/'publication.json' and row['action_id'] == digest({'personal-publication':view}):
+                task = observed['tasks'][key(c.task_id)]
+                require(view['revision'] == task['source_revision'] and not any(
+                    a['task_key'] == task['key'] and a['operation'] == Operation.PUSH for a in actions.values()),
+                    'Initial publication contradicts the original task history')
+                requirement = c.guard._registered(observed['state'],task,
+                    Requirement(c.task_id,'personal-publication',('published',)))
+                require(row['requirement'] in (None,requirement), 'Original publication requirement differs')
+                if requirement is not None:
+                    item = c.guard._get(observed['state'],task,requirement)
+                    require(item['active'] is None and item['last'] is None and item['sequence'] == 0
+                        and item['mode'] == 'normal', 'Initial publication was already admitted')
+                reservation = row['reservation']
+                if reservation is not None:
+                    fields(reservation,'context sequence action permit')
+                    require(requirement is not None and row['requirement'] == requirement
+                        and reservation['permit'] is None and reservation['sequence'] == item['sequence']
+                        and reservation['context'] == c.guard._context(observed['state'],task),
+                        'Original unadmitted publication descriptor differs')
+                    typed(Action,reservation['action'])
+        elif action.get('effect',{}).get('permit','absent') is None:
+            seed = action['effect']['seed']; reservation = row['reservation']
+            require(reservation is not None and row['requirement'] == seed['requirement']
+                and all(reservation[n] == seed[n] for n in ('context','sequence','action'))
+                and reservation['permit'] is None, 'Original unadmitted publication seed differs')
         return row
+
+    def record(self, *, _observed=None, _path=None):
+        return self.retained_record(self.c, _observed=_observed, _path=self.path if _path is None else _path)
 
     @contextmanager
     def current_admission(self):
@@ -412,7 +449,7 @@ class PersonalPublication:
                 if retained is not None:
                     action = self.journal.inspect()['state']['execution']['actions'].get(retained['action_id'])
                     if action is not None and not (self.journal.retired_effect(retained['action_id'], self.guard)
-                            or action.get('effect',{}).get('permit') is None and action['status'] == 'PREPARED'):
+                            or action.get('effect',{}).get('permit') is None and self.guard.settled_action(action)):
                         return dict(status='PUBLICATION_INTENT_EXISTS', approval=None,
                             result=dict(action=retained['action_id'], next='RECONCILE_ORIGINAL', execution='NOT_AUTHORIZED'))
                 self.c.quiescent()

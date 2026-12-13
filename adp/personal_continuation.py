@@ -196,14 +196,16 @@ def _subject(c, *, _fence=True, _clock=False):
         require(all(e["phase"] in ("COMPLETE", "INTERRUPTED") for e in private.get("execution", [])), "Reconcile retained execution first")
         intents = private.get("intents", [])
         if name == "publication.json":
+            from .personal_publication import PersonalPublication
+            private = PersonalPublication.retained_record(c, _observed=observed)
             identifier = private['action_id']
-            if identifier not in actions:
+            logical = digest({'personal-publication':private['view']})
+            if identifier not in actions and (not c.recoverable() or identifier != logical):
                 # The existing selector may have committed before its distinct
                 # successor declaration. Only a positively settled predecessor
                 # authenticates that gap; absence alone supplies no authority.
                 from .execution_memory import ExecutionJournal
                 journal = ExecutionJournal(c.memory, clock=c.clock)
-                logical = digest({'personal-publication':private['view']})
                 predecessor = journal.effect_predecessor(identifier, logical)
                 parent = next((aid for aid,a in actions.items() if a.get('effect',{}).get('permit') is not None
                     and a['task_key'] == key(c.task_id) and a['generation'] == observed['state']['generation']
@@ -212,7 +214,8 @@ def _subject(c, *, _fence=True, _clock=False):
                 require(predecessor is not None and parent is not None and journal.retired_effect(parent,c.guard),
                     'Reconcile the original publication predecessor first')
                 identifier = parent
-            intents = [{"action": identifier}]
+            # An authenticated original private intent has no admission to settle.
+            intents = [] if identifier not in actions else [{"action": identifier}]
         if name == "report.json":
             intents = [private]
         require(all(e["action"] in actions and c.guard.settled_action(actions[e["action"]]) for e in intents),

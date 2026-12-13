@@ -302,6 +302,14 @@ never a successor. Unknown native stop/effect or exhausted three attempts remain
 a stop. Follow the [supported sequence](../../docs/operations/PERSONAL_PUBLICATION.md#existing-settled-push-after-expiry-152);
 the remaining lifecycle consumers are separately assigned.
 
+An exact original saved intent before canonical declaration needs no fabricated
+predecessor or reconciliation of a nonexistent action. The supported continuation
+and current preview authenticate its original protected task/record and history.
+An authentic PREPARED/no-permit or OBSERVED/network:unadmitted refusal can also
+obtain current approval using its same original seed. This spends no physical
+attempt until genuine admission. Do not treat arbitrary missing selectors,
+native claims, active reservations, material drift or exhaustion as unadmitted.
+
 For prospective recoverable execution, standalone `publish` closes task timing
 before returning only after authenticated quiescence, including a positively
 settled unsuccessful attempt or original-only `--reconcile-only

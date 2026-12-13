@@ -201,6 +201,27 @@ class ProgressGuard:
 
     def settled_action(self, action):
         """Read original canonical stop/effect facts, without projecting success."""
+        native = action.get('effect')
+        if native is not None and native['permit'] is None and action.get('operation') == 'PUSH' and 'task_key' in action:
+            from .execution_memory import ExecutionJournal
+            observed = self.memory.observation()
+            state = observed['state']; task = observed['tasks'].get(action.get('task_key'))
+            identifiers = [aid for aid,a in state['execution']['actions'].items() if a == action]
+            if task is None or len(identifiers) != 1:return False
+            seed = native['seed']; item = self._get(state,task,seed['requirement'])
+            last = (item['last'] or {}).get('settlement',{})
+            exhausted = (item['mode'] == 'operator' and last.get('lineage',{}).get('ordinal') == MAX_STEP_ATTEMPTS
+                and last.get('facts',{}).get('attempt') == native['predecessor']
+                and item['last']['context'] == seed['context'] and item['sequence'] == seed['sequence'] + 1)
+            return (observed['health'] == 'SYNCED'
+                and action['generation'] == state['generation'] and action['revision'] == task['source_revision']
+                and native['clock'] is None and native['facts_checkpoint'] is None
+                and item['active'] is None and seed['context'] == self._context(state,task)
+                and (item['sequence'] == seed['sequence'] or exhausted)
+                and (action['status'] == 'PREPARED' and action['observation'] is None
+                    or action['status'] == 'OBSERVED' and action['observation'] == dict(
+                        status='UNKNOWN',reference='network:unadmitted',revision=action['revision'],body_digest=None))
+                and ExecutionJournal(self.memory).unclaimed_effect(identifiers[0]))
         if action['status'] == 'OBSERVED':return True
         native = action.get('effect', action.get('local'))
         if native is None or native['permit'] is None or native['facts_checkpoint'] is None:return False

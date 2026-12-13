@@ -207,6 +207,24 @@ canonical declaration is also nonexecution. Continuation authenticates that
 selector only through its original logical predecessor and positive retryable
 settlement, without declaring or admitting the successor. A missing arbitrary
 selector or unknown/unsettled parent cannot use this path.
+The original saved intent may also precede its first canonical declaration. Its
+exact protected record, original task/source/generation, absence of contradictory
+PUSH history, unstarted registered descriptor and native-claim fences authenticate
+that initial gap. It has no predecessor or settlement to invent. The same supported
+current-authority flow can continue it after expiry without admitting an attempt.
+
+A canonical PREPARED/no-permit declaration or exact OBSERVED/network:unadmitted
+admission refusal likewise retains its original seed. Only the matching current
+Guard context/sequence with no active reservation, clock, settlement or native
+claim is quiescent; the existing exact exhausted-refusal witness preserves the
+terminal three-attempt disposition. Preview and continuation use the same factual
+classification. Current material approval can then admit the original first
+physical attempt, not a successor or another logical root. Real preparation time
+still counts; explicit H2 reset, if needed, changes only task time. Native evidence,
+active/unknown work, changed material/history and genuine exhaustion remain fences.
+Legacy/nonprospective admission ordering is unchanged. Read-only classification
+of unchanged unadmitted facts survives voluntary owner release; execution and
+clock mutation still require their existing actual owning authority.
 Use the existing explicit `--seconds` option only to select a continuation duration;
 it never replenishes cumulative task time.
 

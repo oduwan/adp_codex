@@ -57,6 +57,18 @@ expiry, revocation, source/administration/owner and final authority fences remai
 
 ## Settlement and successor admission
 
+Personal PUSH bookkeeping before physical admission is not a stopped attempt.
+An exact saved original intent may precede declaration; a canonical declaration
+may remain PREPARED or carry the exact UNKNOWN/network:unadmitted observation
+after a proven refusal. The existing Guard recognizes quiescence only from the
+same original seed/context/sequence, no permit/clock/facts/active reservation and
+no contradictory native claim/owner. The narrow existing exhausted-fourth refusal
+witness remains terminal. No predecessor, physical charge or settlement is added.
+The exact protected publication owner authenticates private-only initial roots
+against their task and original history. Current preview/continuation can reuse
+these unadmitted facts, while actual admission remains with the same C owner.
+Other effect types and legacy admission ordering keep their existing contracts.
+
 PREPARED plus a consumed claim is nonexecution only when the canonical original
 phase and exact native ownership positively prove it. SUBMITTED with missing native
 telemetry remains UNKNOWN. A completed fixed synchronous predicate can prove only
