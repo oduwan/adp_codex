@@ -190,7 +190,7 @@ class RequiredLifecycleTests(LifecycleCLI, unittest.TestCase):
             commit={'message':'Original base metadata'})
         rule={'type':'required_status_checks','parameters':{'required_status_checks':[],
             'strict_required_status_checks_policy':False}}
-        self.f.transport.api.responses[self.f.prefix+'/rules/branches/trunk?per_page=100&page=1'].body[:]=[rule]
+        self.f.http.rules[:]=[rule]
         self.reviewed_required();f=self.f;workers=deepcopy(f.c.workers.records())
         f.now+=400;self.manual_merge();self.reopen()
         result,code=self.command('product-status')

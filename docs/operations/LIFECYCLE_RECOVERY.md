@@ -277,3 +277,13 @@ legacy post-manual-merge policy relationship still refuses. Plan-disabled native
 policy retains its existing warrant and strict behavior. NEXT-only preparation
 is bounded enrollment/observation under separate NEXT/setup authority, outside
 the completed Issue's execution interval; it admits no child Task or clock.
+
+
+A complete REPORT reconciliation remains a local receipt replay, including after
+consent/task expiry. An interrupted, already-accounted REPORT may still need a
+fresh target-witness projection. If its task interval was closed, only that
+actual readback branch opens and bounds existing task preparation; it grants no
+new effect/Worker authority and charges no intervening human wait. An original
+open cleanup interval remains with its original owner. Missing admissible task
+time refuses fresh reads while retaining positive original effect settlement;
+unknown cleanup stop retains the ordinary transport/clock fence.

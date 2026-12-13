@@ -118,6 +118,61 @@ class LifecycleCLI:
         self.reopen()
 
 class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
+    def pending_report_projection(self):
+        from adp.personal_report import PersonalReport
+        self.accepted();f=self.f;p=self.ok('report-preview',status='REPORT_PROPOSED')
+        with patch('adp.personal_report.report_target_witness',side_effect=OSError('Controlled lost REPORT projection')):
+            result,code=self.command('report','--reviewed',p['approval'],'--authorize-report',*self.effect)
+        self.assertEqual((code,result['status']),(4,'BLOCKED'),result)
+        self.reopen();report=PersonalReport(f.c,transport=f.http);row=report.report_record()
+        action=deepcopy(report.journal.effect_row(row['action']))
+        self.assertIsNone(row['after']);self.assertIsNotNone(row['comment'])
+        self.assertIsNone(f.c.record()['coordination']);self.assertIsNone(self.clock()['open'])
+        self.assertEqual(report.journal.effect_prior(row['action'],report.guard)['effect'],'PRESENT')
+        return p['approval'],row['action'],action
+
+    def test_expired_report_projection_readback_charges_new_actual_work_and_replays_locally(self):
+        from adp.execution_memory import invocation_lock
+        approval,identifier,original=self.pending_report_projection();f=self.f
+        before=deepcopy(self.clock());workers=deepcopy(f.c.workers.records());effects=deepcopy(f.http.effects)
+        f.now+=10000;self.reopen();at=[time.monotonic()+20000];reads=[];request=f.http.request
+        def observed(method,path,body,**kw):
+            self.assertEqual(method,'GET');self.assertIsNotNone(self.clock()['open'])
+            reads.append((path,self.clock()['open']['id']))
+            result=request(method,path,body,**kw);at[0]+=2
+            return result
+        with patch('time.monotonic',side_effect=lambda:at[0]),patch.object(f.http,'request',observed):
+            self.ok('report','--reviewed',approval,'--reconcile-only','--authorize-memory-write',status='REPORTED')
+        self.reopen();self.assertTrue(reads);self.assertIsNone(self.clock()['open'])
+        self.assertEqual(self.clock()['charged_ms'],before['charged_ms']+2000*len(reads))
+        self.assertEqual(self.clock()['last']['id'],reads[0][1])
+        self.assertEqual(f.product.journal.effect_row(identifier),original)
+        self.assertEqual(f.c.workers.records(),workers);self.assertEqual(f.http.effects,effects)
+        with patch('time.monotonic',side_effect=lambda:at[0]),invocation_lock(f.c.memory.control,memory=f.c.memory):
+            f.c.prepare_task_clock();clock=self.clock()
+            at[0]=(clock['open']['started_ms']+clock['allowance_ms']-clock['charged_ms']+1000)/1000
+            f.c.close_task_clock()
+        closed=deepcopy(self.clock())
+        with patch.object(f.http,'request',side_effect=AssertionError('Completed REPORT replay has no HTTP')):
+            self.ok('report','--reviewed',approval,'--reconcile-only','--authorize-memory-write',status='REPORTED')
+        self.assertEqual(self.clock(),closed);self.assertEqual(f.http.effects,effects)
+
+    def test_report_projection_unknown_readback_stop_keeps_original_transport_fence(self):
+        from adp.execution_ports import UnconfirmedValidation
+        approval,identifier,original=self.pending_report_projection();f=self.f
+        workers=deepcopy(f.c.workers.records());effects=deepcopy(f.http.effects);f.now+=10000;self.reopen()
+        with patch.object(f.http,'request',side_effect=UnconfirmedValidation('fixture:report-cleanup',str(f.personal.directory))):
+            result,code=self.command('report','--reviewed',approval,'--reconcile-only','--authorize-memory-write')
+        self.assertEqual((code,result['status']),(4,'BLOCKED'),result)
+        self.reopen();active=deepcopy(self.clock());self.assertIsNotNone(active['open'])
+        self.assertTrue(list(f.c.memory.control.glob('network-stop-*.json')))
+        with patch.object(f.http,'request',side_effect=AssertionError('Unknown cleanup stop prohibits another read')):
+            result,code=self.command('report','--reviewed',approval,'--reconcile-only','--authorize-memory-write')
+        self.assertEqual((code,result['status']),(4,'BLOCKED'),result)
+        self.reopen();self.assertEqual(self.clock(),active)
+        self.assertEqual(f.product.journal.effect_row(identifier),original)
+        self.assertEqual(f.c.workers.records(),workers);self.assertEqual(f.http.effects,effects)
+
     def test_pr_delayed_answer_cold_restart_and_closed_idle_clock(self):
         f=self.f;p=self.ok('pr-preview','--title',self.title,'--body',self.body,status='PR_PROPOSED')
         before=deepcopy(self.clock());workers=deepcopy(f.c.workers.records())
@@ -153,7 +208,7 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
 
     def test_manual_merge_cannot_waive_new_native_required_ci(self):
         self.reviewed();self.manual_merge();f=self.f;workers=deepcopy(f.c.workers.records())
-        rules=f.transport.api.responses[f.prefix+'/rules/branches/trunk?per_page=100&page=1'].body
+        rules=f.http.rules
         rules.append({'type':'required_status_checks','parameters':{'required_status_checks':[
             {'context':'unit','integration_id':7}],'strict_required_status_checks_policy':True}})
         result,code=self.command('product-status')

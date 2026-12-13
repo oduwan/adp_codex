@@ -411,6 +411,10 @@ class PersonalReport(PersonalProduct):
 
     def reconcile_report(self, row):
         """Exact comment observation/accounting is not new REPORT permission."""
+        def readback_clock():
+            if self.c.recoverable():
+                clock = self.c.memory.observation()['tasks'][key(self.c.task_id)]['execution_clock']
+                if clock['open'] is None:self.c.prepare_task_clock()
         recovery=self.network_recovery(row)
         if recovery is not None:return recovery
         original=self.journal.inspect()['state']['execution']['actions'][row['action']]
@@ -427,6 +431,7 @@ class PersonalReport(PersonalProduct):
             if action["status"] == "OBSERVED" and row["comment"] is not None and row["observation"] == action["observation"]:
                 observed, comment = typed(ExternalObservation, action["observation"]), row["comment"]
             else:
+                readback_clock()
                 try:
                     observed, comment = self.observed_report(row, on_observation=self.retain_report)
                 except ADPError:
@@ -449,6 +454,7 @@ class PersonalReport(PersonalProduct):
                 return {"status": "REPORTED" if decision.kind == DecisionKind.ALLOW else "REPORT_PRESENT_GUARD_STOPPED", "reference": observed.reference, "revision": self.c.revision(),
                     "accounting": "ALREADY_RECONCILED", "runtime_qualification": "NOTRUN"}
             # Reconcile only this authenticated own comment addition.
+            readback_clock()
             p = self.personal.plan
             owner = owned_repository(self.read, p["repository"]["name"], self.personal.repository_id)
             raw = self.service.request("GET", self.target.api + "/issues/" + str(p["issue"]))
