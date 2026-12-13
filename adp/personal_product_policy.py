@@ -154,8 +154,12 @@ def observe_policy(read, target, base_ref, *, personal=None, expected_sha=None, 
                 "protection_absence": "NOT_INDEPENDENTLY_OBSERVED", "identity": identity}
             # These are supported operational minima under separate personal
             # assent, not an observed-empty native rule/check/review inventory.
-            return {"checks": [], "origins": {}, "native_reviews": 0, "methods": ["merge", "squash"],
+            value = {"checks": [], "origins": {}, "native_reviews": 0, "methods": ["merge", "squash"],
                 "availability": availability, "digest": digest({"branch": current.body, "rules": None, "availability": availability})}
+            if material:
+                value['material'] = digest({'branch': {k: v for k, v in current.body.items() if k != 'commit'},
+                    'rules': None, 'availability': availability})
+            return value
         if result.status != 200 or type(result.body) is not list:
             result.raise_cause()
         require(result.status == 200 and type(result.body) is list and len(result.body) <= 100,

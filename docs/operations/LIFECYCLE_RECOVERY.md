@@ -307,3 +307,13 @@ with fresh native policy, including classic checks and check origins. A fresh
 historical PASS cannot cover changed requirements. The existing material witness
 allows ordinary base commit metadata movement without another applicable Product
 Worker; legacy missing-witness policy retains its strict original digest check.
+
+The authenticated PLAN_UNAVAILABLE private-repository result uses this same
+optional prospective material witness: exclude only the moving commit object,
+retain rules=None and the complete availability/identity evidence. Its full raw
+digest, exact plan errors, NOT_INDEPENDENTLY_OBSERVED limitation, current private
+owner/admin and independent source/base/ref checks, and separate assent remain
+binding. Entitlement, policy and permission changes still refuse or invalidate
+applicability. Records lacking an authentic witness remain raw-strict; no
+historical witness is inferred. PLAN_UNAVAILABLE does not prove protection or CI
+requirements absent.
