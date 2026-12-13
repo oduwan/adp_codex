@@ -637,6 +637,12 @@ class PersonalProduct:
         return self.publication.original(_capture=_capture, _qualified=_qualified, _dispatch=_dispatch)
 
     @measured("product.facts")
+    @staticmethod
+    def material_policy(c):
+        if not c.recoverable():return False
+        row = PersonalProduct.retained_record(c)
+        return row is None or not row['intents'] or 'material' in row['intents'][0]['view']['facts']['policy']
+
     def facts(self, *, merge=False):
         p = self.personal.plan
         repo = {}
@@ -650,7 +656,8 @@ class PersonalProduct:
         require(refs.get(self.target.ref) == self.c.revision() and base_ref in refs,
                 "Exact published HEAD and current base required")
         policy = observe_policy(self.read, self.target, base_ref, personal=(p["repository"], p["owner"]),
-            expected_sha=refs[base_ref], service=self.service, expected_head=self.c.revision(), _identity=(repo, owner))
+            expected_sha=refs[base_ref], service=self.service, expected_head=self.c.revision(), _identity=(repo, owner),
+            material=self.material_policy(self.c))
         names = sorted((set(p["required_check_names"]) if github_ci_required(p) else set()) | set(policy["checks"]))
         require(len(names) <= 32, "Project checks exceed accepted capacity")
         methods = []
@@ -1852,10 +1859,19 @@ class PersonalProduct:
         if latest["status"] == "NOT_REQUIRED":
             if not github_ci_required(self.personal.plan):
                 return digest(latest)
-            return digest({"status": "NOT_REQUIRED", "policy": latest["policy"], "revision": latest["revision"]})
+            return digest({"status": "NOT_REQUIRED", "policy": self.validation_policy(latest), "revision": latest["revision"]})
         gate = typed(EvidenceGate, latest["gate"])
-        return digest({"policy": latest["policy"], "revision": gate.request.revision, "pull": data(gate.request.pull),
+        return digest({"policy": self.validation_policy(latest), "revision": gate.request.revision, "pull": data(gate.request.pull),
             "results": [data(result) for result in gate.results], "checks": [data(c) for c in self.checks()]})
+
+    def validation_policy(self, latest):
+        if not self.material_policy(self.c):return latest['policy']
+        policies = [e['view']['facts']['policy'] for e in self.record()['execution']
+            if e['view']['operation'] == 'CI' and e['result'] == latest]
+        require(policies and all(p == policies[0] for p in policies)
+            and policies[0]['digest'] == latest['policy'],'Original CI native policy binding differs')
+        policy = policies[0]
+        return policy.get('material',policy['digest'])
 
     def reassessment(self, request_id, *, proposing=False):
         """Authenticate the stopped predecessor; this supplies no new approval."""

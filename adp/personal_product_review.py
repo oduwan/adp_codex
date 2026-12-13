@@ -75,6 +75,7 @@ class ProductCoordinator(PersonalCoordinator):
         from .personal_github import owned_repository
         from .personal_rules import PERSONAL_REF_QUERY, ref_value, inspect_ref
         from .personal_storage import read_private
+        from .personal_product import PersonalProduct
         require(type(choices) is AdvanceSelection, "Exact typed advance choices required")
         selected = choices.values()
         disposition = (self.record() or {}).get("disposition")
@@ -113,9 +114,9 @@ class ProductCoordinator(PersonalCoordinator):
             base = ref_value({"ref": remote.get("defaultBranchRef")}, p["repository"]["default_branch"])
             require(base is not None and ref_value(remote, target.branch) == old, "Advance ref observations differ")
             policy = observe_policy(read, target, base_ref, personal=(p["repository"], p["owner"]),
-                expected_sha=base, expected_head=old, service=service, _identity=(repo, owner))
+                expected_sha=base, expected_head=old, service=service, _identity=(repo, owner),
+                material=PersonalProduct.material_policy(self))
             if (self.personal.state / "product.json").exists():
-                from .personal_product import PersonalProduct
                 PersonalProduct(self, transport=transport)
             issues = []
             read_originals(read, self.personal.repository_id, p["repository"]["name"],
@@ -271,6 +272,7 @@ class ProductCoordinator(PersonalCoordinator):
                 decision = pending['decision'] if pending else digest({'advance':choices.values(), 'setup':self.personal.intent['approval']})
                 try:
                     if pending is not None:_resume_decision(self, decision)
+                    else:self.open_task_clock()
                     self.preparation_ms(self.memory.observation()['tasks'][key(self.task_id)]['execution_clock'])
                     view, token, _ = self._advance_proposal(choices, transport, _consent=self.personal.grant)
                     _park(self, token.removeprefix('personal-advance:'), choice)
@@ -514,7 +516,8 @@ class ProductCoordinator(PersonalCoordinator):
                 ci_required = github_ci_required(self.personal.plan)
                 latest = row["gates"][-1] if ci_required and row["gates"] else None
                 gate_revision = latest.get("revision", (latest.get("gate") or {}).get("request", {}).get("revision")) if latest else None
-                if latest is not None and gate_revision == revision and latest["policy"] != view["external"]["policy"]["digest"]:
+                policy = view['external']['policy']
+                if latest is not None and gate_revision == revision and f.validation_policy(latest) != policy.get('material',policy['digest']):
                     return stop("POLICY_REASSESSMENT_REQUIRED", "Retained CI/Product evidence belongs to another native policy")
                 failed = latest is not None and gate_revision == revision and latest["status"] == "FAIL"
                 needs_ci = ci_required and (choices.operations == ('CI',) or latest is None or gate_revision != revision or latest["status"] not in ("PASS", "NOT_REQUIRED")

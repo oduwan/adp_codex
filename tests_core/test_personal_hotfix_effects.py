@@ -185,12 +185,25 @@ class RequiredLifecycleTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(sum(m=='PUT' for m,_,_ in f.http.effects),1);self.assertIsNone(self.clock()['open'])
 
     def test_required_ci_manual_merge_refresh_observation_without_put(self):
+        branch=self.f.transport.api.responses[self.f.prefix+'/branches/trunk'].body
+        branch['commit'].update(url='https://api.github.com/retained/commit',node_id='retained-node',
+            commit={'message':'Original base metadata'})
+        rule={'type':'required_status_checks','parameters':{'required_status_checks':[],
+            'strict_required_status_checks_policy':False}}
+        self.f.transport.api.responses[self.f.prefix+'/rules/branches/trunk?per_page=100&page=1'].body[:]=[rule]
         self.reviewed_required();f=self.f;workers=deepcopy(f.c.workers.records())
         f.now+=400;self.manual_merge();self.reopen()
         result,code=self.command('product-status')
         self.assertEqual((code,result['status']),(4,'EXTERNAL_MERGE_OBSERVED_UNQUALIFIED'),result)
         options=('--allow-operation','CI','--stop-after','COMPLETE','--accept-native-job-records',*self.effect)
         p=self.ok('advance-preview',*options,status='ADVANCE_PROPOSED')
+        observations=f.c.record()['observations']
+        rule['parameters']['strict_required_status_checks_policy']=True
+        refused,code=self.command('advance',*options,'--reviewed',p['approval'],'--authorize-execution')
+        self.assertEqual((code,refused['status']),(4,'BLOCKED'),refused)
+        self.assertEqual(f.c.record()['observations'],observations);self.assertEqual(f.c.workers.records(),workers)
+        self.assertFalse(any(m=='PUT' for m,_,_ in f.http.effects))
+        rule['parameters']['strict_required_status_checks_policy']=False
         result=self.ok('advance',*options,'--reviewed',p['approval'],'--authorize-execution',status='AWAITING_ACCEPTANCE')
         self.reopen();self.assertEqual(f.c.workers.records(),workers)
         self.assertFalse(any(m=='PUT' for m,_,_ in f.http.effects))
@@ -212,3 +225,26 @@ class RequiredLifecycleTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(f.c.workers.records(),workers)
         self.assertFalse(any(m=='PUT' for m,_,_ in f.http.effects))
         self.assertEqual(len(f.all_comments),1)
+
+
+class NativePolicyMaterialTests(unittest.TestCase):
+    def test_raw_strict_policy_remains_material_when_rich_commit_metadata_moves(self):
+        from types import SimpleNamespace
+        from adp.discovery_github import Response
+        from adp.network_git import GitHubTarget
+        from adp.personal_product_policy import observe_policy
+        branch={'name':'trunk','protected':False,'commit':{'sha':'a'*40,'url':'old','commit':{'message':'old'}}}
+        rule={'type':'required_status_checks','parameters':{'required_status_checks':[],
+            'strict_required_status_checks_policy':False}}
+        target=GitHubTarget('17','R-native',17,'personal','project','work/issue-1')
+        read=SimpleNamespace(get=lambda path:Response(200,branch if '/branches/trunk' in path and '/rules/' not in path else [rule]))
+        first=observe_policy(read,target,'refs/heads/trunk',material=True)
+        branch['commit']={'sha':'b'*40,'url':'new','node_id':'new-node','commit':{'message':'new'}}
+        moved=observe_policy(read,target,'refs/heads/trunk',material=True)
+        self.assertNotEqual(first['digest'],moved['digest']);self.assertEqual(first['material'],moved['material'])
+        rule['parameters']['strict_required_status_checks_policy']=True
+        changed=observe_policy(read,target,'refs/heads/trunk',material=True)
+        self.assertEqual(first['checks'],changed['checks'])
+        self.assertNotEqual(moved['material'],changed['material'])
+        legacy=observe_policy(read,target,'refs/heads/trunk')
+        self.assertNotIn('material',legacy);self.assertEqual(legacy['digest'],changed['digest'])

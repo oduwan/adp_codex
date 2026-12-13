@@ -112,7 +112,7 @@ def constraints(branch, rules, legacy=None):
 
 
 def observe_policy(read, target, base_ref, *, personal=None, expected_sha=None, service=None,
-                   expected_head=_UNOBSERVED_HEAD, _identity=None):
+                   expected_head=_UNOBSERVED_HEAD, _identity=None, material=False):
     """Exact None is observed prepublication absence, never an omitted operand."""
     branch = base_ref.removeprefix("refs/heads/")
     prefix = target.api
@@ -178,4 +178,11 @@ def observe_policy(read, target, base_ref, *, personal=None, expected_sha=None, 
         require(observed.status == 200, "UNKNOWN: required classic protection access unavailable")
         legacy = observed.body
     value = constraints(current.body, rules, legacy)
-    return {**value, "digest": digest({"branch": current.body, "rules": rules, "legacy": legacy})}
+    result = {**value, "digest": digest({"branch": current.body, "rules": rules, "legacy": legacy})}
+    if material:
+        # Source/base SHA is independently bound by actual facts and dispatch.
+        # Retain every raw policy operand, including strict checks, separately
+        # from the moving commit's URL/node/author metadata.
+        result['material'] = digest({'branch':{k:v for k,v in current.body.items() if k != 'commit'},
+            'rules':rules,'legacy':legacy})
+    return result

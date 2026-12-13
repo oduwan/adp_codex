@@ -260,3 +260,20 @@ PR/MERGE/REPORT retain immutable original intent, approval, proofs and exact eff
 COMPLETE requires actual merged/check/Product/native acceptance and explicit project acceptance; a draft, green checks or local completion alone is insufficient. Accepted history permits authentic subsequent clock-only transactions and explicit H2 reset ancestry while preserving all nonclock work evidence. REPORT is one separately approved factual comment on the original Issue. Ordinary prospective NEXT requires genuine acceptance and settled REPORT, current native prerequisites and exact merged base already synchronized locally by the project owner. Delayed NEXT keeps its original setup/window and destination. Repeated NEXT observes that child, grants no execution and refills nothing. Settled cancellation retains its separate nonacceptance contract.
 
 This H4 source is review-ready candidate work, not an installed or live-pilot qualification. Diagnostic and final composed campaign/packaging work remain separate.
+
+
+Fresh prospective Product policy facts retain the original full native digest
+and a material fingerprint of every raw branch/rules/classic-policy operand
+except the commit object. Actual source/base SHA remains a separate exact
+proposal, CI and dispatch operand. CI applicability reads this fingerprint only
+from its authenticated original execution view; moving commit URL/node/message
+metadata does not invalidate the same check identities or completed Product
+judgment. Raw strict-check or other policy changes still invalidate applicability.
+No raw result, Worker context or old policy digest is rewritten.
+
+Existing Product records without this witness keep their original full-digest
+semantics. No historical fingerprint is inferred or migrated; an unprovable
+legacy post-manual-merge policy relationship still refuses. Plan-disabled native
+policy retains its existing warrant and strict behavior. NEXT-only preparation
+is bounded enrollment/observation under separate NEXT/setup authority, outside
+the completed Issue's execution interval; it admits no child Task or clock.
