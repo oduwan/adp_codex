@@ -538,7 +538,7 @@ class PersonalTrack:
                     {k:v for k,v in current_task.items() if k != 'execution_clock'}
                 and after['allowance_ms'] == before['allowance_ms']
                 and (after['charged_ms'] >= before['charged_ms'] or reset_after_acceptance)
-                and after['sequence'] >= before['sequence'], 'Accepted task changed outside authenticated clock accounting')
+                and after['sequence'] >= before['sequence'], 'Accepted task changed outside exact REPORT clock accounting')
         if not settled_guards(personal, now["state"], _active=own_report):
             raise PersonalBlocked("PERSONAL_HISTORY_GUARD_UNSETTLED", "Current predecessor accounting is not settled.", subreason="UNSETTLED_GUARD")
         from .personal_ci import github_ci_required, not_requested
