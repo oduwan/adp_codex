@@ -20,6 +20,7 @@ class PersonalHotfixEffectTests(LifecycleCLI, unittest.TestCase):
             return proof(owner,purpose,subject,payload)
         options={'PR':('--authorize-pr',),'MERGE':('--authorize-merge','--delegate-merge','--accept-head-atomic-base-observed'),
             'REPORT':('--authorize-report',)}[operation]
+        if operation=='PR':options+=('--title',self.title,'--body',self.body)
         with patch.object(PersonalProduct,'attempt_proof',refuse):
             result,code=self.command(verb,'--reviewed',approval,*options,*self.effect)
         self.assertEqual((code,result['status']),(4,'BLOCKED'),(result,self.rejections[-3:]))
@@ -73,7 +74,17 @@ class PersonalHotfixEffectTests(LifecycleCLI, unittest.TestCase):
             status='ACCEPTED_COMPLETION')
         p=self.ok('report-preview',status='REPORT_PROPOSED')
         intent,action=self.failed_slot('report',p['approval'],operation='REPORT');original.append((intent,action))
-        f.now+=10000;self.reopen();self.current_authority()
+        f.now+=10000;self.reopen()
+        # Continuation's transport-free REPORT reader must authenticate the
+        # original private approval even when a canonical selector exists.
+        from adp.personal_report import PersonalReport
+        from adp.personal_storage import read_private
+        report=PersonalReport(f.c,transport=f.http);saved=report.report_path.read_bytes()
+        tampered=read_private(report.report_path);tampered['approval']='product3.'+'0'*64
+        report.save_report(tampered)
+        refused,code=self.command('status','--for-operation','resume','--seconds','3600')
+        self.assertEqual((code,refused['status']),(4,'BLOCKED'),refused)
+        report.report_path.write_bytes(saved);self.current_authority()
         p=self.ok('report-preview',status='REPORT_PROPOSED')
         self.ok('report','--reviewed',p['approval'],'--authorize-report',*self.effect,status='REPORTED')
         self.ordinal_two('REPORT')
@@ -97,7 +108,7 @@ class PersonalHotfixEffectTests(LifecycleCLI, unittest.TestCase):
         workers=deepcopy(self.f.c.workers.records());at=[time.monotonic()]
         with patch('time.monotonic',side_effect=lambda:at[0]):
             with invocation_lock(self.f.c.memory.control,memory=self.f.c.memory):
-                self.f.c.open_task_clock();clock=self.clock()
+                self.f.c.prepare_task_clock();clock=self.clock()
                 at[0]=(clock['open']['started_ms']+clock['allowance_ms']-clock['charged_ms']-2000)/1000
                 self.f.c.close_task_clock()
             before=deepcopy(self.clock());request=self.f.http.request;reads=[]
@@ -178,9 +189,26 @@ class RequiredLifecycleTests(LifecycleCLI, unittest.TestCase):
         f.now+=400;self.manual_merge();self.reopen()
         result,code=self.command('product-status')
         self.assertEqual((code,result['status']),(4,'EXTERNAL_MERGE_OBSERVED_UNQUALIFIED'),result)
-        options=('--operation','CI','--stop-after','COMPLETE','--accept-native-job-records',*self.effect)
+        options=('--allow-operation','CI','--stop-after','COMPLETE','--accept-native-job-records',*self.effect)
         p=self.ok('advance-preview',*options,status='ADVANCE_PROPOSED')
         result=self.ok('advance',*options,'--reviewed',p['approval'],'--authorize-execution',status='AWAITING_ACCEPTANCE')
         self.reopen();self.assertEqual(f.c.workers.records(),workers)
         self.assertFalse(any(m=='PUT' for m,_,_ in f.http.effects))
         self.assertEqual(result['result']['approval'].split('.')[0],'personal-completion3')
+        self.ok('complete','--reviewed',result['result']['approval'],'--authorize-memory-write',
+            '--confirm-project-acceptance',status='ACCEPTED_COMPLETION')
+        self.reopen();f.synchronize(f.all_pulls[0]['merge_commit_sha'])
+        next_options=('--next-issue','2','--path','product','--feature-branch','work/issue-2',
+            '--no-github-ci','--seconds','1800')
+        refused,code=self.command('next-preview',*next_options)
+        self.assertEqual((code,refused['status']),(4,'BLOCKED'),refused)
+        p=self.ok('report-preview',status='REPORT_PROPOSED')
+        self.ok('report','--reviewed',p['approval'],'--authorize-report',*self.effect,status='REPORTED')
+        p=self.ok('next-preview',*next_options,status='NEXT_PROPOSED')
+        self.ok('next',*next_options,'--reviewed',p['approval'],'--setup-approved',p['setup_approval'],
+            '--authorize-memory-write',status='NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
+        self.ok('next',*next_options,'--reviewed',p['approval'],'--setup-approved',p['setup_approval'],
+            '--authorize-memory-write',status='NEXT_ALREADY_ENROLLED')
+        self.assertEqual(f.c.workers.records(),workers)
+        self.assertFalse(any(m=='PUT' for m,_,_ in f.http.effects))
+        self.assertEqual(len(f.all_comments),1)

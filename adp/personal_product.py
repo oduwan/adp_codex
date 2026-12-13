@@ -746,7 +746,7 @@ class PersonalProduct:
                 item = self.pull(expected_base=facts["base_sha"])
                 # The material decision retains the authentic prior result.
                 # refresh_merge_ci still requires fresh evidence before PUT.
-                at = retained['gates'][-1]['observed_at'] if durable and approved is not None and retained['gates'] else None
+                at = retained['gates'][-1]['observed_at'] if durable and retained['gates'] else None
                 latest = self.qualified(_at=at)
                 if not github_ci_required(self.personal.plan):
                     if facts["policy"]["checks"]:
@@ -1351,7 +1351,7 @@ class PersonalProduct:
 
     @network_operation("product.execution_preview")
     @historical_operation
-    def execution_preview(self, operation, *, approved=None, accept_native=False, confirm_no_checks=False, reassess_review=None):
+    def execution_preview(self, operation, *, approved=None, accept_native=False, confirm_no_checks=False, reassess_review=None, _checkpoint=None):
         require(operation in ("CI", "REVIEW", "CORRECT"), "Unsupported one-issue execution")
         require(reassess_review is None or operation == "REVIEW", "Reassessment requires explicit REVIEW")
         self.predecessors()
@@ -1391,7 +1391,7 @@ class PersonalProduct:
                 "facts": facts, "review_binding": seal, "generation": observed["state"]["generation"],
                 "administration": digest(self.c.record()["feature_administration"]), "pull": self.record()["pull"],
                 "journal": digest(self.record()), "workers": digest(self.c.workers.records()),
-                "checkpoint": observed["checkpoint"], "accept_native_records": accept_native,
+                "checkpoint": observed["checkpoint"] if _checkpoint is None else _checkpoint, "accept_native_records": accept_native,
                 "confirm_no_required_checks": confirm_no_checks,
                 "validation": self.validation_binding() if operation == "REVIEW" else None,
                 "original_relation_delta": getattr(self.c, "original_relation_delta", []),
@@ -1418,9 +1418,11 @@ class PersonalProduct:
             if entry is None:
                 require(not self.c.episode or row["schema_version"] == 2, "Legacy execution is observation-only")
                 with self.service.bounded():
-                    self.c.prepare_task_clock()
+                    # Preserve a legacy full-view answer across only this
+                    # invocation's own clock-admission checkpoint.
+                    checkpoint = self.c.prepare_task_clock()
                     proposal = self.execution_preview(operation, approved=reviewed, accept_native=accept_native,
-                        confirm_no_checks=confirm_no_checks, reassess_review=reassess_review)
+                        confirm_no_checks=confirm_no_checks, reassess_review=reassess_review,_checkpoint=checkpoint)
                 require(proposal["approval"] == reviewed, "Execution proposal changed")
                 if operation == 'REVIEW' and reassess_review is None and row['review'] is not None:
                     selected = self.c.worker(row['review'])

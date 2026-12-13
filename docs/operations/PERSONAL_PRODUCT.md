@@ -197,3 +197,13 @@ absence claims. Original governance and explicitly required check names remain b
 post-PR evidence is still bound to current SHA/PR, independent Codex review is
 still required and merge remains manual without separate delegation. Missing,
 stale, failed or pending project CI never becomes PASS. No target CI is changed.
+
+
+Prospective H4 PR/MERGE/REPORT material answers survive human waiting. Actual
+preparation closes timing before the question and new dispatch uses current finite
+admission, exact original effect lineage and current native authority. Expired
+enclosing consent uses the existing pc2 plus ordinary resume boundaries first.
+Fresh CI/Product previews also enter that protocol if no pc2 grant exists; retained
+product1/2 factual recovery remains supported. Required CI is freshly observed
+before MERGE; authentic prior CI at proposal is material evidence, not current
+dispatch authority. See the [H4 consumer protocol](LIFECYCLE_RECOVERY.md#h4-personal-lifecycle-consumer-integration).

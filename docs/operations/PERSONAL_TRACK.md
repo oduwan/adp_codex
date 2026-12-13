@@ -265,3 +265,11 @@ requiring its unrelated context. Later unrelated context is outside this
 choice. Native authentication/rate stops remain global; no incomplete read is
 converted to acceptance. Cancellation stays NOT_ACCEPTED, Scope preparation
 stays NEEDS_SPEC until independent review, and NEXT never starts a Worker.
+
+
+Prospective H4 COMPLETE uses a durable current material acceptance decision.
+Clock-only accounting and authentic explicit H2 reset ancestry preserve the exact
+accepted receipt and all nonclock work evidence. Ordinary NEXT requires settled
+REPORT as well as acceptance; delayed approval preserves the original selected
+child/setup, and repeated NEXT observes that child without execution or refill.
+See the [H4 consumer protocol](LIFECYCLE_RECOVERY.md#h4-personal-lifecycle-consumer-integration).

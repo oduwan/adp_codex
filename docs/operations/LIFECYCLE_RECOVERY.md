@@ -243,3 +243,20 @@ inventory; production errors and all mutation/lineage assertions are unchanged.
 Independent exact-source/assertion review approves all four criteria; raw-log
 and receipt digests remain in the portable manifest. No blanket requalification
 or operator acceptance is implied. Keep #121 OPEN and stop for operator review.
+
+
+## H4 Personal lifecycle consumer integration
+
+Prospective recoverable execution reuses the same task clock and physical-attempt owners. PR/MERGE/REPORT proposals use product3 material consent and COMPLETE uses personal-completion3. Unchanged answers survive waiting; their current preparation and admission remain finite, within the original task remainder and runtime request/operation limits. Proposal and quiescent return close the original interval under its invocation lease. Nested advance leaves that inclusive interval to its outer owner. No ordinary preview/retry/refresh replenishes task time, attempts or roles.
+
+RUN and the existing pc2 CI/REVIEW/CORRECT route retain their current machinery. A fresh standalone CI/Product preview without an existing pc2 grant returns the existing continuation question first. Approve that question, consume the returned ordinary resume question, then request the actual operation preview. Execution permission is distinct from PR, delegated MERGE, REPORT, COMPLETE and NEXT authority. No completed applicable Worker is rerun to refresh machine authority.
+
+For an expired enclosing execution grant, use status --for-operation resume --seconds SECONDS, approve any returned pc2 continuation through resume --reviewed TOKEN --authorize-execution, then consume its returned ordinary execution_preview token through resume. A pending RUN/resume answer cannot be bypassed by an effect preview. Only after these existing boundaries request the separate effect proposal. Task exhaustion requires the already supported explicit task-time-preview / reset-task-time --reviewed TOKEN --authorize-memory-write decision; reset grants no effect authority.
+
+MERGE proposals authenticate the existing source/check/review decision; current native policy, permissions, native review, head/base and fresh required-CI evidence still gate dispatch. Required-CI refresh uses the existing finite observation allowance. Changed native results invalidate the review/material decision. No cache becomes ALLOW. NOT_REQUIRED remains distinct from PASS. Manual merge waits without PUT; after actual external merge, advance may refresh stale CI and observe acceptance without delegating MERGE or repeating Product review.
+
+PR/MERGE/REPORT retain immutable original intent, approval, proofs and exact effect lineage. Reconcile-only is factual, including after expiry. A positively settled unsuccessful effect may receive a distinct eligible successor with the original logical identity and next ordinal; an authentically unadmitted intent consumes no physical slot. Unknown stop/effect, native ownership conflict, changed material, missing evidence and three-attempt exhaustion remain fences. Applied effects reconcile without another mutation.
+
+COMPLETE requires actual merged/check/Product/native acceptance and explicit project acceptance; a draft, green checks or local completion alone is insufficient. Accepted history permits authentic subsequent clock-only transactions and explicit H2 reset ancestry while preserving all nonclock work evidence. REPORT is one separately approved factual comment on the original Issue. Ordinary prospective NEXT requires genuine acceptance and settled REPORT, current native prerequisites and exact merged base already synchronized locally by the project owner. Delayed NEXT keeps its original setup/window and destination. Repeated NEXT observes that child, grants no execution and refills nothing. Settled cancellation retains its separate nonacceptance contract.
+
+This H4 source is review-ready candidate work, not an installed or live-pilot qualification. Diagnostic and final composed campaign/packaging work remain separate.

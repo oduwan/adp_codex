@@ -151,6 +151,34 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
             '--confirm-project-acceptance',status='ACCEPTED_COMPLETION')
         self.reopen();self.assertIsNone(self.clock()['open']);self.assertEqual(f.c.workers.records(),workers)
 
+    def test_explicit_resets_after_acceptance_preserve_original_receipt_and_report(self):
+        from adp.execution_memory import invocation_lock
+        self.accepted();f=self.f;workers=deepcopy(f.c.workers.records())
+        identity=next(i for i,o in f.c.track.originals.items() if o.issue.number==1)
+        path=f.c.track.completion_path(identity);original=path.read_bytes()
+        for n in range(2):
+            p=self.ok('task-time-preview',status='TASK_TIME_RESET_PROPOSED')
+            self.ok('reset-task-time','--reviewed',p['approval'],'--authorize-memory-write',status='TASK_TIME_RESET')
+            self.reopen();self.assertIsNone(self.clock()['open'])
+            if n==0:
+                at=[time.monotonic()]
+                with patch('time.monotonic',side_effect=lambda:at[0]),invocation_lock(f.c.memory.control,memory=f.c.memory):
+                    f.c.prepare_task_clock();at[0]+=.001;f.c.close_task_clock()
+        p=self.ok('report-preview',status='REPORT_PROPOSED')
+        self.ok('report','--reviewed',p['approval'],'--authorize-report',*self.effect,status='REPORTED')
+        self.assertEqual(path.read_bytes(),original);self.assertEqual(f.c.workers.records(),workers)
+
+    def test_fresh_ci_and_product_preview_require_existing_explicit_continuation(self):
+        self.create_pr();f=self.f;workers=deepcopy(f.c.workers.records())
+        with patch.object(f.runtime,'dispatch',side_effect=AssertionError('Preview cannot launch a Worker')):
+            p=self.ok('ci-preview',status='CONTINUATION_PROPOSED')
+            self.assertTrue(p['approval'].startswith('pc2.'))
+            p=self.ok('product-preview','--for-operation','review',status='CONTINUATION_PROPOSED')
+            self.assertTrue(p['approval'].startswith('pc2.'))
+        self.assertEqual(f.c.workers.records(),workers)
+        self.current_authority()
+        self.ok('ci-preview',status='ADVANCE_PROPOSED')
+
     def test_report_delayed_answer_retains_accepted_history_and_one_effect(self):
         self.accepted();f=self.f;workers=deepcopy(f.c.workers.records())
         p=self.ok('report-preview',status='REPORT_PROPOSED');f.now+=400;self.reopen()

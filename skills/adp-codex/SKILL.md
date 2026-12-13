@@ -539,3 +539,16 @@ scope are not widened. Only actual new PR-open and completion export bounded
 observational facts; failures warn without changing product success. Status,
 reconnect and reconciliation never export. Old snapshots cannot grant authority
 or establish current backup currency. D4 final qualification is NOT_RELEASED.
+
+
+For the prospective H4 Personal lifecycle, use the existing
+[consumer protocol](../../docs/operations/LIFECYCLE_RECOVERY.md#h4-personal-lifecycle-consumer-integration).
+PR/MERGE/REPORT use durable material answers; COMPLETE remains separate actual
+acceptance. Refresh expired enclosing authority through pc2 and its returned
+ordinary resume answer before a new operation proposal. A fresh CI/Product
+preview can return that explicit continuation question first. Keep original
+intent/proofs and reconcile positive nonexecution before an eligible same-step
+successor; preserve all charges. Manual merge remains manual. Require actual
+accepted completion and settled REPORT before ordinary NEXT, synchronize the
+exact native base through project-owned Git, and retain the original child on
+repeated NEXT. Never repeat completed applicable Workers just for human delay.
