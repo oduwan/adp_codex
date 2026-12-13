@@ -222,6 +222,10 @@ classification. Current material approval can then admit the original first
 physical attempt, not a successor or another logical root. Real preparation time
 still counts; explicit H2 reset, if needed, changes only task time. Native evidence,
 active/unknown work, changed material/history and genuine exhaustion remain fences.
+Original reconciliation applies that same predicate before returning
+NETWORK_UNADMITTED to direct publication. A claim or native owner introduced after
+approval refuses before physical admission; an authentic active-permit gap still
+reconnects its original reservation through the existing reconciliation path.
 Legacy/nonprospective admission ordering is unchanged. Read-only classification
 of unchanged unadmitted facts survives voluntary owner release; execution and
 clock mutation still require their existing actual owning authority.

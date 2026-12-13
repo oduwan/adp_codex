@@ -8,6 +8,8 @@ from adp.errors import ADPError
 from adp.execution_memory import ExecutionJournal, invocation_lock
 from adp.guard import ProgressGuard
 from adp.personal_publication import PersonalPublication
+from adp.schema import encode
+from adp.storage import atomic
 import test_publication_consent as h3
 
 
@@ -98,6 +100,27 @@ class PublicationUnadmittedTests(unittest.TestCase):
 
     def test_prepared_unadmitted_after_interruption_can_obtain_current_proposal(self):
         self.recover('prepared')
+
+    def test_direct_publish_rejects_native_claim_before_unadmitted_physical_admission(self):
+        f=self.f; pub,row,action=self.retained('refused')
+        f.now+=10000; f.reopen(); self.h.current_authority()
+        approval=self.h.proposal()['approval']; pub=f.reopen()
+        before=deepcopy(f.c.memory.observation()['state'])
+        workers=deepcopy(f.c.workers.records()); run=deepcopy(f.c.record()); sha=f.c.revision()
+        claim=pub.port._claim_path(row['action_id'])
+        native=encode(pub.port._claim(row['action_id'],action))
+        atomic(claim,native,replace=False)  # Contradict the proven unadmitted seed after approval.
+        with patch.object(f.runtime,'dispatch',side_effect=AssertionError('Retain completed Workers')) as dispatch:
+            result,code=f.invoke(approval)  # Direct execution; no new preview can supply this fence.
+        self.assertEqual((code,result['status']),(4,'BLOCKED'),result)
+        dispatch.assert_not_called()
+        pub=f.reopen(); after=f.c.memory.observation()['state']
+        self.assertEqual(after['execution']['actions'],before['execution']['actions'])
+        self.assertEqual(after['progress_guard'],before['progress_guard'])
+        self.assertIsNone(pub.journal.effect_row(row['action_id'])['effect']['permit'])
+        self.assertEqual(pub.record(),row); self.assertEqual(claim.read_bytes(),native)
+        self.assertEqual(f.c.workers.records(),workers); self.assertEqual(f.c.record(),run)
+        self.assertEqual(f.c.revision(),sha); self.assertFalse(f.http.server.mutations)
 
     def test_initial_intent_rejects_bad_binding_recorded_permit_and_native_claim(self):
         f=self.f; pub,row,_=self.retained('intent'); before=f.c.memory.observation(); f.now+=10000

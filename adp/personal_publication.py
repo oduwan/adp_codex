@@ -859,6 +859,7 @@ class PersonalPublication:
                 _,_,item = self.guard._snapshot(self.c.task_id,action['effect']['seed']['requirement'])
                 if item['active'] is None:
                     require(item['sequence'] == action['effect']['seed']['sequence'], 'Unadmitted publication history changed')
+                    require(self.guard.settled_action(action), 'Unadmitted publication is not quiescent')
                     return dict(status='NETWORK_UNADMITTED')
             self.journal.reserve_effect(row['action_id'], self.guard, self.attempt_proof, clock=False, admit=False)
             action = self.journal.inspect()['state']['execution']['actions'][row['action_id']]
