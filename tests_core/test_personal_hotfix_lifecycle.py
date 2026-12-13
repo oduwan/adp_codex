@@ -151,6 +151,17 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
             '--confirm-project-acceptance',status='ACCEPTED_COMPLETION')
         self.reopen();self.assertIsNone(self.clock()['open']);self.assertEqual(f.c.workers.records(),workers)
 
+    def test_manual_merge_cannot_waive_new_native_required_ci(self):
+        self.reviewed();self.manual_merge();f=self.f;workers=deepcopy(f.c.workers.records())
+        rules=f.transport.api.responses[f.prefix+'/rules/branches/trunk?per_page=100&page=1'].body
+        rules.append({'type':'required_status_checks','parameters':{'required_status_checks':[
+            {'context':'unit','integration_id':7}],'strict_required_status_checks_policy':True}})
+        result,code=self.command('product-status')
+        self.assertEqual((code,result['status']),(4,'EXTERNAL_MERGE_OBSERVED_UNQUALIFIED'),result)
+        result,code=self.command('completion-preview')
+        self.assertEqual((code,result['status']),(4,'BLOCKED'),result)
+        self.assertEqual(f.c.workers.records(),workers);self.assertFalse(any(m=='PUT' for m,_,_ in f.http.effects))
+
     def test_explicit_resets_after_acceptance_preserve_original_receipt_and_report(self):
         from adp.execution_memory import invocation_lock
         self.accepted();f=self.f;workers=deepcopy(f.c.workers.records())
