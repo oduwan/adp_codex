@@ -104,6 +104,7 @@ class CausalAdapterTests(unittest.TestCase):
         before = pub.c.memory.inspect()
         with patch("time.monotonic", clock):report, code = self.invoke(f, pub)
         cause = self.assert_refusal(f, pub, http, report, code, "REQUEST_DEADLINE_EXHAUSTED")
+        self.assertEqual((cause["phase"], cause["causal_clock"]), ("BUDGET", "OPERATION_MONOTONIC"))
         self.assertEqual(cause["stop_disposition"], "CONFIRMED")
         self.assertLess(cause["request_remaining_seconds"], 0)
         self.assertNotIn(target, native.fixture_http_paths)

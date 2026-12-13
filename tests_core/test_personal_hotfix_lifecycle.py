@@ -51,7 +51,8 @@ class LifecycleCLI:
             '--directory',str(f.personal.directory),*extra])
         causal=cli.causal_details
         def retained(error):
-            self.rejections.append((verb,type(error).__name__,str(error),traceback.format_tb(error.__traceback__)))
+            if isinstance(error,BaseException):
+                self.rejections.append((verb,type(error).__name__,str(error),traceback.format_tb(error.__traceback__)))
             return causal(error)
         with patch.object(cli,'causal_details',retained):
             return run(args,transport=f.transport,runtime=f.runtime,clock=lambda:f.now,publication_transport=f.http)

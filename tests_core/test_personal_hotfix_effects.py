@@ -26,6 +26,8 @@ class PersonalHotfixEffectTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual((code,result['status']),(4,'BLOCKED'),(result,self.rejections[-3:]))
         result,code=self.command(verb,'--reviewed',approval,'--reconcile-only','--authorize-memory-write')
         self.assertEqual((code,result['status']),(4,'NETWORK_ATTEMPT_STOPPED'),(result,self.rejections[-3:]))
+        self.assertEqual(result['result']['factual_settlement'],'RECORDED')
+        self.assertIs(result['result']['operation_succeeded'],False)
         product=self.reopen()
         if operation=='REPORT':
             from adp.personal_report import PersonalReport

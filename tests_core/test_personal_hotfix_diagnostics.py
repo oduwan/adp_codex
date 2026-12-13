@@ -22,6 +22,24 @@ import test_lifecycle_consumers as consumers
 
 
 class DiagnosticRetentionTests(unittest.TestCase):
+    def test_budget_and_guard_labels_identify_their_actual_boundary(self):
+        from adp.guard import GuardRefusal
+        from adp.guard_types import Decision, DecisionKind
+        from adp.runtime_limits import BudgetRefusal, current_budget
+        # A genuine operation Budget rejection, not a phase inferred from events.
+        with capture_measurements() as capture, self.assertRaises(BudgetRefusal):
+            with operation_scope(RuntimeSettings(), name='publication.publish'):
+                current_budget().end = 0
+                current_budget().check()
+        self.assertEqual(capture['rows'][-1]['terminal_cause']['phase'], 'BUDGET')
+        self.assertEqual(capture['rows'][-1]['terminal_cause']['causal_clock'], 'OPERATION_MONOTONIC')
+        for reason in ('REQUEST_COUNT_EXHAUSTED', 'ATTEMPT_LIMIT_EXHAUSTED', 'RESOURCE_LIMIT_EXHAUSTED', 'UNKNOWN'):
+            self.assertEqual(causal_details(BudgetRefusal(reason, 'PRIVATE_SECRET'))['causal_clock'], 'NONE')
+        error = GuardRefusal(Decision(DecisionKind.STOP_UNSAFE, 'PRIVATE_SECRET', None))
+        self.assertEqual(causal_details(error)['phase'], 'ADMISSION')
+        self.assertEqual(causal_details(error)['reason'], 'PROGRESS_GUARD_STOPPED')
+        self.assertNotIn('PRIVATE_SECRET', json.dumps(causal_details(error)))
+
     def test_bounded_digest_tail_protects_previous_latest_and_status_is_nonwriting(self):
         with TemporaryDirectory() as directory:
             personal = SimpleNamespace(state=Path(directory)); personal.state.chmod(0o700)
