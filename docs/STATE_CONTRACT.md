@@ -29,6 +29,15 @@ advances and open/waiting/last clear; other Task/Guard/execution records and
 authority remain unchanged. Old clock records stay readable without migration.
 See the [named reset boundary](operations/EXECUTION_CLOCKS.md#explicit-local-operator-reset-151).
 
+Prospective publication accepts a `publish3` material approval in its existing
+private record/proof fields, without a new canonical row, grant ledger or schema.
+The original view/approval remains immutable when an older settled publication
+obtains current authority. Its original full-view digest remains the logical
+effect identity; only the existing current physical selector/reservation advances
+to an eligible C successor. Machine admission is lexical, uses current finite
+M3/native/clock owners and is not retained as another reset/consent journal. See
+[publication consent and recovery](operations/PERSONAL_PUBLICATION.md#existing-settled-push-after-expiry-152).
+
 D2 implements the accepted [D1 specification](https://github.com/oduwan/adp_codex/issues/76#issuecomment-7280648094).
 This branch is under review. The previously accepted distributed implementations
 and qualification results remain historical at `2627d57`; they are not a second

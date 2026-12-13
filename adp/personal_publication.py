@@ -6,6 +6,7 @@ It uses real canonical M5 actions, M1 ownership, M2 and the original GitHub CAS.
 from __future__ import annotations
 
 from dataclasses import replace
+from contextlib import contextmanager
 from pathlib import Path
 import re
 import secrets
@@ -39,6 +40,13 @@ from .personal_rules import enrollment_rules
 WARRANT = "No repository rename, transfer, name reuse or credential-scope changes during this finite publication window."
 POLICY_ASSENT = "I reviewed the supplied current project governance: this exact feature publication is permitted and has no unmet or unrepresented prepublication condition."
 TOKEN = re.compile(r"publish[12]\.([0-9]{1,12})\.([0-9]{1,12})\.([0-9a-f]{32})\.([0-9a-f]{64})\Z")
+DECISION = re.compile(r"publish3\.[0-9a-f]{64}\Z")
+
+
+def decision_token(view, binding):
+    """Existing publication operands, independent of machine time/checkpoints."""
+    material = {k:v for k,v in view.items() if k not in ('checkpoint','issued_at','expires_at','nonce')}
+    return 'publish3.' + digest({'view':material,'private_credential':binding})
 
 
 def read_originals(read, repository_id, name, bases, *, clock, request_limit, _issues=None, contract_policy=None, required_fields=()):
@@ -98,6 +106,7 @@ class PersonalPublication:
         self.evidence = self.personal.state / "publication-evidence"
         self._dispatching = False
         self._write_basis = None
+        self._current = None
         self.transport = transport or PersonalGitHubTransport(self.target,
             protected_roots=(self.personal.feature, Path(p["checkout"]["path"]), self.personal.directory, Path(__file__).resolve().parents[1]),
             authorize_write=self.write_authorized)
@@ -122,11 +131,8 @@ class PersonalPublication:
             return None
         fields(row, "schema_version view approval credential_binding action_id requirement reservation pending_observation")
         require(type(row["schema_version"]) is int and row["schema_version"] == (2 if self.c.episode else 1)
-                and (row["action_id"] == digest({"personal-publication": row["view"]})
-                     or any((aid == row['action_id'] or a.get('effect',{}).get('permit') is not None
-                              and row['action_id'] == digest(dict(logical_step=a['effect']['logical_step'],predecessor=a['effect']['permit']['token'])))
-                             and a.get('effect', {}).get('logical_step') == digest({'personal-publication':row['view']})
-                         for aid,a in self.journal.inspect()['state']['execution']['actions'].items()))
+                and ExecutionJournal.effect_identity(self.journal.inspect()['state']['execution']['actions'],
+                    row['action_id'], digest({'personal-publication':row['view']}))
                 and row["view"]["setup_approval"] == self.personal.intent["approval"]
                 and row["view"]["generation"] == (_observed if _observed is not None else self.c.memory.observation())["state"]["generation"],
                 "Publication identity, consent or ownership changed")
@@ -135,10 +141,34 @@ class PersonalPublication:
                 "Exact personal plan-disabled publication warrant is missing")
         require(view["administrative_quiescence_warrant"] == WARRANT and view["project_policy_assent"] == POLICY_ASSENT
                 and view["operation"] == "PUSH" and view["force"] is False
-                and row["approval"] == ".".join(("publish" + str(row["schema_version"]), str(view["issued_at"]), str(view["expires_at"]), view["nonce"],
-                    digest({"view": view, "private_credential": row["credential_binding"]}))),
+                and row["approval"] == (decision_token(view, row['credential_binding'])
+                    if self.c.recoverable() and DECISION.fullmatch(row['approval']) else
+                    ".".join(("publish" + str(row["schema_version"]), str(view["issued_at"]), str(view["expires_at"]), view["nonce"],
+                    digest({"view": view, "private_credential": row["credential_binding"]})))),
                 "Retained publication consent was altered")
         return row
+
+    @contextmanager
+    def current_admission(self):
+        require(self._current is None, 'Publication admission is already owned')
+        try:
+            yield
+        finally:
+            self._current = None
+
+    def window(self, row):
+        # A current invocation never rewrites the original human/effect identity.
+        return self._current if self._current is not None else row['view']
+
+    def prepare_clock(self):
+        checkpoint = self.c.memory.observation()['checkpoint']
+        if self.c.recoverable():
+            self.c.open_task_clock()
+            task = self.c.memory.observation()['tasks'][key(self.c.task_id)]
+            remaining = min(self.c.preparation_ms(task['execution_clock']),
+                self.guard._task_remaining(task, require_active=True))
+            self.service._budget.get().tighten(seconds=remaining / 1000)
+        return checkpoint
 
     def save(self, row):
         from .personal_read_frame import forbid_writes
@@ -318,7 +348,8 @@ class PersonalPublication:
     @historical_operation
     def proposed(self, approved=None, *, _qualification=None, _checkpoint=None):
         now = self.clock()
-        if approved is None:
+        durable = self.c.recoverable() and (approved is None or DECISION.fullmatch(approved or ''))
+        if approved is None or durable:
             issued, expires, nonce = now, min(now + 300, self.personal.plan["window"]["expires_at"]), secrets.token_hex(16)
         else:
             match = TOKEN.fullmatch(approved or "")
@@ -366,13 +397,31 @@ class PersonalPublication:
                 same_observation(capture["subject"], state)
                 view.update(_reader_binding(capture))
             binding = self.transport.credential_binding
-            token = ".".join(("publish2" if self.c.episode else "publish1", str(issued), str(expires), nonce, digest({"view": view, "private_credential": binding})))
+            token = (decision_token(view, binding) if durable else
+                ".".join(("publish2" if self.c.episode else "publish1", str(issued), str(expires), nonce, digest({"view": view, "private_credential": binding}))))
             require(self.clock() < expires, "Publication window expired during observations")
             return view, token, binding
 
     @network_operation("publication.preview")
     @historical_operation
-    def preview(self):
+    def preview(self, *, _lease=None):
+        if self.c.recoverable():
+            with invocation_lock(self.c.memory.control, memory=self.c.memory, lease=_lease) as lease, \
+                    self.c.task_clock_boundary(lease, nested=_lease is not None):
+                retained = self.record()
+                if retained is not None:
+                    action = self.journal.inspect()['state']['execution']['actions'].get(retained['action_id'])
+                    if action is not None and not (self.journal.retired_effect(retained['action_id'], self.guard)
+                            or action.get('effect',{}).get('permit') is None and action['status'] == 'PREPARED'):
+                        return dict(status='PUBLICATION_INTENT_EXISTS', approval=None,
+                            result=dict(action=retained['action_id'], next='RECONCILE_ORIGINAL', execution='NOT_AUTHORIZED'))
+                self.c.quiescent()
+                self.prepare_clock()
+                view, token, binding = self.proposed()
+                if retained is not None:
+                    require(token == decision_token(retained['view'], retained['credential_binding']),
+                        'Current publication material differs from the original logical step')
+                return dict(status='PUBLICATION_PROPOSED', result=view, approval=token)
         if self.record() is not None:
             return {"status": "PUBLICATION_INTENT_EXISTS", "result": self.status(), "approval": None}
         view, token, _ = self.proposed()
@@ -401,8 +450,9 @@ class PersonalPublication:
             from .personal_history import _reader_binding
             require(row["schema_version"] == 2 and all(view.get(k) == v for k, v in _reader_binding(capture).items()),
                     "Legacy or changed accounting writer; observe original effect only")
-        bind_consent(view, self.clock())
-        require(view["issued_at"] <= self.clock() < view["expires_at"]
+        window = self.window(row)
+        bind_consent(window, self.clock())
+        require(window["issued_at"] <= self.clock() < window["expires_at"]
                 and view["revision"] == self.c.revision()
                 and view["source_ref"] == "refs/heads/" + self.personal.plan["feature"]["branch"]
                 and self.review_binding(_observed=observed) == view["canonical_review_binding"]
@@ -462,8 +512,9 @@ class PersonalPublication:
             remaining = min(self.guard._attempt_remaining(active['dispatch_clock'] or active['preparation_clock']),
                 self.guard._task_remaining(task,require_active=True)) / 1000
             budget.tighten(seconds=remaining)
+        window = self.window(row)
         authorization_require(('lineage' in active or active["started"] <= now < active["deadline"])
-                and row["view"]["issued_at"] <= now < row["view"]["expires_at"],
+                and window["issued_at"] <= now < window["expires_at"],
                 "Publication consent or permit expired", "CONSENT_VALIDITY", clock="CONSENT_UTC")
         budget.check()
         return True
@@ -537,7 +588,8 @@ class PersonalPublication:
         forbid_writes()
         row = self.record() if _row is None else _row
         body = {"purpose": purpose, "subject": subject, "kind": kind, "payload": payload,
-            "principal": "personal:operator", "approval": row["approval"], "generation": row["view"]["generation"]}
+            "principal": "personal:operator", "approval": (decision_token(self._current, row['credential_binding'])
+                if self._current is not None else row['approval']), "generation": row["view"]["generation"]}
         self.validate_proof(body, _row=row)
         create_private(self.evidence)
         identity = digest(body)
@@ -567,9 +619,14 @@ class PersonalPublication:
     def validate_proof(self, body, *, _row=None):
         fields(body, "purpose subject kind payload principal approval generation")
         row = self.record() if _row is None else _row
-        require(body["approval"] == row["approval"] and body["generation"] == row["view"]["generation"]
-                and (body['kind'] == 'attempt' and body['purpose'] == 'settlement'
-                    or row["view"]["issued_at"] <= self.clock() < row["view"]["expires_at"]), "Publication proof belongs to another or expired consent")
+        durable = self.c.recoverable() and body['approval'] == decision_token(row['view'], row['credential_binding'])
+        require((body['approval'] == row['approval'] or durable)
+                and body['generation'] == row['view']['generation'], 'Publication proof belongs to another consent')
+        if not (body['kind'] == 'attempt' and body['purpose'] == 'settlement'):
+            window = self.window(row)
+            require((not durable or self._current is not None)
+                and body['approval'] == (decision_token(window, row['credential_binding']) if self._current is not None else row['approval'])
+                and window['issued_at'] <= self.clock() < window['expires_at'], 'Current publication admission is missing or expired')
         purpose, subject, payload = body["purpose"], body["subject"], body["payload"]
         kind = body["kind"]
         if kind == 'attempt':
@@ -635,7 +692,7 @@ class PersonalPublication:
         self.save(row)
         state, task, item = self.guard._snapshot(self.c.task_id, requirement)
         if row["reservation"] is None:
-            action = Action("personal:coordinator", ActionKind.CHECK, "Publish the exact independently reviewed feature", "Exact authenticated ref observed", seconds=min(consent_limits(row["view"]).operation_timeout_seconds, row["view"]["expires_at"] - self.clock()))
+            action = Action("personal:coordinator", ActionKind.CHECK, "Publish the exact independently reviewed feature", "Exact authenticated ref observed", seconds=min(consent_limits(row["view"]).operation_timeout_seconds, self.window(row)["expires_at"] - self.clock()))
             row["reservation"] = {"context": self.guard._context(state, task), "sequence": item["sequence"], "action": data(action), "permit": None}
             self.save(row)
         reservation = row["reservation"]
@@ -662,7 +719,8 @@ class PersonalPublication:
         snapshot = adapter.inspect()
         require(next((r.revision for r in snapshot.remote_refs if r.name == self.target.ref), None) == old,
                 "Expected feature ref changed")
-        issued, expires = row["view"]["issued_at"], row["view"]["expires_at"]
+        window = self.window(row)
+        issued, expires = window['issued_at'], window['expires_at']
         claims = [SourceClaim(SourceKind.OPERATOR, "personal:exact-publication-policy", digest(row["view"]), self.rules(), issued, expires)]
         claims += [SourceClaim(d.kind, d.reference, d.digest, self.rules(), issued, expires) for d in snapshot.documents]
         provider.sources = tuple(replace(source, evidence=self.proof("policy/" + source.kind.lower(), provider.source_subject(source, snapshot),
@@ -799,25 +857,18 @@ class PersonalPublication:
                 or not reconcile_only and authorized is True and assume_quiescence is True and confirm_project_rules is True,
                 "Separately confirm the exact publication, project rules and finite quiescence warrant")
         with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory) as lease, \
-                self.c.task_clock_boundary(lease, nested=_lease is not None):
-            checkpoint = None
-            if self.c.recoverable() and not reconcile_only:
-                # Only our clock admission may advance M1 before revalidating
-                # the exact proposal. Retain its actual pre-clock checkpoint;
-                # all material source/owner/review/authority reads stay current.
-                checkpoint = self.c.memory.observation()['checkpoint']
-                self.c.open_task_clock()
-                task = self.c.memory.observation()['tasks'][key(self.c.task_id)]
-                remaining = min(self.c.preparation_ms(task['execution_clock']),
-                    self.guard._task_remaining(task, require_active=True))
-                self.service._budget.get().tighten(seconds=remaining / 1000)
+                self.c.task_clock_boundary(lease, nested=_lease is not None), self.current_admission():
             qualification = {}
             existing = self.record()
+            durable = self.c.recoverable() and DECISION.fullmatch(reviewed or '') is not None
+            predecessor = successor = None
             if existing is not None:
-                require(existing["approval"] == reviewed, "Use the exact original publication intent")
+                require(existing['approval'] == reviewed or durable
+                    and reviewed == decision_token(existing['view'], existing['credential_binding']),
+                    'Use the exact original intent or its current material decision')
                 original = self.journal.inspect()["state"]["execution"]["actions"].get(existing["action_id"])
                 if original is not None:
-                    require(reconcile_only or self.clock() < existing["view"]["expires_at"],
+                    require(reconcile_only or durable or self.clock() < existing["view"]["expires_at"],
                             "Expired publication needs explicit observation-only local accounting authorization")
                     bind_consent(existing["view"])
                     result = self.reconcile(existing)
@@ -825,45 +876,46 @@ class PersonalPublication:
                     # The predecessor is immutable and positively settled. A
                     # distinct C successor still needs current exact authority.
                     if result['status'] == 'NETWORK_ATTEMPT_STOPPED':
-                        self.live()
                         original = self.journal.inspect()['state']['execution']['actions'][existing['action_id']]
                         predecessor = original['effect']['permit']['token']
                         logical = original['effect']['logical_step']
                         successor = digest(dict(logical_step=logical, predecessor=predecessor))
                         require(successor not in self.journal.inspect()['state']['execution']['actions'],
                             'A successor already owns this predecessor')
-                        existing['action_id'] = successor
-                        existing['pending_observation'] = None
-                        existing['reservation'] = None
-                        self.save(existing)
                     else:
                         predecessor = original['effect']['predecessor']
                 else:
                     logical = digest({'personal-publication':existing['view']})
-                    parents = [a['effect']['permit']['token'] for a in self.journal.inspect()['state']['execution']['actions'].values()
-                        if a.get('effect',{}).get('logical_step') == logical and a['effect']['permit'] is not None
-                        and digest(dict(logical_step=logical,predecessor=a['effect']['permit']['token'])) == existing['action_id']]
-                    require(len(parents) <= 1, 'Publication selector has ambiguous predecessors')
-                    predecessor = parents[0] if parents else None
-            else:
-                predecessor = None
+                    predecessor = self.journal.effect_predecessor(existing['action_id'], logical)
             require(not reconcile_only, "Observation-only reconciliation cannot create an intent")
-            if existing is None:
+            # Factual original recovery precedes any new machine admission.
+            # Known completion cannot dispatch; unknown work keeps its old clock.
+            checkpoint = self.prepare_clock()
+            if existing is None or durable:
                 # The operator token seals this entire fresh view and actual
                 # credential. A second pre-lock full proposal added no gate.
                 view, token, binding = self.proposed(reviewed, _qualification=qualification, _checkpoint=checkpoint)
                 require(token == reviewed, "Publication changed under invocation lock")
+                if existing is not None:
+                    require(token == decision_token(existing['view'], existing['credential_binding']),
+                        'Current publication material differs from the original logical step')
                 require("plan_disabled_rules_assent" not in view or accept_plan_unavailable is True,
                         "PLAN_UNAVAILABLE: separately accept this exact publication's plan-disabled rules warrant")
-                self.save({"schema_version": 2 if self.c.episode else 1, "view": view, "approval": reviewed, "credential_binding": binding,
-                    "action_id": digest({"personal-publication": view}), "requirement": None, "reservation": None, "pending_observation": None})
+                if durable:self._current = view
+                if existing is None:
+                    self.save({"schema_version": 2 if self.c.episode else 1, "view": view, "approval": reviewed, "credential_binding": binding,
+                        "action_id": digest({"personal-publication": view}), "requirement": None, "reservation": None, "pending_observation": None})
             else:
                 require(reviewed == existing["approval"], "Use the original publication intent; do not renew it")
-                bind_consent(existing["view"])
+                bind_consent(existing["view"], self.clock())
                 with self.service.bounded():
                     self.local(_qualification=qualification)
                     self.remote()  # Observe current credentials without granting replay.
                 self.live()
+            if successor is not None:
+                existing = self.record()
+                existing.update(action_id=successor, pending_observation=None, reservation=None)
+                self.save(existing)
             prospective = self.c.recoverable()
             permit = self.initialize(reserve=not prospective)
             row = self.record()

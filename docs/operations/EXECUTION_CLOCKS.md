@@ -154,6 +154,31 @@ remain nonrefilling. This is administrative replenishment, not a measured refund
 or historical idle-time reconstruction. Legacy/unadmitted clocks and accounting
 episodes are not converted by this operation.
 
+## Durable material publication and current admission (#152)
+
+Prospective publication uses the existing material-decision principle: its
+`publish3` token excludes only machine timestamps/nonce and clock-only checkpoint
+from the original publication operands and credential binding. Human waiting
+does not expire an unchanged answer. Preview's real finite preparation uses the
+same H1 clock/lease/return boundary, reports MUTATING and leaves timing stopped.
+Nested advance keeps its original lease and inclusive interval.
+
+Current dispatch requires the complete revalidated material plus live enclosing
+execution authority. The existing pc2 continuation/ordinary response supplies
+that authority if necessary; publication cannot skip its parked response or
+mint a broad grant. A bounded invocation-local publication window supplies the
+current M3/proof/write deadlines, capped by that execution authority and the same
+Budget/task/preparation remainder. It disappears on return; original physical
+watchdogs never renew. Ordinary continuation remains nonrefilling, and only the
+named H2 reset restores original cumulative time.
+
+Original publication view/approval, effect identity, proofs and settlement stay
+unchanged. A current decision may authorize only an eligible distinct C successor
+at the same reviewed SHA with the same logical step and consumed history. Original
+factual reconciliation remains available before any new admission, including
+after expiry/exhaustion, with genuine unknown-stop/effect fences. See the
+[supported recovery sequence](PERSONAL_PUBLICATION.md#existing-settled-push-after-expiry-152).
+
 ## Quiescence and clock domains
 
 Standalone prospective `publish` owns one inclusive task interval through its

@@ -263,7 +263,11 @@ For a separately requested feature publication, follow
 Require `publication-preview` in personal capabilities; run it with the same
 project and original directory. Read all current project governance and show the
 exact issue, independently reviewed SHA/tree, nondefault ref, expected old SHA or
-verified absence, observed checks/rules, credential provenance and finite expiry.
+verified absence, observed checks/rules, credential provenance and current finite
+machine bound. Prospective `publish3` is a durable material decision; operator
+waiting does not expire an unchanged answer. Its actual current preparation and
+execution remain bounded. Preview reports MUTATING for its task-clock accounting
+and closes timing before human waiting; native permissions remain separate.
 Unknown policy is not absence. Do not offer confirmation if any project-required
 prepublication condition is unmet or unrepresentable.
 
@@ -279,6 +283,24 @@ Silence, setup/run approval or a green check is insufficient. On lost delivery,
 use `publication-status` and retain the original intent; never republish blindly.
 Report actual `PUBLISHED_UNACCEPTED`, guard stop or UNKNOWN. This slice grants no
 PR, merge, report, issue-change or next-ticket operation and no M8 pilot authority.
+
+For an existing positively settled unchanged PUSH, retain its original view,
+approval, proofs and ordinal-one facts. Request current `publication-preview`
+and authorize only the eligible next physical attempt of that same logical step.
+Never change source, re-enroll, reset attempts or repeat completed Workers merely
+to obtain authority. Expired enclosing execution consent needs the supported
+`status --for-operation resume` flow: if pc2 continuation is proposed, obtain
+its consent, then consume its returned ordinary `execution_preview` approval.
+If status returns the ordinary PREVIEW directly, consume that answer. Both
+boundaries remain explicit; publication cannot skip the parked run response.
+Completed applicable work is retained. An unchanged publication answer survives
+this current execution admission; it does not itself renew execution authority.
+Use the named H2 task-time reset only on an explicit exact operator request if
+time is exhausted. Observation-only `publish --reconcile-only
+--authorize-memory-write` with the original approval settles original facts,
+never a successor. Unknown native stop/effect or exhausted three attempts remains
+a stop. Follow the [supported sequence](../../docs/operations/PERSONAL_PUBLICATION.md#existing-settled-push-after-expiry-152);
+the remaining lifecycle consumers are separately assigned.
 
 For prospective recoverable execution, standalone `publish` closes task timing
 before returning only after authenticated quiescence, including a positively

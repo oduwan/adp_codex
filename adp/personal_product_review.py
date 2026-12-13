@@ -466,7 +466,7 @@ class ProductCoordinator(PersonalCoordinator):
             if current is None:
                 if not permitted("PUSH"):
                     return stop("NOT_DELEGATED", "PUSH")
-                proposal = pub.preview()
+                proposal = pub.preview(_lease=lease)
                 self._advance_stage(proposal["result"], choices, view["external"], binding, pub.transport, revision, old)
                 result = pub.publish(reviewed=proposal["approval"], authorized="PUSH" in choices.operations,
                     assume_quiescence=choices.assume_quiescence, confirm_project_rules=choices.confirm_rules,

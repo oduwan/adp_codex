@@ -113,7 +113,7 @@ def publication_commands(stages, *, codex=False):
         if codex:
             parser.add_argument("--personal", action="store_true", required=True)
         if action == "publish":
-            parser.add_argument("--reviewed", required=True)
+            parser.add_argument("--reviewed", required=True, help="Exact publication material approval, or original approval for observation-only reconciliation")
             parser.add_argument("--reconcile-only", action="store_true", help="Observe/account only the original effect; close task timing only on authenticated quiescence; never dispatch or refill")
             parser.add_argument("--authorize-memory-write", action="store_true", help="Explicit local accounting approval; no renewed GitHub authority")
             parser.add_argument("--authorize-publication", action="store_true")
@@ -457,6 +457,7 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                 product = PersonalProduct(coordinator, transport=publication_transport)
                 publication = product.publication_backend(transport=publication_transport)
             if action == "publication-preview":
+                if coordinator.recoverable():report['mode'] = 'MUTATING'  # Existing H1 clock preparation/return owner.
                 proposed = publication.preview()
                 report.update(status=proposed["status"], result=proposed["result"], approval=proposed["approval"])
             elif action == "publication-status":

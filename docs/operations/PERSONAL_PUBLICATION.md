@@ -137,15 +137,80 @@ adp personal publish --repo /owned/project --remote origin --directory PRIVATE_D
   --assume-administrative-quiescence --confirm-project-publication-rules
 ```
 
-The proposal lasts at most 300 seconds and never extends the original personal
-window. Fresh proposals bind the three effective [runtime limits](RUNTIME_LIMITS.md).
-Old proposals retain their original ceilings; all bounded stop allowances remain.
+For prospective recoverable personal tasks, `publish3` binds the same material
+decision independently of machine timestamps, nonce and clock-only checkpoint,
+following pc2. Unchanged operator waiting does not expire that approval.
+`publication-preview` reports `MUTATING`: its actual bounded preparation uses the
+existing task clock and closes under the same lease before human waiting. A
+nested advance retains its outer interval and lease.
+
+Actual publication reconstructs the complete current material under the owning
+lease before any new admission. It supplies an invocation-local machine window
+of at most300 seconds, capped by current enclosing execution authority and the
+same runtime Budget/task/preparation remainder. Current M3 claims/protection,
+proofs and write callbacks use that window; original physical/native request
+clocks never renew. The lexical window is discarded on return or exception.
+Fresh proposals bind the three effective [runtime limits](RUNTIME_LIMITS.md).
+Legacy/nonprospective `publish1` and accounting `publish2` retain their original
+finite consent semantics and ceilings; all bounded stop allowances remain.
 One complete fresh proposal is checked inside the invocation lock against the
 operator's exact token before durable publication intent, including separate
 plan-disabled assent. No independent review or native CAS gate is removed.
 M1/M2 ownership, thresholds and all
 previous counters are preserved. This slice supports one publication intent;
 unknown or changed evidence cannot silently create another window or intent.
+
+### Existing settled PUSH after expiry (#152)
+
+Keep the original publication view/approval, proofs and canonical action. Its
+full original view remains the logical-step identity. An eligible current
+`publication-preview` offers the durable material decision only after current
+source/reviews, original Issue/dependencies, credentials/access/native policy
+and exact expected-old ref have been revalidated. The fresh view must match the
+original material; timestamps and clock checkpoints cannot manufacture a new
+logical step. The new approval appears in the existing immutable proof files,
+not in another consent ledger or a rewritten old approval.
+
+A positively settled PREPARED action may remain PREPARED. Do not reconcile it
+again merely to remove that label. Known stopped/nonexecution settlement permits
+only an explicitly authorized eligible successor through the existing C owner.
+Attempt one remains consumed; the successor names its original predecessor and
+is ordinal two of three. Original Workers, role charges, reviewed SHA/tree,
+native claims/receipts and all original facts remain intact. PRESENT/lost-response
+recovery adopts the original effect without another mutation; unknown stop/effect
+remains fenced. Reconciliation precedes any new machine admission and requires
+no renewed execution consent or task time.
+
+Enclosing execution authority is separate. A publication approval never renews
+an expired personal grant. Use the existing supported local sequence on the same
+Issue/directory; this is a candidate interface, not authorization for a live pilot:
+
+```sh
+adp codex status --personal --repo "$REPO" --remote "$REMOTE" --directory "$DIRECTORY" --for-operation resume
+adp codex resume --personal --repo "$REPO" --remote "$REMOTE" --directory "$DIRECTORY" --reviewed "$CONTINUATION_APPROVAL" --authorize-execution
+adp codex resume --personal --repo "$REPO" --remote "$REMOTE" --directory "$DIRECTORY" --reviewed "$EXECUTION_APPROVAL" --authorize-execution
+adp codex publication-preview --personal --repo "$REPO" --remote "$REMOTE" --directory "$DIRECTORY"
+adp codex publish --personal --repo "$REPO" --remote "$REMOTE" --directory "$DIRECTORY" --reviewed "$PUBLICATION_APPROVAL" --authorize-publication --assume-administrative-quiescence --confirm-project-publication-rules
+```
+
+If status returns `CONTINUATION_PROPOSED`, review that pc2 token and apply it;
+its `CONTINUATION_AUTHORIZED` result returns the distinct `execution_preview`
+approval. Consume that ordinary response before publication: the parked personal
+run decision cannot be skipped. At `LOCAL_DRAFT_CODE_REVIEWED` it reuses the actual
+completed applicable Workers, without repeating them. An existing durable pc2
+grant instead returns `PREVIEW`; consume only that ordinary execution approval.
+This current admission can refresh its finite machine grant under the unchanged
+pc2 decision. An unchanged publication answer remains usable after that refresh.
+Use the existing explicit `--seconds` option only to select a continuation duration;
+it never replenishes cumulative task time.
+
+If task time is exhausted, first obtain and explicitly apply the named H2
+`task-time-preview` / `reset-task-time` request. It grants no execution or PUSH
+authority and refills no physical/role allowance. If original effect settlement
+is genuinely pending, first use `publish --reviewed "$ORIGINAL_APPROVAL"
+--reconcile-only --authorize-memory-write` with the same selectors. That is
+original accounting only. Never reset around unknown work or delete/re-enroll
+the existing task. Remaining PR/CI/Product/MERGE/REPORT/NEXT integration is #153.
 
 Full native discovery validates admission before dispatch. Transparent digests of
 the exact selected-ticket responses validated there are bound into consent.

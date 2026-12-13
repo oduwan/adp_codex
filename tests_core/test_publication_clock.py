@@ -51,16 +51,21 @@ class PublicationClockTests(PublicationFixture):
     def test_success_closes_original_interval_before_return_and_wait_is_free(self):
         pub = self.ready(); approval = pub.preview()['approval']
         original = deepcopy(self.clock())
-        at = time.monotonic() + 1
-        with patch('time.monotonic', return_value=at):
+        self.assertIsNone(original['open'])  # H3 preview closes its actual preparation before human waiting.
+        at = [time.monotonic() + 1]; active = []; proposed = PersonalPublication.proposed
+        def preparation(p, *args, **kwargs):
+            active.append(deepcopy(self.clock()['open'])); at[0] += 2
+            return proposed(p, *args, **kwargs)
+        with patch('time.monotonic', side_effect=lambda:at[0]), patch.object(PersonalPublication,'proposed',preparation):
             report, code = self.invoke(approval)
         self.assertEqual((code, report['status']), (0, 'PUBLISHED_UNACCEPTED'), report)
         clock = self.clock()
         self.assertIsNone(clock['open'])
-        self.assertEqual(clock['charged_ms'], original['charged_ms'] + int(at * 1000) - original['open']['started_ms'])
+        self.assertEqual(len(active),1); self.assertEqual(clock['last']['id'],active[0]['id'])
+        self.assertEqual(clock['charged_ms'], original['charged_ms'] + int(at[0] * 1000) - active[0]['started_ms'])
         self.assertEqual(clock['allowance_ms'], original['allowance_ms'])
         state = self.c.memory.observation()
-        with patch('time.monotonic', return_value=at + 10000):
+        with patch('time.monotonic', return_value=at[0] + 10000):
             self.now += 10000
             self.assertEqual(self.c.guard.remaining(state['state'], state['tasks'][key(self.c.task_id)])['task_ms'],
                 clock['allowance_ms'] - clock['charged_ms'])
@@ -120,7 +125,9 @@ class PublicationClockTests(PublicationFixture):
         self.assertIsNone(action['effect']['clock'])
         self.assertIsNone(action['effect']['facts_checkpoint'])
         self.assertIsNotNone(cold.guard._snapshot(self.c.task_id, row['requirement'])[2]['active'])
-        self.assertEqual(self.clock()['open']['id'], original['open']['id'])
+        self.assertIsNone(original['open'])
+        active = deepcopy(self.clock()['open'])
+        self.assertEqual(active['started_ms'],int(at*1000))
         self.assertFalse(self.http.server.mutations)
         with patch('time.monotonic', return_value=at + 2):
             report, code = self.invoke(approval, reconcile=True)
@@ -132,7 +139,8 @@ class PublicationClockTests(PublicationFixture):
         cold = self.reopen(); clock = deepcopy(self.clock())
         self.assertIsNone(clock['open'])
         self.assertIsNone(clock['waiting'])
-        self.assertEqual(clock['charged_ms'], original['charged_ms'] + int((at + 2) * 1000) - original['open']['started_ms'])
+        self.assertEqual(clock['last']['id'],active['id'])
+        self.assertEqual(clock['charged_ms'], original['charged_ms'] + int((at + 2) * 1000) - active['started_ms'])
         item = cold.guard._snapshot(self.c.task_id, row['requirement'])[2]
         self.assertIsNone(item['active']); self.assertEqual(item['mode'], 'normal')
         self.assertEqual(item['last']['settlement']['lineage']['ordinal'], 1)
@@ -187,14 +195,22 @@ class PublicationClockTests(PublicationFixture):
         self.assertEqual((code, report['status']), (4, 'BLOCKED'), report)
         self.reopen()
         self.assertTrue(list(self.c.memory.control.glob('network-stop-*.json')))
-        self.assertEqual(self.clock(), original)
+        active = deepcopy(self.clock())
+        self.assertIsNotNone(active['open']); self.assertIsNone(original['open'])
+        self.assertEqual(active['charged_ms'],original['charged_ms'])
+        self.assertEqual(active['allowance_ms'],original['allowance_ms'])
+        with patch.object(self.http,'request',side_effect=AssertionError('Unknown stop forbids another request')):
+            report, code = self.invoke(approval)
+        self.assertEqual((code,report['status']),(4,'BLOCKED'),report)
+        self.reopen(); self.assertEqual(self.clock(),active)
         self.assertFalse(self.http.server.mutations)
 
     def test_nested_publication_leaves_inclusive_interval_to_outer_owner(self):
-        pub = self.ready(); approval = pub.preview()['approval']; original = deepcopy(self.clock())
-        at = time.monotonic() + 1
-        with patch('time.monotonic', return_value=at):
-            with invocation_lock(self.c.memory.control, memory=self.c.memory) as lease:
+        pub = self.ready(); approval = pub.preview()['approval']
+        with invocation_lock(self.c.memory.control, memory=self.c.memory) as lease:
+            self.c.open_task_clock(); original = deepcopy(self.clock())
+            at = time.monotonic() + 1
+            with patch('time.monotonic', return_value=at):
                 result = pub.publish(reviewed=approval, authorized=True, assume_quiescence=True,
                     confirm_project_rules=True, _lease=lease)
                 self.assertEqual(result['status'], 'PUBLISHED_UNACCEPTED')
