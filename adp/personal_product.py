@@ -131,9 +131,15 @@ class PersonalProduct:
         """Existing exact private intent selects facts, never an admission."""
         journal = ExecutionJournal(c.memory,clock=c.clock)
         actions = observed['state']['execution']['actions'];identifier = intent['action']
-        logical = logical or digest({'personal-product':intent['view']})
+        view = intent['view']
+        require(view['operation'] in (('REPORT',) if logical is not None else ('PR','MERGE'))
+            and intent['approval'] == PersonalProduct.token(view,intent['binding'],
+                durable=c.recoverable() and DECISION.fullmatch(intent['approval']) is not None),
+            'Original product intent approval or operation changed')
+        logical = logical or digest({'personal-product':view})
+        require(journal.effect_identity(actions,identifier,logical),'Original product effect identity changed')
         if identifier in actions:return identifier
-        view = intent['view'];task = observed['tasks'][key(c.task_id)]
+        task = observed['tasks'][key(c.task_id)]
         require(journal.effect_identity(actions,identifier,logical) and intent['reservation'] is None
             and intent['observation'] is None and journal.unclaimed_effect(identifier)
             and view['setup'] == c.personal.intent['approval'] and view['generation'] == observed['state']['generation']
@@ -738,7 +744,10 @@ class PersonalProduct:
             else:
                 require(type(delegate) is bool and method in ("merge", "squash"), "Explicit supported merge method required")
                 item = self.pull(expected_base=facts["base_sha"])
-                latest = self.qualified()
+                # The material decision retains the authentic prior result.
+                # refresh_merge_ci still requires fresh evidence before PUT.
+                at = retained['gates'][-1]['observed_at'] if durable and approved is not None and retained['gates'] else None
+                latest = self.qualified(_at=at)
                 if not github_ci_required(self.personal.plan):
                     if facts["policy"]["checks"]:
                         raise PersonalBlocked("NATIVE_CI_REQUIRED", "GitHub branch protection independently requires CI; the optional selection cannot waive it.")
@@ -1408,8 +1417,10 @@ class PersonalProduct:
             admitted = entry is None
             if entry is None:
                 require(not self.c.episode or row["schema_version"] == 2, "Legacy execution is observation-only")
-                proposal = self.execution_preview(operation, approved=reviewed, accept_native=accept_native,
-                    confirm_no_checks=confirm_no_checks, reassess_review=reassess_review)
+                with self.service.bounded():
+                    self.c.prepare_task_clock()
+                    proposal = self.execution_preview(operation, approved=reviewed, accept_native=accept_native,
+                        confirm_no_checks=confirm_no_checks, reassess_review=reassess_review)
                 require(proposal["approval"] == reviewed, "Execution proposal changed")
                 if operation == 'REVIEW' and reassess_review is None and row['review'] is not None:
                     selected = self.c.worker(row['review'])
@@ -1469,14 +1480,17 @@ class PersonalProduct:
                 if operation == "REVIEW":
                     require(entry["view"]["revision"] == self.c.revision(), "Original review consent source changed")
                     with self.service.bounded():
+                        self.c.prepare_task_clock()
                         require(self.facts() == entry["view"]["facts"], "Current product policy or base changed")
                         self.pull(expected_base=entry["view"]["facts"]["base_sha"])
                     require(self.validation_binding() == entry["view"]["validation"], "Approved CI binding changed")
                     worker = self.c.resume_product_review(entry)
                     if worker is None:
                         if not _admitted:
-                            self.local()  # Restart needs its own cold qualification.
-                            self.original()
+                            with self.service.bounded():
+                                self.c.prepare_task_clock()
+                                self.local()  # Restart needs its own cold qualification.
+                                self.original()
                         context = self.review_context(_facts=entry["view"]["facts"],
                             reassess_review=(entry["view"].get("reassessment") or {}).get("request_id"))
                         if context.get("reassessment") != entry["view"].get("reassessment"):
@@ -1502,8 +1516,10 @@ class PersonalProduct:
                         return self.review_response(retained)
                 else:
                     if self.record()["correction"] is None and not _admitted:
-                        self.local()
-                        self.original()
+                        with self.service.bounded():
+                            self.c.prepare_task_clock()
+                            self.local()
+                            self.original()
                     result = self.correct(entry)
             finally:
                 self.c.stop_workers()
@@ -1697,7 +1713,7 @@ class PersonalProduct:
         row["execution"] = [entry if e["approval"] == entry["approval"] else e for e in row["execution"]]
         self.save(row)
 
-    def qualified(self):
+    def qualified(self, *, _at=None):
         observed = self.c.memory.observation()
         row = self.record(_observed=observed)
         if not github_ci_required(self.personal.plan):
@@ -1708,11 +1724,12 @@ class PersonalProduct:
         require(row is not None and row["gates"], "Actual current post-PR evidence missing")
         latest = row["gates"][-1]
         self.c.allowed(requirement_id(self.ci_specification.contract, self.ci_specification.gate), _observed=observed)
-        require(0 <= self.clock() - latest.get("observed_at", -1000) <= 300, "Project evidence is stale")
+        at = self.clock() if _at is None else _at
+        require(0 <= at - latest.get("observed_at", -1000) <= 300, "Project evidence is stale")
         if latest["status"] == "NOT_REQUIRED":
             require(latest["verified_absence"] is True and latest["revision"] == self.c.revision(), "No-check policy is not verified")
             return latest
-        self.qualified_ci_receipt(latest, observed)
+        self.qualified_ci_receipt(latest, observed, _at=_at)
         return latest
 
     def qualified_ci_receipt(self, latest, observed, *, _at=None):
@@ -2019,7 +2036,7 @@ class PersonalProduct:
         worker = self.verify_review(_latest=latest)
         # Only typed evidence operands, never an ALLOW or persistent authority.
         from .personal_product_review import ProductAuthority
-        provider.authority = ProductAuthority(self.c, qualification=(digest(self.active["view"]), latest, worker))
+        provider.authority = ProductAuthority(self.c, qualification=(digest(self.window()), latest, worker))
         observed = self.c.live()  # One actual subject for these immutable proof writes only.
         now = self.clock()
         reviews = []

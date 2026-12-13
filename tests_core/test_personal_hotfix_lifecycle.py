@@ -3,6 +3,7 @@
 No live model/provider/pilot qualification is claimed by these fixtures.
 """
 from copy import deepcopy
+from pathlib import Path
 import time
 import traceback
 import unittest
@@ -19,14 +20,15 @@ from network_fixtures import gv
 import test_lifecycle_consumers as consumers
 
 
-class PersonalHotfixLifecycleTests(unittest.TestCase):
+class LifecycleCLI:
+    fixture_type = consumers.TrackHistoryConsumers
     title = 'Original task implementation'
     body = 'Implement the admitted task. Refs #1'
     effect = ('--authorize-memory-write','--assume-administrative-quiescence','--confirm-project-rules')
 
     def setUp(self):
         self.rejections=[]
-        self.f=consumers.TrackHistoryConsumers('runTest');self.f.setUp();self.addCleanup(self.f.doCleanups)
+        self.f=self.fixture_type('runTest');self.f.setUp();self.addCleanup(self.f.doCleanups)
         self.owners=[]
         for cls in (PersonalPublication,PersonalProduct):
             init=cls.__init__
@@ -115,6 +117,7 @@ class PersonalHotfixLifecycleTests(unittest.TestCase):
             '--confirm-project-acceptance',status='ACCEPTED_COMPLETION')
         self.reopen()
 
+class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
     def test_pr_delayed_answer_cold_restart_and_closed_idle_clock(self):
         f=self.f;p=self.ok('pr-preview','--title',self.title,'--body',self.body,status='PR_PROPOSED')
         before=deepcopy(self.clock());workers=deepcopy(f.c.workers.records())
@@ -166,7 +169,7 @@ class PersonalHotfixLifecycleTests(unittest.TestCase):
         p=self.ok('next-preview',*options,status='NEXT_PROPOSED');f.now+=10000;self.reopen()
         result=self.ok('next',*options,'--reviewed',p['approval'],'--setup-approved',p['setup_approval'],
             '--authorize-memory-write',status='NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
-        child=load_state(result['result']['directory']);before=child.memory().observation()
+        child=load_state(Path(result['result']['directory']));before=child.memory().observation()
         self.assertFalse(before['tasks']);self.assertIsNone(before['state']['execution'].get('personal_grant'))
         self.ok('next',*options,'--reviewed',p['approval'],'--setup-approved',p['setup_approval'],
             '--authorize-memory-write',status='NEXT_ALREADY_ENROLLED')
