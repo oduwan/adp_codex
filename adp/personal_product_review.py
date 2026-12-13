@@ -207,12 +207,12 @@ class ProductCoordinator(PersonalCoordinator):
                         "recovery": "Reconnect to the original successor or use original manual NEXT recovery; no new grant."},
                     "approval": None}
             return result, None, None
-        self.live()  # handoff is descriptive; original execution expiry still applies.
+        self.factual() if self.recoverable() else self.live()  # handoff is descriptive; original execution expiry still applies.
         self.check_administration(self.record())
         invocation, _ = self.invocation("handoff")
         p = self.personal.plan
         binding = http.credential_binding
-        with service.bounded(name="personal.advance_preview", seconds=p["window"]["expires_at"] - self.clock()):
+        with service.bounded(name="personal.advance_preview", seconds=None if self.recoverable() else p["window"]["expires_at"] - self.clock()):
             service._check_stop()
             current, observation, completed = self.track.status(transport=http)
             identity = typed(Issue, self.personal.intent["original"]).identity
@@ -247,7 +247,7 @@ class ProductCoordinator(PersonalCoordinator):
                 require(checkout["head"] == facts["base_sha"] and checkout["ref"] == facts["base_ref"]
                         and not value(root, "status", "--porcelain", "--untracked-files=all"),
                         "Select the clean current native default/base source; tree equivalence is insufficient")
-            self.live()
+            self.factual() if self.recoverable() else self.live()
             require(self.memory.observation()["checkpoint"] == invocation["checkpoint"]
                     and http.credential_binding == binding, "NEXT owning subject or credential changed")
         view = {"subject": "NEXT", "invocation": invocation, "selection": choices.values(),
@@ -367,7 +367,7 @@ class ProductCoordinator(PersonalCoordinator):
                         and result["result"]["setup_approval"] == choices.setup_approved, "Exact successor approvals changed")
                 product = None if view.get("settled_disposition") is not None else PersonalProduct(self, transport=transport)
                 if view.get("subject") == "NEXT":
-                    self.live()
+                    self.factual() if self.recoverable() else self.live()
                     actual_transport = product.transport if product is not None else self._advance_native(transport)[1]
                     require(actual_transport.credential_binding == binding, "NEXT credential changed before handoff")
                 return self.track.next(product, choices.next_choices,
@@ -396,7 +396,7 @@ class ProductCoordinator(PersonalCoordinator):
                 return stop(view["track"]["status"], view["track"])
             report = None if view.get("settled_disposition") is not None else PersonalReport(self, transport=transport)
             proposal = self.track.next_preview(report, choices.next_choices, approved=choices.setup_approved)
-            self.live()
+            self.factual() if self.recoverable() else self.live()
             actual_transport = report.transport if report is not None else self._advance_native(transport)[1]
             require(actual_transport.credential_binding == binding, "NEXT credential changed during preview")
             return stop(proposal["status"], proposal)
@@ -490,7 +490,7 @@ class ProductCoordinator(PersonalCoordinator):
             if row is None or row["pull"] is None:
                 if not permitted("PR"):
                     return stop("NOT_DELEGATED", "PR")
-                proposal = f.proposed("PR", title=choices.title, body=choices.body)
+                proposal = f.proposed("PR", title=choices.title, body=choices.body, _lease=lease)
                 self._advance_stage(proposal["result"], choices, view["external"], binding, f.transport, revision, old)
                 result = f.create_pr(reviewed=proposal["approval"], authorized="PR" in choices.operations,
                     title=choices.title, body=choices.body, **effect)
@@ -569,13 +569,17 @@ class ProductCoordinator(PersonalCoordinator):
                 f.verify_review()
                 if through == 4:
                     return stop("PRODUCT_REVIEWED")
+                if through > 4:
+                    current_status = f.status(manual_method=choices.merge_method)
+                    if current_status['status'] in ('MERGED_DELEGATED_VERIFIED','MERGED_EXTERNALLY_VERIFIED'):
+                        merge_status = current_status
             elif through <= 4:
                 return stop(merge_status["status"], merge_status)
             merged = merge_status is not None
             if not merged:
                 if not permitted("MERGE"):
                     return stop("NOT_DELEGATED", "MERGE")
-                proposal = f.proposed("MERGE", method=choices.merge_method, delegate=choices.delegate_merge)
+                proposal = f.proposed("MERGE", method=choices.merge_method, delegate=choices.delegate_merge, _lease=lease)
                 if proposal["status"] == "WAITING_HUMAN_APPROVAL" or proposal["approval"] is None:
                     return stop(proposal["status"], proposal)
                 require(proposal["status"] == "MERGE_PROPOSED" and choices.delegate_merge is True
@@ -592,7 +596,7 @@ class ProductCoordinator(PersonalCoordinator):
             identity = typed(Issue, self.personal.intent["original"]).identity
             accepted = self.track.accepted(identity, transport=transport, runtime=self.runtime)
             if accepted is None:
-                completion = self.track.completion_preview(f)
+                completion = self.track.completion_preview(f,_lease=lease)
                 if not permitted("COMPLETE") or not choices.confirm_acceptance:
                     return stop("AWAITING_ACCEPTANCE", completion)
                 require(completion["approval"] == choices.completion_reviewed, "Actual completion changed; new acceptance decision required")
@@ -608,7 +612,7 @@ class ProductCoordinator(PersonalCoordinator):
             if current is None:
                 if not permitted("REPORT"):
                     return stop("NOT_DELEGATED", "REPORT")
-                proposal = report.report_preview()
+                proposal = report.report_preview(_lease=lease)
                 self._advance_stage(proposal["result"], choices, view["external"], binding, report.transport, revision, old)
                 require(proposal["result"]["target"] == self.personal.intent["original"]["url"], "Advance REPORT target changed")
                 result = report.report(reviewed=proposal["approval"], authorized="REPORT" in choices.operations,
@@ -886,7 +890,7 @@ class ProductAuthority(PersonalAuthority):
                 and body['generation'] == observed['state']['generation']
                 and self._consent(body, observed) and flow.active is not None
                 and payload['action_id'] == flow.active['action']
-                and (purpose == 'settlement' or flow.active['view']['issued_at'] <= self.c.clock() < flow.active['view']['expires_at']),
+                and (purpose == 'settlement' or flow.window()['issued_at'] <= self.c.clock() < flow.window()['expires_at']),
                 'Original product effect transition authority differs')
             flow.journal.effect_transition(flow.guard, flow.service, purpose, subject, payload)
             return
@@ -937,11 +941,11 @@ class ProductAuthority(PersonalAuthority):
             s, snapshot = typed(SourceClaim, p["source"]), typed(RepositorySnapshot, p["snapshot"])
             require(s.rules == flow.rules() and s.evidence is None and purpose == "policy/" + s.kind.lower()
                     and subject == PolicyProvider(None).source_subject(s, snapshot)
-                    and (s.kind == SourceKind.OPERATOR and s.reference == "personal:exact-product-policy" and s.document_digest == digest(flow.active["view"])
+                    and (s.kind == SourceKind.OPERATOR and s.reference == "personal:exact-product-policy" and s.document_digest == digest(flow.window())
                          or s.kind == SourceKind.GOVERNANCE and any(d.reference == s.reference and d.digest == s.document_digest for d in snapshot.documents)), "Unverified project governance interpretation")
         elif kind == "protection":
             protection, snapshot = typed(Protection, p["protection"]), typed(RepositorySnapshot, p["snapshot"])
-            v, f = flow.active["view"], flow.active["view"]["facts"]
+            v, f = flow.window(), flow.active["view"]["facts"]
             expected = Protection(f["base_ref"], f["base_sha"], True, False, True, tuple(f["checks"]),
                 max(1, f["policy"]["native_reviews"]), tuple(f["methods"]), (),
                 "personal:operator-plan-disabled-base-policy" if "availability" in f["policy"] else "personal:actual-native-base-policy",
@@ -996,9 +1000,9 @@ class ProductAuthority(PersonalAuthority):
                 row = flow.record(_observed=observed)
                 from .personal_ci import github_ci_required
                 ci_required = github_ci_required(self.c.personal.plan)
-                require(view == digest(flow.active["view"])
+                require(view == digest(flow.window())
                         and (row["gates"][-1] == latest if ci_required else flow.qualified() == latest)
-                        and flow.active["view"]["issued_at"] <= self.c.clock() < flow.active["view"]["expires_at"]
+                        and flow.window()["issued_at"] <= self.c.clock() < flow.window()["expires_at"]
                         and row["review"] == worker["request"]["id"]
                         and self.c.worker(row["review"]) == worker
                         and worker["request"]["revision"] == self.c.revision()
@@ -1035,7 +1039,7 @@ class ProductAuthority(PersonalAuthority):
                     and p["worker"] == worker["request"]["id"]
                     and value.reviewer == body["principal"] == "worker:" + worker["request"]["id"]
                     and value.revision == accepted["source"] == self.c.revision() and value.approved is True
-                    and value.observed_at <= self.c.clock() < value.expires_at <= flow.active["view"]["expires_at"]
+                    and value.observed_at <= self.c.clock() < value.expires_at <= flow.window()["expires_at"]
                     and purpose == "policy/review" and subject == PolicyProvider(None).review_subject(plan, value),
                     "Accepted REPORT review/receipt/source/window differs")
         elif kind == "report-delegation":

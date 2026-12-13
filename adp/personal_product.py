@@ -6,6 +6,7 @@ this module reports/closes issues, marks a Draft ready or admits another task.
 from __future__ import annotations
 
 from dataclasses import replace
+from contextlib import contextmanager
 from pathlib import Path
 import re
 import secrets
@@ -28,7 +29,7 @@ from .personal_github import owned_repository
 from .personal_product_http import PersonalProductTransport, PersonalProjectRead
 from .personal_product_policy import closing_directive, observe_policy, product_text
 from .github_rules import PLAN_ASSENT
-from .personal_publication import PersonalPublication, WARRANT
+from .personal_publication import PersonalPublication, WARRANT, decision_token
 from .personal_storage import LIMIT, PersonalBlocked, create_private, read_private, guard_observation
 from .policy import PolicyProvider
 from .policy_schema import sha, fingerprint
@@ -42,6 +43,7 @@ from .storage import atomic
 from .runtime_limits import BudgetRefusal, bind_consent, consent_limits, consent_scope, current_budget, measured, network_operation, reached
 
 TOKEN = re.compile(r"product[12]\.([0-9]{1,12})\.([0-9]{1,12})\.([0-9a-f]{32})\.([0-9a-f]{64})\Z")
+DECISION = re.compile(r"product3\.[0-9a-f]{64}\Z")
 ASSENT = "I reviewed the current supplied project governance and approve this exact operation without waiving any project requirement."
 ENVELOPE = "HEAD_ATOMIC_BASE_OBSERVED"
 
@@ -55,6 +57,7 @@ class PersonalProduct:
         self.path = self.personal.state / "product.json"
         self._writing = None
         self.active = None
+        self._current = None
         self.transport = transport or PersonalProductTransport(self.target,
             protected_roots=(self.personal.feature, Path(self.personal.plan["checkout"]["path"]),
                 self.personal.directory, Path(__file__).resolve().parents[1]), authorize_write=self.write_authorized)
@@ -97,7 +100,8 @@ class PersonalProduct:
         for intent in row["intents"]:
             fields(intent, "view approval binding action requirement reservation observation")
             require(intent["view"]["operation"] in ("PR", "MERGE")
-                    and intent["approval"] == PersonalProduct.token(intent["view"], intent["binding"])
+                    and intent["approval"] == PersonalProduct.token(intent["view"], intent["binding"],
+                        durable=c.recoverable() and DECISION.fullmatch(intent['approval']) is not None)
                     and ExecutionJournal.effect_identity(observed["state"]["execution"]["actions"],
                         intent["action"], digest({"personal-product":intent["view"]})), "Product consent changed")
             require("availability" not in intent["view"]["facts"]["policy"]
@@ -391,7 +395,8 @@ class PersonalProduct:
         return row
 
     @staticmethod
-    def token(view, binding):
+    def token(view, binding, *, durable=False):
+        if durable:return decision_token(view,binding,prefix='product3')
         names = ("historical_basis",)
         present = [name in view for name in names]
         require(not any(present) or all(present), "Incomplete accounting writer binding")
@@ -660,11 +665,28 @@ class PersonalProduct:
 
     @network_operation("product.proposed")
     @historical_operation
-    def proposed(self, operation, *, approved=None, title=None, body=None, method=None, delegate=False, _original=None):
+    def proposed(self, operation, *, approved=None, title=None, body=None, method=None, delegate=False, _original=None, _lease=None):
+        with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory) as lease, \
+                self.c.task_clock_boundary(lease,nested=_lease is not None):
+            if self.c.recoverable():self.c.quiescent()
+            self.c.prepare_task_clock()
+            return self._proposed(operation,approved=approved,title=title,body=body,method=method,delegate=delegate,_original=_original)
+
+    def _proposed(self, operation, *, approved=None, title=None, body=None, method=None, delegate=False, _original=None):
         require(operation in ("PR", "MERGE"), "Unsupported product operation")
-        self.predecessors()
+        retained = next((i for i in reversed((self.record() or {}).get('intents',[]))
+            if i['view']['operation'] == operation),None)
+        current = None
+        if self.c.recoverable() and retained is not None:
+            action = self.journal.inspect()['state']['execution']['actions'].get(retained['action'])
+            if action is not None and not self.journal.retired_effect(retained['action'],self.guard):
+                if action.get('effect',{}).get('permit') is not None or not self.guard.settled_action(action):
+                    return dict(status='PRODUCT_INTENT_EXISTS',approval=None,result=dict(action=retained['action'],next='RECONCILE_ORIGINAL'))
+                current = (retained['action'],None)
+        self.predecessors(current=current)
         now = self.clock()
-        if approved is None:
+        durable = self.c.recoverable() and (approved is None or DECISION.fullmatch(approved or '') is not None)
+        if approved is None or durable:
             issued, expires, nonce = now, min(now + 300, self.personal.plan["window"]["expires_at"]), secrets.token_hex(16)
         else:
             match = TOKEN.fullmatch(approved or "")
@@ -731,7 +753,16 @@ class PersonalProduct:
             binding = self.transport.credential_binding
             require(self.clock() < expires, "Proposal expired during observation")
         return {"status": "WAITING_HUMAN_APPROVAL" if operation == "MERGE" and not delegate else operation + "_PROPOSED",
-            "result": view, "approval": self.token(view, binding), "binding": binding}
+            "result": view, "approval": self.token(view, binding,durable=durable), "binding": binding}
+
+    @contextmanager
+    def current_admission(self):
+        require(self._current is None,'Product admission is already owned')
+        try:yield
+        finally:self._current = None
+
+    def window(self, intent=None):
+        return self._current if self._current is not None else (intent or self.active)['view']
 
     @measured("product.live")
     @historical_operation
@@ -745,7 +776,7 @@ class PersonalProduct:
 
     def _live_current(self, *, _observed=None, _history_capture=None):
         require(self.active is not None, "Exact operation consent required")
-        view = self.active["view"]
+        view = self.window()
         bind_consent(view, self.clock())
         capture = _history_capture if _history_capture is not None else ({} if self.c.episode else None)
         observed = _observed
@@ -780,7 +811,7 @@ class PersonalProduct:
             from .personal_read_frame import _CURRENT
             require(_CURRENT.get() is not None and _CURRENT.get()["c"] is self.c, "No active historical invocation")
         require(self.active is not None, "Exact operation consent required")
-        view = self.active["view"]
+        view = self.window()
         bind_consent(view, self.clock())
         require(type(self._writing) is tuple and len(self._writing) == 3
                 and self._writing[0] == self.active["action"], "Fresh one-use product dispatch required")
@@ -857,7 +888,7 @@ class PersonalProduct:
         else:
             proposal = Action('personal:coordinator', ActionKind.CHECK, intent['action'],
                 'One authenticated exact product effect', seconds=min(consent_limits(intent['view']).operation_timeout_seconds,
-                    intent['view']['expires_at'] - self.clock()))
+                    self.window(intent)['expires_at'] - self.clock()))
         actions = self.journal.inspect()['state']['execution']['actions']
         if intent['action'] not in actions:
             view = intent['view']
@@ -887,6 +918,7 @@ class PersonalProduct:
             _,_,item = self.guard._snapshot(self.c.task_id,effect['seed']['requirement'])
             if item['active'] is None:
                 require(item['sequence'] == effect['seed']['sequence'], 'Original unadmitted effect history changed')
+                require(self.guard.settled_action(action),'Original unadmitted effect is not quiescent')
                 return dict(status='NETWORK_UNADMITTED')
             self.journal.reserve_effect(identifier,self.guard,self.attempt_proof,clock=False,admit=False)
             action = self.journal.inspect()['state']['execution']['actions'][identifier]
@@ -978,16 +1010,22 @@ class PersonalProduct:
                 "Separate exact operator effect, memory migration, project rules and quiescence approvals required")
         require(reconcile_only or operation != "MERGE" or delegate is True and accept_envelope is True,
                 "Merge defaults MANUAL; separately delegate the observed-base envelope")
-        with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory):
+        with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory) as lease, \
+                self.c.task_clock_boundary(lease,nested=_lease is not None), self.current_admission():
             original = {}
             row = self.record()
-            old = next((r for r in reversed(row["intents"]) if r["approval"] == reviewed), None) if row else None
+            durable = self.c.recoverable() and DECISION.fullmatch(reviewed or '') is not None
+            old = next((r for r in reversed(row["intents"]) if r["approval"] == reviewed or durable
+                and r['view']['operation'] == operation and self.token(r['view'],r['binding'],durable=True) == reviewed), None) if row else None
             if old is not None:
                 require(old["view"]["operation"] == operation and title in (None, old["view"]["title"])
                         and body in (None, old["view"]["body"]) and method in (None, old["view"]["method"]),
                         "Resume cannot change approved effect operands")
+                title = old['view']['title'] if title is None else title
+                body = old['view']['body'] if body is None else body
+                method = old['view']['method'] if method is None else method
             if old is not None and old["action"] in self.journal.inspect()["state"]["execution"]["actions"]:
-                require(reconcile_only or self.clock() < old["view"]["expires_at"],
+                require(reconcile_only or durable or self.clock() < old["view"]["expires_at"],
                         "Expired effect needs explicit observation-only local accounting authorization")
                 require(old["view"]["operation"] == operation, "Original effect operation changed")
                 self.active = old
@@ -1002,6 +1040,7 @@ class PersonalProduct:
                     old = {**old,'action':successor,'reservation':None,'observation':None}
                     row['intents'].append(old);self.save(row)
             require(not reconcile_only, "Observation-only reconciliation cannot create an intent")
+            self.c.prepare_task_clock()
             self.predecessors(current=(old["action"], typed(Permit, old["reservation"]) if old["reservation"] else None) if old else None)
             require(not self.c.episode or row is None or row["schema_version"] == 2, "Legacy Product effects are observation-only")
             previous = [r for r in row["intents"] if r["view"]["operation"] == operation] if row else []
@@ -1009,20 +1048,22 @@ class PersonalProduct:
                 require(operation == "MERGE" and all(r["action"] not in self.journal.inspect()["state"]["execution"]["actions"] for r in previous)
                         and self.c.record()["coordination"] is None, "Observe original effect only; no replacement authorization")
             retained = old is not None
-            if old is None:
+            if old is None or durable:
                 proposed = self.proposed(operation, approved=reviewed, title=title, body=body, method=method, delegate=delegate,
-                    _original=original)
+                    _original=original,_lease=lease)
                 require(proposed["approval"] == reviewed and proposed.get("result") is not None, "Product proposal changed")
                 require("plan_disabled_rules_assent" not in proposed["result"] or accept_plan_unavailable is True,
                         "PLAN_UNAVAILABLE: separately accept this exact operation's plan-disabled rules warrant")
-                row = self.initialize()
-                old = {"view": proposed["result"], "approval": reviewed, "binding": proposed["binding"],
-                    "action": digest({"personal-product": proposed["result"]}), "requirement": None, "reservation": None, "observation": None}
-                row["intents"].append(old); self.save(row)
+                if durable:self._current = proposed['result']
+                if old is None:
+                    row = self.initialize()
+                    old = {"view": proposed["result"], "approval": reviewed, "binding": proposed["binding"],
+                        "action": digest({"personal-product": proposed["result"]}), "requirement": None, "reservation": None, "observation": None}
+                    row["intents"].append(old); self.save(row)
             else:
                 require(old["approval"] == reviewed, "Only observation of the original intent is supported")
             self.active = old
-            bind_consent(old["view"])
+            bind_consent(self.window(old))
             with self.service.bounded():
                 self.live()
                 if retained:
@@ -1935,7 +1976,7 @@ class PersonalProduct:
         now = self.clock()
         reviews = []
         for principal in sorted(self.review_principals()):
-            r = Review(principal, self.c.revision(), True, now, min(now + 300, self.personal.plan["window"]["expires_at"]))
+            r = Review(principal, self.c.revision(), True, now, min(now + 300, self.window()["expires_at"]))
             reviews.append(replace(r, evidence=self.proof("policy/review", provider.review_subject(plan, r), "review",
                 {"plan": data(plan), "value": data(r)}, principal=principal, _authority=provider.authority, _observed=observed)))
         if latest["status"] == "NOT_REQUIRED":
@@ -1945,13 +1986,13 @@ class PersonalProduct:
         for r in gate.results:
             c = ProjectCheck(r.name, r.revision, str(gate.request.phase), digest(gate.request), gate.evidence.split(":", 1)[1],
                 r.provider, r.origin, r.run_id, r.attempt_id, str(r.status), r.denominator, r.counts, r.quarantined,
-                latest["observed_at"], min(latest["observed_at"] + 300, self.personal.plan["window"]["expires_at"]))
+                latest["observed_at"], min(latest["observed_at"] + 300, self.window()["expires_at"]))
             results.append(replace(c, evidence=self.proof("policy/project-check", provider.project_check_subject(plan, c), "project-check", {"plan": data(plan), "value": data(c)}, _authority=provider.authority, _observed=observed)))
         q = ProjectQualifications(tuple(results), tuple(reviews), tuple((c.name, str(c.phase)) for c in self.checks()))
         return replace(q, policy_evidence=self.proof("policy/project-validation", provider.project_policy_subject(plan, q), "project-policy", {"plan": data(plan), "value": data(q)}, _authority=provider.authority, _observed=observed))
 
     def delegation(self, plan):
-        v = self.active["view"]
+        v = self.window()
         p = DelegationProfile(self.personal.repository_id, self.personal.plan["issue_id"], self.c.task_id, plan.task.iteration,
             self.target.ref, v["facts"]["base_ref"], self.c.revision(), plan.policy_digest, self.personal.plan["original_digest"],
             ("MERGE",), "DELEGATED", (v["method"],), ENVELOPE, v["issued_at"], v["expires_at"])
@@ -2076,6 +2117,9 @@ class PersonalProduct:
                 if intent is None:
                     try:
                         self.qualified(); self.verify_review()
+                        facts = self.facts(merge=True)
+                        require(manual_method in facts['methods'],'Current project forbids the observed merge method')
+                        self.native_reviews(item,facts)
                         qualified = True
                     except (ADPError, OSError, KeyError, TypeError, ValueError):
                         qualified = False

@@ -202,7 +202,7 @@ class ProgressGuard:
     def settled_action(self, action):
         """Read original canonical stop/effect facts, without projecting success."""
         native = action.get('effect')
-        if native is not None and native['permit'] is None and action.get('operation') == 'PUSH' and 'task_key' in action:
+        if native is not None and native['permit'] is None and action.get('operation') in ('PUSH','PR','MERGE','REPORT') and 'task_key' in action:
             from .execution_memory import ExecutionJournal
             observed = self.memory.observation()
             state = observed['state']; task = observed['tasks'].get(action.get('task_key'))

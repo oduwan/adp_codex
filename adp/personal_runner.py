@@ -256,6 +256,18 @@ class PersonalCoordinator:
         seconds = profile.get("runtime_limits", LEGACY.values())["operation_timeout_seconds"]
         return min(remaining, seconds * 1000)
 
+    def prepare_task_clock(self):
+        """The existing H1 preparation boundary, shared by Personal consumers."""
+        from .runtime_limits import current_budget
+        checkpoint = self.memory.observation()['checkpoint']
+        if self.recoverable():
+            self.open_task_clock()
+            task = self.memory.observation()['tasks'][key(self.task_id)]
+            remaining = min(self.preparation_ms(task['execution_clock']),
+                self.guard._task_remaining(task, require_active=True))
+            current_budget().tighten(seconds=remaining / 1000)
+        return checkpoint
+
     def close_task_clock(self):
         if not self.recoverable():return
         observed = self.factual()

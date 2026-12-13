@@ -518,7 +518,7 @@ class PersonalTrack:
             # The exact authorized REPORT overlay may advance B's task usage;
             # source/assignments and the accepted product evidence stay exact.
             before,after=task.get('execution_clock'),current_task.get('execution_clock')
-            require((own_report is not None or completed_report) and not episode and before is not None and after is not None
+            require(not episode and before is not None and after is not None
                 and {k:v for k,v in task.items() if k != 'execution_clock'} ==
                     {k:v for k,v in current_task.items() if k != 'execution_clock'}
                 and after['allowance_ms'] == before['allowance_ms'] and after['charged_ms'] >= before['charged_ms']
@@ -752,7 +752,15 @@ class PersonalTrack:
 
     @network_operation("track.completion_preview", service=lambda self, product, **k: product.service)
     @historical_operation
-    def completion_preview(self, product):
+    def completion_preview(self, product, *, _lease=None):
+        c = product.c
+        with invocation_lock(c.memory.control, lease=_lease, memory=c.memory) as lease, \
+                c.task_clock_boundary(lease,nested=_lease is not None):
+            if c.recoverable():c.quiescent()
+            c.prepare_task_clock()
+            return self._completion_preview(product)
+
+    def _completion_preview(self, product):
         from .personal_episode import settled_guards
         c = product.c
         capture = {} if c.episode else None
@@ -783,8 +791,13 @@ class PersonalTrack:
             from .personal_episode import same_observation as same_subject
             same_subject(capture["subject"], current)
             view.update(_reader_binding(capture))
-        return {"status": "COMPLETION_PROPOSED", "result": view,
-            "approval": ("personal-completion2:" if c.episode else "personal-completion:") + digest(view)}
+        if c.recoverable():
+            from .personal_publication import decision_token
+            view.update(generation=current['state']['generation'],owner=digest(current['state']['owner']),
+                runtime_limits=product.service.limits.values())
+            token = decision_token(view,product.transport.credential_binding,prefix='personal-completion3')
+        else:token = ("personal-completion2:" if c.episode else "personal-completion:") + digest(view)
+        return {"status": "COMPLETION_PROPOSED", "result": view,"approval": token}
 
     def accept_completion(self, product, **choices):
         """Actual separate acceptance; optional export follows mandatory success."""
@@ -805,11 +818,12 @@ class PersonalTrack:
     def complete(self, product, *, reviewed, authorized, confirm_acceptance, _lease=None):
         require(authorized is True and confirm_acceptance is True, "Separately confirm this original's actual project acceptance")
         identity = typed(Issue, self.personal.intent["original"]).identity
-        with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory):
+        with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory) as lease, \
+                self.c.task_clock_boundary(lease,nested=_lease is not None):
             path = self.completion_path(identity)
             if path.exists():
                 return self.accepted(identity, transport=product.transport, runtime=product.c.runtime)
-            proposal = self.completion_preview(product)
+            proposal = self.completion_preview(product,_lease=lease)
             require(proposal["approval"] == reviewed, "Exact completion evidence changed")
             view, row = proposal["result"], product.record()
             subject = self.c.memory.observation()
@@ -1239,7 +1253,8 @@ class PersonalTrack:
             choices = replace(choices,recoverable_execution=True)
             contract = {**p['execution_semantics'], 'task_ms':choices.seconds * 1000}
         plan, original, docs = plan_personal(observation, p["owner"], choices, approved=approved,
-            ci_transport=self.c.ci_transport, clock=self.c.clock,_execution_contract=contract)
+            ci_transport=self.c.ci_transport, clock=self.c.clock,_execution_contract=contract,
+            _admitted=self.c.recoverable() and approved is not None)
         checkpoint = self.c.memory.observation()
         view = {"schema_version": 2 if self.c.episode else 1, "index": self.link["index"], "parent": self.link["identity"],
             "parent_checkpoint": checkpoint["checkpoint"], "parent_generation": checkpoint["state"]["generation"],

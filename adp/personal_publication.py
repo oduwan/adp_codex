@@ -43,10 +43,10 @@ TOKEN = re.compile(r"publish[12]\.([0-9]{1,12})\.([0-9]{1,12})\.([0-9a-f]{32})\.
 DECISION = re.compile(r"publish3\.[0-9a-f]{64}\Z")
 
 
-def decision_token(view, binding):
+def decision_token(view, binding, *, prefix='publish3'):
     """Existing publication operands, independent of machine time/checkpoints."""
     material = {k:v for k,v in view.items() if k not in ('checkpoint','issued_at','expires_at','nonce')}
-    return 'publish3.' + digest({'view':material,'private_credential':binding})
+    return prefix + '.' + digest({'view':material,'private_credential':binding})
 
 
 def read_originals(read, repository_id, name, bases, *, clock, request_limit, _issues=None, contract_policy=None, required_fields=()):
@@ -198,14 +198,7 @@ class PersonalPublication:
         return self._current if self._current is not None else row['view']
 
     def prepare_clock(self):
-        checkpoint = self.c.memory.observation()['checkpoint']
-        if self.c.recoverable():
-            self.c.open_task_clock()
-            task = self.c.memory.observation()['tasks'][key(self.c.task_id)]
-            remaining = min(self.c.preparation_ms(task['execution_clock']),
-                self.guard._task_remaining(task, require_active=True))
-            self.service._budget.get().tighten(seconds=remaining / 1000)
-        return checkpoint
+        return self.c.prepare_task_clock()
 
     def save(self, row):
         from .personal_read_frame import forbid_writes

@@ -15,7 +15,7 @@ from .execution_memory import EffectReceiptError, invocation_lock
 from .execution_types import ExternalObservation
 from .guard_types import DecisionKind, Permit, data
 from .personal_github import owned_repository
-from .personal_product import PersonalProduct, ASSENT, ENVELOPE, TOKEN
+from .personal_product import PersonalProduct, ASSENT, ENVELOPE, TOKEN, DECISION
 from .personal_ci import github_ci_required
 from .github_product import DelegationProfile, delegation_subject
 from .personal_product_http import PersonalProductTransport
@@ -116,7 +116,7 @@ class PersonalReport(PersonalProduct):
         accepted, worker = self.accepted_review()
         now = self.clock(); principal = "worker:" + worker["request"]["id"]
         value = Review(principal, accepted["source"], True, now,
-            min(now + 300, self.active["view"]["expires_at"], self.personal.plan["window"]["expires_at"]))
+            min(now + 300, self.window()["expires_at"], self.personal.plan["window"]["expires_at"]))
         proof = self.proof("policy/review", provider.review_subject(plan, value), "report-review",
             {"plan": data(plan), "value": data(value), "completion": digest(accepted), "worker": worker["request"]["id"]}, principal=principal)
         return Qualifications(reviews=(replace(value, evidence=proof),))
@@ -136,7 +136,8 @@ class PersonalReport(PersonalProduct):
         row = read_private(self.report_path, optional=True)
         if row is not None:
             fields(row, "view approval binding action requirement reservation observation before after comment")
-            require(row["view"]["operation"] == "REPORT" and row["approval"] == self.token(row["view"], row["binding"])
+            require(row["view"]["operation"] == "REPORT" and row["approval"] == self.token(row["view"], row["binding"],
+                        durable=self.c.recoverable() and DECISION.fullmatch(row['approval']) is not None)
                     and self.journal.effect_identity((self.c.memory.observation() if _observed is None else _observed)['state']['execution']['actions'],
                         row['action'],self.report_key(_observed=_observed)), "Original report identity/consent changed")
             require(row["reservation"] is None and row["requirement"] is None
@@ -154,10 +155,18 @@ class PersonalReport(PersonalProduct):
 
     @network_operation("product.report_preview")
     @historical_operation
-    def report_preview(self, *, approved=None, _observation=None):
+    def report_preview(self, *, approved=None, _observation=None, _lease=None):
+        with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory) as lease, \
+                self.c.task_clock_boundary(lease,nested=_lease is not None):
+            if self.c.recoverable():self.c.quiescent()
+            self.c.prepare_task_clock()
+            return self._report_preview(approved=approved,_observation=_observation)
+
+    def _report_preview(self, *, approved=None, _observation=None):
         self.predecessors()
         now = self.clock()
-        if approved is None:
+        durable = self.c.recoverable() and (approved is None or DECISION.fullmatch(approved or '') is not None)
+        if approved is None or durable:
             issued, expires, nonce = now, min(now + 300, self.personal.plan["window"]["expires_at"]), secrets.token_hex(16)
         else:
             match = TOKEN.fullmatch(approved or "")
@@ -209,7 +218,7 @@ class PersonalReport(PersonalProduct):
                 from .personal_episode import same_observation
                 same_observation(capture["subject"], observed)
                 view.update(self.history_binding(capture=capture))
-            return {"status": "REPORT_PROPOSED", "result": view, "approval": self.token(view, self.transport.credential_binding),
+            return {"status": "REPORT_PROPOSED", "result": view, "approval": self.token(view, self.transport.credential_binding,durable=durable),
                 "binding": self.transport.credential_binding}
 
     def final_boundary(self):
@@ -282,14 +291,15 @@ class PersonalReport(PersonalProduct):
         require(reconcile_only is True and authorize_memory is True
                 or not reconcile_only and authorized is True and authorize_memory is True and assume_quiescence is True and confirm_rules is True,
                 "Separate exact REPORT, memory, rules and administrative-quiescence approvals required")
-        if not reconcile_only:
-            self.c.live()
-        with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory):
+        with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory) as lease, \
+                self.c.task_clock_boundary(lease,nested=_lease is not None), self.current_admission():
             row = self.report_record()
             retained = row is not None
+            durable = self.c.recoverable() and DECISION.fullmatch(reviewed or '') is not None
             if row is not None and row["action"] in self.journal.inspect()["state"]["execution"]["actions"]:
-                require(row["approval"] == reviewed, "Only the exact original report may reconcile")
-                require(reconcile_only or self.clock() < row["view"]["expires_at"], "Expired REPORT needs explicit local accounting authorization")
+                require(row["approval"] == reviewed or durable and reviewed == self.token(row['view'],row['binding'],durable=True),
+                    "Only the exact original report may reconcile")
+                require(reconcile_only or durable or self.clock() < row["view"]["expires_at"], "Expired REPORT needs explicit local accounting authorization")
                 self.active = row
                 bind_consent(row["view"])
                 result = self.reconcile_report(row)
@@ -301,17 +311,24 @@ class PersonalReport(PersonalProduct):
                     row.update(action=successor,requirement=None,reservation=None,observation=None,after=None,comment=None)
                     self.save_report(row)
             require(not reconcile_only, "Observation-only reconciliation cannot create a report")
-            if row is None:
+            self.c.prepare_task_clock()
+            if row is None or durable:
                 observation = []
-                proposal = self.report_preview(approved=reviewed, _observation=observation)
+                proposal = self.report_preview(approved=reviewed, _observation=observation,_lease=lease)
                 require(proposal["approval"] == reviewed, "Exact report proposal changed")
-                issue = observation[0]
-                row = {"view": proposal["result"], "approval": reviewed, "binding": proposal["binding"],
-                    "action": self.report_key(), "requirement": None, "reservation": None, "observation": None,
-                    "before": data(issue), "after": None, "comment": None}
-                immutable(self.report_path, row)
-            require(row["approval"] == reviewed, "Only the original report may reconcile")
-            bind_consent(row["view"])
+                if durable:
+                    require(row is None or reviewed == self.token(row['view'],row['binding'],durable=True),
+                        'Current REPORT material differs from its original intent')
+                    self._current = proposal['result']
+                if row is None:
+                    issue = observation[0]
+                    row = {"view": proposal["result"], "approval": reviewed, "binding": proposal["binding"],
+                        "action": self.report_key(), "requirement": None, "reservation": None, "observation": None,
+                        "before": data(issue), "after": None, "comment": None}
+                    immutable(self.report_path, row)
+            require(row["approval"] == reviewed or durable and reviewed == self.token(row['view'],row['binding'],durable=True),
+                "Only the original report may reconcile")
+            bind_consent(self.window(row))
             self.active = row
             self.history_binding(view=row["view"])
             actions = self.journal.inspect()["state"]["execution"]["actions"]
@@ -333,7 +350,7 @@ class PersonalReport(PersonalProduct):
                     profile = DelegationProfile(self.personal.repository_id, self.personal.plan["issue_id"], self.c.task_id,
                         plan.task.iteration, self.target.ref, row["view"]["facts"]["base_ref"], self.c.revision(), plan.policy_digest,
                         self.personal.plan["original_digest"], ("REPORT",), "MANUAL", (), "UNKNOWN",
-                        row["view"]["issued_at"], row["view"]["expires_at"])
+                        self.window(row)["issued_at"], self.window(row)["expires_at"])
                     profile = replace(profile, evidence=self.proof("github-product/delegation", delegation_subject(profile),
                         "report-delegation", {"profile": data(profile), "plan": data(plan)}))
                     require(self.c.authority.verify(profile.evidence, purpose="github-product/delegation", subject=delegation_subject(profile)),
