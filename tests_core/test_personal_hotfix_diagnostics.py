@@ -12,7 +12,7 @@ from adp.errors import ADPError
 from adp.network_git import GitHubTarget
 from adp.personal_cli import DIAGNOSTIC_RECORD_LIMIT, _retain_measurements
 from adp.personal_publication import PersonalPublication
-from adp.policy_types import Identity
+from adp.discovery_types import Identity
 from adp.runtime_limits import (RuntimeSettings, causal_details, causal_require, capture_measurements,
     operation_scope)
 from adp.discovery_schema import typed

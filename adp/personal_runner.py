@@ -170,13 +170,14 @@ class PersonalCoordinator:
             _, _, subject = self.personal._active_view(memory=self.memory, allow_expired=False, now=self.clock(), _capture=_history_capture)
         else:
             from .runtime_limits import causal_require
-            now = self.clock()
             causal_require(read_private(self.personal.directory / INTENT) == self.personal.intent
                     and read_private(Path(p["effects"]["marker"])) == {"schema_version": 1,
-                        "directory": str(self.personal.directory), "approval": self.personal.intent["approval"]}
-                    and p["window"]["issued_at"] <= now < p["window"]["expires_at"], "Personal consent changed or expired",
+                        "directory": str(self.personal.directory), "approval": self.personal.intent["approval"]},
+                    "Personal consent changed or expired", phase="ADMISSION", invariant="PRIVATE_INTENT")
+            now = self.clock()  # Original late time predicate, after authentic operands.
+            causal_require(p["window"]["issued_at"] <= now < p["window"]["expires_at"], "Personal consent changed or expired",
                     reason="CONSENT_EXPIRED" if now >= p["window"]["expires_at"] else "AUTHORIZATION_UNVERIFIED",
-                    phase="ADMISSION", clock="CONSENT_UTC", invariant="PRIVATE_INTENT")
+                    phase="ADMISSION", clock="CONSENT_UTC", invariant="CONSENT_VALIDITY")
         observed = self.memory.observation()
         if not self.episode:
             require(observed["state"]["execution"].get("personal_grant") == self.personal.grant,

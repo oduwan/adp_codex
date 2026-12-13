@@ -655,10 +655,11 @@ class PersonalPublication:
                 and body['generation'] == row['view']['generation'], 'Publication proof belongs to another consent')
         if not (body['kind'] == 'attempt' and body['purpose'] == 'settlement'):
             window = self.window(row)
-            now = self.clock()
             causal_require((not durable or self._current is not None)
-                and body['approval'] == (decision_token(window, row['credential_binding']) if self._current is not None else row['approval'])
-                and window['issued_at'] <= now < window['expires_at'], 'Current publication admission is missing or expired',
+                and body['approval'] == (decision_token(window, row['credential_binding']) if self._current is not None else row['approval']),
+                'Current publication admission is missing or expired', invariant='CONSENT_VALIDITY')
+            now = self.clock()
+            causal_require(window['issued_at'] <= now < window['expires_at'], 'Current publication admission is missing or expired',
                 reason='CONSENT_EXPIRED' if now >= window['expires_at'] else 'AUTHORIZATION_UNVERIFIED',
                 clock='CONSENT_UTC', invariant='CONSENT_VALIDITY')
         purpose, subject, payload = body["purpose"], body["subject"], body["payload"]

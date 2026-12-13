@@ -554,8 +554,8 @@ class BudgetRefusal(ADPError):
         self.phase = "BUDGET"
         self.causal_clock = ("CONSENT_UTC" if self.reason == "CONSENT_EXPIRED" else
             "TASK_ACTIVE" if self.reason == "TASK_TIME_EXHAUSTED" else
-            "ATTEMPT_MONOTONIC" if self.reason in {k + "_TIME_EXHAUSTED" for k in ("LOCAL", "WORKER", "CLEANUP", "PREPARATION")} else
-            "OPERATION_MONOTONIC")
+            "ATTEMPT_MONOTONIC" if self.reason in {k + "_TIME_EXHAUSTED" for k in ("LOCAL", "WORKER", "REQUEST", "CLEANUP", "PREPARATION")} else
+            "OPERATION_MONOTONIC" if self.reason in ("OPERATION_TIME_EXHAUSTED", "REQUEST_DEADLINE_EXHAUSTED", "OPERATION_AND_REQUEST_COUNT_EXHAUSTED") else "NONE")
 
 
 def _refuse(budget, code, message, *, transport_stopped=None):
