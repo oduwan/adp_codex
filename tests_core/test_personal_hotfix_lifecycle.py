@@ -268,3 +268,27 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
         self.ok('next',*options,'--reviewed',p['approval'],'--setup-approved',p['setup_approval'],
             '--authorize-memory-write',status='NEXT_ALREADY_ENROLLED')
         self.assertEqual(child.memory().observation(),before)
+
+    def test_next_cold_continuation_after_parent_release_preserves_original_child(self):
+        import adp.personal_track as track
+        from adp.personal_storage import read_private
+        self.accepted();f=self.f;p=self.ok('report-preview',status='REPORT_PROPOSED')
+        self.ok('report','--reviewed',p['approval'],'--authorize-report',*self.effect,status='REPORTED')
+        self.reopen();workers=deepcopy(f.c.workers.records());f.synchronize(f.all_pulls[0]['merge_commit_sha'])
+        options=('--next-issue','2','--path','product','--feature-branch','work/issue-2','--no-github-ci','--seconds','1800')
+        p=self.ok('next-preview',*options,status='NEXT_PROPOSED')
+        execute=(*options,'--reviewed',p['approval'],'--setup-approved',p['setup_approval'],'--authorize-memory-write')
+        with patch.object(track,'apply_personal',side_effect=OSError('Controlled original parent release gap')):
+            result,code=self.command('next',*execute)
+        self.assertEqual((code,result['status']),(4,'BLOCKED'),result)
+        original=read_private(f.personal.state/'next-intent.json')
+        self.assertIsNone(f.c.memory.observation()['state']['owner'])
+        f.now=original['view']['plan']['window']['expires_at']+1000
+        self.reopen()
+        result=self.ok('next',*execute,status='NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
+        child=load_state(Path(result['result']['directory']));before=child.memory().observation()
+        self.assertEqual(child.admission_plan,original['view']['plan'])
+        self.assertFalse(before['tasks']);self.assertIsNone(before['state']['execution'].get('personal_grant'))
+        self.ok('next',*execute,status='NEXT_ALREADY_ENROLLED')
+        self.assertEqual(child.memory().observation(),before)
+        self.assertEqual(f.c.workers.records(),workers);self.assertEqual(len(f.all_comments),1)
