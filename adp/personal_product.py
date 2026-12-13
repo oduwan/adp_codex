@@ -107,6 +107,7 @@ class PersonalProduct:
             require("availability" not in intent["view"]["facts"]["policy"]
                     or intent["view"].get("plan_disabled_rules_assent") == PLAN_ASSENT,
                     "Exact product plan-disabled rules warrant is missing")
+            if c.recoverable():PersonalProduct.retained_action(c,intent,observed)
         for execution in row["execution"]:
             fields(execution, "view approval binding phase checks result reservation")
             require(execution["view"]["operation"] in ("CI", "REVIEW", "CORRECT")
@@ -124,6 +125,30 @@ class PersonalProduct:
             sha(publication["revision"]); fingerprint(publication["action"])
             require(type(publication["legacy"]) is bool, "Malformed publication history")
         return row
+
+    @staticmethod
+    def retained_action(c,intent,observed,*,logical=None):
+        """Existing exact private intent selects facts, never an admission."""
+        journal = ExecutionJournal(c.memory,clock=c.clock)
+        actions = observed['state']['execution']['actions'];identifier = intent['action']
+        logical = logical or digest({'personal-product':intent['view']})
+        if identifier in actions:return identifier
+        view = intent['view'];task = observed['tasks'][key(c.task_id)]
+        require(journal.effect_identity(actions,identifier,logical) and intent['reservation'] is None
+            and intent['observation'] is None and journal.unclaimed_effect(identifier)
+            and view['setup'] == c.personal.intent['approval'] and view['generation'] == observed['state']['generation']
+            and view['revision'] == task['source_revision'], 'Undeclared product intent or native ownership changed')
+        if identifier == logical:
+            require(not any(a['task_key'] == task['key'] and a['operation'] == view['operation']
+                for a in actions.values()), 'Initial product intent contradicts retained history')
+            return None
+        predecessor = journal.effect_predecessor(identifier,logical)
+        parent = next((aid for aid,a in actions.items() if a.get('effect',{}).get('permit') is not None
+            and a['task_key'] == task['key'] and a['generation'] == observed['state']['generation']
+            and a['operation'] == view['operation'] and a['effect']['logical_step'] == logical
+            and a['effect']['permit']['token'] == predecessor),None)
+        require(parent is not None and journal.retired_effect(parent,c.guard),'Reconcile the original effect predecessor first')
+        return parent
 
     def record(self, *, _observed=None):
         return self.retained_record(self.c, _observed=_observed)
@@ -679,6 +704,7 @@ class PersonalProduct:
         current = None
         if self.c.recoverable() and retained is not None:
             action = self.journal.inspect()['state']['execution']['actions'].get(retained['action'])
+            if action is None:current = (retained['action'],None)
             if action is not None and not self.journal.retired_effect(retained['action'],self.guard):
                 if action.get('effect',{}).get('permit') is not None or not self.guard.settled_action(action):
                     return dict(status='PRODUCT_INTENT_EXISTS',approval=None,result=dict(action=retained['action'],next='RECONCILE_ORIGINAL'))
@@ -911,18 +937,35 @@ class PersonalProduct:
     def network_recovery(self, intent):
         """Original physical facts only; caller decides whether to seek a successor."""
         identifier = intent['action']
-        action = self.journal.inspect()['state']['execution']['actions'][identifier]
-        if 'effect' not in action:return None
-        effect = action['effect']
-        if effect['permit'] is None:
+        observed = self.journal.inspect()
+        action = observed['state']['execution']['actions'].get(identifier)
+        unadmitted = action is None
+        if unadmitted:
+            require(self.c.recoverable(),'Original canonical effect is missing')
+            self.retained_action(self.c,intent,observed,logical=self.report_key() if intent['view']['operation'] == 'REPORT' else None)
+        elif 'effect' not in action:return None
+        elif action['effect']['permit'] is None:
+            effect = action['effect']
             _,_,item = self.guard._snapshot(self.c.task_id,effect['seed']['requirement'])
             if item['active'] is None:
                 require(item['sequence'] == effect['seed']['sequence'], 'Original unadmitted effect history changed')
                 require(self.guard.settled_action(action),'Original unadmitted effect is not quiescent')
-                return dict(status='NETWORK_UNADMITTED')
-            self.journal.reserve_effect(identifier,self.guard,self.attempt_proof,clock=False,admit=False)
-            action = self.journal.inspect()['state']['execution']['actions'][identifier]
-            effect = action['effect']
+                unadmitted = True
+            else:
+                self.journal.reserve_effect(identifier,self.guard,self.attempt_proof,clock=False,admit=False)
+                action = self.journal.inspect()['state']['execution']['actions'][identifier]
+        if unadmitted:
+            run = self.c.record();coordination = run['coordination']
+            if coordination is not None:
+                state,task,item = self.guard._snapshot(self.c.task_id,coordination['requirement'])
+                require(intent['view']['operation'] in ('MERGE','REPORT') and coordination['permit'] is None
+                    and coordination['label'] == 'personal-'+intent['view']['operation'].lower()+':'+identifier
+                    and coordination['context'] == self.guard._context(state,task)
+                    and coordination['sequence'] == item['sequence'] and item['active'] is None,
+                    'Unadmitted effect has contradictory coordination')
+                run['coordination'] = None;self.c.save(run)
+            return dict(status='NETWORK_UNADMITTED')
+        effect = action['effect']
         if intent['reservation'] is None:
             intent['reservation'] = effect['permit']
             intent['requirement'] = effect['seed']['requirement']
@@ -1024,7 +1067,8 @@ class PersonalProduct:
                 title = old['view']['title'] if title is None else title
                 body = old['view']['body'] if body is None else body
                 method = old['view']['method'] if method is None else method
-            if old is not None and old["action"] in self.journal.inspect()["state"]["execution"]["actions"]:
+            if old is not None and (old["action"] in self.journal.inspect()["state"]["execution"]["actions"]
+                    or self.c.recoverable() and reconcile_only):
                 require(reconcile_only or durable or self.clock() < old["view"]["expires_at"],
                         "Expired effect needs explicit observation-only local accounting authorization")
                 require(old["view"]["operation"] == operation, "Original effect operation changed")
@@ -1320,7 +1364,9 @@ class PersonalProduct:
             seal = self.local(_history_capture=capture)
             self.original()  # Scope/dependency consent boundary, not local re-admission.
             facts = self.facts()
-            self.pull(expected_base=facts["base_sha"])
+            item = self.pull(allow_merged=operation == 'CI')
+            require(item['base']['sha'] == facts['base_sha'] or operation == 'CI' and item['merged'],
+                'Current unmerged PR base changed')
             if operation == "REVIEW":
                 latest = self.qualified()
                 if not github_ci_required(self.personal.plan):
@@ -1354,7 +1400,8 @@ class PersonalProduct:
     @historical_operation
     def execute(self, operation, *, reviewed, authorized, accept_native=False, confirm_no_checks=False, reassess_review=None, _lease=None):
         require(authorized is True, "Separately authorize this finite personal execution")
-        with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory):
+        with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory) as lease, \
+                self.c.task_clock_boundary(lease,nested=_lease is not None):
             row = self.record()
             require(row is not None and row["pull"] is not None, "Original PR required")
             entry = next((r for r in row["execution"] if r["approval"] == reviewed), None)
@@ -1403,6 +1450,7 @@ class PersonalProduct:
                 retained.update(phase='COMPLETE', result=result);self.save(row)
                 if retained['reservation'] is not None:self.c.allowed(retained['reservation']['requirement'])
                 return result
+            self.c.prepare_task_clock()
             self.predecessors()
             self.history_binding(view=entry["view"])
             require(entry["view"]["issued_at"] <= self.clock() < entry["view"]["expires_at"], "Original execution consent expired")
@@ -2050,7 +2098,7 @@ class PersonalProduct:
     def refresh_merge_ci(self, permit):
         """Exactly one fresh #21 observation, charged to the original budget."""
         original_active = self.active
-        v = original_active["view"]
+        v = self.window()
         row = self.record()
         if not github_ci_required(self.personal.plan) or not v["facts"]["checks"]:
             self.qualified()
@@ -2063,12 +2111,15 @@ class PersonalProduct:
             entry = {"view": view, "approval": approval, "binding": original_active["binding"],
                 "phase": "PREPARED", "checks": [], "result": None, "reservation": None}
             row["execution"].append(entry); self.save(row)
+        current_window = self._current
         try:
+            self._current = None  # The new CI entry already has its current finite view.
             require(entry["phase"] == "PREPARED", "A cached merge CI result cannot authorize a later dispatch")
             result = self.observe_ci(entry)
             entry.update(phase="COMPLETE", result=result); self.save_execution(entry)
         finally:
             self.active = original_active
+            self._current = current_window
         if result["status"] != "PASS":
             self.c.conclude(permit, "personal:merge-ci:" + digest(result), Outcome.FAIL if result["status"] in ("FAIL", "ERROR", "TIMEOUT", "CANCELLED") else Outcome.UNKNOWN)
             raise PersonalBlocked("CURRENT_CI_NOT_QUALIFIED", "Retain the actual current project result and original limits. Only concrete FAIL justifies source correction; unavailable observation needs its bounded evidence disposition. No merge was submitted.", status="REQUIRES_CORRECTION" if result["status"] == "FAIL" else "PENDING_VALIDATION")

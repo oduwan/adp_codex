@@ -103,7 +103,7 @@ def dispatch(args, personal, *, transport=None, ci_transport=None, publication_t
     choices = next_choices(args, personal, c.track, seconds=args.seconds)
     c.ci_transport = ci_transport or (f.read if f is not None else c.transport)
     if action == "next-preview":
-        proposed = c.track.next_preview(f, choices)
+        proposed = c.track.next_preview(f, choices,_report_transport=publication_transport)
         view = proposed["result"]
         proposed["result"] = {"plan": view["plan"], "original": digest(view["original"]),
             "current_native_snapshot": digest(view["snapshot"]), "accepted_dependencies": view["completions"],
@@ -113,7 +113,7 @@ def dispatch(args, personal, *, transport=None, ci_transport=None, publication_t
             "source_sync": "Exact current native base must already be local; ADP does not fetch."}
         return proposed
     result = c.track.next(f, choices, reviewed=args.reviewed, setup_approval=args.setup_approved,
-        authorized=args.authorize_memory_write)
+        authorized=args.authorize_memory_write,_report_transport=publication_transport)
     return {"status": result["status"], "result": result}
 
 

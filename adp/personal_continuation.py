@@ -218,6 +218,15 @@ def _subject(c, *, _fence=True, _clock=False):
             intents = [] if identifier not in actions else [{"action": identifier}]
         if name == "report.json":
             intents = [private]
+        if c.recoverable() and name in ('product.json','report.json'):
+            from .personal_product import PersonalProduct
+            selected = []
+            for intent in intents:
+                logical = (digest({'repository':c.personal.repository_id,'task':c.task_id,
+                    'iteration':observed['tasks'][key(c.task_id)]['iteration']}) if name == 'report.json' else None)
+                identifier = PersonalProduct.retained_action(c,intent,observed,logical=logical)
+                if identifier is not None:selected.append({'action':identifier})
+            intents = selected
         require(all(e["action"] in actions and c.guard.settled_action(actions[e["action"]]) for e in intents),
                 "Reconcile retained effect intent first")
     # Existing source/containment checks do not authorize a new effect.

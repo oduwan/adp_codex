@@ -144,6 +144,8 @@ class PersonalReport(PersonalProduct):
                     or row["reservation"] is not None
                     and row["requirement"] == typed(Permit, row["reservation"]).decision.baseline.requirement_id,
                     "Report must retain its exact original M2 requirement/permit")
+            if self.c.recoverable():self.retained_action(self.c,row,
+                self.c.memory.observation() if _observed is None else _observed,logical=self.report_key(_observed=_observed))
         return row
 
     def report_key(self, *, _observed=None):
@@ -296,7 +298,8 @@ class PersonalReport(PersonalProduct):
             row = self.report_record()
             retained = row is not None
             durable = self.c.recoverable() and DECISION.fullmatch(reviewed or '') is not None
-            if row is not None and row["action"] in self.journal.inspect()["state"]["execution"]["actions"]:
+            if row is not None and (row["action"] in self.journal.inspect()["state"]["execution"]["actions"]
+                    or self.c.recoverable() and reconcile_only):
                 require(row["approval"] == reviewed or durable and reviewed == self.token(row['view'],row['binding'],durable=True),
                     "Only the exact original report may reconcile")
                 require(reconcile_only or durable or self.clock() < row["view"]["expires_at"], "Expired REPORT needs explicit local accounting authorization")

@@ -1,6 +1,7 @@
 """Operator operands for the existing personal single-issue product flow."""
 from .personal_product import PersonalProduct
 from .personal_product_review import ProductCoordinator
+from .schema import require
 
 PRODUCT = ("pr-preview", "pr-create", "ci-preview", "check-ci", "product-preview", "product-resume", "merge-preview", "merge", "product-status")
 
@@ -72,6 +73,13 @@ def dispatch(args, personal, *, runtime=None, clock=None, transport=None):
                "confirm_no_checks": getattr(args, "confirm_no_required_checks", False)}
     if getattr(args, "reassess_review", None) is not None:
         options["reassess_review"] = args.reassess_review
+    if (c.recoverable() and action in ('ci-preview','product-preview')
+            and (personal.grant is None or not personal.grant['approval'].startswith('pc2.'))):
+        # Enter the existing current-authority protocol before offering a
+        # durable operation decision. Original product1/2 recovery stays below.
+        from .personal_continuation import preview
+        require(f.record() is not None and f.record()['pull'] is not None,'Original PR required')
+        return preview(c,seconds=personal.plan['window']['expires_at'] - personal.plan['window']['issued_at'])
     if c.recoverable() and personal.grant is not None and personal.grant['approval'].startswith('pc2.'):
         # The existing finite advance decision owns durable human waiting for
         # these same one-operation CLI entries. Product's retained execution

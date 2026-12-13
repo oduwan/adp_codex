@@ -261,11 +261,19 @@ class PersonalCoordinator:
         from .runtime_limits import current_budget
         checkpoint = self.memory.observation()['checkpoint']
         if self.recoverable():
+            clock = self.memory.observation()['tasks'][key(self.task_id)].get('execution_clock')
+            pending = clock['waiting'] if clock is not None else None
+            if pending is not None and pending.get('choice',{}).get('operation') == 'advance':
+                # Resume preparation for another operation question, never
+                # execute the old selection or skip a pending RUN response.
+                from .personal_continuation import _resume_decision
+                _resume_decision(self,pending['decision'])
             self.open_task_clock()
             task = self.memory.observation()['tasks'][key(self.task_id)]
             remaining = min(self.preparation_ms(task['execution_clock']),
                 self.guard._task_remaining(task, require_active=True))
-            current_budget().tighten(seconds=remaining / 1000)
+            budget = current_budget()
+            if budget is not None:budget.tighten(seconds=remaining / 1000)
         return checkpoint
 
     def close_task_clock(self):

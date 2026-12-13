@@ -473,7 +473,9 @@ class PersonalTrack:
         current_task=now['tasks'][key(task_id)]
         if task != current_task:
             completed_report = False
-            if not episode and own_report is None and (personal.state / 'report.json').exists():
+            report_intent = read_private(personal.state / 'report.json',optional=True)
+            if (not episode and own_report is None and report_intent is not None
+                    and (report_intent['after'] is not None or report_intent['comment'] is not None)):
                 # REPORT follows acceptance. Authenticate its original completed
                 # effect even when this reader belongs to the NEXT child.
                 from .personal_product_review import ProductCoordinator
@@ -518,11 +520,25 @@ class PersonalTrack:
             # The exact authorized REPORT overlay may advance B's task usage;
             # source/assignments and the accepted product evidence stay exact.
             before,after=task.get('execution_clock'),current_task.get('execution_clock')
+            reset = after.get('reset') if after is not None else None
+            reset_after_acceptance = False
+            if reset is not None and reset != (before or {}).get('reset'):
+                git(memory.store,'merge-base','--is-ancestor',receipt['checkpoint'],reset['checkpoint'])
+                git(memory.store,'merge-base','--is-ancestor',reset['checkpoint'],now['checkpoint'])
+                reset_state,reset_tasks = memory._read_ref(reset['checkpoint'])
+                reset_task = reset_tasks[key(task_id)]
+                require(reset_state['generation'] == state['generation'] and reset_state['owner'] == state['owner']
+                    and {k:v for k,v in reset_task.items() if k != 'execution_clock'} ==
+                        {k:v for k,v in task.items() if k != 'execution_clock'}
+                    and reset_task['execution_clock']['allowance_ms'] == before['allowance_ms'],
+                    'Explicit post-acceptance task reset changed its original subject')
+                reset_after_acceptance = True
             require(not episode and before is not None and after is not None
                 and {k:v for k,v in task.items() if k != 'execution_clock'} ==
                     {k:v for k,v in current_task.items() if k != 'execution_clock'}
-                and after['allowance_ms'] == before['allowance_ms'] and after['charged_ms'] >= before['charged_ms']
-                and after['sequence'] >= before['sequence'], 'Accepted task changed outside exact REPORT clock accounting')
+                and after['allowance_ms'] == before['allowance_ms']
+                and (after['charged_ms'] >= before['charged_ms'] or reset_after_acceptance)
+                and after['sequence'] >= before['sequence'], 'Accepted task changed outside authenticated clock accounting')
         if not settled_guards(personal, now["state"], _active=own_report):
             raise PersonalBlocked("PERSONAL_HISTORY_GUARD_UNSETTLED", "Current predecessor accounting is not settled.", subreason="UNSETTLED_GUARD")
         from .personal_ci import github_ci_required, not_requested
@@ -1183,10 +1199,16 @@ class PersonalTrack:
             return child, True
         return child, False
 
+    def require_report(self,product,transport=None):
+        if not self.c.recoverable() or (self.c.record() or {}).get('disposition') is not None:return
+        from .personal_report import PersonalReport
+        report = PersonalReport(self.c,transport=transport or (product.transport if product is not None else None))
+        require(report.report_status()['status'] == 'REPORTED','NEXT requires the settled original REPORT')
+
     @read_operation("track.next_preview", transport=lambda self, product, choices, **k: self.c.transport)
     @with_reads
     @historical_operation
-    def next_preview(self, product, choices, *, approved=None, _observation=None):
+    def next_preview(self, product, choices, *, approved=None, _observation=None, _report_transport=None):
         from .git import SHA
         require(type(choices) is PersonalChoices, "Typed explicit next choices required")
         from .personal_ci import github_ci_required
@@ -1215,6 +1237,7 @@ class PersonalTrack:
                     "snapshot": retained["view"]["snapshot"], "completions": retained["view"]["completions"],
                     "recovery": "Reconnect to the original next directory/window; no new authority or budget."},
                     "approval": None, "setup_approval": None}
+            self.require_report(product,_report_transport)
             require(not self.c.episode or retained["view"]["schema_version"] == 2, "Legacy NEXT is observation-only")
             require(not self.c.episode or self.c.clock() < plan["window"]["expires_at"], "Historical NEXT window expired")
             capture = {} if self.c.episode else None
@@ -1227,6 +1250,7 @@ class PersonalTrack:
                     "Retained next intent no longer matches current native/acceptance evidence")
             return {"status": "NEXT_PROPOSED_RETAINED", "result": retained["view"],
                 "approval": retained["approval"], "setup_approval": retained["setup"]}
+        self.require_report(product,_report_transport)
         require(self.selection is not None and len(self.links()) < self.selection.maximum_tasks, "Finite admitted task count exhausted; no new successor authority")
         capture = {} if self.c.episode else None
         state, observation, completed = self.status(transport=product.transport if product is not None else None, _history_capture=capture)
@@ -1271,7 +1295,7 @@ class PersonalTrack:
     @read_operation("track.next", transport=lambda self, product, choices, **k: self.c.transport)
     @with_reads
     @historical_operation
-    def next(self, product, choices, *, reviewed, setup_approval, authorized):
+    def next(self, product, choices, *, reviewed, setup_approval, authorized, _report_transport=None):
         require(authorized is True and type(choices) is PersonalChoices,
                 "Separately approve exactly this new original task, local setup and finite scope/window")
         require(choices.github_ci is None or type(choices.github_ci) is bool, "Select a boolean successor CI policy")
@@ -1280,7 +1304,7 @@ class PersonalTrack:
             admitted = []
             retained = self.next_record()
             if retained is None:
-                proposal = self.next_preview(product, choices, approved=setup_approval, _observation=admitted)
+                proposal = self.next_preview(product, choices, approved=setup_approval, _observation=admitted,_report_transport=_report_transport)
                 require(proposal["approval"] == reviewed, "Next source, original, policy, completion or window changed")
                 retained = {"view": proposal["result"], "approval": reviewed, "setup": setup_approval}
                 immutable(path, retained)  # before releasing old ownership or claiming another Issue
@@ -1297,6 +1321,7 @@ class PersonalTrack:
                     "directory": str(child.directory), "source": child.plan["checkout"]["head"],
                     "scope": child.plan["paths"], "window": child.plan["window"],
                     "execution": "NOT_REPEATED", "runtime_qualification": "NOTRUN"}
+            self.require_report(product,_report_transport)
             require(not self.c.episode or view["schema_version"] == 2, "Legacy NEXT is observation-only")
             if admitted:
                 current, observation, completed, capture = admitted[0]

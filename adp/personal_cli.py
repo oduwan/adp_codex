@@ -420,10 +420,13 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
             from .personal_track_cli import dispatch
             if transport is None and action in ("track-preview", "track-enroll", "track-status", "next-preview", "next"):
                 transport, ci_transport = _read_transports(discovery_token(getattr(args, "token_env", "GH_TOKEN")))
-            result = dispatch(args, retained(args), transport=transport, ci_transport=ci_transport,
+            personal = retained(args)
+            result = dispatch(args, personal, transport=transport, ci_transport=ci_transport,
                 publication_transport=publication_transport, runtime=runtime, clock=clock)
             report.update(result)
             assert_public(report)
+            if (action in ('completion-preview','report-preview') and personal.intent['kind'] != 'ACCOUNTING_EPISODE'
+                    and 'execution_semantics' in personal.plan):report['mode'] = 'MUTATING'
             return report, 0 if report["status"] in ("TRACK_PROPOSED", "TRACK_ENROLLED", "COMPLETE", "ACTIVE_ORIGINAL", "NEXT_SCOPE_REQUIRED",
                 "COMPLETION_PROPOSED", "ACCEPTED_COMPLETION", "REPORT_PROPOSED", "REPORTED", "NOT_DELEGATED",
                 "NEXT_PROPOSED", "NEXT_PROPOSED_RETAINED", "NEXT_ALREADY_ENROLLED", "NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED") else 4
@@ -440,11 +443,14 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                 "NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED", "NEXT_ALREADY_ENROLLED", "COMPLETE", "WAITING_HUMAN_APPROVAL", "NOT_DELEGATED") else 4
         if action in PRODUCT:
             from .personal_product_cli import dispatch
-            result = dispatch(args, retained(args), runtime=runtime, clock=clock, transport=publication_transport)
+            personal = retained(args)
+            result = dispatch(args, personal, runtime=runtime, clock=clock, transport=publication_transport)
             report.update(result)
             assert_public(report)
-            if action in ('ci-preview', 'product-preview') and report['status'] == 'ADVANCE_PROPOSED':report['mode'] = 'MUTATING'
-            return report, 0 if report["status"] in ("ADVANCE_PROPOSED", "PR_PROPOSED", "PR_PRESENT", "CI_PROPOSED", "PASS", "NOT_REQUIRED", "REVIEW_PROPOSED", "CORRECT_PROPOSED", "PRODUCT_REVIEWED", "CORRECTED_REQUIRES_NEW_PUBLICATION", "MERGE_PROPOSED", "MERGED_DELEGATED_VERIFIED", "MERGED_EXTERNALLY_VERIFIED", "PR_DRAFT", "WAITING_HUMAN_APPROVAL") else 4
+            if (action in ('ci-preview','product-preview','pr-preview','merge-preview')
+                    and personal.intent['kind'] != 'ACCOUNTING_EPISODE' and 'execution_semantics' in personal.plan):
+                report['mode'] = 'MUTATING'
+            return report, 0 if report["status"] in ("CONTINUATION_PROPOSED", "ADVANCE_PROPOSED", "PR_PROPOSED", "PR_PRESENT", "CI_PROPOSED", "PASS", "NOT_REQUIRED", "REVIEW_PROPOSED", "CORRECT_PROPOSED", "PRODUCT_REVIEWED", "CORRECTED_REQUIRES_NEW_PUBLICATION", "MERGE_PROPOSED", "MERGED_DELEGATED_VERIFIED", "MERGED_EXTERNALLY_VERIFIED", "PR_DRAFT", "WAITING_HUMAN_APPROVAL") else 4
         if action in PUBLICATION:
             from .personal_publication import PersonalPublication
             personal = retained(args)

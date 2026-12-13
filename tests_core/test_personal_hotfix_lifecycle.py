@@ -4,6 +4,7 @@ No live model/provider/pilot qualification is claimed by these fixtures.
 """
 from copy import deepcopy
 import time
+import traceback
 import unittest
 from unittest.mock import patch
 
@@ -24,6 +25,7 @@ class PersonalHotfixLifecycleTests(unittest.TestCase):
     effect = ('--authorize-memory-write','--assume-administrative-quiescence','--confirm-project-rules')
 
     def setUp(self):
+        self.rejections=[]
         self.f=consumers.TrackHistoryConsumers('runTest');self.f.setUp();self.addCleanup(self.f.doCleanups)
         self.owners=[]
         for cls in (PersonalPublication,PersonalProduct):
@@ -41,14 +43,20 @@ class PersonalHotfixLifecycleTests(unittest.TestCase):
         return owners[0].write_authorized()
 
     def command(self,verb,*extra):
+        import adp.personal_cli as cli
         f=self.f
         args=parser().parse_args(['codex',verb,'--personal','--repo',str(f.a),'--remote','forge',
             '--directory',str(f.personal.directory),*extra])
-        return run(args,transport=f.transport,runtime=f.runtime,clock=lambda:f.now,publication_transport=f.http)
+        causal=cli.causal_details
+        def retained(error):
+            self.rejections.append((verb,type(error).__name__,str(error),traceback.format_tb(error.__traceback__)))
+            return causal(error)
+        with patch.object(cli,'causal_details',retained):
+            return run(args,transport=f.transport,runtime=f.runtime,clock=lambda:f.now,publication_transport=f.http)
 
     def ok(self,verb,*extra,status):
         result,code=self.command(verb,*extra)
-        self.assertEqual((code,result['status']),(0,status),result)
+        self.assertEqual((code,result['status']),(0,status),(result,self.rejections[-3:]))
         return result
 
     def reopen(self):
@@ -80,9 +88,10 @@ class PersonalHotfixLifecycleTests(unittest.TestCase):
 
     def reviewed(self):
         self.create_pr()
-        p=self.ok('ci-preview',status='CI_PROPOSED')
+        self.current_authority()
+        p=self.ok('ci-preview',status='ADVANCE_PROPOSED')
         self.ok('check-ci','--reviewed',p['approval'],'--authorize-execution',status='NOT_REQUIRED')
-        p=self.ok('product-preview','--for-operation','review',status='REVIEW_PROPOSED')
+        p=self.ok('product-preview','--for-operation','review',status='ADVANCE_PROPOSED')
         self.ok('product-resume','--for-operation','review','--reviewed',p['approval'],
             '--authorize-execution',status='PRODUCT_REVIEWED')
         self.reopen()
