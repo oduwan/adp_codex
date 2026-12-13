@@ -2,10 +2,14 @@
 
 Personal publication, Product and track commands retain the existing bounded
 operation summaries in `private/runtime-diagnostics.json` of the already
-authenticated enrollment. This is one **latest invocation projection**, replaced
-on the next invocation, never an action journal, acceptance record or authority
-input. It is not portable memory or a GitHub product comment. Keep a private
-copy and its returned SHA256 when retaining an unsuccessful invocation.
+authenticated enrollment. The latest invocation projection is replaced on the
+next non-status invocation; its exact returned SHA256 also addresses one of at
+most 16 private `runtime-diagnostics/<sha256>.json` records. The immediate previous
+latest and new record are protected while older records are evicted. Neither
+location is an action journal, acceptance record or authority input. It is not
+portable memory or a GitHub product comment. See the owning
+[retention and settlement contract](CAUSAL_DIAGNOSTICS.md#private-retention-and-settled-nonexecution-154)
+for eviction, nonpersisted status receipts and compatible exit-4 nonexecution.
 
 The CLI reports `runtime_diagnostics` as RETAINED or UNAVAILABLE. If no protected
 enrollment has already been authenticated, it makes no destination or additional
@@ -32,8 +36,9 @@ and settlement are distinct observations. Missing markers prove no absence.
 
 RETURNED is a scope outcome, **not PASS**. An observed inner refusal can be
 translated by an existing read/recovery adapter to UNKNOWN; it is retained as an
-observation, not promoted to the final exception's cause. Only a propagated typed
-budget refusal has a final known code. Time/count co-exhaustion, operation time,
+observation, not promoted to the final exception's cause. A propagated explicitly
+classified source predicate can retain a safe final cause and phase; arbitrary
+exceptions remain UNKNOWN. Time/count co-exhaustion, operation time,
 individual request deadline and validated consent expiry have distinct codes.
 Expired derived allowances or arbitrary product exceptions remain UNKNOWN unless
 their actual source establishes a more precise cause. The A3 historical exception

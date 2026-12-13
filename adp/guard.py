@@ -30,6 +30,7 @@ class GuardRefusal(Conflict):
     def __init__(self, decision: Decision):
         self.decision = decision
         super().__init__(decision.reason)
+        self.causal = (("reason", "PROGRESS_GUARD_STOPPED"), ("phase", "ADMISSION"), ("causal_clock", "NONE"))
 
 
 class ProgressGuard:

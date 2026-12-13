@@ -647,28 +647,32 @@ class PersonalPublication:
             return False
 
     def validate_proof(self, body, *, _row=None):
+        from .runtime_limits import causal_require
         fields(body, "purpose subject kind payload principal approval generation")
         row = self.record() if _row is None else _row
         durable = self.c.recoverable() and body['approval'] == decision_token(row['view'], row['credential_binding'])
-        require((body['approval'] == row['approval'] or durable)
+        causal_require((body['approval'] == row['approval'] or durable)
                 and body['generation'] == row['view']['generation'], 'Publication proof belongs to another consent')
         if not (body['kind'] == 'attempt' and body['purpose'] == 'settlement'):
             window = self.window(row)
-            require((not durable or self._current is not None)
+            now = self.clock()
+            causal_require((not durable or self._current is not None)
                 and body['approval'] == (decision_token(window, row['credential_binding']) if self._current is not None else row['approval'])
-                and window['issued_at'] <= self.clock() < window['expires_at'], 'Current publication admission is missing or expired')
+                and window['issued_at'] <= now < window['expires_at'], 'Current publication admission is missing or expired',
+                reason='CONSENT_EXPIRED' if now >= window['expires_at'] else 'AUTHORIZATION_UNVERIFIED',
+                clock='CONSENT_UTC', invariant='CONSENT_VALIDITY')
         purpose, subject, payload = body["purpose"], body["subject"], body["payload"]
         kind = body["kind"]
         if kind == 'attempt':
-            require(payload['action_id'] == row['action_id'], 'Publication transition names another current attempt')
+            causal_require(payload['action_id'] == row['action_id'], 'Publication transition names another current attempt')
             self.journal.effect_transition(self.guard, self.service, purpose, subject, payload)
         elif kind == "admission":
-            require(purpose == "admission" and payload == data(self.specification)
+            causal_require(purpose == "admission" and payload == data(self.specification)
                     and subject == self.guard.admission_subject(self.c.task_id, self.specification), "Unapproved publication requirement")
         elif kind == "source":
             source = typed(SourceClaim, payload["source"])
             snapshot = typed(RepositorySnapshot, payload["snapshot"])
-            require(source.evidence is None and source.rules == self.rules()
+            causal_require(source.evidence is None and source.rules == self.rules()
                     and purpose == "policy/" + source.kind.lower()
                     and subject == PolicyProvider(None).source_subject(source, snapshot)
                     and (source.kind == SourceKind.OPERATOR and source.reference == "personal:exact-publication-policy"
@@ -678,21 +682,21 @@ class PersonalPublication:
         elif kind == "protection":
             protection = typed(Protection, payload["protection"])
             snapshot = typed(RepositorySnapshot, payload["snapshot"])
-            require(purpose == "policy/protection" and protection.evidence is None
+            causal_require(purpose == "policy/protection" and protection.evidence is None
                     and protection.ref == self.target.ref and protection.revision == row["view"]["expected_old"]
                     and protection.known and protection.push_allowed and not protection.merge_allowed
                     and not protection.checks and not protection.unsupported
                     and subject == PolicyProvider(None).protection_subject(protection, snapshot), "Unqualified native feature protection")
         elif kind == "operation":
             plan = typed(Plan, payload)
-            require(purpose == "policy/operation" and subject == PolicyProvider.authorization_subject(plan, Qualifications())
+            causal_require(purpose == "policy/operation" and subject == PolicyProvider.authorization_subject(plan, Qualifications())
                     and plan.policy_effect == Effect.ALLOW and plan.request.operation == Operation.PUSH
                     and plan.task.repository_id == self.personal.repository_id and plan.task.task_id == self.c.task_id
                     and plan.task.revision == row["view"]["revision"] and plan.task.source_ref == self.target.ref
                     and plan.target_ref == self.target.ref and plan.expected_target == row["view"]["expected_old"], "Publication operation differs from exact consent")
         else:
             raise ADPError("Unsupported publication proof")
-        require(body["principal"] == "personal:operator", "Unqualified publication principal")
+        causal_require(body["principal"] == "personal:operator", "Unqualified publication principal")
 
     def initialize(self, *, reserve=True):
         row = self.live()
@@ -821,7 +825,9 @@ class PersonalPublication:
     def stopped(self, row):
         facts = self.journal.settle_effect(row['action_id'],self.guard,self.service,self.attempt_proof)
         return dict(status='NETWORK_ATTEMPT_STOPPED' if self.guard.retryable(facts) else 'NETWORK_UNRESOLVED',
-            attempt=facts['attempt'],facts=facts,product_acceptance='NOT_ACCEPTED')
+            attempt=facts['attempt'],facts=facts,product_acceptance='NOT_ACCEPTED',
+            factual_settlement='RECORDED',
+            operation_succeeded=False if facts['effect'] in ('NONE', 'ABSENT', 'REJECTED') else None)
 
     def retain_observation(self, observation):
         row = self.record()

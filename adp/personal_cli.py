@@ -254,8 +254,58 @@ def _measured_run(args, capture, *, transport, ci_transport, runtime, clock, pub
             result[0]["runtime_diagnostics"] = diagnostic
 
 
+DIAGNOSTIC_RECORD_LIMIT = 16  # Same small tail as request/refusal diagnostics, not runtime policy.
+
+
+def _retain_diagnostic(state, payload):
+    """Existing private diagnostic owner; no reader in execution or recovery.
+
+    Protect the previous latest and new bytes before replacing latest. Evict
+    older records first, so even interrupted writes cannot grow the archive.
+    Any failure is caught by the observational caller, never by an effect owner.
+    """
+    import os
+    import re
+    from .config import safe_path
+    from .personal_storage import LIMIT, create_private, evidence_identity
+    from .storage import atomic
+
+    def read(path):
+        evidence_identity(path)  # Existing owned, protected, bounded regular file.
+        with path.open('rb') as stream:
+            raw = stream.read(LIMIT + 1)
+        require(len(raw) <= LIMIT, 'Oversized private diagnostic')
+        return raw
+
+    latest = safe_path(state / 'runtime-diagnostics.json')
+    previous = read(latest) if latest.exists() else None
+    retained = {hashlib.sha256(raw).hexdigest() + '.json': raw for raw in
+        ((previous, payload) if previous is not None else (payload,))}
+    archive = safe_path(state / 'runtime-diagnostics')
+    create_private(archive)
+    entries = []
+    with os.scandir(archive) as directory:
+        for entry in directory:
+            require(len(entries) < DIAGNOSTIC_RECORD_LIMIT and re.fullmatch(r'[0-9a-f]{64}\.json', entry.name),
+                'Unexpected private diagnostic inventory')
+            path = safe_path(archive / entry.name)
+            evidence_identity(path)
+            entries.append(path)
+    evictable = sorted((p for p in entries if p.name not in retained), key=lambda p: (p.stat().st_mtime_ns, p.name))
+    count = len(set(p.name for p in entries) | retained.keys())
+    for path in evictable[:max(0, count - DIAGNOSTIC_RECORD_LIMIT)]:
+        path.unlink()
+    for name, raw in retained.items():
+        path = archive / name
+        if path.exists():
+            require(read(path) == raw, 'Diagnostic digest collision or altered record')
+        else:
+            atomic(path, raw, replace=False)
+    atomic(latest, payload)
+
+
 def _retain_measurements(personal, capture, elapsed, *, command=None):
-    """Replace one private bounded projection; never consumed as authority.
+    """Retain bounded private digest-addressable projections, never authority.
 
     Only the already authenticated enrollment is used. No extra project,
     credential, Memory or network observation is made to retain diagnostics.
@@ -263,10 +313,8 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
     if personal is None:
         return {"status": "UNAVAILABLE", "reason": "NO_VALIDATED_PRIVATE_DESTINATION"}
     try:
-        from .config import safe_path
         from .personal_storage import LIMIT, private_directory
         from .schema import encode
-        from .storage import atomic
         # Only source-owned labels are retained; arbitrary exception/config
         # strings, endpoints, Worker content and credentials are never copied.
         names = {"network", "network.request", "network.inspect_ref", "network.upload", "http.request", "discovery", "enrollment.selection",
@@ -315,6 +363,7 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
                 outcome=raw["outcome"] if raw["outcome"] in ("RETURNED", "ERROR") else "UNKNOWN",
                 failure_stage=raw["failure_stage"] if raw["failure_stage"] in work else None,
                 final_refusal=raw["final_refusal"] if raw["final_refusal"] in reasons else None,
+                terminal_cause=causal_details(tuple(raw["terminal_cause"].items())) if raw.get("terminal_cause") else None,
                 failure_stage_role="FIRST_OBSERVED_EXCEPTION_SPAN",
                 terminal_request_ordinal=number(raw["terminal_request_ordinal"]) if raw.get("terminal_request_ordinal") is not None else None,
                 terminal_last_reached_stage=raw.get("terminal_last_reached_stage") if raw.get("terminal_last_reached_stage") in REQUEST_STAGES else None,
@@ -345,12 +394,12 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
                 body["operations_dropped"] += 1
         private_directory(personal.state)
         if command not in STATUSES:
-            atomic(safe_path(personal.state / "runtime-diagnostics.json"), payload)
+            _retain_diagnostic(personal.state, payload)
         result = {"status": "OBSERVED_NOT_PERSISTED" if command in STATUSES else "RETAINED", "sha256": hashlib.sha256(payload).hexdigest(),
             "operations": len(records), "truncated": body["truncated"]}
         if records:
             last = records[-1]
-            result["last_operation"] = {k: last[k] for k in ("name", "outcome", "final_refusal", "observed_refusals",
+            result["last_operation"] = {k: last[k] for k in ("name", "outcome", "final_refusal", "terminal_cause", "observed_refusals",
                 "terminal_request_ordinal", "terminal_last_reached_stage", "request_attempts", "transport_calls",
                 "requests_remaining", "operation_remaining_seconds")}
             result["last_operation"]["stop_observations"] = {k: last["boundaries"].get(k, 0)
@@ -593,7 +642,8 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
             "subreason": "UNKNOWN", "operation": operation,
             "action": "Reconcile the exact original plan, source, private state, permissions and retained receipts; do not reset or retry unknown effects."}])
         report["result"] = known_result(error)
-        reason = getattr(error, "reason", None)
+        cause = causal_details(error)
+        reason = (cause or {}).get("reason")
         if type(reason) is str and reason in DIAGNOSTIC_REASONS:
             report["blockers"] = [{"code": reason,
                 "action": "Preserve the original intent and limits. Inspect the original stop/delivery evidence; do not repeat an uncertain effect.",

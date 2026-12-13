@@ -479,6 +479,26 @@ For the existing independently signed backend, keep the following flow:
 
 ## Status, diagnostics and execution
 
+For a RETAINED `runtime_diagnostics.sha256`, the authenticated enrollment's private
+`runtime-diagnostics/<sha256>.json` contains the exact diagnostic bytes; the latest
+projection remains `runtime-diagnostics.json`. The fixed 16-record private tail
+protects the previous latest and immediate reconciliation record while evicting
+older records. Keep authorized longer-lived evidence privately; never publish
+raw private diagnostics. Status is OBSERVED_NOT_PERSISTED and overwrites neither
+record. UNAVAILABLE diagnostics change no authority, settlement or exit code.
+Use the returned safe terminal cause/phase; unknown errors stay UNKNOWN. Missing
+events and diagnostic files never prove nonlaunch or authorize recovery.
+
+`factual_settlement: RECORDED` with `operation_succeeded: false` and original
+NOT_DISPATCHED / NOT_STARTED / NONE / NOTRUN means local accounting succeeded
+without publication. Exit 4 remains compatible with NETWORK_ATTEMPT_STOPPED;
+do not repeat reconciliation just because of that code. Inspect canonical/native
+facts, Guard and current authority for a separately approved eligible successor.
+Recorded unknown effects (`operation_succeeded: null`) retain their fences.
+The overwritten original full pilot PUSH diagnostic is unavailable; do not
+reconstruct it and describe that reconstruction as authentic evidence. Follow
+the owning [diagnostic contract](../../docs/operations/CAUSAL_DIAGNOSTICS.md).
+
 Use `adp codex status`, `doctor`, `preview`, or `reconnect` with the same
 project and existing `--directory` and `--operator-trust`. These commands
 preserve memory and ownership. A matched checkpoint says nothing about

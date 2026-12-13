@@ -7,7 +7,54 @@ The operator may select a fresh request ceiling through 60 seconds; retained
 consent still tightens that setting. `network.stop_boundary` now measures the
 existing local hazard-file durability work inside the original request deadline.
 The exact original causes of A2's earlier status refusal, A3 and Pilot B remain
-UNKNOWN; a prospective control cannot reconstruct them.
+UNKNOWN; a prospective control cannot reconstruct them. The overwritten original
+full pilot PUSH diagnostic is unavailable. These prospective controls do not
+reconstruct or replace authentic historical evidence.
+
+## Private retention and settled nonexecution (#154)
+
+An authenticated enrollment keeps the latest projection at
+`private/runtime-diagnostics.json`. A RETAINED receipt's `sha256` also addresses
+the exact bytes at `private/runtime-diagnostics/<sha256>.json`. This private
+diagnostic owner retains at most **16 distinct records**, each within the existing
+131072-byte limit. Sixteen matches the small request/refusal tail; it is a fixed
+diagnostic bound, not a configurable execution policy or permanent archive.
+Before replacing latest, retention preserves its original bytes and the new
+record. Older records are evicted by file modification time (name breaks ties),
+excluding those two records. Later invocations can eventually evict either;
+retain an independently authorized private copy if longer history is needed.
+Interrupted or failed retention may leave partial private copies and returns
+UNAVAILABLE; it never replaces execution truth, masks an operation's exception,
+changes its exit code, grants authority or causes a retry. The ordinary owning
+foreground-invocation discipline still applies. No diagnostic is a recovery
+prerequisite, nonlaunch proof, or input to execution/settlement.
+
+Status receipts remain `OBSERVED_NOT_PERSISTED`: their digest describes the
+returned observation, not an archived record. Status creates no diagnostic
+archive, replaces no latest file, and evicts nothing. Failure and reconciliation
+records independently identify their command and actual scope outcome. RETURNED
+means the scope returned; it does not mean that publication succeeded.
+
+An original settled effect result explicitly reports
+`factual_settlement: RECORDED` after canonical factual accounting returns.
+`operation_succeeded: false` with NOT_DISPATCHED / NOT_STARTED / NONE / NOTRUN
+means publication did not occur. The compatible exit code remains **4** for
+`NETWORK_ATTEMPT_STOPPED`; this does not request another reconciliation.
+Inspect the authentic facts and current Guard/authority before proposing an
+eligible successor. A result without recorded settlement, an unresolved effect,
+or pending accounting has no such completion claim. For unknown/conflicting
+effects, `operation_succeeded` is null; recorded uncertainty is not success,
+quiescence or retry authority. Publication presence still is not acceptance.
+
+Explicit publication proof predicates, execution-consent admission, Guard
+refusal and resource predicates carry fixed safe cause/phase/clock labels.
+`terminal_cause` in the private operation and public last-operation summary is
+the sanitized cause associated with the propagated exception. PROOF, ADMISSION
+and BUDGET are source-owned phases, separate from a measured work span or last
+request event. Reporting labels preserve the original exception class and
+transport flags; in particular a labelled ordinary ADPError does not become an
+AuthorizationPredicate or typed nonlaunch proof. Unknown helper exceptions are
+not classified by their text, a missing event or an earlier caught failure.
 
 ## Causal boundaries
 

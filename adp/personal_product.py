@@ -1002,7 +1002,9 @@ class PersonalProduct:
                 if self.c.recoverable():self.c.factual()
                 run['coordination'] = None;self.c.save(run,_factual=self.c.recoverable())
         return dict(status='NETWORK_ATTEMPT_STOPPED' if safe else 'NETWORK_UNRESOLVED',facts=facts,
-            attempt=facts['attempt'],product_acceptance='NOT_ACCEPTED')
+            attempt=facts['attempt'],product_acceptance='NOT_ACCEPTED',
+            factual_settlement='RECORDED',
+            operation_succeeded=False if facts['effect'] in ('NONE', 'ABSENT', 'REJECTED') else None)
 
     def provider(self, permit, request):
         v = self.live()

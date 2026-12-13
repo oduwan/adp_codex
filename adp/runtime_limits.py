@@ -444,7 +444,7 @@ REQUEST_STAGES = frozenset({"request.admitted", "request.refused", "transport.en
 ROUTE_CATEGORIES = frozenset({"GRAPHQL", "ACCOUNT", "GIT_OBJECT", "COMMENT", "PULL", "ISSUE", "RULE", "REF", "CHECK", "REPOSITORY", "UNKNOWN"})
 AUTHORIZATION_INVARIANTS = frozenset({"INVOCATION", "HISTORY_IDENTITY", "PRIVATE_INTENT", "CANONICAL_OWNER", "CANONICAL_SUBJECT",
     "SUBMITTED_CLAIM", "REQUEST_BOUNDARY", "RESOURCE_BINDING", "CREDENTIAL_BINDING", "CONSENT_VALIDITY", "CALLBACK_DENIED"})
-CAUSAL_PHASES = frozenset({"WRITE_AUTHORIZATION", "CREDENTIAL", "HTTP_LAUNCH", "REF_DISPATCH", "ACCOUNTING"})
+CAUSAL_PHASES = frozenset({"WRITE_AUTHORIZATION", "CREDENTIAL", "HTTP_LAUNCH", "REF_DISPATCH", "ACCOUNTING", "PROOF", "ADMISSION", "BUDGET"})
 CAUSAL_CLOCKS = frozenset({"OPERATION_MONOTONIC", "TASK_ACTIVE", "ATTEMPT_MONOTONIC", "CONSENT_UTC", "NONE"})
 
 
@@ -457,6 +457,21 @@ class AuthorizationPredicate(ADPError):
         self.reason = "AUTHORIZATION_UNVERIFIED"
         self.boundary = request_boundary()
         self.causal = (("reason", self.reason), ("invariant", invariant), ("phase", phase), ("causal_clock", clock))
+
+
+def causal_require(condition, message, *, reason="AUTHORIZATION_UNVERIFIED", phase="PROOF", clock="NONE", invariant="CANONICAL_SUBJECT"):
+    """Label an explicit rejection without changing ordinary ADPError semantics.
+
+    Reporting metadata is never the transport's typed nonlaunch proof. Unknown
+    helper exceptions are deliberately not caught or classified here.
+    """
+    if not condition:
+        if reason not in DIAGNOSTIC_REASONS or phase not in CAUSAL_PHASES or clock not in CAUSAL_CLOCKS or invariant not in AUTHORIZATION_INVARIANTS:
+            raise ValueError("Unsupported diagnostic classification")
+        error = ADPError(message)
+        error.causal = (("reason", reason), ("phase", phase), ("causal_clock", clock), ("invariant", invariant))
+        observe_refusal(error)
+        raise error
 
 
 def authorization_require(condition, message, invariant, *, clock="NONE", phase="WRITE_AUTHORIZATION"):
@@ -498,7 +513,7 @@ def causal_details(value):
         raw = value if type(value) is tuple else getattr(value, "causal", None)
         if raw is None:
             raw = tuple((name, getattr(value, name, None)) for name in
-                ("reason", "request_ordinal", "last_reached_stage", "http_status"))
+                ("reason", "request_ordinal", "last_reached_stage", "http_status", "phase", "causal_clock"))
         keys = {"reason", "request_ordinal", "last_reached_stage", "http_status", "stop_disposition", "method", "route_category", "clock",
             "deadline_seconds", "elapsed_seconds", "request_remaining_seconds", "operation_remaining_seconds", "invariant", "phase", "causal_clock"}
         if (type(raw) is not tuple or len(raw) > len(keys) or any(type(p) is not tuple or len(p) != 2 or type(p[0]) is not str for p in raw)
@@ -536,6 +551,11 @@ class BudgetRefusal(ADPError):
         super().__init__(message)
         self.reason = code if type(code) is str and code in BUDGET_REFUSALS else "UNKNOWN"
         self.request_ordinal = (current_request() or {}).get("ordinal")
+        self.phase = "BUDGET"
+        self.causal_clock = ("CONSENT_UTC" if self.reason == "CONSENT_EXPIRED" else
+            "TASK_ACTIVE" if self.reason == "TASK_TIME_EXHAUSTED" else
+            "ATTEMPT_MONOTONIC" if self.reason in {k + "_TIME_EXHAUSTED" for k in ("LOCAL", "WORKER", "CLEANUP", "PREPARATION")} else
+            "OPERATION_MONOTONIC")
 
 
 def _refuse(budget, code, message, *, transport_stopped=None):
@@ -581,6 +601,7 @@ class Budget:
     request_records: int = 0
     terminal_request_ordinal: int | None = None
     terminal_last_reached_stage: str | None = None
+    terminal_cause: dict | None = None
 
     def __post_init__(self):
         if self.request_seconds is None:
@@ -641,6 +662,7 @@ class Budget:
                 "failure_stage_role": "FIRST_OBSERVED_EXCEPTION_SPAN",
                 "terminal_request_ordinal": self.terminal_request_ordinal,
                 "terminal_last_reached_stage": self.terminal_last_reached_stage,
+                "terminal_cause": self.terminal_cause,
                 "boundaries": dict(self.boundaries),
                 "requests": tuple(self.requests), "request_records_dropped": max(0, self.request_records - len(self.requests)),
                 "request_latencies_seconds": tuple(self.latencies),
@@ -664,7 +686,7 @@ def current_request():
 def observe_refusal(error, *, budget=None):
     """An observed typed cause is not necessarily the terminal operation cause."""
     budget = current_budget() if budget is None else budget
-    reason = getattr(error, "reason", None)
+    reason = (causal_details(error) or {}).get("reason")
     if budget is not None and type(reason) is str and reason in DIAGNOSTIC_REASONS and getattr(error, "_diagnostic_budget", None) is not budget:
         budget.refusals.append(reason); budget.refusal_count += 1
         error._diagnostic_budget = budget
@@ -809,6 +831,7 @@ def operation_scope(settings, *, name="network", seconds=None, budget=None, meas
         if root and details.get("reason") in DIAGNOSTIC_REASONS:
             current.final_refusal = details["reason"]
         if root:
+            current.terminal_cause = details or None
             current.terminal_request_ordinal = details.get("request_ordinal")
             current.terminal_last_reached_stage = details.get("last_reached_stage")
         raise
