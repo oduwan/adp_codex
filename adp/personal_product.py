@@ -636,13 +636,13 @@ class PersonalProduct:
     def original(self, *, _capture=None, _qualified=None, _dispatch=False):
         return self.publication.original(_capture=_capture, _qualified=_qualified, _dispatch=_dispatch)
 
-    @measured("product.facts")
     @staticmethod
     def material_policy(c):
         if not c.recoverable():return False
         row = PersonalProduct.retained_record(c)
         return row is None or not row['intents'] or 'material' in row['intents'][0]['view']['facts']['policy']
 
+    @measured("product.facts")
     def facts(self, *, merge=False):
         p = self.personal.plan
         repo = {}
@@ -1663,7 +1663,8 @@ class PersonalProduct:
         with self.service.bounded():
             facts = self.facts()
             require(facts["policy"] == v["facts"]["policy"] and facts["base_sha"] == v["facts"]["base_sha"], "CI project policy/base changed")
-            self.pull(expected_base=v["facts"]["base_sha"])
+            item = self.pull(allow_merged=True)
+            require(item['base']['sha'] == v['facts']['base_sha'] or item['merged'],'Current unmerged PR base changed')
             self.charge_ci(entry)  # Every admitted required-CI disposition has one durable charge.
             if not v["facts"]["checks"]:
                 require(not self.personal.plan["required_check_names"], "Unknown original check requirements")
@@ -2204,6 +2205,8 @@ class PersonalProduct:
                     try:
                         self.qualified(); self.verify_review()
                         facts = self.facts(merge=True)
+                        require(github_ci_required(self.personal.plan) or not facts['policy']['checks'],
+                            'Native required CI cannot be waived at manual acceptance')
                         require(manual_method in facts['methods'],'Current project forbids the observed merge method')
                         self.native_reviews(item,facts)
                         qualified = True
