@@ -179,7 +179,8 @@ is ordinal two of three. Original Workers, role charges, reviewed SHA/tree,
 native claims/receipts and all original facts remain intact. PRESENT/lost-response
 recovery adopts the original effect without another mutation; unknown stop/effect
 remains fenced. Reconciliation precedes any new machine admission and requires
-no renewed execution consent or task time.
+no renewed execution consent or remaining task allowance. Actual cleanup/readback
+stays chargeable under its original owner; known settled replay needs no HTTP.
 
 Enclosing execution authority is separate. A publication approval never renews
 an expired personal grant. Use the existing supported local sequence on the same
@@ -201,6 +202,11 @@ completed applicable Workers, without repeating them. An existing durable pc2
 grant instead returns `PREVIEW`; consume only that ordinary execution approval.
 This current admission can refresh its finite machine grant under the unchanged
 pc2 decision. An unchanged publication answer remains usable after that refresh.
+An interruption after the existing successor selector is saved but before its
+canonical declaration is also nonexecution. Continuation authenticates that
+selector only through its original logical predecessor and positive retryable
+settlement, without declaring or admitting the successor. A missing arbitrary
+selector or unknown/unsettled parent cannot use this path.
 Use the existing explicit `--seconds` option only to select a continuation duration;
 it never replenishes cumulative task time.
 

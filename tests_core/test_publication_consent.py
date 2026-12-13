@@ -8,7 +8,7 @@ from adp.cli import parser
 from adp.discovery_schema import digest
 from adp.discovery_github import Response
 from adp.errors import ADPError
-from adp.execution_memory import invocation_lock
+from adp.execution_memory import ExecutionJournal, invocation_lock
 from adp.execution_ports import UnconfirmedValidation
 from adp.git import value
 from adp.guard_types import Attestation
@@ -161,6 +161,36 @@ class PublicationConsentTests(unittest.TestCase):
         f.reopen(); self.assertEqual(f.c.workers.records(),workers); self.assertEqual(f.c.revision(),sha)
         self.assertEqual(f.clock()['allowance_ms'],parked['allowance_ms'])
         self.assertLess(f.clock()['charged_ms'],parked['allowance_ms'])
+        self.assertEqual(sum(kind=='ref' for kind,_ in f.http.server.mutations),1)
+
+    def test_expired_authority_recovers_only_authentic_undeclared_successor(self):
+        f=self.f; pub,old_approval,old_row,old_action=self.settled_original()
+        workers=deepcopy(f.c.workers.records()); sha=f.c.revision(); proposal=self.proposal()
+        with patch.object(ExecutionJournal,'declare_effect',side_effect=OSError('Controlled original selector/declaration gap')):
+            stopped,code=f.invoke(proposal['approval'])
+        self.assertEqual((code,stopped['status']),(4,'BLOCKED'),stopped)
+        pub=f.reopen(); cursor=deepcopy(pub.record()); before=f.c.memory.observation()
+        self.assertNotEqual(cursor['action_id'],old_row['action_id'])
+        self.assertNotIn(cursor['action_id'],before['state']['execution']['actions'])
+        self.assertEqual(pub.journal.effect_row(old_row['action_id']),old_action)
+        f.now+=10000
+        # A corrupt private selector is negative fixture input, never a repair
+        # or authority source. Restore only this disposable fixture's exact bytes.
+        pub.save({**cursor,'action_id':'e'*64})
+        denied,code=self.command('status','--for-operation','resume','--seconds','3600')
+        self.assertEqual((code,denied['status']),(4,'BLOCKED'),denied)
+        f.reopen(); self.assertEqual(f.c.memory.observation(),before)
+        pub=f.reopen(); pub.save(cursor)
+        with patch.object(f.runtime,'dispatch',side_effect=AssertionError('Retain completed Workers')):
+            self.current_authority()
+            current=self.proposal(); published,code=f.invoke(current['approval'])
+        self.assertEqual((code,published['status']),(0,'PUBLISHED_UNACCEPTED'),published)
+        pub=f.reopen(); self.assertEqual(pub.record()['action_id'],cursor['action_id'])
+        self.assertEqual(pub.journal.effect_row(old_row['action_id']),old_action)
+        self.assertEqual((pub.record()['view'],pub.record()['approval']),(old_row['view'],old_approval))
+        _,_,guard=pub.guard._snapshot(f.c.task_id,cursor['requirement'])
+        self.assertEqual(guard['last']['settlement']['lineage']['ordinal'],2)
+        self.assertEqual(f.c.workers.records(),workers); self.assertEqual(f.c.revision(),sha)
         self.assertEqual(sum(kind=='ref' for kind,_ in f.http.server.mutations),1)
 
     def test_current_credential_scope_and_native_permissions_refuse_stale_answer(self):
