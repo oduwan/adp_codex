@@ -283,6 +283,8 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual((code,result['status']),(4,'BLOCKED'),result)
         original=read_private(f.personal.state/'next-intent.json')
         self.assertIsNone(f.c.memory.observation()['state']['owner'])
+        effects=deepcopy(f.http.effects)
+        f.all_comments.clear()  # A later external deletion cannot revoke the admitted transfer.
         f.now=original['view']['plan']['window']['expires_at']+1000
         self.reopen()
         result=self.ok('next',*execute,status='NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
@@ -291,4 +293,5 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
         self.assertFalse(before['tasks']);self.assertIsNone(before['state']['execution'].get('personal_grant'))
         self.ok('next',*execute,status='NEXT_ALREADY_ENROLLED')
         self.assertEqual(child.memory().observation(),before)
-        self.assertEqual(f.c.workers.records(),workers);self.assertEqual(len(f.all_comments),1)
+        self.assertEqual(f.c.workers.records(),workers);self.assertEqual(f.http.effects,effects)
+        self.assertEqual(len(f.all_comments),0)

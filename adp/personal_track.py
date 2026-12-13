@@ -1237,7 +1237,6 @@ class PersonalTrack:
                     "snapshot": retained["view"]["snapshot"], "completions": retained["view"]["completions"],
                     "recovery": "Reconnect to the original next directory/window; no new authority or budget."},
                     "approval": None, "setup_approval": None}
-            self.require_report(product,_report_transport)
             require(not self.c.episode or retained["view"]["schema_version"] == 2, "Legacy NEXT is observation-only")
             require(not self.c.episode or self.c.clock() < plan["window"]["expires_at"], "Historical NEXT window expired")
             capture = {} if self.c.episode else None
@@ -1321,7 +1320,6 @@ class PersonalTrack:
                     "directory": str(child.directory), "source": child.plan["checkout"]["head"],
                     "scope": child.plan["paths"], "window": child.plan["window"],
                     "execution": "NOT_REPEATED", "runtime_qualification": "NOTRUN"}
-            self.require_report(product,_report_transport)
             require(not self.c.episode or view["schema_version"] == 2, "Legacy NEXT is observation-only")
             if admitted:
                 current, observation, completed, capture = admitted[0]

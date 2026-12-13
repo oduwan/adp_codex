@@ -278,6 +278,12 @@ policy retains its existing warrant and strict behavior. NEXT-only preparation
 is bounded enrollment/observation under separate NEXT/setup authority, outside
 the completed Issue's execution interval; it admits no child Task or clock.
 
+Settled REPORT is checked before a fresh NEXT intent is admitted. Finishing an
+authentic retained transfer reuses that admission; it does not reread REPORT
+after parent release or treat a later removed comment as new transfer authority.
+Original child/plan/window, native scope/base/prerequisite, ownership and
+attachment checks remain in force.
+
 
 A complete REPORT reconciliation remains a local receipt replay, including after
 consent/task expiry. An interrupted, already-accounted REPORT may still need a
