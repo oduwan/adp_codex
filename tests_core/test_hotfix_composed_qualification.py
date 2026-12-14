@@ -12,6 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from adp.codex_runtime import CodexExecRuntime
 from adp.discovery_schema import digest
 from adp.execution_memory import invocation_lock
 from adp.git import value
@@ -20,7 +21,7 @@ from adp.personal_storage import load_state
 from adp.runtime_limits import RuntimeLimits, RuntimeSettings
 from adp.schema import key
 from test_personal_hotfix_lifecycle import LifecycleCLI
-from test_personal_plan_material import PlanMaterialCLI
+import test_personal_plan_material as private_plan
 
 
 CONTENT = 'qualified H6 product\n'
@@ -28,13 +29,14 @@ TICKET = 'Write product exactly as ' + repr(CONTENT) + '; preserve every other f
 
 
 class HotfixComposedQualification(LifecycleCLI, unittest.TestCase):
-    class Fixture(PlanMaterialCLI.Fixture):
+    class Fixture(private_plan.PlanMaterialCLI.Fixture):
         def setUp(self):
             super().setUp()
             self.transport.api.responses[self.prefix + '/issues/1'].body['body'] = TICKET
 
         def local_and_publish(self):
             super().local_and_publish()  # Existing port preparation only; no PUSH.
+            self.http.runtime_settings = self.http.server.runtime_settings = RuntimeSettings(RuntimeLimits(operation_timeout_seconds=300))
             self.command.write_text('''#!/usr/bin/env python3
 import json,os,subprocess,sys
 from pathlib import Path
@@ -73,7 +75,18 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.enterContext(patch('adp.runtime_limits.load_runtime_limits', return_value=settings))
         super().setUp()
         self.proofs = []
+        self.original_diagnostics = {}
         self.addCleanup(self.retain)
+
+    def reopen(self):
+        f = self.f
+        f.runtime = CodexExecRuntime(f.personal.state/'runtime', executable=str(f.command))
+        dispatch = f.runtime.dispatch
+        def launched(request, **kwargs):
+            f.requests.append(request)
+            return dispatch(request, **kwargs)
+        f.runtime.dispatch = launched
+        return super().reopen()
 
     def retain(self):
         destination = os.environ.get('ADP_HOTFIX_EVIDENCE_DIRECTORY')
@@ -81,6 +94,8 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             path = Path(destination) / self._testMethodName
             path.mkdir(mode=0o700, parents=True)
             (path / 'proof.json').write_text(json.dumps(self.proofs, indent=2) + '\n')
+            saved = path / 'original-diagnostics'; saved.mkdir(mode=0o700)
+            for sha, raw in self.original_diagnostics.items(): (saved/(sha+'.json')).write_bytes(raw)
             shutil.copytree(self.f.base, path / 'fixture', symlinks=True)
 
     def emit(self, phase, **facts):
@@ -94,6 +109,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.reopen(); workers = deepcopy(f.c.workers.records()); source = f.c.revision()
         tree = value(f.personal.feature, 'rev-parse', 'HEAD^{tree}')
         self.assertEqual(len(workers), 4)
+        self.assertEqual(len(f.requests), 4)
         self.assertEqual({w['purpose'] for w in workers}, {'original','develop','candidate','code'})
         self.assertTrue(all(w['phase']=='ACCOUNTED' and w['observation']['stopped'] for w in workers))
         self.assertEqual(len({w['observation']['context_id'] for w in workers}), 4)
@@ -104,6 +120,12 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             {'request_timeout_seconds':10,'operation_timeout_seconds':300,'request_limit':128})
         self.emit('REVIEWED', revision=source, tree=tree, workers=[w['request']['id'] for w in workers])
 
+        (f.personal.feature/'product').write_text(CONTENT+'unreviewed drift\n')
+        denied,code=self.command('publication-preview')
+        self.assertEqual((code,denied['status']),(4,'BLOCKED'),denied)
+        self.assertFalse(f.c.memory.observation()['state']['execution']['actions'])
+        self.assertEqual(f.c.workers.records(),workers);self.assertFalse(f.http.server.mutations)
+        (f.personal.feature/'product').write_text(CONTENT)  # Only this disposable fixture's bytes.
         p = self.ok('publication-preview', status='PUBLICATION_PROPOSED')
         pub = PersonalPublication(f.c, transport=f.http)
         view, _, binding = pub.proposed()
@@ -137,8 +159,14 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         archive=f.personal.state/'runtime-diagnostics'
         original_diagnostics={sha:(archive/(sha+'.json')).read_bytes() for sha in
             (failure_sha,settled['runtime_diagnostics']['sha256'])}
+        self.original_diagnostics.update(original_diagnostics)
         self.assertEqual(len(original_diagnostics),2)
         for sha,raw in original_diagnostics.items():self.assertEqual(hashlib.sha256(raw).hexdigest(),sha)
+        latest=(f.personal.state/'runtime-diagnostics.json').read_bytes()
+        status,_=self.command('status')
+        self.assertEqual(status['runtime_diagnostics']['status'],'OBSERVED_NOT_PERSISTED')
+        self.assertEqual((f.personal.state/'runtime-diagnostics.json').read_bytes(),latest)
+        for sha,raw in original_diagnostics.items():self.assertEqual((archive/(sha+'.json')).read_bytes(),raw)
         self.reopen();pub=PersonalPublication(f.c,transport=f.http)
         old_row=deepcopy(pub.record());old_action=deepcopy(pub.journal.effect_row(old_row['action_id']))
         guard=pub.guard._snapshot(f.c.task_id,old_row['requirement'])[2]
@@ -184,6 +212,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.assertEqual(guard['last']['settlement']['lineage']['ordinal'],2)
         self.assertTrue(0<action['effect']['clock']['limit_ms']<=300000)
         self.assertEqual(f.c.workers.records(),workers);self.assertEqual(f.c.record(),run)
+        self.assertEqual(len(f.requests),4)
         self.assertEqual(f.c.revision(),source);self.assertEqual(value(f.personal.feature,'rev-parse','HEAD^{tree}'),tree)
         self.assertTrue(all(path.read_bytes()==raw for path,raw in proofs.items()))
         self.assertEqual(sum(kind=='ref' for kind,_ in f.http.server.mutations),1)
@@ -199,6 +228,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         p=self.ok('product-preview','--for-operation','review',status='ADVANCE_PROPOSED')
         self.ok('product-resume','--for-operation','review','--reviewed',p['approval'],'--authorize-execution',status='PRODUCT_REVIEWED')
         self.reopen();all_workers=deepcopy(f.c.workers.records());self.assertEqual(len(all_workers),5)
+        self.assertEqual(len(f.requests),5)
         for before in workers:self.assertIn(before,all_workers)
         policy=f.product.record()['intents'][0]['view']['facts']['policy']
         self.assertEqual(policy['availability']['protection_absence'],'NOT_INDEPENDENTLY_OBSERVED')
