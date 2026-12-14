@@ -200,6 +200,9 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             ordinary=authorized['result']['execution_preview']['approval']
             self.ok('resume','--reviewed',ordinary,'--authorize-execution',status='LOCAL_DRAFT_CODE_REVIEWED')
             self.reopen();p=self.ok('publication-preview',status='PUBLICATION_PROPOSED')
+            idle=deepcopy(self.clock());f.now+=400  # Beyond the finite300s machine allowance.
+            self.assertEqual(self.clock(),idle)
+            self.assertLess(f.now,f.personal.plan['window']['expires_at'])
             again=self.ok('publication-preview',status='PUBLICATION_PROPOSED');self.assertEqual(again['approval'],p['approval'])
             self.ok('publish','--reviewed',p['approval'],'--authorize-publication','--accept-plan-unavailable',
                 '--assume-administrative-quiescence','--confirm-project-publication-rules',status='PUBLISHED_UNACCEPTED')
