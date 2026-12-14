@@ -1,5 +1,5 @@
 """H5 retained bytes and nonblocking finalization; disposable local processes only."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 import hashlib
 import json
 import os
@@ -41,8 +41,9 @@ if point=='partial':
 elif point=='complete':
     fsync=os.fsync
     def stopped(fd):
+        result=fsync(fd)
         if stat.S_ISREG(os.fstat(fd).st_mode):os._exit(72)
-        return fsync(fd)
+        return result
     storage.os.fsync=stopped
 elif point=='linked':
     link=os.link
@@ -166,7 +167,14 @@ class InterruptedDiagnosticRetentionTests(unittest.TestCase):
         self.assertEqual(child.stdout.readline(), b'LOCKED\n')
         start = time.monotonic()
         with ThreadPoolExecutor(max_workers=8) as pool:
-            receipts = list(pool.map(lambda i: self.retain(1000+i, 'UNAVAILABLE'), range(8)))
+            futures = [pool.submit(self.retain, 1000+i, 'UNAVAILABLE') for i in range(8)]
+            _, pending = wait(futures, timeout=2)
+            if pending:
+                # Release the held lock before pool shutdown even if a future
+                # regression accidentally makes diagnostic flock blocking.
+                child.kill(); child.communicate(timeout=10)
+            self.assertFalse(pending, 'Diagnostic contention waited for its owner')
+            receipts = [future.result() for future in futures]
         self.assertLess(time.monotonic() - start, 2)
         self.assertTrue(all(r['reason'] == 'DIAGNOSTIC_RETENTION_FAILED' for r in receipts))
         contender = subprocess.run(self.child('ordinary'), timeout=5, capture_output=True)
