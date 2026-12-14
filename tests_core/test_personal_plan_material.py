@@ -14,6 +14,7 @@ from test_personal_hotfix_lifecycle import LifecycleCLI
 import test_lifecycle_consumers as consumers
 import test_personal_rules as rules
 from test_pilot_admission import FreePrivateTransport
+from github_api_contract_fixtures import child_response
 
 
 class PlanMaterialTests(unittest.TestCase):
@@ -111,6 +112,18 @@ class PlanMaterialCLI(LifecycleCLI, unittest.TestCase):
         self.reopen(); workers = deepcopy(f.c.workers.records()); row = deepcopy(f.product.record())
         self.assertEqual(len(workers), 5); self.assertTrue(all(w['phase'] == 'ACCOUNTED' for w in workers))
         policy = row['intents'][0]['view']['facts']['policy']
+        self.current_authority()  # Bind the fifth Worker before the operator wait.
+        # Model the actual child-selected API schema; the previous H6 port
+        # always supplied merge_commit_sha regardless of its wire version.
+        native = f.http.request
+        def versioned(method, path, body, **kw):
+            reply = native(method, path, body, **kw)
+            headers = f.http.last_response[2]
+            wire, headers, _ = child_response(reply, method, path, body, kw['seconds'],
+                personal=True, headers=headers)
+            f.http.last_response = (wire.status, wire.body, tuple(headers))
+            return wire
+        self.enterContext(patch.object(f.http, 'request', versioned))
         self.manual_merge(); self.reopen()
         self.ok('product-status', status='MERGED_EXTERNALLY_VERIFIED')
         current = f.product.facts(merge=True)['policy']
@@ -118,7 +131,18 @@ class PlanMaterialCLI(LifecycleCLI, unittest.TestCase):
         self.assertEqual(policy['material'], current['material'])
         self.assertEqual(policy['availability'], current['availability'])
         self.assertEqual(current['availability']['protection_absence'], 'NOT_INDEPENDENTLY_OBSERVED')
+        parked = self.ok('status', '--for-operation', 'resume', status='PREVIEW')
+        clock = deepcopy(self.clock()); calls = len(f.http.routes)
+        result, code = self.command('completion-preview')
+        self.assertEqual((code,result['status']), (4,'BLOCKED'))
+        self.assertIn('Resume the exact pending material decision before active work', self.rejections[-1][2])
+        self.assertEqual(self.clock(),clock); self.assertEqual(len(f.http.routes),calls)
+        # Completion is the next question after ordinary admission. An
+        # intervening status-for-resume would deliberately park that decision.
+        with patch.object(f.runtime,'dispatch',side_effect=AssertionError('Retain all five original Workers')):
+            self.ok('resume','--reviewed',parked['approval'],'--authorize-execution',status='LOCAL_DRAFT_CODE_REVIEWED')
         p = self.ok('completion-preview', status='COMPLETION_PROPOSED')
+        self.assertIsNone(self.clock()['open'])
         request = f.http.request
         for change in ('availability', 'authority'):
             def changed(method, path, body, **kw):

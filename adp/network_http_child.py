@@ -134,7 +134,7 @@ def exchange(value: object, validator=validate_request) -> dict:
         connection.request(value["method"], value["path"],
             body=body if value["method"] != "GET" else None,
             headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
-                     "X-GitHub-Api-Version": "2026-03-10", "Content-Type": "application/json",
+                     "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json",
                      "User-Agent": "adp-codex-network-cas"})
         response = connection.getresponse()
         if not 100 <= response.status <= 599 or 300 <= response.status <= 399:

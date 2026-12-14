@@ -51,6 +51,20 @@ Setup/run/push consent cannot authorize PR or merge. Closing directives in PR
 text and merge-triggering commit messages are refused: issue closure belongs to
 separate authority. No issue text or returned instruction becomes an operand.
 
+## Native response contract and completion questions
+
+Both fixed-origin HTTP children pin GitHub REST API `2022-11-28`, matching the
+existing `merge_commit_sha` consumers. GitHub API `2026-03-10` removes that field
+from PR responses. A merged flag alone cannot replace the original exact merge
+OID, ordered parents, reviewed tree, actor, ownership or current policy checks.
+
+When `status --for-operation resume` has parked an ordinary decision, consume
+its separately authorized ordinary admission before preparing completion. Make
+`completion-preview` the next question directly: an intervening status-for-resume
+deliberately parks another pending decision and blocks active preparation.
+Completion preparation closes its own interval before actual acceptance waiting.
+This changes no approval, clock allowance, reset or acceptance predicate.
+
 ## Policy, project checks and independent review
 
 Present committed governance and positively observed native policy apply.
