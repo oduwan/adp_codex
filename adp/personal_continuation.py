@@ -574,6 +574,13 @@ def execute(c, *, reviewed, authorized, operation):
             _, current_token = c.invocation(operation, _decision=grant["approval"])
             require(current_token == reviewed, "Personal invocation material changed during admission")
             machine_admission(c, subject, bound)
+            # Keep the existing selected ports bound to the reloaded grant, as
+            # the finite advance owner does after the same machine admission.
+            if c.track is not None:c.track.personal = c.personal
+            product = getattr(c, 'product', None)
+            if product is not None:
+                from .personal_product import PersonalProduct
+                PersonalProduct(c, transport=product.transport)
             _, machine_token = c.invocation(operation)
             c.guard._task_remaining(c.memory.observation()["tasks"][key(c.task_id)], require_active=True)
             attempt_remaining(bound)  # Required also when adopting a cached grant after parent loss.

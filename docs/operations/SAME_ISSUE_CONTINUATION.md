@@ -25,6 +25,17 @@ continuation. Grant application returns execution NOT_STARTED. Reconnect and use
 the existing advance preview/approval with exact delegated operations. Grant
 approval by itself supplies no permission to push, merge, accept, REPORT or NEXT.
 
+When retained PERSONAL product state exists, `resume` uses the same product
+composition as status/reconnect/doctor. An owned open PR is recognized only
+through its authenticated original product intent, canonical OBSERVED action
+and exact native identity. Foreign, conflicting, unverified or unsettled PRs
+still block admission. Completed Product review remains retained; a changed
+Worker inventory still requires the existing current-material continuation
+decision before ordinary execution. Neither decision refills task time.
+After machine admission reloads the personal state, resume refreshes the selected
+product and track components as advance already does. The selected publication
+port must still bind that exact current personal state object.
+
 Preview is read-only. Application uses the existing invocation lease, transaction
 lock, pending journal, native expected-old ref CAS and recovery. The approved
 clock is fixed; repeated application recognizes that exact retained grant. A
