@@ -136,6 +136,7 @@ class InterruptedDiagnosticRetentionTests(unittest.TestCase):
         for kind in ('foreign', 'bad-slot-name', 'permissions', 'symlink', 'extra-links', 'foreign-pair', 'bad-digest'):
             with self.subTest(kind=kind):
                 slot = temporary_slot(self.archive / ('a' * 64 + '.json'))
+                damaged = None
                 other = self.state / 'foreign'; other.write_bytes(b'foreign'); other.chmod(0o600)
                 if kind == 'foreign': slot = self.archive / 'foreign.txt'; slot.write_bytes(b'foreign')
                 elif kind == 'bad-slot-name': slot = self.archive / '.adp-tmp-foreign'; slot.write_bytes(b'foreign')
@@ -145,13 +146,19 @@ class InterruptedDiagnosticRetentionTests(unittest.TestCase):
                     os.link(other, slot); os.link(other, self.state / 'extra')
                 elif kind == 'foreign-pair': os.link(other, slot)
                 else:
-                    slot = self.archive / ('a' * 64 + '.json'); slot.write_bytes(b'changed'); slot.chmod(0o600)
+                    # Keep sixteen records: test digest identity, not an earlier
+                    # overfull-inventory refusal. Restore this fixture afterward.
+                    slot = next(p for p in self.archive.glob('*.json') if p.stem != self.original_sha)
+                    damaged = slot.read_bytes(); slot.write_bytes(b'changed')
+                    self.assertEqual(len(list(self.archive.glob('*.json'))), DIAGNOSTIC_RECORD_LIMIT)
                 before = {p.name: p.lstat() for p in self.archive.iterdir()}
                 self.retain(905, 'UNAVAILABLE')
                 self.assertEqual(set(before), {p.name for p in self.archive.iterdir()})
                 self.assertTrue(slot.exists()); self.assertEqual(other.read_bytes(), b'foreign')
                 self.assertEqual(self.latest.read_bytes(), self.original)
-                slot.unlink(); other.unlink(); (self.state / 'extra').unlink(missing_ok=True)
+                if damaged is None: slot.unlink()
+                else: slot.write_bytes(damaged)
+                other.unlink(); (self.state / 'extra').unlink(missing_ok=True)
         self.check_recovered(self.retain(906))
 
     def test_process_contention_is_nonblocking_and_overlapping_threads_keep_bound(self):
