@@ -29,6 +29,24 @@ changes its exit code, grants authority or causes a retry. The ordinary owning
 foreground-invocation discipline still applies. No diagnostic is a recovery
 prerequisite, nonlaunch proof, or input to execution/settlement.
 
+Finalization is serialized by the protected `private/runtime-diagnostics.lock`
+using nonblocking OS flock, separate from execution and canonical leases. A busy
+sink immediately returns UNAVAILABLE without waiting or retrying; execution and
+factual reconciliation retain their original result and authority. The lock is
+never deleted to recover ownership; the OS releases it on process exit.
+
+Inside the owned private diagnostic archive, `.adp-tmp-<64 hex>` is the reserved
+scratch namespace of `storage.atomic`. Under the existing cooperative private
+storage contract, bounded, owned, protected regular single-link scratch is discarded
+under the diagnostic lock, never interpreted as retained evidence, even if its
+bytes are complete. A delivered two-link record is recovered only with its exact
+deterministic slot, matching inode and valid byte digest, then regains the usual
+single-link protection. The fixed latest-file slot is also checked before cleanup.
+Foreign names, unsafe files and contradictory links are refused without deleting
+them. Inventory traversal is bounded by the existing sixteen-record limit plus
+at most sixteen reserved scratch entries; scratch is not part of the retained
+record tail. No missing historical diagnostic is reconstructed.
+
 Status receipts remain `OBSERVED_NOT_PERSISTED`: their digest describes the
 returned observation, not an archived record. Status creates no diagnostic
 archive, replaces no latest file, and evicts nothing. Failure and reconciliation

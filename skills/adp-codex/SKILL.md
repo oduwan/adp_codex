@@ -486,6 +486,10 @@ protects the previous latest and immediate reconciliation record while evicting
 older records. Keep authorized longer-lived evidence privately; never publish
 raw private diagnostics. Status is OBSERVED_NOT_PERSISTED and overwrites neither
 record. UNAVAILABLE diagnostics change no authority, settlement or exit code.
+The private diagnostic sink uses a nonblocking lock; contention drops only that
+diagnostic without waiting or retrying. It recovers protected reserved atomic
+scratch under that lock without promoting incomplete writes into evidence.
+Never delete its lock or foreign files to force retention.
 Use the returned safe terminal cause/phase; unknown errors stay UNKNOWN. Missing
 events and diagnostic files never prove nonlaunch or authorize recovery.
 

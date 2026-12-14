@@ -258,6 +258,29 @@ DIAGNOSTIC_RECORD_LIMIT = 16  # Same small tail as request/refusal diagnostics, 
 
 
 def _retain_diagnostic(state, payload):
+    """Best-effort serialization of this private sink, never an execution lease."""
+    import fcntl
+    import os
+    import stat
+    from .config import safe_path
+    from .personal_storage import private_directory
+
+    private_directory(state)
+    path = safe_path(state / 'runtime-diagnostics.lock')
+    descriptor = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(descriptor)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+            and not info.st_mode & 0o077 and info.st_nlink == 1, 'Unsafe private diagnostic lock')
+        # A concurrent finalizer drops only its diagnostic. No canonical queue,
+        # execution authority, blocking wait, retry or stale-lock deletion.
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _retain_diagnostic_locked(state, payload)
+    finally:
+        os.close(descriptor)
+
+
+def _retain_diagnostic_locked(state, payload):
     """Existing private diagnostic owner; no reader in execution or recovery.
 
     Protect the previous latest and new bytes before replacing latest. Evict
@@ -266,9 +289,10 @@ def _retain_diagnostic(state, payload):
     """
     import os
     import re
+    import stat
     from .config import safe_path
     from .personal_storage import LIMIT, create_private, evidence_identity
-    from .storage import atomic
+    from .storage import atomic, clear_slot, sync_directory, temporary_slot
 
     def read(path):
         evidence_identity(path)  # Existing owned, protected, bounded regular file.
@@ -277,20 +301,70 @@ def _retain_diagnostic(state, payload):
         require(len(raw) <= LIMIT, 'Oversized private diagnostic')
         return raw
 
+    def scratch_info(path):
+        safe_path(path)
+        info = path.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+            and not info.st_mode & 0o077 and info.st_size <= LIMIT and info.st_nlink in (1, 2),
+            'Unsafe private diagnostic scratch')
+        return info
+
     latest = safe_path(state / 'runtime-diagnostics.json')
+    slot = temporary_slot(latest)
+    if slot.exists():
+        require(scratch_info(slot).st_nlink == 1, 'Unexpected latest diagnostic scratch links')
+        clear_slot(latest, LIMIT)
     previous = read(latest) if latest.exists() else None
     retained = {hashlib.sha256(raw).hexdigest() + '.json': raw for raw in
         ((previous, payload) if previous is not None else (payload,))}
     archive = safe_path(state / 'runtime-diagnostics')
     create_private(archive)
-    entries = []
+    entries, slots = [], []
     with os.scandir(archive) as directory:
         for entry in directory:
-            require(len(entries) < DIAGNOSTIC_RECORD_LIMIT and re.fullmatch(r'[0-9a-f]{64}\.json', entry.name),
-                'Unexpected private diagnostic inventory')
             path = safe_path(archive / entry.name)
-            evidence_identity(path)
-            entries.append(path)
+            require(len(entries) + len(slots) < 2 * DIAGNOSTIC_RECORD_LIMIT,
+                'Oversized private diagnostic inventory')
+            if re.fullmatch(r'[0-9a-f]{64}\.json', entry.name):
+                require(len(entries) < DIAGNOSTIC_RECORD_LIMIT, 'Oversized private diagnostic archive')
+                entries.append(path)
+            else:
+                require(len(slots) < DIAGNOSTIC_RECORD_LIMIT and re.fullmatch(r'\.adp-tmp-[0-9a-f]{64}', entry.name),
+                    'Unexpected private diagnostic inventory')
+                slots.append((path, scratch_info(path)))
+    targets = {temporary_slot(path).name: path for path in entries}
+    scratch = {slot.name: info for slot, info in slots}
+    # Validate all residue before removing any. A linked delivered record is
+    # recoverable only through its exact atomic slot, inode and byte digest.
+    for slot, info in slots:
+        if info.st_nlink == 2:
+            target = targets.get(slot.name)
+            require(target is not None, 'Foreign linked diagnostic scratch')
+            actual = scratch_info(target)
+            require((actual.st_dev, actual.st_ino) == (info.st_dev, info.st_ino), 'Different diagnostic scratch target')
+            with slot.open('rb') as stream:
+                raw = stream.read(LIMIT + 1)
+            require(len(raw) <= LIMIT and target.name == hashlib.sha256(raw).hexdigest() + '.json',
+                'Altered delivered diagnostic')
+    for path in entries:
+        info = scratch_info(path)
+        if info.st_nlink == 2:
+            other = scratch.get(temporary_slot(path).name)
+            require(other is not None and (info.st_dev, info.st_ino) == (other.st_dev, other.st_ino),
+                'Foreign linked diagnostic record')
+        with path.open('rb') as stream:
+            raw = stream.read(LIMIT + 1)
+        require(len(raw) <= LIMIT and path.name == hashlib.sha256(raw).hexdigest() + '.json', 'Altered diagnostic record')
+    for slot, info in slots:
+        if slot.name in targets:
+            clear_slot(targets[slot.name], LIMIT)
+        else:
+            # Reserved ADP scratch namespace in this owned private directory.
+            # An unlinked partial write proves no target and is discarded only.
+            slot.unlink()
+            sync_directory(archive)
+    for path in entries:
+        evidence_identity(path)
     evictable = sorted((p for p in entries if p.name not in retained), key=lambda p: (p.stat().st_mtime_ns, p.name))
     count = len(set(p.name for p in entries) | retained.keys())
     for path in evictable[:max(0, count - DIAGNOSTIC_RECORD_LIMIT)]:
