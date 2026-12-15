@@ -287,6 +287,9 @@ class ProductCoordinator(PersonalCoordinator):
                 _subject(self, _fence=False, _clock=True)
                 clock = self.memory.observation()['tasks'][key(self.task_id)]['execution_clock']
                 pending = clock['waiting']
+                require(choices.resolve_development is None or pending is None
+                    or pending['choice'].get('operation') == 'advance',
+                    'Answer the pending ordinary execution decision before resolution advance')
                 choice = self._advance_choice()
                 decision = pending['decision'] if pending else digest({'advance':choices.values(), 'setup':self.personal.intent['approval']})
                 try:
@@ -355,6 +358,10 @@ class ProductCoordinator(PersonalCoordinator):
                 # Read-only original handoff/reconnect, no released-owner lease.
                 return self.advance_preview(choices, transport=transport)
             with invocation_lock(self.memory.control, memory=self.memory) as lease, self.task_clock_boundary(lease):
+                if choices.resolve_development is not None:
+                    pending = self.memory.observation()['tasks'][key(self.task_id)]['execution_clock']['waiting']
+                    require(pending is None or pending['choice'].get('operation') == 'advance',
+                        'Answer the pending ordinary execution decision before resolution advance')
                 try:
                     durable = self._durable_advance(choices)
                     if durable:
@@ -475,8 +482,9 @@ class ProductCoordinator(PersonalCoordinator):
             evidence_binding = view["invocation"]["evidence_resolution"]
             require(evidence_binding == self.development_resolution(choices.resolve_development), "Evidence-resolution material changed")
             children = [w for w in workers if w["purpose"] == "develop" and w["context"].get("evidence_resolution") == evidence_binding]
-            if len(children) == 1 and children[0]["phase"] in ("SEED", "PREPARED"):
-                recovering = children[0]
+            tail = self.workers.physical_tail(children)
+            if tail is not None and tail["phase"] in ("SEED", "PREPARED"):
+                recovering = tail
                 self.workers._not_started(recovering)
                 unsettled = [identifier for identifier in unsettled if identifier != recovering["request"]["id"]]
         if pending or retained or unsettled or (self.record() or {}).get("coordination"):

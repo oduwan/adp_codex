@@ -1014,6 +1014,37 @@ class PersonalWorkers:
                 Observation(Outcome.UNKNOWN, (observed.receipt,), tuple(item["unresolved"]), risk=risk,
                     elapsed_seconds=observed.elapsed_seconds, samples=observed.samples, payload_bytes=observed.payload_bytes))
 
+    @staticmethod
+    def physical_tail(matches):
+        """The existing same-context physical chain has one unique leaf."""
+        if not matches:return None
+        history = {r["request"]["id"]: r for r in matches}
+        if len(matches) > 1:
+            require(all("attempt" in r for r in matches), "Ambiguous personal request")
+            parents = [r["attempt"]["predecessor"] for r in matches if r["attempt"]["predecessor"] is not None]
+            require(len(parents) == len(set(parents)), "Physical Worker successors cannot branch")
+            matches = [r for r in matches if r["request"]["id"] not in parents]
+        require(len(matches) == 1, "Ambiguous personal request")
+        current, seen = matches[0], set()
+        while current is not None:
+            identifier = current["request"]["id"]
+            require(identifier not in seen, "Conflicting physical Worker chain")
+            seen.add(identifier)
+            parent = current.get("attempt", {}).get("predecessor")
+            require(parent is None or parent in history, "Missing physical Worker predecessor")
+            current = history[parent] if parent is not None else None
+        require(len(seen) == len(history), "Conflicting physical Worker chain")
+        return matches[0]
+
+    def successor_ready(self, predecessor, workspace):
+        """Authenticate existing settled infrastructure/output predicates."""
+        require(predecessor["phase"] == "SETTLED" and self.c.recoverable() and self.settled(predecessor)
+                and self.c.guard.retryable(predecessor["attempt"]["facts"]), "Original Worker is not successor eligible")
+        if predecessor["result_source"] is None:
+            raise PersonalBlocked("WORKER_OUTPUT_OWNERSHIP_UNVERIFIED", "The original stopped workspace snapshot is missing. Preserve output; no replacement can overwrite it.")
+        require(source_seal(workspace) == predecessor["result_source"] and admin_seal(workspace) == predecessor["result_admin"],
+                "Retained partial output changed; never overwrite user edits")
+
     def execute(self, purpose, context, workspace, *, deadline=None, execution=None):
         try:
             self.c.live()
@@ -1022,25 +1053,12 @@ class PersonalWorkers:
             if len(message.encode()) > 32768:
                 raise PersonalBlocked("REQUIRED_CONTEXT_EXCEEDS_WORKER_BOUND", "Narrow the actual task or explicitly required references within the original context allowance; do not truncate requirements or raise the bound.")
             require(not credential_shaped(context), "Unsafe or incomplete worker context")
-            matches = [r for r in self.records() if r["purpose"] == purpose and r["context"] == context]
+            row = self.physical_tail([r for r in self.records() if r["purpose"] == purpose and r["context"] == context])
             predecessor = None
-            if len(matches) > 1:
-                require(all("attempt" in r for r in matches), "Ambiguous personal request")
-                parents = [r["attempt"]["predecessor"] for r in matches if r["attempt"]["predecessor"] is not None]
-                require(len(parents) == len(set(parents)), "Physical Worker successors cannot branch")
-                matches = [r for r in matches if r["request"]["id"] not in parents]
-            require(len(matches) <= 1, "Ambiguous personal request")
-            if matches and matches[0]["phase"] == "SETTLED":
-                predecessor = matches[0]
-                require(self.c.recoverable() and self.settled(predecessor)
-                        and self.c.guard.retryable(predecessor["attempt"]["facts"]), "Original Worker is not successor eligible")
-                if predecessor["result_source"] is None:
-                    raise PersonalBlocked("WORKER_OUTPUT_OWNERSHIP_UNVERIFIED", "The original stopped workspace snapshot is missing. Preserve output; no replacement can overwrite it.")
-                require(source_seal(workspace) == predecessor["result_source"] and admin_seal(workspace) == predecessor["result_admin"],
-                        "Retained partial output changed; never overwrite user edits")
-                matches = []
-            if matches:
-                row = matches[0]
+            if row is not None and row["phase"] == "SETTLED":
+                self.successor_ready(row, workspace)
+                predecessor, row = row, None
+            if row is not None:
                 if purpose == "code" and row["phase"] == "RETIRED":
                     raise PersonalBlocked("CODE_REPLAN_REQUIRED",
                         "Preview an explicit --replan-code " + row["request"]["id"]

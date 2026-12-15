@@ -214,6 +214,14 @@ results, the owning invocation settles cumulative task time after stop/accountin
 Nested RUN defers settlement to its enclosing advance owner; never infer a
 stopped clock merely from a returned result.
 
+For eligible SETTLED nonlaunch/infrastructure of the new evidence-resolution
+request, preserve the original UNKNOWN and all failed attempts. Restore identical
+admission and review a fresh advance proposal; the existing physical Worker
+successor keeps the same logical step and original finite limits. Delivered
+judgments, changed context/source, unknown stop/effects, conflicting history and
+exhaustion still block. After pc2 renewal, answer its separate ordinary execution
+decision before proposing resolution advance; do not clear or replace that wait.
+
 ## Explicit finite foreground lifecycle
 
 For an explicitly requested personal lifecycle, require `advance-preview` and

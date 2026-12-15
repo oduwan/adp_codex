@@ -99,6 +99,8 @@ class SelectedAdmissionTests(AdmissionFixture):
             admission = selected_admission(self.track)
             full = self.c.context('develop')
         self.assertEqual(full['selected_admission'], admission)
+        self.assertEqual(admission['original_issue_revision'], packet.original_issue_revision)
+        self.assertEqual(admission['work_version'], full['work_version'])
         self.assertEqual(admission['identity'], data(packet.identity))
         self.assertEqual(admission['status'], 'READY')
         self.assertEqual(admission['readiness']['specification'], 'KNOWN')

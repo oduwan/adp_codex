@@ -49,7 +49,7 @@ REQUEST_ID` on both `advance-preview` and `advance`, with `--allow-operation RUN
 and the same finite selection. Show the exact stopped/accounted result, existing
 Scope/TicketPreparer admission and remaining allowances, then obtain the fresh
 ordinary operator approval. Ordinary retry still stops. The narrow selection
-requires unchanged clean original source/administration and work, no downstream
+initially requires unchanged clean original source/administration and work, no downstream
 work, the missing handoff now supplied, current owner/Guard/consent and an unused
 Developer allowance. The new EVIDENCE_RESOLUTION request is renewed implementation,
 not a correction justified by fabricated FAIL. It preserves UNKNOWN feedback and
@@ -57,6 +57,21 @@ predecessor identity and consumes the original remaining role allowance. Missing
 or changed admission, unresolved stop, changed work/source and exhaustion still
 refuse, including at final dispatch. A second UNKNOWN never retries automatically.
 This does not retire a delivered request or make it physically retryable.
+
+A positively SETTLED infrastructure/nonlaunch attempt of this *new* resolution
+uses the existing Worker physical successor path. Restore the exact admission,
+review the fresh proposal and follow the unique same-context chain tail. Its
+successor keeps the same logical step and all physical charges, authenticates the
+tail's stopped owned output, and stays within the existing physical, role and
+task-time limits. Nonlaunch does not count as a Worker launch. Changed context,
+unowned edits, uncertain stop/effects, branching history, delivered judgments and
+exhaustion refuse. The original delivered UNKNOWN is never a physical predecessor.
+
+When pc2 renewal is needed, answer its separate ordinary execution decision
+first, even though unchanged RUN returns DEVELOPMENT_EVIDENCE_REQUIRED. Then
+obtain the resolution advance proposal and its approval. A resolution advance
+cannot replace that unanswered ordinary decision. No pending state is manually
+cleared; preparation, admission and nested execution use their existing owners.
 
 The owning ordinary or durable RUN/RESUME settles its existing cumulative task
 interval after Worker stop/accounting and authenticated quiescence, including a

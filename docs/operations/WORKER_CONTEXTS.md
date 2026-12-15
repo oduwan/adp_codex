@@ -63,6 +63,10 @@ by project governance. Workers assess it without obtaining it again through
 network, credentials or private controller files. Missing or inconsistent
 admission still blocks work. Readiness grants no execution or product acceptance
 authority; current source, work, consent and acceptance gates remain separate.
+`original_issue_revision` names the packet's original native Issue revision.
+`work_version` is the semantic `contract_digest` under the admitted contract
+policy, identical to the role's top-level `work_version`. These distinct
+identifiers do not requalify or rewrite retained judgments or packets.
 
 Issue #18 exposes the existing local-validation capability in every role's
 actual model input. Bounded Developer tests establish local readiness; native

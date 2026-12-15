@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .config import Config
 from .discovery import DependencyPlanner, review_subject
-from .discovery_schema import digest, typed
+from .discovery_schema import contract_digest, digest, typed
 from .discovery_types import Identity, ReadinessReview, Snapshot, Status, Track
 from .guard_types import Attestation, data
 from .personal_enrollment import governance
@@ -439,7 +439,8 @@ def selected_admission(track):
         "scope_review": {"request": worker["request"]["id"], "receipt": worker["observation"]["receipt"],
             "judgment": worker["observation"]["result"]},
         "packet": retained["packet"], "preparation": packet.preparation_reference, "bundle": retained["bundle"],
-        "work_version": packet.original_issue_revision,
+        "original_issue_revision": packet.original_issue_revision,
+        "work_version": contract_digest(c.contract_issue(), **c.personal.plan["contract_policy"]),
         "applicability": "UNCHANGED_ADMITTED_WORK; CURRENT_EXECUTION_AND_ACCEPTANCE_HAVE_SEPARATE_GATES",
         "permission": "READINESS_ONLY; NOT_EXECUTION_OR_PRODUCT_ACCEPTANCE"}
 

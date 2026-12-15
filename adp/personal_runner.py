@@ -2256,27 +2256,44 @@ class PersonalCoordinator:
             and prior["context"]["original"] == data(self.contract_issue())
             and prior["request"]["workspace"] == str(self.personal.feature)
             and prior["request"]["revision"] == row["revision"] == self.revision() == value(self.personal.feature, "rev-parse", "HEAD")
-            and prior["source"] == prior["result_source"] == source_seal(self.personal.feature)
-            and prior["admin"] == prior["result_admin"] == admin_seal(self.personal.feature)
-            and not value(self.personal.feature, "status", "--porcelain", "--untracked-files=all")
+            and prior["source"] == prior["result_source"] and prior["admin"] == prior["result_admin"]
             and all(self.local_settled(a) for a in row["actions"].values()),
             "Evidence-only Developer contract, source, administration or stop changed")
         from .personal_track_preparation import selected_admission
         binding = {"request": request_id, "worker": digest(prior), "admission": digest(selected_admission(self.track))}
         records = self.workers.records()
-        children = [w for w in records if w["purpose"] == "develop" and w["context"].get("evidence_resolution") == binding]
-        require(len(children) <= 1, "Ambiguous evidence-resolution Developer request")
-        require(not children or children[0]["phase"] in ("SEED", "PREPARED"),
-            "The selected evidence-resolution request already executed; reconcile its actual result")
-        if not children and self.workers.role_usage(records)["developers"] >= self.personal.plan["window"]["developers"]:
+        children = [w for w in records if w["purpose"] == "develop"
+            and w["context"].get("evidence_resolution", {}).get("request") == request_id]
+        context = self.context("develop")
+        context.update(evidence_resolution=binding, development_attempt={"kind": "EVIDENCE_RESOLUTION",
+            "predecessor": request_id, "finding": digest(prior["observation"]["result"])})
+        logical = digest({"task": self.task_id, "purpose": "develop", "context": context, "workspace": str(self.personal.feature)})
+        require(all(w["context"] == context and w["request"]["workspace"] == str(self.personal.feature)
+            and w["request"]["revision"] == prior["request"]["revision"]
+            and w.get("attempt", {}).get("logical_step") == logical for w in children),
+            "Retained evidence-resolution context changed; reconcile the original request")
+        tail = self.workers.physical_tail(children)
+        if tail is None:
+            require(prior["source"] == source_seal(self.personal.feature) and prior["admin"] == admin_seal(self.personal.feature)
+                and not value(self.personal.feature, "status", "--porcelain", "--untracked-files=all"),
+                "Evidence-only Developer source or administration changed")
+        elif tail["phase"] == "SETTLED":
+            self.workers.successor_ready(tail, self.personal.feature)
+        else:
+            require(tail["phase"] in ("SEED", "PREPARED"),
+                "The selected evidence-resolution request already executed; reconcile its actual result")
+            require(tail["source"] == source_seal(self.personal.feature) and tail["admin"] == admin_seal(self.personal.feature),
+                "Original unsubmitted resolution source changed")
+        recovering = tail if tail is not None and tail["phase"] in ("SEED", "PREPARED") else None
+        if recovering is None and self.workers.role_usage(records)["developers"] >= self.personal.plan["window"]["developers"]:
             raise PersonalBlocked("PERSONAL_ROLE_BUDGET_EXHAUSTED", "The original Developer allowance is exhausted.", subreason="ROLE_BUDGET_EXHAUSTED")
         state, task, guard = self.guard._snapshot(self.task_id, prior["requirement"])
         if guard["active"] is None:self.allowed(prior["requirement"])
         else:
-            require(len(children) == 1 and guard["active"]["action"]["hypothesis"] == "worker:" + children[0]["request"]["id"]
-                and (children[0]["permit"] is None or children[0]["permit"]["token"] == guard["active"]["id"]),
+            require(recovering is not None and guard["active"]["action"]["hypothesis"] == "worker:" + recovering["request"]["id"]
+                and (recovering["permit"] is None or recovering["permit"]["token"] == guard["active"]["id"]),
                 "Another active reservation fences evidence resolution")
-            self.workers._not_started(children[0])
+            self.workers._not_started(recovering)
             self.guard._active(state, task, guard, guard["active"]["id"])
         return binding
 
