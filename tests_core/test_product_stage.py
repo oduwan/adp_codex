@@ -85,7 +85,7 @@ class CurrentStageTests(AdvanceFixture):
             ('PRODUCT_REVIEWED', 'PASS', 'ACCOUNTED'))
         self.assertEqual(result['permission_to_continue'], 'NOT_GRANTED_BY_RESULT')
         worker = self.c.worker(flow.record()['review'])
-        self.assertEqual(worker['context']['prompt_version'], 9)
+        self.assertEqual(worker['context']['prompt_version'], 11)
         visible = json.loads(worker['request']['prompt'].split('\n', 1)[1])
         self.assertEqual(visible, model_context('product', worker['context']))
         self.assertEqual(visible['acceptance_policy']['github_ci'], 'NOT_REQUIRED')

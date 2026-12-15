@@ -89,7 +89,7 @@ class ProductCoordinator(PersonalCoordinator):
         if "PR" in choices.operations:
             product_text(choices.title, choices.body)
         checkpoint = self.memory.observation()['checkpoint']
-        invocation, _ = self.invocation(replan_code=choices.replan_code,
+        invocation, _ = self.invocation(replan_code=choices.replan_code, resolve_development=choices.resolve_development,
             **({'_decision':_consent['approval']} if _consent is not None else {}))
         p = self.personal.plan
         target, http, service = self._advance_native(transport)
@@ -354,7 +354,7 @@ class ProductCoordinator(PersonalCoordinator):
                     and self.track.next_record() is not None):
                 # Read-only original handoff/reconnect, no released-owner lease.
                 return self.advance_preview(choices, transport=transport)
-            with invocation_lock(self.memory.control, memory=self.memory) as lease:
+            with invocation_lock(self.memory.control, memory=self.memory) as lease, self.task_clock_boundary(lease):
                 try:
                     durable = self._durable_advance(choices)
                     if durable:
@@ -471,6 +471,14 @@ class ProductCoordinator(PersonalCoordinator):
                 recovering = children[0]
                 self.workers._not_started(recovering)  # Only this exact unsubmitted request may continue.
                 unsettled = [identifier for identifier in unsettled if identifier != recovering["request"]["id"]]
+        if choices.resolve_development is not None:
+            evidence_binding = view["invocation"]["evidence_resolution"]
+            require(evidence_binding == self.development_resolution(choices.resolve_development), "Evidence-resolution material changed")
+            children = [w for w in workers if w["purpose"] == "develop" and w["context"].get("evidence_resolution") == evidence_binding]
+            if len(children) == 1 and children[0]["phase"] in ("SEED", "PREPARED"):
+                recovering = children[0]
+                self.workers._not_started(recovering)
+                unsettled = [identifier for identifier in unsettled if identifier != recovering["request"]["id"]]
         if pending or retained or unsettled or (self.record() or {}).get("coordination"):
             return stop("RECONCILIATION_REQUIRED", {"actions": pending,
                 "executions": retained,
@@ -483,9 +491,9 @@ class ProductCoordinator(PersonalCoordinator):
         if self.record() is None or self.record()["phase"] != "LOCAL_DRAFT_CODE_REVIEWED":
             if not permitted("RUN"):
                 return stop("NOT_DELEGATED", "RUN")
-            _, run_token = self.invocation(replan_code=choices.replan_code)
+            _, run_token = self.invocation(replan_code=choices.replan_code, resolve_development=choices.resolve_development)
             result = self.run(reviewed=run_token, authorized="RUN" in choices.operations, _lease=lease,
-                _work=view["original"], replan_code=choices.replan_code)
+                _work=view["original"], replan_code=choices.replan_code, resolve_development=choices.resolve_development)
             reached_stage("RUN", result)
             if result["status"] != "LOCAL_DRAFT_CODE_REVIEWED":
                 return stop(result["status"], result)

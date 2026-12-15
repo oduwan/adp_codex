@@ -590,7 +590,8 @@ def execute(c, *, reviewed, authorized, operation):
         # Same lease, exact reviewed material and current machine authority.
         # The existing executor retains all M2/M3/Worker/effect gates.
         try:
-            return c.run(reviewed=machine_token, authorized=True, operation=operation, _lease=lease)
+            with c.task_clock_boundary(lease):
+                return c.run(reviewed=machine_token, authorized=True, operation=operation, _lease=lease)
         except (ADPError, OSError):
             # A failed nested invocation revokes its M1 view. A cold existing
             # coordinator qualifies current facts under the SAME held lease;

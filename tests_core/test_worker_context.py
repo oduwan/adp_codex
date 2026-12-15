@@ -128,7 +128,7 @@ class RoleProjectionTests(unittest.TestCase):
 
     def test_explicit_prompt_version_refuses_old_unknown_or_foreign_role_without_rewriting(self):
         full=context();before=deepcopy(full)
-        for version in (None,2,3,4,10,True):
+        for version in (None,2,3,4,12,True):
             bad=deepcopy(full)
             if version is None:bad.pop('prompt_version')
             else:bad['prompt_version']=version

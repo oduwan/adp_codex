@@ -196,6 +196,24 @@ expiry episodes keep their existing separate disposition.
 An allocated child's exact delivery or interrupted delivery slot also requires
 reconciliation before recovery or dispatch; native absence never overrides it.
 
+For the retained initial, stopped/accounted evidence-only Developer UNKNOWN
+whose old prompt lacked selected-task admission, use the existing finite
+`advance-preview --resolve-development-evidence REQUEST_ID --allow-operation
+RUN --stop-after RUN`. Show its exact UNKNOWN/predecessor binding, actual Scope
+PASS/TicketPreparer READY and original remaining allowances. Obtain explicit
+current approval, then `advance` once with the identical selection and flag.
+The distinct Developer request consumes one existing allowance; no reset,
+repeated Scope, changed old verdict or automatic UNKNOWN retry is permitted.
+Missing/changed readiness, work/source/administration, uncertain stop/effects,
+exhausted allowance or absent current authority remain blockers. Supplied
+selected READY is the independent readiness assessment, separate from completed
+prerequisites, execution consent and product acceptance. Do not send Workers to
+network or private controller files to obtain that judgment again.
+At an authenticated quiescent RUN/RESUME return, including normal blocked
+results, the owning invocation settles cumulative task time after stop/accounting.
+Nested RUN defers settlement to its enclosing advance owner; never infer a
+stopped clock merely from a returned result.
+
 ## Explicit finite foreground lifecycle
 
 For an explicitly requested personal lifecycle, require `advance-preview` and

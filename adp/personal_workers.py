@@ -55,8 +55,8 @@ ROLES = {"original": (Role.REVIEWER, "scope_reviewers"), "candidate": (Role.REVI
          "develop": (Role.DEVELOPER, "developers"), "code": (Role.REVIEWER, "code_reviewers"),
          "product": (Role.REVIEWER, "code_reviewers")}
 
-PROMPT_VERSION = 8
-PRODUCT_PROMPT_VERSION = 9
+PROMPT_VERSION = 10
+PRODUCT_PROMPT_VERSION = 11
 
 
 def model_context(purpose, context):
@@ -67,7 +67,7 @@ def model_context(purpose, context):
     """
     require(purpose in ROLES and context.get("purpose") == purpose
             and type(context.get("prompt_version")) is int
-            and context["prompt_version"] in ((5, 6, 7, PRODUCT_PROMPT_VERSION) if purpose == "product" else (5, 6, PROMPT_VERSION)),
+            and context["prompt_version"] in ((5, 6, 7, 9, PRODUCT_PROMPT_VERSION) if purpose == "product" else (5, 6, 8, PROMPT_VERSION)),
             "Unsupported personal Worker prompt version")
     visible = {name: context[name] for name in (
         "prompt_version", "development_protocol", "purpose", "repository_id", "original", "governance",
@@ -92,8 +92,12 @@ def model_context(purpose, context):
         visible.update(feedback=feedback, project_gates=gates)
         if "prerequisites" in context:
             visible["prerequisites"] = context["prerequisites"]
+        if context["prompt_version"] in (10, 11) and "selected_admission" in context:
+            visible["selected_admission"] = context["selected_admission"]
         if purpose == "develop":
             visible["development_attempt"] = context["development_attempt"]
+            if context["prompt_version"] == 10 and "evidence_resolution" in context:
+                visible["evidence_resolution"] = context["evidence_resolution"]
         else:
             visible.update({name: context[name] for name in ("developer", "developer_local_result", "diff", "index_digest")
                             if name in context and (name != "diff" or purpose != "product")})
@@ -102,14 +106,14 @@ def model_context(purpose, context):
         if purpose == "product":
             visible.update({name: context[name] for name in ("source_base", "prior_code_review", "criterion", "pull", "validation_binding",
                 "actual_post_pr_evidence", "original_relation_delta")})
-            if context["prompt_version"] in (6, 7, PRODUCT_PROMPT_VERSION):
+            if context["prompt_version"] in (6, 7, 9, PRODUCT_PROMPT_VERSION):
                 visible["acceptance_policy"] = context["acceptance_policy"]
                 # Preserve the literal historical observations, including adverse
                 # results. Their missing evidence does not select today's policy.
                 visible["historical_project_gates"] = visible.pop("project_gates")
                 if "reassessment" in context:
                     visible["reassessment"] = context["reassessment"]
-    if context["prompt_version"] in (PROMPT_VERSION, PRODUCT_PROMPT_VERSION):
+    if context["prompt_version"] in (8, 9, PROMPT_VERSION, PRODUCT_PROMPT_VERSION):
         from .discovery_schema import work_contract, contract_digest, typed
         from .discovery_types import Issue
         original = typed(Issue, context["original"])
@@ -143,12 +147,12 @@ def prompt(purpose, context):
             "findings, mandatory local validation and explicit binding project requirements. Native merge restrictions remain "
             "binding; unavailable policy is not verified absence. A reassessment is a new independent judgment, not an instruction "
             "to reverse or copy the previous verdict.")
-    if purpose == "original" and context["prompt_version"] in (6, PROMPT_VERSION):
+    if purpose == "original" and context["prompt_version"] in (6, 8, PROMPT_VERSION):
         instruction += (" Explicit readiness reviews are independently authenticated project disposition claims, not ADP execution receipts. "
             "Inspect the actual supplied native facts and project acceptance semantics; reject bare closure or unsupported completion. "
             "A parent may implement only its own distinct bounded work. Reject aggregate scope that duplicates its implementation children; "
             "parent/sub-issue hierarchy alone is not a dependency. Your Scope PASS approves this stated preparation, never product acceptance.")
-    if purpose == "product" and context["prompt_version"] in (7, PRODUCT_PROMPT_VERSION):
+    if purpose == "product" and context["prompt_version"] in (7, 9, PRODUCT_PROMPT_VERSION):
         instruction = (
             "Independently assess ALL original product requirements at this exact pre-merge SHA using the prior exact-SHA Code Reviewer "
             "result, actual local validation, current PR and acceptance_policy. This is Product REVIEW. PASS establishes only this "
@@ -183,11 +187,22 @@ def prompt(purpose, context):
             "and limitations (text), within 1024 characters. Report actual commands/results, not invented PASS. "
             "For failed/unavailable validation return FAIL or NOTRUN with the actual bounded reason and limitations. "
             "Always return approved=false and criteria=[].")
-    if context["prompt_version"] in (PROMPT_VERSION, PRODUCT_PROMPT_VERSION):
+    if context["prompt_version"] in (8, 9, PROMPT_VERSION, PRODUCT_PROMPT_VERSION):
         instruction += (" Use the current admitted semantic work contract and supplied governing architecture/decision sources. "
             "Keep exclusions, prescribed checks and actual blocking findings binding. Historical verdicts apply only to their stated "
             "work version and exact source; a previous PASS is not current permission. If a required reference is neither supplied "
             "nor available in the read-only project, report UNKNOWN and identify it. Do not invent its contents or acceptance.")
+    if purpose != "original" and context["prompt_version"] in (10, 11):
+        instruction += (" When supplied, selected_admission contains the actual independent Scope PASS and TicketPreparer READY "
+            "for THIS selected original, including its rationale and authenticated evidence references. This is the independent "
+            "readiness assessment required by supplied project governance; assess the supplied judgment instead of obtaining it again. "
+            "It is separate from completed prerequisite evidence and grants neither execution authority nor product acceptance. "
+            "Do not use GitHub, network, credentials or private controller files to reconstruct it. Missing or inconsistent required "
+            "admission still blocks work; governance remains binding.")
+    if purpose == "develop" and context["prompt_version"] == 10 and "evidence_resolution" in context:
+        instruction += (" EVIDENCE_RESOLUTION selects renewed implementation after the supplied admission resolves missing "
+            "readiness evidence. The retained UNKNOWN remains UNKNOWN, not a failed implementation or code correction. "
+            "It does not resolve other missing evidence or grant additional scope, time or role allowances.")
     boundary = ("Do not modify non-admitted source files or Git administration, access credentials, use network operations, create persistent caches or publish anything. "
         if purpose == "develop" else
         "Do not modify non-admitted files or Git administration, access credentials, use network operations, create caches or publish anything. ")

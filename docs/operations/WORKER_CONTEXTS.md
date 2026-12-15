@@ -43,12 +43,26 @@ inconsistent, failed or unknown required evidence. Applicable
 accounting-episode candidate source, historical terminal disposition, UNKNOWN
 timeliness and unaccepted source status remain visible and unmodified.
 
-New personal requests explicitly use `prompt_version: 5` (Issue #81 used 3 and #82 used 4), independently of the
-unchanged development protocol 2. Old raw prompts/receipts and source revisions
+New ordinary requests use `prompt_version: 10`, and Product requests use 11,
+independently of the unchanged development protocol 2. Historical versions
+5/6/8 and Product 5/6/7/9 retain their original rendering semantics; accounting
+episodes keep their existing versions. Old raw prompts/receipts and source revisions
 remain historical evidence; current parsing refuses missing or foreign prompt
 versions rather than reconstructing, migrating or relabeling them. No legacy
 execution backend is added. Signed lifecycle prompts already use their compact
 prepared-packet contract and are unchanged.
+
+For a prepared selected original, downstream roles also receive
+`selected_admission`: the authenticated Scope PASS judgment and rationale,
+derived selected READY review, and existing packet/preparation/bundle/Worker
+references. These come from the retained TicketPreparer archive, without another
+review or readiness calculation. Completed prerequisite observations remain in
+their separate field; the selected original is not an external prerequisite
+review. This supplied judgment is the independent readiness assessment required
+by project governance. Workers assess it without obtaining it again through
+network, credentials or private controller files. Missing or inconsistent
+admission still blocks work. Readiness grants no execution or product acceptance
+authority; current source, work, consent and acceptance gates remain separate.
 
 Issue #18 exposes the existing local-validation capability in every role's
 actual model input. Bounded Developer tests establish local readiness; native

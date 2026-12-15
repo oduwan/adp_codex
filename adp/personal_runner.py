@@ -103,6 +103,7 @@ class AdvanceSelection:
     setup_approved: str | None = None
     reassess_review: str | None = None
     replan_code: str | None = None
+    resolve_development: str | None = None
 
     def values(self):
         require(type(self.operations) is tuple and all(type(op) is str for op in self.operations)
@@ -123,9 +124,13 @@ class AdvanceSelection:
         require(self.replan_code is None or (type(self.replan_code) is str
                 and re.fullmatch(r"[0-9a-f]{64}", self.replan_code) and "RUN" in self.operations),
                 "Select the exact retired Code request and explicitly delegate RUN")
+        require(self.resolve_development is None or (type(self.resolve_development) is str
+                and re.fullmatch(r"[0-9a-f]{64}", self.resolve_development) and "RUN" in self.operations),
+                "Select the exact evidence-only Developer UNKNOWN and explicitly delegate RUN")
         choices = self.next_choices
         require(choices is None or type(choices) is PersonalChoices, "Use exact typed successor choices")
         plain = data(replace(self, next_choices=None))
+        if self.resolve_development is None:plain.pop("resolve_development")
         if choices is not None:
             plain["next_choices"] = data(replace(choices, directory=str(choices.directory),
                 workspace=str(choices.workspace) if choices.workspace is not None else None))
@@ -715,11 +720,11 @@ class PersonalCoordinator:
                 "or native merge restrictions; inspect relevant source and actual local failures.")
         from .personal_workers import PROMPT_VERSION
         from .discovery_schema import contract_digest
-        version = _worker["context"]["prompt_version"] if _worker is not None else PROMPT_VERSION
+        version = _worker["context"]["prompt_version"] if _worker is not None else (8 if self.episode else PROMPT_VERSION)
         if purpose == "code" and _worker is not None and _worker["purpose"] == "product":
-            version = 5 if version == 5 else 6 if version in (6, 7) else PROMPT_VERSION
+            version = 5 if version == 5 else 6 if version in (6, 7) else 8 if version == 9 else PROMPT_VERSION
         context.update(development_protocol=2, prompt_version=version)
-        if version == PROMPT_VERSION:
+        if version in (8, PROMPT_VERSION):
             context.update(contract_policy=plan["contract_policy"],
                 work_version=contract_digest(typed(Issue, context["original"]), **plan["contract_policy"]))
         context["scope_limit"] = "Only original-ticket behavior and its scoped tests in admitted paths; no unrelated features, suites or infrastructure."
@@ -735,7 +740,7 @@ class PersonalCoordinator:
                     context["prerequisites"] = {k: v for k, v in prerequisites.items() if k != "coverage"}
                     context["prerequisites"]["unavailable_observations"] = [
                         row for row in prerequisites["coverage"] if row["status"] != "COMPLETE"]
-                if version == PROMPT_VERSION:
+                if version in (8, PROMPT_VERSION):
                     if _worker is not None:
                         if "prerequisites" in _worker["context"]:
                             context["prerequisites"] = deepcopy(_worker["context"]["prerequisites"])
@@ -747,6 +752,10 @@ class PersonalCoordinator:
                             "admitted_scope_witness": "workers/" + original["request"]["id"] + ".json:context.track_preparation",
                             "admitted_scope_applicability": "HISTORICAL_WITNESS_NOT_CURRENT_ACCEPTANCE",
                             "permission": "NOT_GRANTED_BY_CONTEXT"}
+                if version == 10:
+                    from .personal_track_preparation import selected_admission
+                    context["selected_admission"] = (deepcopy(_worker["context"]["selected_admission"])
+                        if _worker is not None else selected_admission(self.track))
         if purpose == "develop":
             previous = row["developer"]
             finding = row["feedback"][-1] if row["feedback"] else None
@@ -757,6 +766,9 @@ class PersonalCoordinator:
                 previous = adopted(self, historical=True)["label"]
             context["development_attempt"] = {"kind": "INITIAL" if finding is None else "CORRECTION",
                 "predecessor": previous, "finding": None if finding is None else digest(finding)}
+            if _worker is not None and "evidence_resolution" in _worker["context"]:
+                context["development_attempt"] = deepcopy(_worker["context"]["development_attempt"])
+                context["evidence_resolution"] = deepcopy(_worker["context"]["evidence_resolution"])
         if purpose in ("candidate", "code"):
             context["developer"] = row["developer"]
             if row["developer"] is not None:
@@ -809,6 +821,21 @@ class PersonalCoordinator:
         if attempt["kind"] == "INITIAL":
             require(attempt["predecessor"] is None and attempt["finding"] is None, "Initial implementation is not a correction")
             return ActionKind.CHECK
+        if attempt["kind"] == "EVIDENCE_RESOLUTION":
+            binding = context["evidence_resolution"]
+            fields(binding, "request worker admission")
+            prior = self.worker(attempt["predecessor"])
+            require(prior["purpose"] == "develop" and prior["phase"] == "ACCOUNTED"
+                and prior["request"]["id"] == binding["request"] != worker["request"]["id"]
+                and digest(prior) == binding["worker"] and "selected_admission" not in prior["context"]
+                and prior["context"]["development_attempt"]["kind"] == "INITIAL"
+                and prior["observation"]["result"]["outcome"] == Outcome.UNKNOWN
+                and context["feedback"] == [prior["observation"]["result"]]
+                and attempt["finding"] == digest(prior["observation"]["result"])
+                and digest(context["selected_admission"]) == binding["admission"],
+                "Evidence resolution lost its original UNKNOWN/admission binding")
+            self.workers.actual(prior, accounted=True)
+            return ActionKind.CHECK  # New implementation, never fabricated FAIL/correction progress.
         require(attempt["kind"] == "CORRECTION" and context["feedback"]
                 and attempt["finding"] == digest(context["feedback"][-1]), "Correction needs its concrete retained feedback")
         if type(attempt["predecessor"]) is str and attempt["predecessor"].startswith("adoption-"):
@@ -1158,6 +1185,10 @@ class PersonalCoordinator:
             replan = context.pop("code_replan")
             require(row["purpose"] == "code" and replan == self.code_replan(replan["request"], context=context),
                     "Exact retired Code predecessor changed before dispatch")
+        if "evidence_resolution" in row["context"]:
+            binding = row["context"]["evidence_resolution"]
+            require(row["purpose"] == "develop" and binding == self.development_resolution(binding["request"]),
+                    "Exact UNKNOWN/admission changed before dispatch")
         entry = None
         if (row["purpose"] != "original" and
                 getattr(self.runtime.observe, "__func__", None) is CodexExecRuntime.observe):
@@ -1844,7 +1875,7 @@ class PersonalCoordinator:
         row["phase"] = "DEVELOP"
         self.save(row)
 
-    def _run(self, *, _work=None, replan_code=None):
+    def _run(self, *, _work=None, replan_code=None, resolve_development=None):
         require(self.record() is None or "disposition" not in self.record(), "The owning attempt is explicitly cancelled/superseded; no new dispatch")
         self.workers.fence()
         if self.recoverable_local():self.reconcile_local()
@@ -1901,13 +1932,19 @@ class PersonalCoordinator:
             row = self.record()
             if row["phase"] == "DEVELOP":
                 if row["feedback"] and (row["feedback"][-1].get("outcome") in (Outcome.UNKNOWN, Outcome.NOTRUN, Outcome.ERROR, Outcome.SKIP)
-                        or row["feedback"][-1].get("status") in ("ERROR", "TIMEOUT", "CANCELLED")):
+                        or row["feedback"][-1].get("status") in ("ERROR", "TIMEOUT", "CANCELLED")) and resolve_development is None:
                     return {**self.status(), "status": "DEVELOPMENT_EVIDENCE_REQUIRED", "execution": "STOPPED",
                         "correction": "NOT_JUSTIFIED_BY_UNKNOWN", "next_action": "RESOLVE_ORIGINAL_EVIDENCE_WITHIN_EXISTING_LIMITS"}
                 # The Worker owner first reconciles its original preparation;
                 # its own dispatch gate decides any current execution.
                 self.requirement("develop", _admit=row["developer"] is None)
-                self.workers.execute("develop", self.context("develop"), self.personal.feature)
+                context = self.context("develop")
+                if resolve_development is not None:
+                    context["evidence_resolution"] = self.development_resolution(resolve_development)
+                    context["development_attempt"] = {"kind": "EVIDENCE_RESOLUTION", "predecessor": resolve_development,
+                        "finding": digest(row["feedback"][-1])}
+                self.workers.execute("develop", context, self.personal.feature)
+                resolve_development = None  # A second UNKNOWN requires another real decision, never an automatic retry.
                 row = self.record()
                 if row["phase"] == "DEVELOP":
                     continue
@@ -2159,7 +2196,7 @@ class PersonalCoordinator:
             and row['coordination'] is not None and row['coordination']['label'].startswith('checks:')
             and row['coordination']['check_state'] in ('SUBMITTED','RETURNED'))
 
-    def invocation(self, operation="run", *, replan_code=None, _decision=None):
+    def invocation(self, operation="run", *, replan_code=None, resolve_development=None, _decision=None):
         require(operation in ("run", "resume", "handoff", "cancel", "supersede"), "Unsupported personal invocation")
         if _decision is not None:
             require(self.recoverable() and operation in ("run", "resume") and _decision.startswith("pc2."),
@@ -2193,7 +2230,55 @@ class PersonalCoordinator:
         if replan_code is not None:
             require(operation in ("run", "resume"), "Code replan only belongs to a local execution invocation")
             view["replan_code"] = self.code_replan(replan_code)
+        if resolve_development is not None:
+            require(operation in ("run", "resume"), "Evidence resolution belongs to local execution only")
+            view["evidence_resolution"] = self.development_resolution(resolve_development)
         return view, "personal-run:" + digest(view)
+
+    def development_resolution(self, request_id):
+        """Select one delivered, unchanged initial UNKNOWN after its missing admission is supplied."""
+        require(type(request_id) is str and re.fullmatch(r"[0-9a-f]{64}", request_id)
+            and not self.episode and self.track is not None and self.recoverable(),
+            "Select one original prospective evidence-only Developer request")
+        self.factual() if self.recoverable() else self.local()
+        row, prior = self.record(), self.worker(request_id)
+        require(row is not None and row["phase"] == "DEVELOP" and row["developer"] == request_id
+            and row["candidate"] is None and row["code_review"] is None and row["coordination"] is None
+            and "disposition" not in row and not row["gates"]
+            and prior["purpose"] == "develop" and prior["phase"] == "ACCOUNTED"
+            and "attempt" in prior
+            and prior["context"]["development_attempt"] == {"kind": "INITIAL", "predecessor": None, "finding": None}
+            and "selected_admission" not in prior["context"] and not prior["context"]["feedback"]
+            and prior["observation"]["result"]["outcome"] == Outcome.UNKNOWN
+            and row["feedback"] == [prior["observation"]["result"]], "Only the retained initial evidence-only UNKNOWN may be selected")
+        actual = self.workers.actual(prior, accounted=True)
+        require(actual.status == RuntimeStatus.COMPLETED and actual.stopped is True
+            and prior["context"]["original"] == data(self.contract_issue())
+            and prior["request"]["workspace"] == str(self.personal.feature)
+            and prior["request"]["revision"] == row["revision"] == self.revision() == value(self.personal.feature, "rev-parse", "HEAD")
+            and prior["source"] == prior["result_source"] == source_seal(self.personal.feature)
+            and prior["admin"] == prior["result_admin"] == admin_seal(self.personal.feature)
+            and not value(self.personal.feature, "status", "--porcelain", "--untracked-files=all")
+            and all(self.local_settled(a) for a in row["actions"].values()),
+            "Evidence-only Developer contract, source, administration or stop changed")
+        from .personal_track_preparation import selected_admission
+        binding = {"request": request_id, "worker": digest(prior), "admission": digest(selected_admission(self.track))}
+        records = self.workers.records()
+        children = [w for w in records if w["purpose"] == "develop" and w["context"].get("evidence_resolution") == binding]
+        require(len(children) <= 1, "Ambiguous evidence-resolution Developer request")
+        require(not children or children[0]["phase"] in ("SEED", "PREPARED"),
+            "The selected evidence-resolution request already executed; reconcile its actual result")
+        if not children and self.workers.role_usage(records)["developers"] >= self.personal.plan["window"]["developers"]:
+            raise PersonalBlocked("PERSONAL_ROLE_BUDGET_EXHAUSTED", "The original Developer allowance is exhausted.", subreason="ROLE_BUDGET_EXHAUSTED")
+        state, task, guard = self.guard._snapshot(self.task_id, prior["requirement"])
+        if guard["active"] is None:self.allowed(prior["requirement"])
+        else:
+            require(len(children) == 1 and guard["active"]["action"]["hypothesis"] == "worker:" + children[0]["request"]["id"]
+                and (children[0]["permit"] is None or children[0]["permit"]["token"] == guard["active"]["id"]),
+                "Another active reservation fences evidence resolution")
+            self.workers._not_started(children[0])
+            self.guard._active(state, task, guard, guard["active"]["id"])
+        return binding
 
     def code_replan(self, request_id, *, context=None):
         """Authenticate one explicitly selected nonexecution predecessor; no write."""
@@ -2254,13 +2339,14 @@ class PersonalCoordinator:
         return binding
 
     @historical_operation
-    def run(self, *, reviewed, authorized, operation="run", _lease=None, _work=None, replan_code=None):
+    def run(self, *, reviewed, authorized, operation="run", _lease=None, _work=None, replan_code=None, resolve_development=None):
         try:
             require(authorized, "Separately approve the exact finite personal invocation")
-            _, initial_token = self.invocation(operation, replan_code=replan_code)
+            _, initial_token = self.invocation(operation, replan_code=replan_code, resolve_development=resolve_development)
             require(reviewed == initial_token, "Personal invocation changed; review it again without renewing the enrollment")
-            with invocation_lock(self.memory.control, lease=_lease, memory=self.memory):
-                _, token = self.invocation(operation, replan_code=replan_code)
+            with invocation_lock(self.memory.control, lease=_lease, memory=self.memory) as lease, \
+                    self.task_clock_boundary(lease, nested=_lease is not None or operation not in ("run", "resume")):
+                _, token = self.invocation(operation, replan_code=replan_code, resolve_development=resolve_development)
                 require(reviewed == token, "Personal invocation changed; review it again without renewing the enrollment")
                 try:
                     if operation == 'resume' and self.pending_local_check():
@@ -2320,7 +2406,7 @@ class PersonalCoordinator:
                         self.close_task_clock()
                         self.memory.handoff()
                         return {"status": "HANDED_OFF", "execution": "STOPPED", "authority": "REVOKED"}
-                    return self._run(_work=_work, replan_code=replan_code)
+                    return self._run(_work=_work, replan_code=replan_code, resolve_development=resolve_development)
                 finally:
                     self.stop_workers()
 

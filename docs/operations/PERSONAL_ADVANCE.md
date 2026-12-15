@@ -43,6 +43,28 @@ outer bound is the original selected enrollment expiry, including3600 when
 explicitly approved. No persistent lifecycle phase or authority record exists.
 Current run/actions/effect/Worker/Guard records determine progress.
 
+An initial, delivered Developer UNKNOWN caused by the former missing selected
+admission may be explicitly selected with `--resolve-development-evidence
+REQUEST_ID` on both `advance-preview` and `advance`, with `--allow-operation RUN`
+and the same finite selection. Show the exact stopped/accounted result, existing
+Scope/TicketPreparer admission and remaining allowances, then obtain the fresh
+ordinary operator approval. Ordinary retry still stops. The narrow selection
+requires unchanged clean original source/administration and work, no downstream
+work, the missing handoff now supplied, current owner/Guard/consent and an unused
+Developer allowance. The new EVIDENCE_RESOLUTION request is renewed implementation,
+not a correction justified by fabricated FAIL. It preserves UNKNOWN feedback and
+predecessor identity and consumes the original remaining role allowance. Missing
+or changed admission, unresolved stop, changed work/source and exhaustion still
+refuse, including at final dispatch. A second UNKNOWN never retries automatically.
+This does not retire a delivered request or make it physically retryable.
+
+The owning ordinary or durable RUN/RESUME settles its existing cumulative task
+interval after Worker stop/accounting and authenticated quiescence, including a
+normal blocked result. Nested RUN leaves the inclusive interval to its composed
+advance owner. Unknown stop/effects or active reservations prevent closure;
+return alone cannot establish quiescence. Waiting after closure consumes no task
+time. No allowance, history, watchdog or reset policy changes.
+
 All five independent contexts remain. Real pending/unknown/unsafe effects and
 incomplete Workers stop for their existing exact recovery path. No replacement
 intent or dispatch is manufactured. A correction requires actual failure,
