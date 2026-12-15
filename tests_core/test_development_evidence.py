@@ -235,7 +235,12 @@ class DevelopmentEvidenceTests(unittest.TestCase):
             f.c.run(reviewed=token, authorized=True, resolve_development=selected)
         self.assertEqual(len(f.requests), 2)
         self.assertEqual(f.c.worker(selected), old)
-        self.assertEqual(f.c.workers.role_usage()['developers'], 2)  # Original allocated allowance stays charged.
+        child = next(w for w in f.c.workers.records() if 'evidence_resolution' in w['context'])
+        self.assertEqual(child['phase'], 'SETTLED')
+        self.assertEqual(child['attempt']['facts']['dispatch'], 'NOT_DISPATCHED')
+        self.assertEqual(f.c.workers.role_usage()['developers'], 1)  # Existing v3 nonlaunch semantics, no Worker dispatched.
+        item = f.c.guard._snapshot(f.c.task_id, old['requirement'])[2]
+        self.assertIn(child['attempt']['logical_step'], item['resources']['roots'])  # Physical admission remains charged.
 
     def test_prepared_resolution_recovers_same_request_and_permit(self):
         f, old = self.retained()
