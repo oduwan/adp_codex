@@ -397,6 +397,7 @@ class PersonalReport(PersonalProduct):
             # Only the selected native Issue identity; no original/dependency discovery.
             from .discovery_schema import contract_digest
             before = typed(Issue, row['before'])
+            readback_clock()
             raw = self.service.request('GET', self.target.api + '/issues/' + str(before.number))
             after = report_target_witness(before, raw, contract=contract_digest(before))
             expected = read_private(self.report_path)
