@@ -170,12 +170,20 @@ class DevelopmentEvidenceTests(unittest.TestCase):
         original_clock = before['tasks'][key(f.c.task_id)]['execution_clock']
         self.assertEqual(task['execution_clock']['allowance_ms'], original_clock['allowance_ms'])
         self.assertGreaterEqual(task['execution_clock']['charged_ms'], original_clock['charged_ms'])
+        # Existing independently proved progress may clear M2 episode counters.
+        # The original counters/charges must remain exact canonical history.
+        current = f.c.memory.inspect()
+        f.c.memory._write_git('merge-base', '--is-ancestor', before['checkpoint'], current['checkpoint'])
+        retained_state, retained_tasks = f.c.memory._read_ref(before['checkpoint'])
+        self.assertEqual(retained_state['progress_guard'], before['state']['progress_guard'])
+        old_assignments = before['tasks'][key(f.c.task_id)]['assignments']
+        self.assertEqual(retained_tasks[key(f.c.task_id)]['assignments'], old_assignments)
+        for identifier, assignment in old_assignments.items(): self.assertEqual(task['assignments'][identifier], assignment)
         current_guard = f.c.memory.inspect()['state']['progress_guard']
         for requirement, item in before['state']['progress_guard']['requirements'].items():
-            current = current_guard['requirements'][requirement]
-            self.assertTrue(all(current['counters'][name] >= amount for name, amount in item['counters'].items()))
-            roots = item['resources']['roots']
-            self.assertEqual(current['resources']['roots'][:len(roots)], roots)
+            if 'resources' in item:
+                roots = item['resources']['roots']
+                self.assertEqual(current_guard['requirements'][requirement]['resources']['roots'][:len(roots)], roots)
         with self.assertRaises(ADPError): f.c.development_resolution(old['request']['id'])
 
     def test_missing_changed_admission_or_unresolved_original_stop_refuses(self):
