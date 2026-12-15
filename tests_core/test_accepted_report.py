@@ -190,6 +190,37 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual((clock_after['allowance_ms'], clock_after.get('reset')), (clock_before['allowance_ms'], clock_before.get('reset')))
         self.assertGreaterEqual(clock_after['charged_ms'], clock_before['charged_ms'])
 
+    def test_unknown_report_keeps_original_attempt_and_never_blindly_posts_again(self):
+        self.accepted(); f = self.f
+        receipt = self.receipt(); accepted_bytes = receipt.read_bytes()
+        workers = deepcopy(f.c.workers.records()); before = deepcopy(self.clock())
+        proposal = self.ok('report-preview', status='REPORT_PROPOSED')
+        f.http.report_loss = 'before'
+        with self.forbid_requalification():
+            result, code = self.command('report', '--reviewed', proposal['approval'], '--authorize-report', *self.effect)
+            self.assertNotEqual(code, 0, result)
+            report = PersonalReport(f.c, transport=f.http); row = report.report_record()
+            action = deepcopy(report.journal.effect_row(row['action']))
+            self.assertEqual(action['status'], 'SUBMITTED')
+            self.assertIsNone(action['observation'])
+            self.assertEqual(report.journal.effect_prior(row['action'], report.guard)['effect'], 'UNKNOWN')
+            for _ in range(2):
+                result, code = self.command('report', '--reviewed', proposal['approval'], '--authorize-report', *self.effect)
+                self.assertNotEqual(code, 0, result)
+                self.assertEqual(report.journal.effect_row(row['action']), action)
+        self.assertEqual(len([r for r in f.http.effects if r[0] == 'POST' and r[1].endswith('/comments')]), 1)
+        self.assertEqual(f.all_comments, [])
+        self.assertEqual(receipt.read_bytes(), accepted_bytes)
+        self.assertEqual(f.c.workers.records(), workers)
+        f.synchronize(f.all_pulls[0]['merge_commit_sha'])
+        result, code = self.command('next-preview', '--next-issue', '2', '--path', 'product',
+            '--feature-branch', 'work/issue-2', '--no-github-ci', '--seconds', '1800')
+        self.assertNotEqual(code, 0, result)
+        self.assertEqual(report.journal.effect_row(row['action']), action)
+        after = self.clock()
+        self.assertEqual((after['allowance_ms'], after.get('reset')), (before['allowance_ms'], before.get('reset')))
+        self.assertGreaterEqual(after['charged_ms'], before['charged_ms'])
+
     def test_exhausted_allowance_retains_factual_failure_without_new_admission(self):
         from adp.execution_memory import invocation_lock
         self.accepted(); f = self.f
