@@ -12,6 +12,8 @@ from adp.network_http_child import MAX_INPUT_BYTES, MAX_OUTPUT_BYTES
 
 
 def validate_report(method, path, body, seconds):
+    if method == 'GET' and type(path) is str and len(path) <= 1024 and re.fullmatch(r'/repos/[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}/issues/comments/[1-9][0-9]*', path or ''):
+        return validate_request(method, path.partition('/issues/comments/')[0], body, seconds)
     if method in ("POST", "PUT") and path != "/graphql":
         if method != "POST" or not re.fullmatch(r"/repos/[^/]+/[^/]+/issues/[1-9][0-9]*/comments", path or ""):
             raise ValueError("Only a separately approved product comment is supported")

@@ -849,7 +849,7 @@ class PersonalProduct:
 
     def _submitted_authorized(self, *, _observed=None):
         """Exact current dispatch reservation, not authority to start a POST."""
-        if self.c.episode:
+        if self.c.episode and not callable(getattr(self, 'accepted_state', None)):
             from .personal_read_frame import _CURRENT
             require(_CURRENT.get() is not None and _CURRENT.get()["c"] is self.c, "No active historical invocation")
         require(self.active is not None, "Exact operation consent required")
@@ -873,8 +873,9 @@ class PersonalProduct:
         require(self.transport.credential_binding == self.active["binding"], "Current effect credential changed")
         if self.c.episode:
             self.c.episode_fence()
-            from .personal_read_frame import _identity
-            require(_identity(self.c) == _CURRENT.get()["identity"], "Historical invocation identity changed")
+            if not callable(getattr(self, 'accepted_state', None)):
+                from .personal_read_frame import _identity
+                require(_identity(self.c) == _CURRENT.get()["identity"], "Historical invocation identity changed")
         # The transport takes its single late snapshot after all callbacks.
         # Historical acceptance shares its actual same-stage canonical subject;
         # the subsequent changing request still requires a fresh late read.

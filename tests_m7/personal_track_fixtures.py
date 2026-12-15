@@ -56,6 +56,8 @@ class TrackTransport(ProductTransport):
                 return super().request(method, path, body, seconds=seconds)
             finally:
                 self.pulls = all_pulls
+        elif method == 'GET' and re.fullmatch(re.escape(base) + r'/issues/comments/[1-9][0-9]*', path):
+            data = copy.deepcopy(next(c for c in self.comments if str(c['id']) == path.rsplit('/', 1)[1]))
         elif method == "POST" and path.endswith("/comments"):
             assert self.authorize_write() is True
             self.effects.append((method, path, copy.deepcopy(body)))

@@ -121,7 +121,12 @@ class GitHubForgeBackend:
 
     @read_operation("forge.observe")
     def observe(self, key, operation, payload, *, attempted=False, on_observation=None):
-        rows = self.inventory(operation, payload)
+        native = self._native_created.get(key) if operation == Operation.REPORT and getattr(self, '_direct_report_readback', False) else None
+        if native is not None and type(native.get('id')) is int and native['id'] > 0:
+            reply = self.transport.request('GET', '/repos/' + self.repository + '/issues/comments/' + str(native['id']))
+            rows = [reply.body] if reply.status == 200 and type(reply.body) is dict else None
+        else:
+            rows = self.inventory(operation, payload)
         if rows is None:
             return ExternalObservation("UNKNOWN")
         route = self._route(operation, payload)

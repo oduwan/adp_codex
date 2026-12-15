@@ -6,7 +6,7 @@ from copy import deepcopy
 
 from .discovery_schema import digest, typed
 from .errors import ADPError
-from .discovery_types import Issue
+from .discovery_types import Identity, Issue
 from .github_product import DelegationProfile, delegation_subject
 from .guard_types import ActionKind, Observation, Outcome, Permit, ProgressKind, DecisionKind, data
 from .execution_policy import ReservedSafety
@@ -186,6 +186,7 @@ class ProductCoordinator(PersonalCoordinator):
         from .errors import GitError
         from .git import value
         from .personal_report import PersonalReport
+        from .personal_product import PersonalProduct
         from .personal_storage import read_private
         require(self.track is not None, "NEXT requires the current selector and retained track")
         cancelled = (self.record() or {}).get("disposition") is not None
@@ -228,12 +229,13 @@ class ProductCoordinator(PersonalCoordinator):
                 report = report or PersonalReport(self, transport=http)
                 reported = report.report_status()
                 require(reported["status"] == "REPORTED", "NEXT requires the settled original REPORT")
+                product = PersonalProduct(self, transport=http)
                 source = invocation["actual_checkout"]
                 require(source["clean"] and source["sha"] == accepted["source"] == self.revision()
                         and source["ref"] == accepted["merge_payload"]["head_ref"] == report.target.ref
-                        and report.port._value("--no-replace-objects", "rev-parse", "HEAD^{tree}") == accepted["tree"],
+                        and product.port._value("--no-replace-objects", "rev-parse", "HEAD^{tree}") == accepted["tree"],
                         "NEXT predecessor feature/source changed")
-                facts = report.facts()
+                facts = product.facts()
             else:
                 facts = {"base_ref": "refs/heads/" + p["repository"]["default_branch"],
                     "base_sha": self.track.native_base(self, current=True)}
@@ -260,7 +262,19 @@ class ProductCoordinator(PersonalCoordinator):
         stable = {**view, "track": {**current, "native_observed_at": 0}}
         return view, "personal-advance:" + digest({"view": stable, "credential": binding}), binding
 
+    def _accepted_report(self, choices, transport):
+        from .personal_report import PersonalReport
+        if choices.stop_after == 'REPORT' and 'REPORT' in choices.operations and (self.personal.state / 'track-link.json').exists():
+            if PersonalReport.completion_path(self.personal).exists():
+                return PersonalReport(self, transport=transport)
+        return None
+
     def advance_preview(self, choices, *, transport=None):
+        report = self._accepted_report(choices, transport)
+        if report is not None:
+            proposal = report.report_preview()
+            return {'status': 'ADVANCE_PROPOSED', 'result': {'selection': choices.values(), 'report': proposal['result']},
+                'approval': 'personal-advance:' + digest({'selection': choices.values(), 'report': proposal['approval']})}
         if self._durable_advance(choices):
             from .execution_memory import invocation_lock
             from .personal_continuation import _resume_decision, _park, _park_refusal, _subject
@@ -318,6 +332,14 @@ class ProductCoordinator(PersonalCoordinator):
         try:
             from .execution_memory import invocation_lock
             require(authorized is True, "Separately approve the exact conditional foreground invocation")
+            report = self._accepted_report(choices, transport)
+            if report is not None:
+                proposal = report.report_preview()
+                require(reviewed == 'personal-advance:' + digest({'selection': choices.values(), 'report': proposal['approval']}),
+                    'Accepted REPORT advance material changed')
+                return report.report(reviewed=proposal['approval'], authorized=True,
+                    authorize_memory=choices.authorize_memory, assume_quiescence=choices.assume_quiescence,
+                    confirm_rules=choices.confirm_rules)
             if (choices.operations == ("NEXT",) and choices.stop_after == "NEXT" and self.track is not None
                     and self.track.next_record() is not None):
                 # Read-only original handoff/reconnect, no released-owner lease.
@@ -377,6 +399,8 @@ class ProductCoordinator(PersonalCoordinator):
             return result
 
         except (ADPError, OSError, ValueError, TypeError, KeyError) as error:
+            if callable(getattr(getattr(self, 'product', None), 'accepted_result', None)):
+                raise  # REPORT failure is not a request to replay product/Worker status.
             try:
                 error.known_result = self.status()
             except (ADPError, OSError, ValueError, TypeError, KeyError):
@@ -1033,30 +1057,6 @@ class ProductAuthority(PersonalAuthority):
                 require(purpose == "policy/review" and value.reviewer in reviewers and value.approved is True
                         and value.revision == self.c.revision() and value.observed_at <= self.c.clock() < value.expires_at
                         and body["principal"] == value.reviewer and subject == PolicyProvider(None).review_subject(plan, value), "Independent exact-SHA review differs")
-        elif kind == "report-review":
-            plan, value = typed(Plan, p["plan"]), typed(Review, p["value"])
-            require(plan.request.operation == Operation.REPORT and flow.active["view"]["operation"] == "REPORT"
-                    and callable(getattr(flow, "accepted_review", None)), "Accepted REPORT-specific review required")
-            accepted, worker = flow.accepted_review()
-            require(p["completion"] == flow.active["view"]["completion"] == digest(accepted)
-                    and p["worker"] == worker["request"]["id"]
-                    and value.reviewer == body["principal"] == "worker:" + worker["request"]["id"]
-                    and value.revision == accepted["source"] == self.c.revision() and value.approved is True
-                    and value.observed_at <= self.c.clock() < value.expires_at <= flow.window()["expires_at"]
-                    and purpose == "policy/review" and subject == PolicyProvider(None).review_subject(plan, value),
-                    "Accepted REPORT review/receipt/source/window differs")
-        elif kind == "report-delegation":
-            value, plan = typed(DelegationProfile, p["profile"]), typed(Plan, p["plan"])
-            v = flow.live(_observed=observed, _history_capture=_history_capture)
-            require(plan.request.operation == Operation.REPORT and v["operation"] == "REPORT"
-                    and plan.task.repository_id == self.c.personal.repository_id and plan.task.task_id == self.c.task_id
-                    and plan.task.revision == self.c.revision() and plan.task.source_ref == flow.target.ref
-                    and plan.payload.target == v["target"] and plan.payload.body == v["body"], "Unbound REPORT delegation plan")
-            expected = DelegationProfile(self.c.personal.repository_id, self.c.personal.plan["issue_id"], self.c.task_id,
-                plan.task.iteration, flow.target.ref, v["facts"]["base_ref"], self.c.revision(), plan.policy_digest,
-                self.c.personal.plan["original_digest"], ("REPORT",), "MANUAL", (), "UNKNOWN", v["issued_at"], v["expires_at"])
-            require(value == expected and purpose == "github-product/delegation" and subject == delegation_subject(value),
-                    "REPORT delegation cannot grant merge or another original scope")
         elif kind == "delegation":
             value = typed(DelegationProfile, p)
             v = flow.active["view"]
@@ -1067,5 +1067,5 @@ class ProductAuthority(PersonalAuthority):
                     and value.methods == (v["method"],) and value.merge_envelope == v["merge_envelope"], "Explicit current merge delegation missing")
         else:
             raise ValueError("Unsupported personal product proof")
-        if kind not in ("review", "report-review"):
+        if kind != "review":
             require(body["principal"] == ("personal:native-github" if kind == "native" else "personal:operator"), "Unqualified product principal")

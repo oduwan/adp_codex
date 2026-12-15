@@ -31,7 +31,12 @@ class PersonalAuthority:
         if not self.c.episode:
             return False
         from .accounting_policy import entry
-        relation, _, subject = self.c.personal._active_view(memory=self.c.memory)
+        report = getattr(self.c, 'product', None)
+        if callable(getattr(report, 'accepted_state', None)):
+            subject = report.accepted_state()
+            relation = entry(subject['state'])
+        else:
+            relation, _, subject = self.c.personal._active_view(memory=self.c.memory)
         observed = self.c.memory.observation()
         from .personal_episode import same_observation
         same_observation(subject, observed)
@@ -51,7 +56,11 @@ class PersonalAuthority:
         forbid_writes()
         if not self.c.episode:
             return False
-        _, _, subject = self.c.personal._active_view(memory=self.c.memory, allow_expired=False, now=self.c.clock())
+        report = getattr(self.c, 'product', None)
+        if callable(getattr(report, 'accepted_state', None)):
+            subject = report.accepted_state()
+        else:
+            _, _, subject = self.c.personal._active_view(memory=self.c.memory, allow_expired=False, now=self.c.clock())
         observed = self.c.memory.inspect()
         from .personal_episode import same_observation
         same_observation(subject, observed, recovery=True)

@@ -133,7 +133,7 @@ class AdvanceSelection:
 
 
 class PersonalCoordinator:
-    def __init__(self, personal, transport, ci_transport, *, runtime=None, clock=None, readiness=None, readiness_authority=None):
+    def __init__(self, personal, transport, ci_transport, *, runtime=None, clock=None, readiness=None, readiness_authority=None, _track=True):
         self.readiness, self.readiness_authority = readiness, readiness_authority
         self.personal, self.transport, self.ci_transport = personal, transport, ci_transport
         self.clock = clock or (lambda: int(time.time()))
@@ -153,12 +153,18 @@ class PersonalCoordinator:
         self.workers = PersonalWorkers(self)
         self.path = personal.state / "run.json"
         self.track = None
-        if (personal.state / "track-link.json").exists():
+        if _track and (personal.state / "track-link.json").exists():
             from .personal_track import PersonalTrack
             self.track = PersonalTrack(self)
 
-    @historical_operation
     def live(self, *, _history_capture=None):
+        report = getattr(self, 'product', None)
+        if self.episode and callable(getattr(report, 'accepted_state', None)):
+            return report.accepted_state()
+        return self._live(_history_capture=_history_capture)
+
+    @historical_operation
+    def _live(self, *, _history_capture=None):
         # Recheck immutable retained consent and the actual owner. Do not rerun
         # Git configuration discovery for every nested evidence verification.
         p = self.personal.plan
@@ -193,7 +199,11 @@ class PersonalCoordinator:
         row = self.record()
         require(row is None or row["generation"] == observed["state"]["generation"], "Personal execution generation changed")
         publication = getattr(self, "publication", None)
-        if publication is None:
+        report = getattr(self, "product", None)
+        if callable(getattr(report, "accepted_result", None)):
+            require(report.c is self and report.personal is self.personal
+                and report.target.memory_id == self.personal.repository_id, "Selected REPORT identity changed")
+        elif publication is None:
             self.check_administration(row)  # Unselected local runner retains its original contract.
         else:
             require(publication.c is self and publication.personal is self.personal
@@ -318,7 +328,11 @@ class PersonalCoordinator:
                     try:
                         from .personal_storage import load_state
                         current = PersonalCoordinator(load_state(self.personal.directory), self.transport,
-                            self.ci_transport, runtime=self.runtime, clock=self.clock)
+                            self.ci_transport, runtime=self.runtime, clock=self.clock,
+                            _track=not callable(getattr(getattr(self, 'product', None), 'accepted_result', None)))
+                        if callable(getattr(getattr(self, 'product', None), 'accepted_result', None)):
+                            from .personal_report import PersonalReport
+                            PersonalReport(current, transport=self.product.transport)
                         with invocation_lock(current.memory.control, memory=current.memory, lease=lease):
                             current.close_task_clock()
                     except (ADPError, OSError, ValueError, TypeError, KeyError):
@@ -1608,6 +1622,13 @@ class PersonalCoordinator:
                 'Unstarted setup has unresolved original execution or stop evidence')
             return True
         self.guard._clock_quiescent(observed['state'], task)
+        report = getattr(self, "product", None)
+        if callable(getattr(report, "accepted_result", None)):
+            report.accepted_result()
+            require(self.record()['coordination'] is None
+                and all(self.local_settled(a) for a in self.record()['actions'].values()),
+                'Accepted REPORT has unsettled local work')
+            return True  # COMPLETE already authenticated the stopped Workers; M2/native effect fences above remain live.
         records = self.workers.records()
         require(self.workers.mapped(records, task), 'Unmapped original assignment cannot be quiescent')
         for worker in records:

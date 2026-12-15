@@ -506,15 +506,15 @@ def bound_projection(descriptor, intent, context):
             "Complete continuation Scope context exceeds the existing worker limit or contains sensitive material")
 
 
-def effective(personal):
-    """One qualified resolver for all track consumers; pending never falls back."""
+def effective(personal, *, _accepted_report=False):
+    """Resolve the same episode; ordinary consumers retain full qualification."""
     if isinstance(personal, EpisodeState):
-        personal.active()
+        if not _accepted_report:personal.active()
         return personal
     destination = episode_directory(personal)
     if destination.exists():
         child = load_episode(destination)
-        child.active()
+        if not _accepted_report:child.active()
         return child
     return personal
 

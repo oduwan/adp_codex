@@ -155,22 +155,31 @@ track binding and its immutable snapshot are retained while setup is PREPARED,
 before the successor can become ENROLLED. Even an independent successor without
 native prerequisites cannot fall back to standalone execution after a crash.
 
-Reporting reuses the actual M7 forge, M3 REPORT decision, original M2 guard,
-durable canonical intent and exclusive one-use dispatch. One stable per-product
-iteration key admits at most one comment. Missing acknowledgement reconciles to
-the exact target/account/comment ID/body/marker only. Absent-after-attempt,
-duplicates, partial inventory, foreign authors or changed bodies remain UNKNOWN;
-never POST again blindly. `report-status` observes; it does not manufacture guard
-accounting. The exact own comment's additive metadata is reconciled privately;
-unrelated source/version/native-edge/comment changes still stop admission.
+REPORT is deterministic informational publication of the stored accepted COMPLETE
+receipt (#167). It reads that receipt and the selected task identity directly;
+its source, merge, checks and review claims describe the accepted historical
+result. It does not replay `accepted()`, Workers/runtime, Product/CI, original
+discovery, checkout/feature availability, governance or developer M3 policy.
+The preview, direct CLI, accepted-result advance, final callback and reconciliation
+share this path. COMPLETE and ordinary NEXT keep their existing qualifications.
 
-REPORT completion verification before POST checks the exact submitted reservation
-against its actual canonical snapshot. Only that coordination overlay may differ
-from accepted completion; original run, product, CI and independent Worker
-evidence remain required. This read-side predicate grants no effect authority.
-The subsequent transport callback separately requires its own in-flight marker
-and a fresh late Memory/permit/deadline check. A prior uncertain request is a
-refusal, never a reason to create another marker or submit again.
+Reporting retains explicit operator REPORT/material consent, the actual M7 forge,
+original M2 guard, durable canonical intent and exclusive one-use dispatch. The
+transport callback checks its own in-flight marker and exact late Memory, permit,
+credential and finite budget. The successful path reads repository identity,
+posts once, reads the acknowledged comment ID directly, then retains the selected
+Issue identity witness. These four calls are informational-write provenance;
+preview performs no HTTP. Cold uncertainty can use the existing bounded exact
+marker inventory. Partial/duplicate/foreign or unknown-after-attempt observations
+remain UNKNOWN, never evidence for a blind retry.
+
+Legacy `report.json` material/approval and canonical attempts remain unchanged.
+An authenticated confirmed-stopped known-absent predecessor may admit one eligible
+physical successor of the same stable logical step under current authority and
+remaining limits. An already authenticated existing comment is adopted without
+another POST. Factual settlement neither accepts a product nor replenishes time,
+attempts or roles; an exhausted allowance continues to block dispatch. No new
+ledger, schema migration, approval mechanism or timeout policy is introduced.
 
 Native merge remains HEAD_ATOMIC_BASE_OBSERVED, not atomic-base merge. Draft
 readiness remains a separately authorized external action. Automatic merge

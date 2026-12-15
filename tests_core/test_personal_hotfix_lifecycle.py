@@ -12,6 +12,7 @@ from unittest.mock import patch
 from adp.cli import parser
 from adp.personal_cli import run
 from adp.personal_product import PersonalProduct
+from adp.personal_report import PersonalReport
 from adp.personal_product_review import ProductCoordinator
 from adp.personal_publication import PersonalPublication
 from adp.personal_storage import load_state
@@ -30,7 +31,7 @@ class LifecycleCLI:
         self.rejections=[]
         self.f=self.fixture_type('runTest');self.f.setUp();self.addCleanup(self.f.doCleanups)
         self.owners=[]
-        for cls in (PersonalPublication,PersonalProduct):
+        for cls in (PersonalPublication,PersonalProduct,PersonalReport):
             init=cls.__init__
             def bound(obj,*args,_init=init,**kw):
                 _init(obj,*args,**kw);self.owners.append(obj)

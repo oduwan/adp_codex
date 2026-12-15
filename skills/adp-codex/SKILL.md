@@ -411,8 +411,15 @@ results/counters and never dispatch a successor from selection alone.
 
 Show `report-preview`'s exact product body and ask separately before `report`
 with its report/memory/rules/quiescence flags. Setup, push and merge consent do
-not grant reporting rights. Use `report-status` after uncertainty; never post a
-replacement. For the next original, show `next-preview`'s complete new scope,
+not grant reporting rights. REPORT publishes the stored accepted COMPLETE result;
+do not repeat Product, CI, merge, Worker, development-policy or checkout qualification.
+An accepted-result `advance` ending at REPORT uses the same informational path.
+Retain an existing REPORT's exact material, approval and physical-attempt lineage.
+Use `report-status` or explicit reconcile-only after uncertainty; never retry an
+unknown effect. Only an authenticated stopped, known-absent predecessor can admit
+an eligible successor under current explicit authority and all remaining limits.
+An exhausted task allowance remains a blocker; this is no reset or new enrollment.
+For the next original, show `next-preview`'s complete new scope,
 paths, branch, checks, base SHA, finite per-role/window limits and old-owner
 release. Only after explicit confirmation call `next` with the exact review and
 setup tokens and memory-write flag. It starts no worker. Reconnect to its

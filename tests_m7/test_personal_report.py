@@ -61,8 +61,13 @@ class PersonalReportReceiptTests(unittest.TestCase):
         f.journal = SimpleNamespace(inspect=lambda: {"state": {"execution": {"actions": {row["action"]:
             {"payload": {"target": "https://github.com/personal/project/issues/2", "body": row["view"]["body"], "revision": row["view"]["revision"]}}}}}})
         inventory, observed = [comment], present
+        def observe(*args, on_observation=None, **kwargs):
+            if inventory is not None:
+                for item in inventory:
+                    on_observation(observed, item)
+            return observed
         f.forge = SimpleNamespace(repository="personal/project", marker=GitHubForgeBackend.marker,
-            inventory=lambda *args: inventory, observe=lambda *args, **kwargs: observed)
+            observe=observe)
         self.assertEqual(f.observed_report(row)[1]["node_id"], "IC_opaque")
         controls = [dict(comment, id=True), dict(comment, user={"id": 91.0, "node_id": "U_opaque"}),
             dict(comment, user={"id": 92, "node_id": "U_foreign"}), dict(comment, node_id=False),
@@ -83,6 +88,22 @@ class PersonalReportReceiptTests(unittest.TestCase):
             observed = changed
             with self.assertRaises(ADPError):
                 f.observed_report(row)
+
+    def test_report_only_comment_id_read_uses_the_bounded_child_grammar(self):
+        from adp.personal_product_child import validate_product
+        from adp.forge_http_child import validate_request
+        validate_report('GET', '/repos/personal/project/issues/comments/500', None, 5)
+        for path, body in (('/repos/personal/project/issues/comments/' + '1' * 1024, None),
+                ('/repos/personal/../issues/comments/500', None),
+                ('/repos/personal/project/issues/comments/0', None),
+                ('/repos/personal/project/issues/comments/500?other=1', None),
+                ('/repos/personal/project/issues/comments/500', {'body': 'x'})):
+            with self.subTest(path=path), self.assertRaises((ValueError, ADPError)):
+                validate_report('GET', path, body, 5)
+        # Other selected transports retain their original grammar.
+        for validator in (validate_product, validate_request):
+            with self.assertRaises(ValueError):
+                validator('GET', '/repos/personal/project/issues/comments/500', None, 5)
 
     def test_report_transport_cannot_create_pr_merge_upload_or_expand_request_bounds(self):
         from adp.runtime_limits import PARAMETERS
@@ -130,4 +151,5 @@ class PersonalReportFlowTests(TrackFixture):
         self.assertEqual(self.c.track.status(transport=self.http)[0]["next_issue"], 2)
         identity = next(i for i, original in self.c.track.originals.items() if original.issue.number == 1)
         with self.assertRaises(ADPError):
-            self.c.track.original_issue(identity, self.c.track.originals[identity].issue)
+            self.c.track.original_issue(identity, replace(self.c.track.originals[identity].issue,
+                body='Changed original acceptance requirements after publication'))

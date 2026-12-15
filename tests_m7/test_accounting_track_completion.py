@@ -128,18 +128,37 @@ class AccountingTrackCompletionTests(AccountingFixture):
         from adp.personal_report import PersonalReport
         report = PersonalReport(self.c, transport=self.http)
         self.http.authorize_write = report.write_authorized
-        proposed = report.report_preview()
-        self.assertTrue(proposed["approval"].startswith("product2."))
-        self.http.report_loss = "after"
-        result = report.report(reviewed=proposed["approval"], authorized=True, authorize_memory=True,
-            assume_quiescence=True, confirm_rules=True)
-        self.assertEqual(result["status"], "REPORTED")
-        counters = self.c.memory.inspect()["state"]["progress_guard"]
-        again = report.report(reviewed=proposed["approval"], authorized=True, authorize_memory=True,
-            assume_quiescence=True, confirm_rules=True)
-        self.assertEqual(again["reference"], result["reference"])
-        self.assertEqual(len(self.all_comments), 1)
-        self.assertEqual(counters, self.c.memory.inspect()["state"]["progress_guard"])
+        from adp.personal_episode import EpisodeState
+        with patch.object(EpisodeState, '_active_view', side_effect=AssertionError('REPORT must not replay episode history')), \
+                patch.object(CodexExecRuntime, 'observe', side_effect=AssertionError('REPORT must not replay Workers')), \
+                patch.object(self.c.track, 'accepted', side_effect=AssertionError('REPORT publishes terminal COMPLETE')):
+            proposed = report.report_preview()
+            self.assertTrue(proposed["approval"].startswith("product1."))
+            self.http.report_loss = "after"
+            result = report.report(reviewed=proposed["approval"], authorized=True, authorize_memory=True,
+                assume_quiescence=True, confirm_rules=True)
+            self.assertEqual(result["status"], "REPORTED")
+            counters = self.c.memory.inspect()["state"]["progress_guard"]
+            again = report.report(reviewed=proposed["approval"], authorized=True, authorize_memory=True,
+                assume_quiescence=True, confirm_rules=True)
+            self.assertEqual(again["reference"], result["reference"])
+            self.assertEqual(len(self.all_comments), 1)
+            self.assertEqual(counters, self.c.memory.inspect()["state"]["progress_guard"])
+            from adp.cli import parser
+            from adp.personal_cli import run
+            def command(verb, *extra):
+                args = parser().parse_args(['codex', verb, '--personal', '--repo', p['checkout']['path'],
+                    '--remote', p['checkout']['remote'], '--directory', str(self.personal.root.directory), *extra])
+                result, code = run(args, transport=self.transport, runtime=self.runtime,
+                    clock=lambda:self.now, publication_transport=self.http)
+                self.assertEqual(code, 0, result)
+                return result
+            self.assertEqual(command('report-preview')['status'], 'REPORT_PROPOSED')
+            self.assertEqual(command('advance-preview', '--allow-operation', 'REPORT', '--stop-after', 'REPORT',
+                '--authorize-memory-write', '--assume-administrative-quiescence', '--confirm-project-rules')['status'], 'ADVANCE_PROPOSED')
+            self.assertEqual(command('report', '--reviewed', proposed['approval'], '--reconcile-only',
+                '--authorize-memory-write')['status'], 'REPORTED')
+            self.assertEqual(command('report-status')['status'], 'REPORTED')
         _, token = self.c.invocation("handoff")
         self.c.run(reviewed=token, authorized=True, operation="handoff")
         self.now = p["window"]["expires_at"] + 1

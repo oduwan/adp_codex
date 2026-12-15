@@ -114,6 +114,7 @@ class NextTests(AdvanceFixture):
                 'owner_unchanged': True, 'original_report_permit_response_unchanged': True,
                 'no_next_intent_worker_or_effect': True}, sort_keys=True), flush=True)
             self.assertIn(str(error.exception), ('NEXT requires the settled original REPORT',
+                'Accepted execution journal changed; settle the original REPORT first',
                 'Own comment delta lacks its canonical exact report receipt',
                 'Original ticket has unrelated or ambiguous changes'))
             report = PersonalReport(self.c, transport=self.http)

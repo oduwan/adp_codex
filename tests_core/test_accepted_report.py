@@ -1,0 +1,219 @@
+"""REPORT publishes terminal COMPLETE through the actual CLI and effect owners."""
+from contextlib import ExitStack
+from copy import deepcopy
+import json
+import time
+import unittest
+from unittest.mock import patch
+
+from adp.codex_runtime import CodexExecRuntime
+from adp.discovery_schema import digest
+from adp.personal_product import PersonalProduct
+from adp.personal_report import PersonalReport
+from adp.personal_runner import PersonalCoordinator
+from adp.personal_track import PersonalTrack
+from adp.personal_workers import PersonalWorkers
+from adp.schema import key
+from network_fixtures import gv
+from test_general_effect_corrections import nonlaunch
+from test_personal_hotfix_lifecycle import LifecycleCLI
+
+
+class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
+    def forbid_requalification(self):
+        stack = ExitStack()
+        for owner, names in ((PersonalTrack, ('__init__', 'accepted')),
+                (PersonalProduct, ('__init__', 'original', 'facts', 'local', 'provider', 'qualifications')),
+                (PersonalWorkers, ('actual', 'fence')),
+                (CodexExecRuntime, ('observe', 'dispatch'))):
+            for name in names:
+                stack.enter_context(patch.object(owner, name,
+                    side_effect=AssertionError('REPORT must not requalify ' + name)))
+        return stack
+
+    def receipt(self):
+        identity = next(i for i, original in self.f.c.track.originals.items() if original.issue.number == 1)
+        return self.f.c.track.completion_path(identity)
+
+    def test_terminal_result_cli_and_advance_ignore_deleted_feature_and_governance(self):
+        self.accepted(); f = self.f
+        receipt = self.receipt(); accepted_bytes = receipt.read_bytes()
+        workers = deepcopy(f.c.workers.records()); task = deepcopy(f.c.memory.observation()['tasks'][key(f.c.task_id)])
+        feature = f.personal.feature; parked = feature.with_name(feature.name + '-retained')
+        feature.rename(parked)
+        ref = f.product.target.ref; source = gv(f.store, 'rev-parse', ref)
+        gv(f.store, 'update-ref', '-d', ref)
+        primary_ref = gv(f.a, 'symbolic-ref', 'HEAD')
+        gv(f.a, 'checkout', '--detach', 'HEAD')
+        governance = f.a / 'AGENTS.md'; old_governance = governance.read_bytes() if governance.exists() else None
+        governance.write_text('Changed post-COMPLETE development rules; feature preparation is no longer available.\n')
+        calls = []; request = f.http.request
+        def counted(method, path, body, **kwargs):
+            calls.append((method, path))
+            return request(method, path, body, **kwargs)
+        options = ('--allow-operation', 'REPORT', '--stop-after', 'REPORT', *self.effect)
+        started = time.monotonic()
+        try:
+            with self.forbid_requalification(), patch.object(f.http, 'request', counted):
+                first = self.ok('report-preview', status='REPORT_PROPOSED')
+                receipt.rename(receipt.with_suffix('.missing'))
+                try:
+                    result, code = self.command('report-preview')
+                    self.assertNotEqual(code, 0, result)
+                    result, code = self.command('report', '--reviewed', first['approval'], '--authorize-report', *self.effect)
+                    self.assertNotEqual(code, 0, result)
+                    self.assertFalse(any(m == 'POST' for m, _ in calls))
+                finally:
+                    receipt.with_suffix('.missing').rename(receipt)
+                calls.clear(); started = time.monotonic()
+                proposed = self.ok('report-preview', status='REPORT_PROPOSED')
+                self.assertEqual(calls, [])
+                binding = f.http.credential_binding
+                try:
+                    f.http.credential_binding = 'f' * 64
+                    refused, code = self.command('report', '--reviewed', proposed['approval'], '--authorize-report', *self.effect)
+                    self.assertNotEqual(code, 0, refused)
+                    self.assertFalse(any(m == 'POST' for m, _ in calls))
+                finally:
+                    f.http.credential_binding = binding
+                calls.clear(); started = time.monotonic()
+                advance = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
+                close = PersonalCoordinator.close_task_clock; closure_losses = []
+                def interrupted_close(coordinator):
+                    owner = getattr(coordinator, 'product', None)
+                    row = owner.report_record() if isinstance(owner, PersonalReport) else None
+                    if row is not None and row['after'] is not None and not closure_losses:
+                        closure_losses.append(coordinator)
+                        from adp.errors import ADPError
+                        raise ADPError('Controlled closure interruption after settled REPORT')
+                    return close(coordinator)
+                with patch.object(PersonalCoordinator, 'close_task_clock', interrupted_close):
+                    result = self.ok('advance', *options, '--reviewed', advance['approval'],
+                        '--authorize-execution', status='REPORTED')
+                self.assertEqual(len(closure_losses), 1)
+                self.assertEqual(sum(m == 'POST' for m, _ in calls), 1)
+                report_calls = list(calls); report_seconds = time.monotonic() - started
+                self.assertEqual([m for m, _ in report_calls], ['GET', 'POST', 'GET', 'GET'])
+                self.assertTrue(report_calls[2][1].endswith('/issues/comments/500'))
+                self.ok('report-status', status='REPORTED')
+                before_replay = len(calls)
+                self.ok('report', '--reviewed', proposed['approval'], '--reconcile-only',
+                    '--authorize-memory-write', status='REPORTED')
+                self.assertEqual(len(calls), before_replay)
+                print('ACCEPTED_REPORT_HTTP', json.dumps({'calls': report_calls,
+                    'total': len(report_calls), 'post': 1, 'wall_seconds': report_seconds}), flush=True)
+        finally:
+            parked.rename(feature); gv(f.store, 'update-ref', ref, source)
+            gv(f.a, 'checkout', primary_ref.removeprefix('refs/heads/'))
+            if old_governance is None:governance.unlink()
+            else:governance.write_bytes(old_governance)
+        self.assertEqual(receipt.read_bytes(), accepted_bytes)
+        self.assertEqual(f.c.workers.records(), workers)
+        current = f.c.memory.observation()['tasks'][key(f.c.task_id)]
+        self.assertEqual({k:v for k,v in current.items() if k != 'execution_clock'},
+            {k:v for k,v in task.items() if k != 'execution_clock'})
+        self.assertEqual(len(f.all_comments), 1)
+        report = PersonalReport(f.c, transport=f.http); row = report.report_record()
+        self.assertEqual(row['comment']['id'], 500)
+        self.assertEqual(row['observation']['reference'], result['result']['reference'])
+        # Ordinary NEXT still performs its existing current-source/policy/acceptance qualification.
+        f.synchronize(f.all_pulls[0]['merge_commit_sha'])
+        options = ('--next-issue', '2', '--path', 'product', '--feature-branch', 'work/issue-2',
+            '--no-github-ci', '--seconds', '1800')
+        next_proposal = self.ok('next-preview', *options, status='NEXT_PROPOSED')
+        self.ok('next', *options, '--reviewed', next_proposal['approval'],
+            '--setup-approved', next_proposal['setup_approval'], '--authorize-memory-write',
+            status='NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
+
+    def test_legacy_settled_failed_report_keeps_material_and_admits_one_successor(self):
+        self.accepted(); f = self.f
+        # Retain the pre-H8 view shape using real accepted Product operands.
+        # No Git history dependency: shallow/archived qualification uses the same legacy schema.
+        from adp.guard_types import data
+        from adp.personal_product import ASSENT, ENVELOPE
+        from adp.personal_publication import WARRANT
+        product = f.product
+        legacy_fields = {'facts': product.facts(), 'method': None, 'title': None,
+            'review_binding': product.local(genuine=False), 'original_observation': product.original(),
+            'administration': digest(f.c.record()['feature_administration']), 'policy_assent': ASSENT,
+            'administrative_quiescence_warrant': WARRANT, 'merge_envelope': ENVELOPE}
+        legacy = PersonalReport(f.c, transport=f.http)
+        f.http.authorize_write = legacy.write_authorized
+        proposal = legacy.report_preview()
+        view = {**proposal['result'], **legacy_fields}
+        proposal['approval'] = legacy.token(view, f.http.credential_binding, durable=True)
+        legacy.save_report({'view': view, 'approval': proposal['approval'], 'binding': f.http.credential_binding,
+            'action': legacy.report_key(), 'requirement': None, 'reservation': None, 'observation': None,
+            'before': data(f.c.contract_issue()), 'after': None, 'comment': None})
+        request = f.http.request
+        def stopped(method, path, body, **kwargs):
+            if method == 'POST' and path.endswith('/comments'):
+                nonlaunch()
+            return request(method, path, body, **kwargs)
+        with patch.object(f.http, 'request', stopped):
+            result = legacy.report(reviewed=proposal['approval'], authorized=True,
+                authorize_memory=True, assume_quiescence=True, confirm_rules=True)
+        self.assertEqual(result['status'], 'NETWORK_ATTEMPT_STOPPED')
+        clock_before = deepcopy(self.clock())
+        old_intent = deepcopy(legacy.report_record()); old_action = deepcopy(legacy.journal.effect_row(old_intent['action']))
+        old_native = {p: p.read_bytes() for p in legacy.service.effect_path(old_intent['action']).rglob('*') if p.is_file()}
+        receipt = self.receipt(); accepted_bytes = receipt.read_bytes(); workers = deepcopy(f.c.workers.records())
+        self.assertEqual(old_action['status'], 'SUBMITTED')
+        self.assertEqual((result['facts']['dispatch'], result['facts']['stop'], result['facts']['effect'], result['facts']['outcome']),
+            ('DISPATCHED', 'STOPPED', 'ABSENT', 'ERROR'))
+        with self.forbid_requalification(), patch.object(f.http, 'request', side_effect=AssertionError('Settled negative replay has no HTTP')):
+            for _ in range(2):
+                result, code = self.command('report', '--reviewed', proposal['approval'],
+                    '--reconcile-only', '--authorize-memory-write')
+                self.assertEqual((code, result['status']), (4, 'NETWORK_ATTEMPT_STOPPED'), result)
+        with self.forbid_requalification():
+            f.http.authorize_write = self.write_authorized
+            self.ok('report', '--reviewed', proposal['approval'], '--authorize-report', *self.effect, status='REPORTED')
+        report = PersonalReport(f.c, transport=f.http); new = report.report_record()
+        self.assertEqual((new['view'], new['approval'], new['binding']),
+            (old_intent['view'], old_intent['approval'], old_intent['binding']))
+        self.assertEqual(report.journal.effect_row(old_intent['action']), old_action)
+        current = report.journal.effect_row(new['action'])
+        self.assertEqual(current['effect']['logical_step'], old_action['effect']['logical_step'])
+        self.assertEqual(current['effect']['predecessor'], old_intent['reservation']['token'])
+        saved = report.journal.inspect()['state']['progress_guard']['requirements'][new['requirement']]['last']
+        self.assertEqual(saved['settlement']['lineage']['ordinal'], 2)
+        self.assertEqual({p: p.read_bytes() for p in old_native}, old_native)
+        self.assertEqual(receipt.read_bytes(), accepted_bytes); self.assertEqual(f.c.workers.records(), workers)
+        self.assertEqual(len(f.all_comments), 1)
+        clock_after = self.clock()
+        self.assertEqual((clock_after['allowance_ms'], clock_after.get('reset')), (clock_before['allowance_ms'], clock_before.get('reset')))
+        self.assertGreaterEqual(clock_after['charged_ms'], clock_before['charged_ms'])
+
+    def test_exhausted_allowance_retains_factual_failure_without_new_admission(self):
+        from adp.execution_memory import invocation_lock
+        self.accepted(); f = self.f
+        proposal = self.ok('report-preview', status='REPORT_PROPOSED')
+        request = f.http.request
+        def stopped(method, path, body, **kwargs):
+            if method == 'POST' and path.endswith('/comments'):
+                nonlaunch()
+            return request(method, path, body, **kwargs)
+        with patch.object(f.http, 'request', stopped):
+            result, code = self.command('report', '--reviewed', proposal['approval'], '--authorize-report', *self.effect)
+        self.assertEqual((code, result['status']), (4, 'NETWORK_ATTEMPT_STOPPED'), result)
+        report = PersonalReport(f.c, transport=f.http)
+        at = [time.monotonic()]
+        with patch('time.monotonic', side_effect=lambda: at[0]), invocation_lock(f.c.memory.control, memory=f.c.memory):
+            f.c.prepare_task_clock()
+            clock = self.clock()
+            at[0] = (clock['open']['started_ms'] + clock['allowance_ms'] - clock['charged_ms'] + 1000) / 1000
+            f.c.close_task_clock()
+        before = deepcopy(self.clock()); actions = deepcopy(f.c.memory.observation()['state']['execution']['actions'])
+        retained = report.report_path.read_bytes()
+        self.assertGreater(before['charged_ms'], before['allowance_ms'])
+        with self.forbid_requalification(), patch.object(f.http, 'request', side_effect=AssertionError('No allowance for HTTP')):
+            result, code = self.command('report', '--reviewed', proposal['approval'],
+                '--reconcile-only', '--authorize-memory-write')
+            self.assertEqual((code, result['status']), (4, 'NETWORK_ATTEMPT_STOPPED'), result)
+            result, code = self.command('report', '--reviewed', proposal['approval'], '--authorize-report', *self.effect)
+            self.assertNotEqual(code, 0, result)
+        self.assertEqual(self.clock(), before)
+        self.assertEqual(report.report_path.read_bytes(), retained)
+        self.assertEqual(f.c.memory.observation()['state']['execution']['actions'], actions)
+        self.assertEqual(f.all_comments, [])

@@ -167,7 +167,10 @@ def advance_commands(stages, *, codex=False):
 def advance_dispatch(args, personal, *, transport, ci_transport, runtime, clock, publication_transport):
     from .personal_runner import AdvanceSelection
     from .personal_product_review import ProductCoordinator
-    c = ProductCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock)
+    from .personal_report import PersonalReport
+    reporting = (args.stop_after == 'REPORT' and 'REPORT' in args.allow_operation
+        and (personal.state / 'track-link.json').exists() and PersonalReport.completion_path(personal).exists())
+    c = ProductCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock, _track=not reporting)
     successor = None
     require(args.next_issue is not None or args.github_ci is None, "CI policy changes require a separately approved successor scope")
     if args.next_issue is not None:
@@ -188,7 +191,9 @@ def advance_dispatch(args, personal, *, transport, ci_transport, runtime, clock,
 
 
 def retained(args, *, resolve=True):
-    checkout = local_checkout(args.repo, args.remote, _allow_detached=(
+    reporting = args.enroll_command.startswith('report') or (args.enroll_command in ADVANCE
+        and args.stop_after == 'REPORT' and 'REPORT' in args.allow_operation)
+    checkout = local_checkout(args.repo, args.remote, _allow_detached=(reporting or
         args.enroll_command in ("status", "preview") and getattr(args, "for_operation", None) == "resume"))
     directory = args.directory
     if directory is None:
@@ -216,7 +221,9 @@ def retained(args, *, resolve=True):
             "Reconnect only to the exact personal repository, issue and selected workspace")
     if resolve and args.enroll_command not in ARCHIVAL + RECOVERY:
         from .personal_episode import effective
-        personal = effective(personal)
+        # Only resolve the existing descriptor here. The selected REPORT binds
+        # terminal COMPLETE/current episode authority without replaying its archive.
+        personal = effective(personal, _accepted_report=reporting)
     return personal
 
 

@@ -449,32 +449,12 @@ class PersonalTrack:
                     and digest(read_private(personal.state / relative)) == hashed, "Historical private check/policy proof missing")
         run = read_private(personal.state / "run.json")
         product_record = read_private(personal.state / "product.json")
-        own_report = None
-        if digest(run) != receipt["run"]:
-            # A REPORT is a new, independently authorized action after accepted
-            # completion. Only its actual live submitted reservation may overlay
-            # coordination; no source/worker/check/product change is ignored.
-            report = getattr(self.c, "product", None)
-            coordination = run.get("coordination")
-            require(personal.directory == self.personal.directory and report is not None
-                    and callable(getattr(report, "report_record", None)) and coordination is not None,
-                    "Accepted run changed outside the exact REPORT reservation")
-            report.service._check_stop()  # Pre-effect observation has no own POST marker.
-            intent = report.report_record(_observed=now)
-            require(intent is not None and intent["view"]["operation"] == "REPORT"
-                    and coordination["label"] == "personal-report:" + intent["action"]
-                    and coordination["permit"] == intent["reservation"]
-                    and coordination["requirement"] == intent["requirement"]
-                    and (report._preparing_authorized(_observed=now) if not episode and (intent["action"] not in now["state"]["execution"]["actions"]
-                        or now["state"]["execution"]["actions"][intent["action"]]["status"] == "PREPARED")
-                         else report._submitted_authorized(_observed=now)) is True, "Unqualified REPORT reservation overlay")
-            own_report = (intent["requirement"], typed(Permit, intent["reservation"]).token)
-            run = {**run, "coordination": None}
+        require(digest(run) == receipt['run'], 'Accepted execution journal changed; settle the original REPORT first')
         current_task=now['tasks'][key(task_id)]
         if task != current_task:
             completed_report = False
             report_intent = read_private(personal.state / 'report.json',optional=True)
-            if (not episode and own_report is None and report_intent is not None
+            if (not episode and report_intent is not None
                     and (report_intent['after'] is not None or report_intent['comment'] is not None)):
                 # REPORT follows acceptance. Authenticate its original completed
                 # effect even when this reader belongs to the NEXT child.
@@ -539,7 +519,7 @@ class PersonalTrack:
                 and after['allowance_ms'] == before['allowance_ms']
                 and (after['charged_ms'] >= before['charged_ms'] or reset_after_acceptance)
                 and after['sequence'] >= before['sequence'], 'Accepted task changed outside exact REPORT clock accounting')
-        if not settled_guards(personal, now["state"], _active=own_report):
+        if not settled_guards(personal, now["state"]):
             raise PersonalBlocked("PERSONAL_HISTORY_GUARD_UNSETTLED", "Current predecessor accounting is not settled.", subreason="UNSETTLED_GUARD")
         from .personal_ci import github_ci_required, not_requested
         ci = (product_record["gates"][-1] if github_ci_required(personal.plan) else {
