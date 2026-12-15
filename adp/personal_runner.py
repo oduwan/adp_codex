@@ -2299,7 +2299,10 @@ class PersonalCoordinator:
                         product = getattr(self, 'product', None)
                         if any(a['operation'] in ('PR','MERGE','REPORT') for a in present):
                             from .personal_product import PersonalProduct
-                            product = getattr(self, "product", None) or PersonalProduct(self)
+                            if callable(getattr(product, 'accepted_result', None)):
+                                product = PersonalProduct(self, transport=product.transport)
+                            else:
+                                product = product or PersonalProduct(self)
                             current = product.status()
                             require(current["status"] in ("PR_DRAFT", "WAITING_HUMAN_APPROVAL", "MERGED_DELEGATED_VERIFIED", "MERGED_EXTERNALLY_VERIFIED")
                                     and not product.service.unconfirmed_contexts(), "Reobserve exact product effects before ownership release")
