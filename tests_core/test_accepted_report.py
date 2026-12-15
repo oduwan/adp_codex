@@ -2,9 +2,14 @@
 from contextlib import ExitStack
 from copy import deepcopy
 import json
+from pathlib import Path
+import sys
 import time
 import unittest
 from unittest.mock import patch
+
+sys.path.extend((str(Path(__file__).resolve().parents[1] / 'tests'),
+                 str(Path(__file__).resolve().parents[1] / 'tests_m7')))
 
 from adp.codex_runtime import CodexExecRuntime
 from adp.discovery_schema import digest
