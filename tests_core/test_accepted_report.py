@@ -120,7 +120,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(len(f.all_comments), 1)
         report = PersonalReport(f.c, transport=f.http); row = report.report_record()
         self.assertEqual(row['comment']['id'], 500)
-        self.assertEqual(row['observation']['reference'], result['result']['reference'])
+        self.assertEqual(row['observation']['reference'], result['reference'])
         # Ordinary NEXT still performs its existing current-source/policy/acceptance qualification.
         f.synchronize(f.all_pulls[0]['merge_commit_sha'])
         options = ('--next-issue', '2', '--path', 'product', '--feature-branch', 'work/issue-2',
