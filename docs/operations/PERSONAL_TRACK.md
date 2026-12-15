@@ -168,10 +168,21 @@ original M2 guard, durable canonical intent and exclusive one-use dispatch. The
 transport callback checks its own in-flight marker and exact late Memory, permit,
 credential and finite budget. The successful path reads repository identity,
 posts once, reads the acknowledged comment ID directly, then retains the selected
-Issue identity witness. These four calls are informational-write provenance;
-preview performs no HTTP. Cold uncertainty can use the existing bounded exact
-marker inventory. Partial/duplicate/foreign or unknown-after-attempt observations
+Issue identity witness. These four calls are informational-write provenance.
+A cold native REPORT command first uses one bounded `/user` GET to initialize
+the existing supervised credential binding and verify the selected account;
+a warm preview performs no HTTP. Separate preview/apply commands each have a
+cold transport, so each adds that one GET. Cold uncertainty can use the existing
+bounded exact marker inventory. Partial/duplicate/foreign or unknown-after-attempt observations
 remain UNKNOWN, never evidence for a blind retry.
+
+Ordinary composed advance consumes this accepted-result REPORT view without
+development-policy `facts`. Fresh nonrecoverable/accounting-episode REPORT
+advance carries the existing timed REPORT consent in its composed approval so
+apply reconstructs the approved issued time, expiry and nonce. The outer digest
+still binds the exact selection and inner approval; changed target, body,
+completion or credential refuses. Retained REPORT attempts keep their existing
+material and composed approval format. No new consent ledger is involved.
 
 Legacy `report.json` material/approval and canonical attempts remain unchanged.
 An authenticated confirmed-stopped known-absent predecessor may admit one eligible

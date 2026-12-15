@@ -128,9 +128,24 @@ class PersonalReport(PersonalProduct):
             and view['target'] == self.personal.intent['original']['url']
             and view['revision'] == accepted['source'] and view['source_tree'] == accepted['tree']
             and view['generation'] == observed['state']['generation']
-            and self.transport.credential_binding == self.active['binding'],
+            and self.credential_binding() == self.active['binding'],
             'Exact accepted REPORT material, owner or credential changed')
         return view
+
+    def credential_binding(self):
+        # A new command has a cold native port. Use the existing supervised,
+        # accounted request boundary, including its durable unconfirmed-stop fence.
+        if isinstance(self.transport, PersonalProductTransport) and self.transport._token is None:
+            try:
+                account = self.service.request('GET', '/user')
+                require(type(account) is dict and type(account.get('id')) is int
+                    and account['id'] == self.personal.plan['owner']['account_id'], 'Actual REPORT account changed')
+            except BaseException:
+                # Loading a credential alone proves no account response. Keep
+                # the original request's durable stop/uncertainty evidence.
+                self.transport._token = None
+                raise
+        return self.transport.credential_binding
 
     def report_record(self, *, _observed=None):
         row = read_private(self.report_path, optional=True)
@@ -167,7 +182,7 @@ class PersonalReport(PersonalProduct):
         retained = self.report_record()
         if retained is not None:
             require(retained['view']['completion'] == digest(self.accepted_result())
-                and retained['binding'] == self.transport.credential_binding, 'Retained REPORT material changed')
+                and retained['binding'] == self.credential_binding(), 'Retained REPORT material changed')
             return {'status': 'REPORT_PROPOSED', 'result': retained['view'],
                 'approval': retained['approval'], 'binding': retained['binding']}
         now = self.clock()
@@ -202,8 +217,9 @@ class PersonalReport(PersonalProduct):
                 "target": self.personal.intent["original"]["url"], "completion": digest(accepted),
                 "generation": observed["state"]["generation"],
                 "checkpoint": observed["checkpoint"], "issued_at": issued, "expires_at": expires, "nonce": nonce}
-            return {"status": "REPORT_PROPOSED", "result": view, "approval": self.token(view, self.transport.credential_binding,durable=durable),
-                "binding": self.transport.credential_binding}
+            binding = self.credential_binding()
+            return {"status": "REPORT_PROPOSED", "result": view, "approval": self.token(view, binding,durable=durable),
+                "binding": binding}
 
     def final_boundary(self):
         self.live()

@@ -273,8 +273,13 @@ class ProductCoordinator(PersonalCoordinator):
         report = self._accepted_report(choices, transport)
         if report is not None:
             proposal = report.report_preview()
+            approval = 'personal-advance:' + digest({'selection': choices.values(), 'report': proposal['approval']})
+            if not self.recoverable() and report.report_record() is None:
+                # Carry the existing timed consent so apply can reconstruct its
+                # issued/expires/nonce. Retained attempts keep their old token.
+                approval += ':' + proposal['approval']
             return {'status': 'ADVANCE_PROPOSED', 'result': {'selection': choices.values(), 'report': proposal['result']},
-                'approval': 'personal-advance:' + digest({'selection': choices.values(), 'report': proposal['approval']})}
+                'approval': approval}
         if self._durable_advance(choices):
             from .execution_memory import invocation_lock
             from .personal_continuation import _resume_decision, _park, _park_refusal, _subject
@@ -319,7 +324,7 @@ class ProductCoordinator(PersonalCoordinator):
         if proposal["operation"] == "PUSH":
             require(proposal["expected_old"] == old and proposal.get("plan_policy") == admitted["feature_policy"],
                     "Advance expected-old feature or feature policy changed")
-        else:
+        elif proposal['operation'] != 'REPORT':
             facts = proposal["facts"]
             require(all(facts[k] == admitted[k] for k in ("base_ref", "base_sha", "policy")), "Advance base or policy changed")
             if proposal["operation"] == "PR":
@@ -334,8 +339,13 @@ class ProductCoordinator(PersonalCoordinator):
             require(authorized is True, "Separately approve the exact conditional foreground invocation")
             report = self._accepted_report(choices, transport)
             if report is not None:
-                proposal = report.report_preview()
-                require(reviewed == 'personal-advance:' + digest({'selection': choices.values(), 'report': proposal['approval']}),
+                require(type(reviewed) is str and reviewed.startswith('personal-advance:'),
+                    'Exact accepted REPORT advance consent required')
+                _, carried, inner = reviewed.removeprefix('personal-advance:').partition(':')
+                proposal = report.report_preview(approved=inner if carried else None)
+                expected = 'personal-advance:' + digest({'selection': choices.values(), 'report': proposal['approval']})
+                if carried:expected += ':' + proposal['approval']
+                require(reviewed == expected,
                     'Accepted REPORT advance material changed')
                 return report.report(reviewed=proposal['approval'], authorized=True,
                     authorize_memory=choices.authorize_memory, assume_quiescence=choices.assume_quiescence,
