@@ -303,6 +303,17 @@ class TaskTrackLifecycleTests(LifecycleCLI, unittest.TestCase):
 
 
 class TaskDiscoveryBoundaryTests(unittest.TestCase):
+    def test_other_planning_modes_retain_missing_repository_history(self):
+        from discovery_fixtures import discover, issue
+        first, _ = discover([issue(1, name='alpha/product')], name='alpha/product', rid='repo-A')
+        second, _ = discover([issue(1, name='beta/product')], name='beta/product', rid='repo-B')
+        planner = DependencyPlanner(clock=lambda:100)
+        previous = planner.plan((first, second))
+        refreshed = planner.plan((first,), previous=previous)
+        historical = next(c for c in refreshed.candidates if c.identity.repository_id == 'repo-B')
+        self.assertEqual(historical.status, 'UNKNOWN')
+        self.assertEqual(historical.repository, second.repository)
+
     def test_task_hydration_is_constant_and_planning_consumes_terminal_facts(self):
         from adp.discovery_github import GitHubDiscoveryAdapter, FixtureTransport, Response
         from adp.discovery_types import Selection

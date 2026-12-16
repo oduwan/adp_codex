@@ -69,7 +69,10 @@ def _registration_binding(view, plan):
     selected = next(i.identity for i in snapshot.issues if i.number == plan["issue"])
     subject = _selection_subject(snapshot, typed(Selection, view["selection"]), selected, plan["contract_policy"])
     witnesses = [(i.number, data(i.identity), i.state) for i in snapshot.issues if i.number in view["numbers"]]
-    return {**view, "snapshot": {**subject, "witnesses": sorted(witnesses, key=lambda row: row[0])}}
+    binding = {**view, "snapshot": {**subject, "witnesses": sorted(witnesses, key=lambda row: row[0])}}
+    if "readiness_reviews" in view:
+        binding["readiness_reviews"] = PersonalTrack.review_claims(tuple(typed(ReadinessReview, r) for r in view["readiness_reviews"]))
+    return binding
 
 
 class PersonalTrack:

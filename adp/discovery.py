@@ -557,7 +557,7 @@ class DependencyPlanner:
             # lives in reviews/progress and original Worker/effect records.
             history = (digest(observations[identity]),)
             require(len(head_history) <= 64, "PR evidence capacity exhausted; explicit disposition required")
-            repo = snapshot_map[identity].repository if identity in snapshot_map else repositories[identity.repository_id]
+            repo = snapshot_map[identity].repository if identity in snapshot_map else prior.repository if prior is not None else repositories[identity.repository_id]
             member = selection is None or selected_member(selection, observations[identity]) is True
             executable = member and not (selection is not None and identity in selection.context
                 or assessments[identity] is not None and not assessments[identity].executable)

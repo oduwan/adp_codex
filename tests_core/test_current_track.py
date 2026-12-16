@@ -132,6 +132,8 @@ class CurrentTrackTests(TrackFixture):
                 PersonalTrack.registration(self.c, (1, 2, 3))
         self.c.readiness = SimpleNamespace(reviews=reviews)
         _, token = PersonalTrack.registration(self.c, (1, 2, 3))
+        self.now += 1  # Same material judgment with fresh observation/proof times.
+        self.assertEqual(PersonalTrack.registration(self.c, (1, 2, 3))[1], token)
         self.track = PersonalTrack.register(self.c, (1, 2, 3), reviewed=token, authorized=True)
         admitted_body = external['body']
         # The admitted external fact is context. Later task execution neither
