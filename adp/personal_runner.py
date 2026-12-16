@@ -586,13 +586,13 @@ class PersonalCoordinator:
         self.live()
 
     @historical_operation
-    def fresh(self, *, _history_capture=None, _reconcile=False, _continuation=False):
+    def fresh(self, *, _history_capture=None, _reconcile=False, _continuation=False, _planning=False):
         """Complete remote admission; routine local transitions use local()."""
         self.factual() if _continuation else self.live()
         if self.track is not None and self.track.selection is None:
             raise PersonalBlocked("FRESH_ENROLLMENT_REQUIRED", "Retain the frozen track as historical evidence; prepare a new isolated current selector enrollment.")
         plan = self.personal.plan
-        observation, owner = selection(Path(plan["checkout"]["path"]), plan["checkout"]["remote"], self.personal.repository_id, self.transport, backlog=self.track.selection if self.track else None, task=plan["issue"])
+        observation, owner = selection(Path(plan["checkout"]["path"]), plan["checkout"]["remote"], self.personal.repository_id, self.transport, backlog=self.track.selection if self.track else None, task=None if _planning else plan["issue"])
         self._check_checkout(observation.checkout)
         original = [i for i in observation.snapshot.issues if i.identity.issue_id == plan["issue_id"]]
         if owner != plan["owner"]:
@@ -640,10 +640,9 @@ class PersonalCoordinator:
             self.original_matches(original[0])
         self.current_observation = observation
         if self.track is not None:
-            self.track.prerequisites(observation, dispatch=True)
             if self.record() is None or self.record()["phase"] in ("SCOPE", "FEATURE", "FEATURE_TRANSITION"):
                 self.track.native_base(self)
-        else:
+        elif not _planning:
             require(not plan["native_prerequisites"], "Native prerequisites need independent acceptance before this task can be READY")
         require(observation.facts["branch_rules"] == plan["branch_rules"],
                 "Branch requirements changed; preserve this enrollment and obtain an operator disposition")
@@ -682,6 +681,8 @@ class PersonalCoordinator:
         if not changes:
             return
         require(not set(changes) & {"identity", "number", "url"}, "Current task identity conflicts with the original attempt")
+        if "prerequisites" in changes:
+            self.original_matches(issue)  # Return the existing contract-change boundary; do not follow a new edge.
         self.workers.fence()
         require(all(self.workers.settled(w) for w in self.workers.records()), "Account original stopped Workers before contract reassessment")
         execution = self.memory.observation()["state"]["execution"]
@@ -746,12 +747,6 @@ class PersonalCoordinator:
                             context["prerequisites"] = deepcopy(_worker["context"]["prerequisites"])
                         else:
                             context.pop("prerequisites", None)
-                    elif context.get("prerequisites"):
-                        observation = getattr(self, "current_observation", None) or self.fresh()
-                        context["prerequisites"] = {**self.track.role_prerequisites(observation.snapshot),
-                            "admitted_scope_witness": "workers/" + original["request"]["id"] + ".json:context.track_preparation",
-                            "admitted_scope_applicability": "HISTORICAL_WITNESS_NOT_CURRENT_ACCEPTANCE",
-                            "permission": "NOT_GRANTED_BY_CONTEXT"}
                 if version == 10:
                     from .personal_track_preparation import selected_admission
                     context["selected_admission"] = (deepcopy(_worker["context"]["selected_admission"])
@@ -1166,15 +1161,6 @@ class PersonalCoordinator:
         selected = next(i for i in observation.snapshot.issues if i.identity.issue_id == p["issue_id"])
         require(contract_digest(typed(Issue, worker["context"]["original"]), **p["contract_policy"]) == contract_digest(selected, **p["contract_policy"]),
                 "Exact Worker contract witness is stale; do not retarget this assignment")
-        prerequisites = worker["context"].get("prerequisites", {})
-        if "current_native" in prerequisites:
-            current = self.track.role_prerequisites(observation.snapshot)
-            from .discovery_types import ReadinessReview
-            require(prerequisites["current_native"] == current["current_native"]
-                and prerequisites.get("accepted_observations", []) == current["accepted_observations"]
-                and self.track.review_claims(tuple(typed(ReadinessReview, r) for r in prerequisites["readiness_reviews"]))
-                    == self.track.review_claims(tuple(typed(ReadinessReview, r) for r in current["readiness_reviews"])),
-                "Current prerequisite context changed before dispatch; retain the exact unlaunched assignment and refresh its proposal")
 
     def authorize_worker(self, row):
         # A new dispatch observes the selected operand once. Stopped-result
@@ -1374,8 +1360,7 @@ class PersonalCoordinator:
             owner = owned_repository(self.transport, p["repository"]["name"], self.personal.repository_id)
             require(owner == p["owner"] and canonical(self.transport, p["repository"]["name"], self.personal.repository_id) == p["repository"],
                     "Current validation repository, permissions or default branch changed")
-            prerequisites = self.track.publication_prerequisites() if self.track is not None else ()
-            numbers = [p["issue"], *(sorted(self.track.witnessed_issue(i).number for i in prerequisites) if self.track is not None else ())]
+            numbers = [p["issue"]]
             issues = []
             read_originals(self.transport, self.personal.repository_id, p["repository"]["name"], tuple("/repos/" + p["repository"]["name"] + "/issues/" + str(n) for n in numbers),
                 clock=self.clock, request_limit=budget.maximum_calls, _issues=issues, contract_policy=p["contract_policy"],
@@ -1385,9 +1370,6 @@ class PersonalCoordinator:
             require(len(selected) == 1 and self.original_matches(selected[0]), "Original scope or native dependencies changed")
             if self.track is None:
                 require(not p["native_prerequisites"], "Native prerequisites need actual accepted completion")
-            else:
-                for issue in issues:
-                    self.track.original_issue(issue.identity, issue, allow_external=True)
             require([enrollment_rules(self.transport, p["repository"], owner, item["ref"].removeprefix("refs/heads/"))
                 for item in p["branch_rules"]] == p["branch_rules"], "Original branch requirements changed")
         self.live()

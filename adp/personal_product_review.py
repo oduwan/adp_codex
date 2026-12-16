@@ -84,7 +84,10 @@ class ProductCoordinator(PersonalCoordinator):
                 return self._advance_next_proposal(choices, transport)
             return {"status": disposition["kind"], "completion": "NOT_ACCEPTED",
                 "next_action": "PROPOSE_CURRENT_NEXT", "successor_execution": "NOT_AUTHORIZED"}, None, None
-        if choices.operations == ("NEXT",) and choices.stop_after == "NEXT":
+        accepted = self.track.accepted(typed(Issue, self.personal.intent["original"]).identity) if self.track is not None else None
+        if accepted is not None and choices.stop_after not in ("REPORT", "NEXT"):
+            return {"status": "ACCEPTED_COMPLETION", "result": accepted}, None, None
+        if choices.stop_after == "NEXT" and (choices.operations == ("NEXT",) or accepted is not None):
             return self._advance_next_proposal(choices, transport)
         if "PR" in choices.operations:
             product_text(choices.title, choices.body)
@@ -210,8 +213,10 @@ class ProductCoordinator(PersonalCoordinator):
                     "approval": None}
             return result, None, None
         self.factual() if self.recoverable() else self.live()  # handoff is descriptive; original execution expiry still applies.
-        self.check_administration(self.record())
-        invocation, _ = self.invocation("handoff")
+        current_owner = self.memory.observation()
+        require(current_owner["health"] == "SYNCED" and current_owner["local_owner"], "Current NEXT owner required")
+        invocation = {"operation": "handoff", "checkpoint": current_owner["checkpoint"],
+            "generation": current_owner["state"]["generation"], "journal": digest(self.record())}
         p = self.personal.plan
         binding = http.credential_binding
         with service.bounded(name="personal.advance_preview", seconds=None if self.recoverable() else p["window"]["expires_at"] - self.clock()):
@@ -229,16 +234,8 @@ class ProductCoordinator(PersonalCoordinator):
                 report = report or PersonalReport(self, transport=http)
                 reported = report.report_status()
                 require(reported["status"] == "REPORTED", "NEXT requires the settled original REPORT")
-                product = PersonalProduct(self, transport=http)
-                source = invocation["actual_checkout"]
-                require(source["clean"] and source["sha"] == accepted["source"] == self.revision()
-                        and source["ref"] == accepted["merge_payload"]["head_ref"] == report.target.ref
-                        and product.port._value("--no-replace-objects", "rev-parse", "HEAD^{tree}") == accepted["tree"],
-                        "NEXT predecessor feature/source changed")
-                facts = product.facts()
-            else:
-                facts = {"base_ref": "refs/heads/" + p["repository"]["default_branch"],
-                    "base_sha": self.track.native_base(self, current=True)}
+            facts = {"base_ref": "refs/heads/" + p["repository"]["default_branch"],
+                "base_sha": self.track.native_base(self, current=True)}
             checkout = observation.checkout
             if current["status"] == "NEXT_SCOPE_REQUIRED" and choices.next_choices is not None:
                 from .personal_storage import PersonalBlocked
@@ -269,7 +266,16 @@ class ProductCoordinator(PersonalCoordinator):
                 return PersonalReport(self, transport=transport)
         return None
 
+    def _accepted_completion(self, choices):
+        if choices.stop_after not in ('REPORT', 'NEXT') and self.track is not None:
+            accepted = self.track.accepted(typed(Issue, self.personal.intent['original']).identity)
+            if accepted is not None:
+                return {'status': 'ACCEPTED_COMPLETION', 'result': accepted, 'approval': None}
+        return None
+
     def advance_preview(self, choices, *, transport=None):
+        accepted = self._accepted_completion(choices)
+        if accepted is not None:return accepted
         report = self._accepted_report(choices, transport)
         if report is not None:
             proposal = report.report_preview()
@@ -340,6 +346,8 @@ class ProductCoordinator(PersonalCoordinator):
         try:
             from .execution_memory import invocation_lock
             require(authorized is True, "Separately approve the exact conditional foreground invocation")
+            accepted = self._accepted_completion(choices)
+            if accepted is not None:return accepted
             report = self._accepted_report(choices, transport)
             if report is not None:
                 require(type(reviewed) is str and reviewed.startswith('personal-advance:'),
@@ -406,7 +414,7 @@ class ProductCoordinator(PersonalCoordinator):
                         "Separate successor admission is not delegated")
                 require(result["result"]["approval"] == choices.next_reviewed
                         and result["result"]["setup_approval"] == choices.setup_approved, "Exact successor approvals changed")
-                product = None if view.get("settled_disposition") is not None else PersonalProduct(self, transport=transport)
+                product = None if view.get("settled_disposition") is not None else PersonalReport(self, transport=transport)
                 if view.get("subject") == "NEXT":
                     self.factual() if self.recoverable() else self.live()
                     actual_transport = product.transport if product is not None else self._advance_native(transport)[1]

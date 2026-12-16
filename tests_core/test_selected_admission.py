@@ -16,7 +16,7 @@ sys.path.extend((str(Path(__file__).resolve().parents[1] / 'tests'),
 from adp.discovery_types import ReadinessReview
 from adp.errors import ADPError
 from adp.guard_types import data
-from adp.personal_track_preparation import selected_admission
+from adp.personal_track_preparation import selected_admission, review_material
 from adp.personal_track import PersonalTrack
 from adp.personal_workers import model_context, prompt
 from discovery_fixtures import Authority
@@ -110,10 +110,11 @@ class SelectedAdmissionTests(AdmissionFixture):
         self.assertEqual(admission['scope_review']['request'], scope['request']['id'])
         self.assertEqual(admission['scope_review']['receipt'], scope['observation']['receipt'])
         self.assertEqual(admission['preparation'], packet.preparation_reference)
-        self.assertEqual(full['prerequisites']['current_native'][0]['contract']['number'], 1)
-        self.assertEqual(len(full['prerequisites']['readiness_reviews']), 1)
-        self.assertTrue(full['prerequisites']['readiness_reviews'][0]['completed'])
-        self.assertNotEqual(full['prerequisites']['readiness_reviews'][0]['identity'], admission['identity'])
+        self.assertEqual(full['prerequisites']['issues'][0]['number'], 1)
+        material = review_material(scope['context'])['native_prerequisites']
+        expected = {k: v for k, v in material.items() if k != 'coverage'}
+        expected['unavailable_observations'] = [r for r in material['coverage'] if r['status'] != 'COMPLETE']
+        self.assertEqual(full['prerequisites'], expected)
         for role in ('develop', 'candidate', 'code', 'product'):
             material = context(role)
             material.update(prompt_version=11 if role == 'product' else 10,

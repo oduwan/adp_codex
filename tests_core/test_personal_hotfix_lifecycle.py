@@ -102,7 +102,7 @@ class LifecycleCLI:
 
     def manual_merge(self):
         """The controlled external project actor, without an ADP merge invocation."""
-        f=self.f;p=f.all_pulls[0];p['draft']=False;source=f.c.revision()
+        f=self.f;p=next(p for p in f.all_pulls if p['head']['ref']==f.personal.plan['feature']['branch']);p['draft']=False;source=f.c.revision()
         old=gv(f.store,'rev-parse','refs/heads/trunk')
         merged=gv(f.store,'commit-tree',gv(f.store,'rev-parse',source+'^{tree}'),'-p',old,'-p',source,
             '-m','Controlled external manual merge')

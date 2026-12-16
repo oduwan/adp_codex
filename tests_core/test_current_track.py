@@ -111,153 +111,59 @@ class CurrentTrackTests(TrackFixture):
         self.assertEqual(len(self.requests), 1)
 
     def test_external_provider_native_acceptance_without_adp_history_and_closure_refusal(self):
-        self.enroll_track()
         external = self.add_native(4)
-        external['state'], external['state_reason'] = 'closed', 'completed'
+        external.update(state='closed', state_reason='completed')
         route = self.prefix + '/issues/1/dependencies/blocked_by?per_page=100&page=1'
         self.transport.api.responses[route] = Response(200, [external])
-        # Reconcile current contract before the original bounded Scope judgment.
-        with self.assertRaises(PersonalBlocked) as missing:
-            self.c.fresh(_reconcile=True)
-        self.assertEqual(missing.exception.reason, 'EXTERNAL_PREREQUISITE_ASSESSMENT_REQUIRED')
+        self.enroll()
+        with self.assertRaisesRegex(ADPError, 'Initial task prerequisites'):
+            PersonalTrack.registration(self.c, (1, 2, 3))
         authority = Authority()
-        def reviews(snapshots):
+        def reviews(snapshots, *, completed=True, stale=False):
             snapshot = snapshots[0]
-            # Synthetic verifier stands for documented project acceptance. This
-            # test does not claim that closure or an actual live project passed.
-            return tuple(authority.sign(snapshots, replace(r, evidence=None, completed=r.identity.issue_id == external['node_id'], observed_at=snapshot.observed_at, expires_at=self.now + 300))
-                for r in assessed(snapshot, authority))
-        self.c.readiness = SimpleNamespace(reviews=reviews)
+            return tuple(authority.sign(snapshots, replace(r, evidence=None,
+                completed=completed and r.identity.issue_id == external['node_id'],
+                observed_at=snapshot.observed_at - (400 if stale else 0),
+                expires_at=self.now - 1 if stale else self.now + 300)) for r in assessed(snapshot, authority))
         self.c.readiness_authority = authority
-        observation = self.c.fresh(_reconcile=True)
-        self.assertEqual(len(self.c.track.prerequisites(observation)), 1)
-        self.assertNotIn(external['node_id'], [i.issue_id for i in self.track.originals])
-        self.assertFalse((self.track.root / 'accepted').exists())
+        for completed, stale in ((False, False), (True, True)):
+            self.c.readiness = SimpleNamespace(reviews=lambda snapshots: reviews(snapshots, completed=completed, stale=stale))
+            with self.assertRaisesRegex(ADPError, 'Initial task prerequisites'):
+                PersonalTrack.registration(self.c, (1, 2, 3))
+        self.c.readiness = SimpleNamespace(reviews=reviews)
+        _, token = PersonalTrack.registration(self.c, (1, 2, 3))
+        self.track = PersonalTrack.register(self.c, (1, 2, 3), reviewed=token, authorized=True)
+        admitted_body = external['body']
+        # The admitted external fact is context. Later task execution neither
+        # calls the readiness provider nor revisits the external task/PR.
+        self.c.readiness = SimpleNamespace(reviews=lambda *a: (_ for _ in ()).throw(AssertionError('No readiness refresh during task')))
         packet = self.scope_only()
         self.assertEqual(len(packet.dependencies), 1)
-        worker = self.c.worker(self.c.record()['original_review'])
-        self.assertTrue(worker['context']['track_preparation']['readiness_reviews'][0]['completed'])
-        self.assertEqual(len(self.requests), 1)
-        admitted_body = external['body']
-        external['body'] += ' Current externally accepted prerequisite revision.'
+        external['body'] += ' Later work on this externally accepted result.'
         self.c.fresh()
-        current_context = self.c.context('develop')
-        current_dependencies = current_context['prerequisites']
-        self.assertEqual(current_dependencies['admitted_scope_applicability'], 'HISTORICAL_WITNESS_NOT_CURRENT_ACCEPTANCE')
-        self.assertEqual(current_dependencies['current_native'][0]['contract']['body'], external['body'])
-        self.assertTrue(current_dependencies['readiness_reviews'][0]['completed'])
-        self.assertEqual(worker['context']['track_preparation']['snapshot']['issues'][-1]['body'], admitted_body)
-        unchanged = self.c.memory.inspect()
-        external['body'] += ' Another actual required condition.'
-        # Real fresh acceptance is requalified, but the prior role operands must
-        # not be retargeted to this newly accepted native contract.
-        with self.assertRaisesRegex(ADPError, 'prerequisite context changed'):
-            self.c.observe_work_contract({'context':current_context,
-                'request':{'deadline':self.now + 300}})
-        self.assertEqual(self.c.memory.inspect(), unchanged)
-        self.assertEqual(len(self.requests), 1)
-        external['body'] = admitted_body
-        self.c.fresh()
-        # A current authenticated adverse assessment must override the current
-        # prepared positive without removing the retained Scope result.
-        def adverse(snapshots):
-            snapshot = snapshots[0]
-            return tuple(authority.sign(snapshots, replace(r, evidence=None,
-                executable=r.identity.issue_id != self.personal.plan['issue_id'],
-                completed=r.identity.issue_id == external['node_id'], observed_at=snapshot.observed_at, expires_at=self.now + 300))
-                for r in assessed(snapshot, authority))
-        self.c.readiness = SimpleNamespace(reviews=adverse)
-        status = self.track.status()[0]
-        self.assertEqual(next(r for r in status['issues'] if r['issue'] == 1)['m4_status'], 'CONTEXT')
-        with self.assertRaises(PersonalBlocked) as rejected:
-            self.c.fresh()
-        self.assertEqual(rejected.exception.reason, 'CURRENT_READINESS_REASSESSMENT_REQUIRED')
-        self.c.readiness = SimpleNamespace(reviews=reviews)
-        capture = {}
-        dependencies = self.track.publication_prerequisites(_capture=capture)
-        self.assertEqual(capture[dependencies[0]]['kind'], 'EXTERNAL_READINESS')
-        self.assertTrue(self.track.qualify_external(dependencies[0], capture[dependencies[0]]))
-        # Selector-only metadata on a prerequisite is not a task dispatch input.
-        external.pop('milestone')
-        from adp.personal_publication import read_originals
-        observed = []
-        read_originals(self.transport, self.rid, self.name, (self.prefix + '/issues/1', self.prefix + '/issues/4'),
-            clock=lambda: self.now, request_limit=128, _issues=observed, required_fields=('milestone',))
-        self.assertFalse(observed[1].milestone_observed)
-        before_completion = deepcopy(self.transport.api.responses[self.prefix + '/issues/1'].body)
-        self.transport.api.responses[self.prefix + '/issues/1'].body['state'] = 'closed'
-        self.c.readiness = SimpleNamespace(reviews=lambda snapshots: tuple(authority.sign(snapshots, replace(r,
-            evidence=None, completed=r.identity.issue_id in (external['node_id'], self.personal.plan['issue_id']),
-            observed_at=snapshots[0].observed_at, expires_at=self.now + 300)) for r in assessed(snapshots[0], authority)))
-        self.assertEqual(len(self.track.publication_prerequisites()), 1)
-        with self.assertRaises(PersonalBlocked) as closed:
-            self.c.fresh()
+        context = self.c.context('develop')
+        self.assertEqual(context['prerequisites']['issues'][0]['body'], admitted_body)
+        self.c.observe_work_contract({'context': context, 'request': {'deadline':self.now + 300}})
+        raw = self.transport.api.responses[self.prefix + '/issues/1'].body
+        raw['state'] = 'closed'
+        with self.assertRaises(PersonalBlocked) as closed:self.c.fresh()
         self.assertEqual(closed.exception.reason, 'CURRENT_TASK_CLOSED')
-        self.transport.api.responses[self.prefix + '/issues/1'].body.update(before_completion)
-        external['body'] += ' Changed product acceptance.'
-        self.c.readiness = SimpleNamespace(reviews=lambda snapshots: tuple(typed(ReadinessReview, r) for r in worker['context']['track_preparation']['readiness_reviews']))
-        with self.assertRaises(PersonalBlocked) as stale:
-            self.c.fresh()
-        self.assertEqual(stale.exception.reason, 'EXTERNAL_PREREQUISITE_ASSESSMENT_REQUIRED')
+        self.assertEqual(len(self.requests), 1)
 
-    def test_current_replacement_acceptance_keeps_real_prior_adp_history(self):
-        self.choices = replace(self.choices, governing_labels=('scope:restricted',))
+    def test_recorded_acceptance_remains_done_when_old_contract_changes(self):
+        from adp.discovery import DependencyPlanner
         self.enroll_track()
-        accepted = self.merged()  # One real M1/M2/native-protocol controlled sequence.
-        previous = self.c.track
-        identity = next(i for i, o in previous.originals.items() if o.issue.number == 1)
-        immutable_receipt = previous.completion_path(identity).read_bytes()
-        old_workers = {p.name: p.read_bytes() for p in (self.personal.state / 'workers').glob('*.json')}
-        requests = len(self.requests)
-        original = self.transport.api.responses[self.prefix + '/issues/1'].body
-        original['labels'] = ['scope:restricted']
-        authority = Authority()
-        def reviews(snapshots, *, governed=True, completed=True):
-            snapshot = snapshots[0]
-            return tuple(authority.sign(snapshots, replace(r, evidence=None,
-                completed=completed and r.identity == identity,
-                governing_labels=('scope:restricted',) if governed else (),
-                observed_at=snapshot.observed_at, expires_at=self.now + 300)) for r in assessed(snapshot, authority))
-        self.c.readiness = SimpleNamespace(reviews=reviews)
-        self.c.readiness_authority = authority
-        state = self.c.track.status(transport=self.http)[0]
-        self.assertEqual(state['next_issue'], 2)
-        self.synchronize(accepted['merge'])
-        self.advance(2)  # Existing exact setup/handoff; no successor Worker.
-        self.c.readiness = SimpleNamespace(reviews=reviews)
-        self.c.readiness_authority = authority
-        capture = {}
-        self.c.fresh()
-        dependencies = self.c.track.publication_prerequisites(_capture=capture)
-        self.assertEqual(dependencies, (identity,))
-        self.assertEqual(capture[identity]['kind'], 'EXTERNAL_READINESS')
-        self.assertEqual(previous.completion_path(identity).read_bytes(), immutable_receipt)
-        self.assertEqual({p.name: p.read_bytes() for p in (previous.personal.state / 'workers').glob('*.json')}, old_workers)
-        self.assertEqual(len(self.requests), requests)
-        # A newly signed proof that omits an admitted governing field is still
-        # insufficient to replace the old inapplicable result.
-        self.c.readiness = SimpleNamespace(reviews=lambda snapshots: reviews(snapshots, governed=False))
-        with self.assertRaises(PersonalBlocked) as omitted:
-            self.c.track.publication_prerequisites()
-        self.assertEqual(omitted.exception.reason, 'WORK_CONTRACT_CHANGED')
-        self.c.readiness = SimpleNamespace(reviews=lambda snapshots: reviews(snapshots, completed=False))
-        with self.assertRaises(PersonalBlocked) as adverse:
-            self.c.track.publication_prerequisites()
-        self.assertEqual(adverse.exception.reason, 'CURRENT_PREREQUISITE_REASSESSMENT_REQUIRED')
-        self.c.readiness = SimpleNamespace(reviews=reviews)
-        frozen = self.c.track.current(task=2).snapshot
-        stale = reviews((frozen,))
-        original['labels'] = []
-        self.c.readiness = SimpleNamespace(reviews=lambda snapshots: stale)
-        # The old accepted contract is applicable again after this edit; change
-        # acceptance too so neither old history nor stale replacement can pass.
-        original['body'] += ' New unresolved acceptance.'
-        with self.assertRaises(PersonalBlocked) as changed:
-            self.c.track.publication_prerequisites()
-        self.assertEqual(changed.exception.reason, 'WORK_CONTRACT_CHANGED')
-        self.assertEqual(len(self.requests), requests)
-        self.assertEqual(previous.completion_path(identity).read_bytes(), immutable_receipt)
-        import os, shutil
-        destination = os.environ.get('ADP_TRACK_EVIDENCE_DIRECTORY')
-        if destination:
-            shutil.copytree(self.base, destination)
+        snapshot = self.track.current().snapshot
+        accepted = next(i for i in snapshot.issues if i.number == 1)
+        changed = replace(snapshot, issues=tuple(replace(i, body='Later defect becomes new work',
+            labels=('scope:restricted',)) if i.identity == accepted.identity else i for i in snapshot.issues))
+        planned = DependencyPlanner(clock=lambda:self.now).plan((changed,), _accepted=(accepted,))
+        self.assertEqual(next(c for c in planned.candidates if c.identity == accepted.identity).status, 'DONE')
+        missing = DependencyPlanner(clock=lambda:self.now).plan((changed,))
+        self.assertNotEqual(next(c for c in missing.candidates if c.identity == accepted.identity).status, 'DONE')
+        # A conflicting native number/identity is a boundary error, never a new
+        # acceptance fact for a replacement Issue at the same route.
+        conflict = replace(changed, issues=tuple(replace(i, identity=replace(i.identity, issue_id='I_conflict'))
+            if i.identity == accepted.identity else i for i in changed.issues))
+        with self.assertRaisesRegex(ADPError, 'conflicts with its recorded completion'):
+            DependencyPlanner(clock=lambda:self.now).plan((conflict,), _accepted=(accepted,))

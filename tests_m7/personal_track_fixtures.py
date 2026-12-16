@@ -40,9 +40,14 @@ class TrackTransport(ProductTransport):
     def request(self, method, path, body, *, seconds):
         base = self.target.api
         if method == "GET" and path.startswith(base + "/pulls?"):
-            for p in self.pulls:
-                p["head"]["sha"] = gv(self.server.root, "rev-parse", "refs/heads/" + p["head"]["ref"])
-            data = copy.deepcopy(self.pulls)
+            from urllib.parse import parse_qs
+            heads = parse_qs(path.partition('?')[2]).get('head')
+            selected = self.pulls if heads is None else [p for p in self.pulls
+                if heads == [self.target.owner + ':' + p['head']['ref']]]
+            for p in selected:
+                if p['head']['ref'] == self.target.branch:
+                    p["head"]["sha"] = gv(self.server.root, "rev-parse", "refs/heads/" + p["head"]["ref"])
+            data = copy.deepcopy(selected)
         elif method == "GET" and path == base + "/branches/trunk":
             data = {**copy.deepcopy(self.f.transport.api.responses[path].body),
                 "commit": {"sha": gv(self.server.root, "rev-parse", "refs/heads/trunk")}}

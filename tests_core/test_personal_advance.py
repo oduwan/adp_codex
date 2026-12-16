@@ -276,8 +276,8 @@ class AdvanceTests(AdvanceFixture):
         # that mismatch must refuse before new admission, preserving history.
         with self.assertRaisesRegex(ADPError,'native base differs'):
             cold.fresh()
-        material=cold.track.role_prerequisites(cold.current_observation.snapshot)
-        self.assertEqual(len(material['accepted_observations']),1)
+        material=cold.track.admission()['completions']
+        self.assertEqual(len(material),1)
         from adp.network_git import GitHubCAS
         from adp.personal_product_http import PersonalProjectRead
         p=child.plan
@@ -286,9 +286,9 @@ class AdvanceTests(AdvanceFixture):
         service=GitHubCAS(target,native);service.bind_control(cold.memory.control)
         cold.transport=PersonalProjectRead(service)
         current=cold.fresh()
-        material=cold.track.role_prerequisites(current.snapshot)
-        self.assertEqual(len(material['accepted_observations']),1)
-        self.assertEqual(material['accepted_observations'][0]['source'],receipt['source'])
+        material=cold.track.admission()['completions']
+        self.assertEqual(len(material),1)
+        self.assertEqual(material[0]['source'],receipt['source'])
         self.assertEqual(len(self.requests),workers)
         import os,shutil
         destination=os.environ.get('ADP_CURRENT_ADVANCE_EVIDENCE_DIRECTORY')

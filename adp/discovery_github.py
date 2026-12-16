@@ -231,14 +231,14 @@ def inferred(body: str, repository: str, source: str) -> tuple[Relation, ...]:
 
 class GitHubDiscoveryAdapter:
     def __init__(self, repository: str, transport: ReadOnlyTransport, *, expected_id: str | None = None,
-                 config: Config | None = None, clock=None, per_page=100, max_pages=20, max_requests=2048, selection=None, task=None):
+                 config: Config | None = None, clock=None, per_page=100, max_pages=20, max_requests=2048, selection=None, task=None, accepted=()):
         require(type(repository) is str and NAME.fullmatch(repository), "Select an explicit GitHub owner/repository")
         require(type(per_page) is int and 1 <= per_page <= 100 and type(max_pages) is int
                 and 1 <= max_pages <= 20 and type(max_requests) is int and 1 <= max_requests <= 2048, "Invalid discovery budget")
         if expected_id is not None:
             string(expected_id)
         self.name, self.transport, self.expected_id, self.config = repository, transport, expected_id, config
-        self.selection, self.task = selection, task
+        self.selection, self.task, self.accepted = selection, task, frozenset(accepted)
         self.clock = clock or (lambda: int(time.time()))
         self.per_page, self.max_pages, self.max_requests = per_page, max_pages, max_requests
 
@@ -764,7 +764,7 @@ class GitHubDiscoveryAdapter:
             rows = {r["number"]: r for r in issue_rows if type(r) is dict and "pull_request" not in r and type(r.get("number")) is int}
             while pending:
                 number = pending.pop()
-                if number in hydrated:
+                if number in hydrated or (number in issues and issues[number].identity in self.accepted):
                     continue
                 hydrated.add(number)
                 row = rows.get(number)
@@ -779,8 +779,10 @@ class GitHubDiscoveryAdapter:
                         metadata = [c for c in self._coverage_items if c.name.startswith("issue:" + key(old.identity) + ":metadata:")]
                         self._coverage_items = [c for c in self._coverage_items if not c.name.startswith("issue:" + key(old.identity) + ":")]
                     issues[number] = self._issue(row, repo)
-                    pending.extend(r.target.number for r in issues[number].relations if r.kind == "BLOCKED_BY"
-                        and r.confidence == "NATIVE" and r.target.repository.lower() == repo.name.lower())
+                    if self.task is None:
+                        pending.extend(r.target.number for r in issues[number].relations if r.kind == "BLOCKED_BY"
+                            and r.confidence == "NATIVE" and r.target.repository.lower() == repo.name.lower()
+                            and Identity(repo.id, r.target.issue_id) not in self.accepted)
                 except UnconfirmedValidation:
                     raise
                 except (ADPError, KeyError, TypeError, ValueError, AttributeError):
@@ -791,7 +793,7 @@ class GitHubDiscoveryAdapter:
                     self._coverage_items.extend(replace(c, detail="Native inventory field retained; required task context unavailable")
                         for c in metadata if c.name not in names)
                     self._coverage("required-issue-invalid:" + str(number), prefix, "UNKNOWN", None, 0, "Required task context unavailable")
-        linked_pulls = {r.target.number for i in issues.values() for r in i.relations if r.kind == "PULL_REQUEST"
+        linked_pulls = {r.target.number for i in issues.values() if i.identity not in self.accepted for r in i.relations if r.kind == "PULL_REQUEST"
                         and r.target.repository.lower() == repo.name.lower()}
         for row in pull_rows:
             try:

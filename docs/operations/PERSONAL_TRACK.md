@@ -1,5 +1,34 @@
 # Personal native Issue track — M10-C
 
+## Task and track lifecycles (#170, contract #149 R11)
+
+INIT and NEXT assess current eligibility, direct dependency identities, existing
+immutable COMPLETE facts, current base, settlement and the required REPORT.
+Accepted work is authoritative history. Missing or conflicting required facts
+stop this planning boundary; forge closure alone is insufficient. External or
+unresolved prerequisites retain independent readiness assessment at admission.
+Track status and NEXT never reopen accepted feature worktrees or requalify their
+Workers, reviews, CI, PRs or merges. Explicit `audit_accepted()` retains the old
+investigation path without making it an execution gate.
+
+The selected task receives its scope, baseline and dependency context through
+existing admission/NEXT records. Scope, development, validation, review,
+publication, Product, merge, COMPLETE and REPORT operate on that task, including
+previews, dispatch, recovery, nested advance and cold restart. Discovery reads
+its own direct edges without hydrating their targets. Worker prompts consume
+admitted context; they do not refresh dependencies. A changed direct blocker
+returns the existing WORK_CONTRACT_CHANGED boundary without following it.
+Current task source/ref, contract, policy, authority, ownership, conflicts,
+consent, effect settlement and budget checks remain live.
+
+COMPLETE qualifies the current result once and writes the existing immutable
+receipt. Re-entry consumes it. REPORT keeps R10's informational receipt path;
+NEXT still requires its settled original report and safe ownership transfer.
+The existing receipt, child admission and NEXT completion digests are reused.
+No second ledger, automatic invalidation, retry policy or increased limit is
+introduced. These rules supersede historical dependency requalification below.
+
+
 [#101 current-work semantics](CURRENT_WORK_CONTRACT.md) replace frozen-Issue equality. Exact original witnesses, results, effects and costs remain immutable.
 
 GitHub CI is optional for new personal enrollments unless `github_ci=true` was
@@ -72,7 +101,7 @@ No installation or runtime execution follows from discovering a capability.
    fabricate an independent review/check. A waiting/manual/unqualified merge
    cannot complete a dependency.
 4. Inspect `track-status`. It shows actual M4 readiness separately from native
-   blockers, historical accepted completion with current merge verification,
+   blockers, recorded accepted completion facts,
    the first eligible current Issue in configured order, or its concrete blocker.
    Unreviewed work remains NEEDS_SPEC; no fresh READY judgment is invented.
 5. When reporting is explicitly permitted, use `report-preview`, inspect its
@@ -109,12 +138,10 @@ dispatches a workflow or substitutes a synthetic result. NOT_REQUIRED records
 verified absence/interpretation, never a zero-test PASS. Ordinary failures and
 review rejection remain same-ticket feedback within the original finite bounds.
 Separate next-window approval cannot renew the previous Issue's budget.
-Publication preflight observes the selected task and necessary accepted native
-closure. Pre-upload/pre-CAS callbacks independently refresh those same current
-semantic/action operands and actual accepted prerequisite receipts. Whole-Issue
-own-PR/REPORT equality exceptions and the discarded duplicate raw receipt map
-are removed. Exact effect identity, source/CAS, current policy, owner and limits
-remain binding. Standalone enrollment still requires actual prerequisite acceptance.
+Publication preflight, pre-upload and pre-CAS callbacks observe the selected
+task only. Accepted dependency context stays in its original admission records.
+Exact effect identity, source/CAS, current policy, owner and limits remain
+binding. Standalone enrollment still requires actual prerequisite acceptance.
 Each object authorization obtains a fresh actual M1 observation. Its generation
 and review seals use that same checkpoint within the call, rather than repeat
 the same inspection. It is never retained for another object or callback; the
@@ -242,7 +269,7 @@ The personal CLI does not offer a self-asserted JSON approval. The existing
 signed-provider API remains the independent assessment route.
 
 Discovery keeps inventory identity and required native selector/order fields;
-it hydrates the selected task and necessary dependency closure. Denied unrelated
+task execution hydrates only the selected task. Track planning stops hydration at accepted completion identities. Denied unrelated
 comment/timeline endpoints are not requested. Missing required identity,
 membership/order or dependency observations remain blockers under unchanged
 10s/request, 150s/operation and 128-request limits. Overlarge required scopes
@@ -252,7 +279,7 @@ NEXT consent binds selector, current membership/order, chosen semantic contract,
 necessary dependency/native context, existing semantic setup approval, settled
 predecessor proof and owner/source checkpoint. Raw snapshots and original bytes
 remain provenance. Incidental metadata does not change consent; a changed next
-eligible Issue, requirements or accepted dependency invalidates the exact intent.
+eligible Issue, current requirements or required completion digest invalidates the exact intent. Later changes to accepted product evidence do not revoke its fact.
 Fresh review evidence is reverified at apply and dispatch; frozen proof is never
 an authority cache. Reconnection rebuilds the current view from GitHub and
 retains all admitted identities, original witnesses, results and charges.

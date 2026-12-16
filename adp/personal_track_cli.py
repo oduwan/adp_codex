@@ -84,6 +84,12 @@ def dispatch(args, personal, *, transport=None, ci_transport=None, publication_t
     reporting = action.startswith('report')
     c = ProductCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock, _track=not reporting)
     require(reporting or c.track is not None, "Register the bounded current personal track first")
+    accepted = c.track.accepted(typed(Identity, c.track.link["identity"])) if not reporting else None
+    if accepted is not None and action in ("complete", "completion-preview"):
+        if action == "complete":
+            require(args.authorize_memory_write and args.confirm_project_acceptance, "Confirm the original completion")
+        return {"status": "ACCEPTED_COMPLETION", "result": {"identity": accepted["identity"],
+            "source": accepted["source"], "merge": accepted["merge"], "evidence": digest(accepted)}, "approval": None}
     f = None if action in ("next-preview", "next") else (PersonalReport(c, transport=publication_transport) if action.startswith("report") else PersonalProduct(c, transport=publication_transport))
     if action == "completion-preview":
         return c.track.completion_preview(f)

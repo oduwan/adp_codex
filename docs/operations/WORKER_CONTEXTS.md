@@ -23,10 +23,12 @@ Coverage retains its exact endpoint identity, disposition, detail and retry fact
 HTTP digests, repeated URLs and page counts stay in the machine snapshot. Later
 roles consume admitted prerequisite content and any unavailable observations,
 not repeated successful HTTP collection metadata.
-The full Snapshot still feeds the existing deterministic planner and current
-admission checks. Readiness attestations cover only the selected Issue and its
-actually visible native prerequisite closure; unrelated completed originals
-cannot acquire new semantic authority merely because a private bundle exists.
+INIT/NEXT supplies dependency context once. R11 Scope preparation uses the
+selected task's independently reviewed admission through the existing
+TicketPreparer; it does not rerun track planning. Current task contract and
+policy checks remain live. Later roles consume the same admitted context, and
+accepted completions never require new predecessor judgments. Legacy packet
+and prompt witnesses remain authentic historical material.
 The existing preparation proof binds both the full bundle and actual visible
 material to the stopped independent Worker observation/request.
 

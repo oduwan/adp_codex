@@ -106,7 +106,8 @@ class PersonalTrack:
         registration = read_private(self.root / "registration.json")
         fields(registration, "view approval")
         view = registration["view"]
-        fields(view, "schema_version repository setup numbers snapshot checkpoint" + (" selection" if view["schema_version"] in (2, 3) else ""))
+        fields(view, "schema_version repository setup numbers snapshot checkpoint" + (" selection" if view["schema_version"] in (2, 3) else "") +
+               (" readiness_reviews" if "readiness_reviews" in view else ""))
         binding = _registration_binding(view, first.admission_plan)
         require(type(view["schema_version"]) is int and view["schema_version"] in (1, 2, 3)
                 and registration["approval"] == "personal-track:" + digest(binding)
@@ -142,7 +143,9 @@ class PersonalTrack:
         # admitted version is already named by the existing prepared packet.
         # Bind that pointer to its original independent Worker material; owning
         # consumers still verify actual stop, M1/M2, source and current policy.
-        for identity in self.originals:
+        for identity in (typed(Identity, self.link["identity"]),):
+            if self.completion_path(identity).exists():
+                continue
             pointer = read_private(self.root / "links" / (digest(identity) + ".json"), optional=True)
             if pointer is None:
                 continue
@@ -187,7 +190,7 @@ class PersonalTrack:
         require(c.record() is None, "Select the track before the first scope context; never adopt/reset executed work")
         require(c.personal.plan["checkout"]["ref"] == "refs/heads/" + c.personal.plan["repository"]["default_branch"]
                 and c.personal.plan["feature"]["prepare"], "Track mode requires a clean default-branch source and isolated features")
-        observation = c.fresh()
+        observation = c.fresh(_planning=True)
         PersonalTrack.native_base(c)
         snapshot = observation.snapshot
         from .discovery import selection_complete, selected_member
@@ -197,7 +200,15 @@ class PersonalTrack:
                 and all(i.state == "open" for i in originals)
                 and all(selected_member(selector, i) is True and i.identity not in selector.context for i in originals if i.number == c.personal.plan["issue"]), "Observed open original Issues required")
         view = {"schema_version": 3, "selection": data(selector), "repository": c.personal.plan["repository"], "setup": c.personal.intent["approval"],
-            "numbers": sorted(numbers), "snapshot": data(snapshot), "checkpoint": c.memory.observation()["checkpoint"]}
+            "numbers": sorted(numbers), "snapshot": data(snapshot), "checkpoint": c.memory.observation()["checkpoint"],
+            "readiness_reviews": [data(r) for r in c.readiness.reviews((snapshot,))] if c.readiness is not None else []}
+        from .discovery import DependencyPlanner
+        planned = DependencyPlanner(authority=c.readiness_authority, clock=c.clock).plan((snapshot,),
+            reviews=tuple(typed(ReadinessReview, r) for r in view["readiness_reviews"]))
+        candidate = next(item for item in planned.candidates if item.identity.issue_id == c.personal.plan["issue_id"])
+        require(candidate.status in (Status.READY, Status.NEEDS_SPEC)
+                and all(next(item for item in planned.candidates if item.identity == dependency).status == Status.DONE
+                    for dependency in candidate.prerequisites), "Initial task prerequisites need accepted facts or independent external readiness")
         binding = _registration_binding(view, c.personal.admission_plan)
         # Qualify the observed context bodies this decision actually uses. An
         # unresolved external target remains an explicit operand, not acceptance.
@@ -265,7 +276,8 @@ class PersonalTrack:
             from .personal_track_preparation import unsigned_policy
             _, source, claims = unsigned_policy(c)
             immutable(root / "admissions" / (digest(c.personal.intent["original"]["identity"]) + ".json"),
-                {"policy_snapshot": data(source), "policy_sources": [data(claim) for claim in claims], "completions": []})
+                {"policy_snapshot": data(source), "policy_sources": [data(claim) for claim in claims], "completions": [],
+                 "readiness_reviews": view.get("readiness_reviews", [])})
             snapshot_reference = content(root / "observations", data(snapshot))
             link = {"schema_version": 1, "root": str(root), "index": digest(index),
                 "identity": c.personal.intent["original"]["identity"], "directory": str(c.personal.directory),
@@ -286,7 +298,7 @@ class PersonalTrack:
                     and read_private(personal.state / LINK) == row and row["setup"] == personal.intent["approval"]
                     and row["identity"] == personal.intent["original"]["identity"], "Retain exact original enrollment links")
             from .personal_episode import effective
-            current = effective(personal)
+            current = effective(personal, _accepted_report=True)
             effective_rows.append(read_private(current.state / LINK))
         require(len({digest(r["identity"]) for r in rows}) == len(rows), "Duplicate original task link")
         return effective_rows
@@ -356,13 +368,14 @@ class PersonalTrack:
                  and admission == self.personal.descriptor["base"]["admission"])
                 and admission is not None,
                 "Complete the original next intent/track attachment before any execution")
-        fields(admission, "policy_snapshot policy_sources completions")
+        fields(admission, "policy_snapshot policy_sources completions" + (" readiness_reviews" if "readiness_reviews" in admission else ""))
         self.seed()  # Existence alone is not a qualified immutable snapshot.
 
     @with_reads
     def current(self, *, task=None):
         p = self.personal.plan
-        observation, owner = selection(Path(p["checkout"]["path"]), p["checkout"]["remote"], self.personal.repository_id, self.c.transport, backlog=self.selection, task=task)
+        observation, owner = selection(Path(p["checkout"]["path"]), p["checkout"]["remote"], self.personal.repository_id, self.c.transport, backlog=self.selection, task=task,
+            accepted=tuple(i for i in self.originals if self.accepted(i) is not None))
         require(owner == p["owner"] and observation.repository == self.index["repository"]
                 and complete_snapshot(observation.snapshot, ()), "Current repository, ownership or native inventory is unknown")
         if self.selection is None:
@@ -372,31 +385,44 @@ class PersonalTrack:
             raise PersonalBlocked("SELECTOR_OBSERVATION_INCOMPLETE", "Resolve required native inventory, milestone, label or ordering observations.")
         return observation
 
+    def accepted(self, identity, **_audit_options):
+        """Consume the immutable COMPLETE fact, without reopening its execution.
+
+        Source/Workers/CI/merge were qualified by COMPLETE. The existing links
+        identify the acceptance owner; later handoffs bind the receipt digest.
+        Explicit investigation can still use audit_accepted().
+        """
+        receipt = read_private(self.completion_path(identity), optional=True)
+        if receipt is None:
+            return None
+        fields(receipt, "schema_version identity directory setup checkpoint accepted_at original packet source tree merge actor pull merge_payload workers run product ci files acceptance" +
+               (" lineage origin" if receipt["schema_version"] == 2 else ""))
+        pointer = next((r for r in self.links() if r["identity"] == data(identity)), None)
+        require(receipt["schema_version"] in (1, 2) and receipt["identity"] == data(identity)
+                and pointer is not None and receipt["directory"] == pointer["directory"]
+                and receipt["setup"] == pointer["setup"]
+                and receipt["original"]["issue"]["identity"] == data(identity)
+                and receipt["acceptance"] == "OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE"
+                and type(receipt["accepted_at"]) is int,
+                "Accepted completion identity or owner conflicts")
+        for field in ("checkpoint", "source", "tree", "merge"):
+            sha(receipt[field])
+        for field in ("run", "product"):
+            fingerprint(receipt[field])
+        next_intent = read_private(Path(receipt["directory"]) / "private" / "next-intent.json", optional=True)
+        if next_intent is not None:
+            require(next_intent["view"]["completions"].get(digest(identity)) == digest(receipt),
+                    "Accepted completion conflicts with the original NEXT handoff")
+        return receipt
+
     @with_reads
-    def accepted(self, identity, *, transport=None, runtime=None, _history_capture=None, _capture=None, _qualified=None):
+    def audit_accepted(self, identity, *, transport=None, runtime=None, _history_capture=None, _capture=None):
         """Read historical facts without reviving an expired execution grant."""
         if transport is None:
             from .personal_history_track import READ_TRANSPORT, NativeReadOnly
             selected = READ_TRANSPORT.get()
             if selected is not None:
                 transport = NativeReadOnly(selected)
-        if _qualified is not None:
-            # Only an owning operation passes its fully authenticated historical
-            # operands. Current Memory and the mutable exact PR remain fresh.
-            memory, subject, product, receipt, previous = _qualified
-            require(receipt["identity"] == data(identity) and receipt["original"] == data(self.originals[identity]),
-                    "Qualified prerequisite identity changed")
-            item = product.forge.pull({k: receipt["pull"][k] for k in ("id", "number", "repository_id", "url")},
-                revision=receipt["source"], source_ref=receipt["merge_payload"]["head_ref"],
-                base_ref=receipt["merge_payload"]["base_ref"], expected_base=previous["base"]["sha"])
-            require(item is not None and item["merged"] is True and item["state"] == "closed"
-                    and item.get("node_id") == receipt["pull"]["node_id"]
-                    and item.get("merge_commit_sha") == receipt["merge"]
-                    and item.get("merged_by", {}).get("id") == receipt["actor"]
-                    and all(item.get(k) == previous.get(k) for k in ("title", "body")),
-                    "Current exact accepted prerequisite PR changed")
-            require(memory.inspect() == subject, "Accepted prerequisite canonical state changed")
-            return receipt
         path = self.completion_path(identity)
         if not path.exists():
             return None
@@ -407,6 +433,7 @@ class PersonalTrack:
             sha(receipt[field])
         for field in ("run", "product"):
             fingerprint(receipt[field])
+        original = self.archive.original(self.archive.packet(receipt["packet"]).original_reference)
         personal = load_state(Path(receipt["directory"]))
         if personal.intent["kind"] == "PERSONAL" and personal.grant is not None:
             from dataclasses import replace
@@ -423,7 +450,7 @@ class PersonalTrack:
             fingerprint(identifier); fingerprint(hashed)
         episode = personal.intent["kind"] == "ACCOUNTING_EPISODE"
         require(receipt["schema_version"] == (2 if episode else 1) and receipt["identity"] == data(identity)
-                and receipt["setup"] == personal.intent["approval"] and receipt["original"] == data(self.originals[identity])
+                and receipt["setup"] == personal.intent["approval"] and receipt["original"] == data(original)
                 and personal.plan["window"]["issued_at"] <= receipt["accepted_at"] < personal.plan["window"]["expires_at"]
                 and receipt["acceptance"] == "OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE",
                 "Accepted original/window/project acceptance evidence differs")
@@ -577,8 +604,8 @@ class PersonalTrack:
                     and (purpose == "original" or worker["request"]["revision"] == receipt["source"]),
                     "Actual independent exact-source acceptance is missing")
         packet = self.archive.packet(receipt["packet"])
-        require(packet.identity == identity and packet.original_issue_revision == self.originals[identity].issue.revision
-                and packet.original_reference == self.archive.reference(self.originals[identity])
+        require(packet.identity == identity and packet.original_issue_revision == original.issue.revision
+                and packet.original_reference == self.archive.reference(original)
                 and packet.allowed_paths == tuple(personal.plan["paths"])
                 and packet.checks == tuple(personal.admission_plan["required_check_names"] if not episode else personal.plan["required_check_names"]), "Accepted immutable packet differs")
         gate = receipt["ci"]
@@ -630,125 +657,12 @@ class PersonalTrack:
         self.current_external_reviews = reviews  # Invocation-local observation only.
         return reviews, authority
 
-    def prerequisites(self, observation, *, transport=None, runtimes=None, _capture=None, dispatch=False):
-        require(complete_snapshot(observation.snapshot, (self.c.contract_issue().identity,)), "Required native task/dependency coverage is unknown")
-        issues = {i.identity: i for i in observation.snapshot.issues}
-        selected = typed(Issue, self.personal.intent["original"])
-        self.original_issue(selected.identity, issues[selected.identity])
-        from .discovery import DependencyPlanner
-        reviews, authority = self.external_reviews(observation.snapshot)
-        planner = DependencyPlanner(clock=self.c.clock, authority=authority)
-        planned = planner.plan((observation.snapshot,), reviews=reviews)
-        verified = {r.identity: r for r in reviews if r.identity in issues
-            and planner._verified((observation.snapshot,), issues[r.identity], r, self.c.clock())}
-        own = verified.get(selected.identity)
-        if dispatch and own is not None and (own.policy != "KNOWN" or own.specification != "KNOWN" or own.conflicts or not own.executable or own.completed):
-            raise PersonalBlocked("CURRENT_READINESS_REASSESSMENT_REQUIRED", "The current independent task disposition does not permit new execution; retain historical results.")
-        assessed = {c.identity for c in planned.candidates if c.status == Status.DONE}
-        cyclic = {identity for component in planned.cycles for identity in component}
-        native = {candidate.identity: candidate.prerequisites for candidate in planned.candidates}
-        def require_complete(identity):
-            policy = self.contract_policy(identity, tuple(verified.values()))
-            required_fields = (("labels",) if policy["governing_labels"] else ()) + (("assignees",) if policy["governing_assignees"] else ())
-            require(complete_snapshot(observation.snapshot, (identity,), fields=required_fields), "Required prerequisite observation is incomplete")
-        pending, done, receipt_summaries = [selected.identity], set(), {}
-        while pending:
-            identity = pending.pop()
-            if identity in done:
-                continue
-            require(identity in issues and identity not in cyclic,
-                    "A native prerequisite is missing or cyclic")
-            require_complete(identity)
-            if identity == selected.identity:
-                self.original_issue(identity, issues[identity])
-            for edge in issues[identity].relations:
-                if edge.kind != "BLOCKED_BY" or edge.confidence != "NATIVE":
-                    continue
-                matches = [i for i in issues if i.repository_id == identity.repository_id
-                    and i.issue_id == edge.target.issue_id and issues[i].number == edge.target.number
-                    and edge.target.repository == observation.repository["name"]]
-                require(len(matches) == 1 and matches[0] != selected.identity and matches[0] in native[identity],
-                        "Missing/ambiguous/cyclic native prerequisite")
-                dependency = matches[0]
-                require_complete(dependency)
-                accepted = self.accepted(dependency, transport=transport, runtime=(runtimes or {}).get(dependency), _capture=_capture) if dependency in self.originals else None
-                current_review = verified.get(dependency)
-                if current_review is not None and dependency not in assessed:
-                    raise PersonalBlocked("CURRENT_PREREQUISITE_REASSESSMENT_REQUIRED", "Current independent prerequisite assessment conflicts with completed history; retain the result and reassess acceptance.")
-                if accepted is not None:
-                    try:
-                        self.original_issue(dependency, issues[dependency])
-                    except PersonalBlocked as error:
-                        if error.reason != "WORK_CONTRACT_CHANGED":
-                            raise
-                        self.original_issue(dependency, issues[dependency], allow_external=True)
-                        accepted = None
-                if accepted is None and dependency in assessed and _capture is not None:
-                    review = next(r for r in reviews if r.identity == dependency)
-                    _capture[dependency] = {"kind": "EXTERNAL_READINESS", "review": data(review)}
-                elif accepted is None and dependency not in assessed:
-                    raise PersonalBlocked("EXTERNAL_PREREQUISITE_ASSESSMENT_REQUIRED",
-                        "Obtain a current independent M4 completed review of native product evidence and project acceptance semantics. Closure alone is insufficient; no prior ADP execution is required.")
-                if accepted is not None:
-                    receipt_summaries[dependency] = {"identity": data(dependency), "receipt": digest(accepted),
-                        "source": accepted["source"], "tree": accepted["tree"], "merge": accepted["merge"],
-                        "witness": str(self.completion_path(dependency).relative_to(self.root)),
-                        "applicability": "QUALIFIED_FOR_THIS_NATIVE_OBSERVATION_NOT_PERMISSION"}
-                pending.append(dependency)
-            done.add(identity)
-        self.current_prerequisite_receipts = list(receipt_summaries.values())
-        self.prerequisite_snapshot = observation.snapshot
-        return tuple(sorted(done - {selected.identity}))
-
-    def role_prerequisites(self, snapshot):
-        """Current role input only; actual dispatch still qualifies acceptance."""
-        from .discovery import relevant_context, DependencyPlanner
-        selected = self.c.contract_issue().identity
-        rows = [r for r in relevant_context((snapshot,), selected,
-            work_policy=self.personal.plan["contract_policy"]) if r.get("contract", {}).get("identity") != data(selected)]
-        identities = {typed(Identity, r["contract"]["identity"] if "contract" in r else r["identity"]) for r in rows}
-        issues = {i.identity:i for i in snapshot.issues}
-        planner = DependencyPlanner(authority=self.c.readiness_authority, clock=self.c.clock)
-        reviews = tuple(r for r in getattr(self, "current_external_reviews", ()) if r.identity in identities
-            and r.identity in issues and planner._verified((snapshot,), issues[r.identity], r, self.c.clock()))
-        from .discovery_schema import json_value, work_contract
-        for row in rows:
-            if "contract" not in row:
-                continue
-            identity = typed(Identity, row["contract"]["identity"])
-            policy = self.contract_policy(identity, reviews)
-            row.update(contract=work_contract(issues[identity], **policy), governing_policy=policy)
-        accepted = getattr(self, "current_prerequisite_receipts", []) if snapshot is getattr(self, "prerequisite_snapshot", None) else []
-        return {"current_native": json_value(encode(rows)), "readiness_reviews": [data(r) for r in reviews],
-            "accepted_observations": sorted((r for r in accepted if typed(Identity, r["identity"]) in identities), key=lambda row:digest(row["identity"]))}
-
-    def qualify_external(self, identity, subject):
-        fields(subject, "kind review")
-        require(subject["kind"] == "EXTERNAL_READINESS", "Unknown prerequisite qualification")
-        observation = self.current(task=self.personal.plan["issue"])
-        self.c.current_observation = observation
-        reviews, authority = self.external_reviews(observation.snapshot)
-        from .discovery import DependencyPlanner
-        planned = DependencyPlanner(authority=authority, clock=self.c.clock).plan((observation.snapshot,), reviews=reviews)
-        require(any(c.identity == identity and c.status == Status.DONE for c in planned.candidates)
-            and self.review_claims(tuple(r for r in reviews if r.identity == identity)) == self.review_claims((typed(ReadinessReview, subject["review"]),)),
-            "Current independent external prerequisite acceptance changed")
-        return True
-
-    def publication_prerequisites(self, *, _capture=None):
-        """Select operands from admitted work; reobserve them before dispatch.
-
-        The retained graph is not current authority. The selected contract and
-        actual version witnesses define the required read set. Independent
-        native reads and accepted-receipt checks still reject relevant drift.
-        """
-        observation = self.current(task=self.personal.plan["issue"])
-        self.c.current_observation = observation
-        return self.prerequisites(observation, _capture=_capture)
-
     @network_operation("track.completion_preview", service=lambda self, product, **k: product.service)
     @historical_operation
     def completion_preview(self, product, *, _lease=None):
+        accepted = self.accepted(typed(Identity, self.link["identity"]))
+        if accepted is not None:
+            return {"status": "ACCEPTED_COMPLETION", "result": accepted, "approval": None}
         c = product.c
         with invocation_lock(c.memory.control, lease=_lease, memory=c.memory) as lease, \
                 c.task_clock_boundary(lease,nested=_lease is not None):
@@ -818,7 +732,7 @@ class PersonalTrack:
                 self.c.task_clock_boundary(lease,nested=_lease is not None):
             path = self.completion_path(identity)
             if path.exists():
-                return self.accepted(identity, transport=product.transport, runtime=product.c.runtime)
+                return self.accepted(identity)
             proposal = self.completion_preview(product,_lease=lease)
             require(proposal["approval"] == reviewed, "Exact completion evidence changed")
             view, row = proposal["result"], product.record()
@@ -864,7 +778,7 @@ class PersonalTrack:
                         "Completion consent expired before recording acceptance")
                 receipt["accepted_at"] = accepted_at
                 immutable(path, receipt)
-            return self.accepted(identity, transport=product.transport, runtime=product.c.runtime)
+            return self.accepted(identity)
 
     @read_operation("track.status", transport=lambda self, **k: k.get("transport") or self.c.transport)
     @with_reads
@@ -882,13 +796,9 @@ class PersonalTrack:
         active = []
         for link in links:
             identity = typed(Identity, link["identity"])
-            qualified = {}
-            accepted = self.accepted(identity, transport=transport, runtime=(runtimes or {}).get(identity),
-                _capture=qualified,
-                **({"_history_capture": _history_capture} if _history_capture is not None
-                   and link["identity"] == self.link["identity"] else {}))
+            accepted = self.accepted(identity)
             personal = load_state(Path(link["directory"]))
-            state = qualified[identity][1] if accepted is not None else personal.memory().inspect()
+            state = personal.memory().inspect()
             require(state["health"] == "SYNCED", "Track M1 history is not synchronized")
             if list(personal.memory().control.glob("network-stop-*.json")):
                 raise PersonalBlocked("TRACK_NETWORK_BOUNDARY_UNRESOLVED", "", status="UNKNOWN", subreason="NETWORK_BOUNDARY_UNRESOLVED")
@@ -901,7 +811,10 @@ class PersonalTrack:
                 from .personal_runner import PersonalCoordinator
                 PersonalCoordinator(personal, transport, None, runtime=(runtimes or {}).get(identity),
                     clock=self.c.clock).quiescent(_observed=state, _historical=True)
-            if not cancelled and not settled_guards(personal, state["state"]):
+            if not cancelled and not (all(g["active"] is None and (g["mode"] == "normal" or accepted is not None
+                    and digest(g) == (state["state"]["progress_guard"].get("accounting_continuation") or {}).get("parent_guard"))
+                    for g in state["state"]["progress_guard"]["requirements"].values()) if accepted is not None
+                    else settled_guards(personal, state["state"])):
                 from .personal_storage import guard_observation
                 task_id = personal.task_id if personal.intent["kind"] == "ACCOUNTING_EPISODE" else "personal:" + digest({"repository": personal.repository_id, "issue": personal.plan["issue_id"]})
                 dispositions = {guard_observation(g, self.c.clock())["disposition"] for g in state["state"]["progress_guard"]["requirements"].values() if key(task_id) in g["tasks"]}
@@ -909,18 +822,7 @@ class PersonalTrack:
                     "ACTIVE_CAMPAIGN", "ACTIVE_RESERVATION") if d in dispositions), "UNSETTLED_GUARD")
                 raise PersonalBlocked("TRACK_GUARD_UNSETTLED", "", status="PENDING" if detail in ("ACTIVE_RESERVATION", "ACTIVE_CAMPAIGN") else "BLOCKED", subreason=detail)
             if accepted is not None:
-                historical[identity] = accepted
-                if identity not in current_issues or not complete_snapshot(snapshot, (identity,)):
-                    inapplicable[identity] = "REQUIRED_CURRENT_TASK_OBSERVATION_UNAVAILABLE"
-                else:
-                    try:
-                        self.original_issue(identity, current_issues[identity])
-                    except PersonalBlocked as error:
-                        if error.reason != "WORK_CONTRACT_CHANGED":
-                            raise
-                        inapplicable[identity] = error.reason
-                    else:
-                        completed[identity] = accepted
+                historical[identity] = completed[identity] = accepted
             else:
                 journal = read_private(personal.state / "run.json", optional=True)
                 disposition = journal.get("disposition") if journal else None
@@ -938,17 +840,8 @@ class PersonalTrack:
                             for p in (personal.state / "workers").glob("*.json")),
                         "Original cancellation is not settled")
         require(len(active) <= 1, "Only one uncompleted original/window may be active")
+        planning_snapshot = replace(snapshot, issues=tuple(i for i in snapshot.issues if i.identity not in completed))
         reviews = []
-        for identity, accepted in sorted(completed.items()):
-            original = self.originals[identity]
-            review = ReadinessReview(identity, "Complete the unchanged original " + original.issue.url,
-                ("original-ticket:" + original.issue.revision,), (accepted["packet"],),
-                specification="KNOWN", policy="KNOWN", completed=True,
-                observed_at=snapshot.observed_at, expires_at=snapshot.observed_at + 300)
-            subject = review_subject((snapshot,), review)
-            evidence = Attestation("personal:historical-disposition", "personal-completion:" + digest(accepted), subject)
-            receipts[subject] = evidence
-            reviews.append(replace(review, evidence=evidence))
         # A still-current prepared original may be READY observationally. This
         # rebinds only the time of identical GET content, retains its old expiry
         # and checks the actual live independent receipt; it grants no execution.
@@ -963,7 +856,7 @@ class PersonalTrack:
                 runtime=(runtimes or {}).get(identity), clock=self.c.clock)
             worker = current.original_approval()
             witnessed = typed(Snapshot, worker["context"]["track_preparation"]["snapshot"])
-            if same_observation(witnessed, snapshot, identity, work_policy=personal.plan["contract_policy"]):
+            if identity in current_issues and current.original_matches(current_issues[identity], allow_closed=True):
                 packet = self.archive.packet(prepared["packet"])
                 require(prepared["worker"] == worker["request"]["id"] and packet.identity == identity,
                         "Actual current prepared scope provenance differs")
@@ -971,12 +864,12 @@ class PersonalTrack:
                     tuple(clause.text for clause in packet.clauses if clause.kind == "ACCEPTANCE"),
                     ("personal:prepared-policy:" + packet.policy_digest,), specification="KNOWN", policy="KNOWN",
                     observed_at=snapshot.observed_at, expires_at=personal.plan["window"]["expires_at"])
-                subject = review_subject((snapshot,), review)
+                subject = review_subject((planning_snapshot,), review)
                 evidence = Attestation("worker:" + worker["request"]["id"], "personal-prepared:" + digest(prepared), subject)
                 receipts[subject] = evidence
                 reviews.append(replace(review, evidence=evidence))
 
-        external, external_authority = self.external_reviews(snapshot)
+        external, external_authority = self.external_reviews(planning_snapshot)
 
         class HistoricalAuthority:
             def verify(self, evidence, *, purpose, subject):
@@ -986,13 +879,13 @@ class PersonalTrack:
         planner = DependencyPlanner(authority=HistoricalAuthority(), clock=self.c.clock)
         merged = {r.identity: r for r in reviews}
         for review in external:
-            if review.identity not in merged or review.identity in current_issues and planner._verified((snapshot,), current_issues[review.identity], review, self.c.clock()):
+            if review.identity not in completed and (review.identity not in merged or review.identity in current_issues and planner._verified((snapshot,), current_issues[review.identity], review, self.c.clock())):
                 # Current authenticated adverse disposition must not disappear
                 # behind a historical/prepared positive. Its old fact remains.
                 merged[review.identity] = review
         decision_facts = {}
-        planned = planner.plan((snapshot,), reviews=tuple(merged.values()), selection=self.selection,
-            _decision_facts=decision_facts)
+        planned = planner.plan((planning_snapshot,), reviews=tuple(merged.values()), selection=self.selection,
+            _decision_facts=decision_facts, _accepted=tuple(typed(Issue, r["original"]["issue"]) for r in completed.values()))
         by_identity = {candidate.identity: candidate for candidate in planned.candidates}
         from .discovery import eligible as current_eligible
         ordered = current_eligible(planned, scope=True)
@@ -1020,7 +913,7 @@ class PersonalTrack:
                 eligible.append(identity)
             rows.append({"issue": issue.number, "identity": data(identity), "status": dispositions.get(identity, status),
                 "m4_status": str(candidate.status), "native_blockers": blockers,
-                "completion": "VERIFIED_HISTORICAL_ACCEPTANCE_CURRENT_MERGE" if identity in historical else "NOT_ACCEPTED",
+                "completion": "ACCEPTED_COMPLETION_FACT" if identity in historical else "NOT_ACCEPTED",
                 "applicability": inapplicable.get(identity, "CURRENT" if identity in completed else "NOT_ASSESSED")})
         eligible.sort(key=lambda i: next(n for n, c in enumerate(ordered) if c.identity == i))
         next_identity = eligible[0] if eligible else None
@@ -1110,7 +1003,10 @@ class PersonalTrack:
         identities = {typed(Identity, row["contract"]["identity"] if "contract" in row else row["identity"]) for row in context}
         return tuple(r for r in getattr(self, "current_external_reviews", ()) if r.identity in identities)
 
-    def next_subject(self, snapshot, issue_number):
+    def next_subject(self, snapshot, issue_number, *, completions=None, _legacy=False):
+        if not _legacy:
+            completions = completions if completions is not None else {digest(i): digest(r) for i in self.originals if (r := self.accepted(i)) is not None}
+            snapshot = replace(snapshot, issues=tuple(i for i in snapshot.issues if digest(i.identity) not in completions))
         selected = next(i.identity for i in snapshot.issues if i.number == issue_number)
         return _selection_subject(snapshot, self.selection, selected, self.personal.plan["contract_policy"])
 
@@ -1118,15 +1014,29 @@ class PersonalTrack:
         if not self.c.episode:
             return {}
         from .personal_history import _reader_binding
-        require(capture is not None and "historical_basis" in capture, "Accepted accounting predecessor proof required")
-        binding = _reader_binding(capture)
+        from .accounting_policy import entry
+        receipt = self.accepted(typed(Identity, self.link["identity"]))
+        require(receipt is not None and receipt["schema_version"] == 2, "Accepted accounting completion required")
+        current = self.c.memory.observation()
+        relation = entry(current["state"])
+        require(relation is not None and receipt["lineage"] == {k:v for k,v in relation.items() if k != "usage"}
+                and relation["child_id"] == self.c.task_id
+                and relation["generation"] == current["state"]["generation"], "Accepted accounting lineage changed")
+        activation = read_private(self.personal.directory / "activation.json")
+        require(activation == {"schema_version": 1, "descriptor": digest(self.personal.descriptor),
+            "checkpoint": activation["checkpoint"], "relation": digest(receipt["lineage"])},
+            "Accepted accounting activation differs")
+        git(self.c.memory.store, "merge-base", "--is-ancestor", activation["checkpoint"], receipt["checkpoint"])
+        git(self.c.memory.store, "merge-base", "--is-ancestor", receipt["checkpoint"], current["checkpoint"])
+        binding = _reader_binding({"historical_basis": {"schema_version": 1,
+            "checkpoint": activation["checkpoint"], "relation_digest": digest(receipt["lineage"])}})
         if view is not None:
             require(view["schema_version"] == 2 and all(view.get(k) == v for k, v in binding.items()),
                     "Legacy or changed NEXT reader; observe only")
         return binding
 
-    def next_consent(self, view):
-        binding = {**view, "snapshot": self.next_subject(typed(Snapshot, view["snapshot"]), view["plan"]["issue"])}
+    def next_consent(self, view, *, _legacy=False):
+        binding = {**view, "snapshot": self.next_subject(typed(Snapshot, view["snapshot"]), view["plan"]["issue"], completions=view["completions"], _legacy=_legacy)}
         from .discovery_schema import contract_digest
         binding["plan"] = approval(view["plan"])
         binding["original"] = contract_digest(typed(Issue, view["original"]), **view["plan"]["contract_policy"])
@@ -1143,7 +1053,8 @@ class PersonalTrack:
             snapshot = typed(Snapshot, view["snapshot"])
             binding = self.next_consent(view) if "readiness_reviews" in view else {**view, "snapshot": data(replace(snapshot, observed_at=0))}
             require(type(view["schema_version"]) is int and view["schema_version"] == (2 if self.c.episode else 1)
-                    and row["approval"] == ("personal-next2:" if view["schema_version"] == 2 else "personal-next:") + digest(binding) and row["setup"] == approval(view["plan"])
+                    and row["approval"] in {("personal-next2:" if view["schema_version"] == 2 else "personal-next:") + digest(binding),
+                        ("personal-next2:" if view["schema_version"] == 2 else "personal-next:") + digest(self.next_consent(view, _legacy=True)) if "readiness_reviews" in view else ""} and row["setup"] == approval(view["plan"])
                     and view["index"] == self.link["index"] and view["parent"] == self.link["identity"]
                     and complete_snapshot(snapshot, (typed(Identity, view["original"]["identity"]),)), "Original next-intent schema/consent/observation changed")
             sha(view["parent_checkpoint"])
@@ -1317,8 +1228,19 @@ class PersonalTrack:
             require(parent["state"]["generation"] == view["parent_generation"], "Previous generation changed")
             if parent["local_owner"]:
                 require(parent["checkpoint"] == view["parent_checkpoint"], "Previous window changed before release")
-                _, token = self.c.invocation("handoff")
-                self.c.run(reviewed=token, authorized=True, operation="handoff")
+                if typed(Identity, self.link["identity"]) in completed:
+                    # status and require_report checked actual settlement. The
+                    # accepted task's feature/Workers/PR are historical now.
+                    with invocation_lock(self.c.memory.control, memory=self.c.memory):
+                        current_parent = self.c.memory.observation()
+                        require(current_parent["checkpoint"] == parent["checkpoint"]
+                                and current_parent["inbox_count"] == 0
+                                and all(t.get("execution_clock", {}).get("open") is None
+                                    for t in current_parent["tasks"].values()), "Handoff changed or has active work")
+                        self.c.memory.handoff()
+                else:
+                    _, token = self.c.invocation("handoff")
+                    self.c.run(reviewed=token, authorized=True, operation="handoff")
             else:
                 require(parent["state"]["owner"] is None, "Previous owner is uncertain")
             plan = view["plan"]
@@ -1326,9 +1248,7 @@ class PersonalTrack:
             if self.c.episode:
                 # Handoff is a permitted canonical transition, not permission
                 # to reinterpret the historical reader or next intent.
-                fresh = {}
-                self.personal.active(memory=self.c.memory, _capture=fresh)
-                self.next_binding(fresh, view)
+                self.next_binding(None, view)
             require(len(self.links()) < self.selection.maximum_tasks, "Finite admitted task count exhausted")
             self.archive.freeze(typed(Snapshot, view["snapshot"]), typed(Identity, view["original"]["identity"]))
             snapshot_reference = content(self.root / "observations", view["snapshot"])
@@ -1346,7 +1266,8 @@ class PersonalTrack:
                 "source": r["source"], "merge": r["merge"], "actor": r["actor"], "pull": r["pull"],
                 "project_evidence": r["ci"], "accepted_at": r["accepted_at"]} for r in completed.values()]
             immutable(self.root / "admissions" / (digest(link["identity"]) + ".json"),
-                {"policy_snapshot": data(source), "policy_sources": [data(claim) for claim in claims], "completions": summaries})
+                {"policy_snapshot": data(source), "policy_sources": [data(claim) for claim in claims], "completions": summaries,
+                 "readiness_reviews": view["readiness_reviews"]})
             immutable(personal.state / LINK, link)
             immutable(self.root / "links" / (digest(link["identity"]) + ".json"), link)
             return {"status": "NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED", "issue": plan["issue"],

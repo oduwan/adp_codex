@@ -239,28 +239,24 @@ class PersonalPublication:
         return observations, review_binding
 
     def original(self, *, _capture=None, _qualified=None, _dispatch=False):
-        """Selected original plus its actual admitted native closure only."""
+        """Recheck the admitted task; legacy dependency entries stay frozen."""
         p, issues = self.personal.plan, []
-        subjects = {}
-        if _qualified is not None:
-            prerequisites, subjects = _qualified["prerequisites"], _qualified["subjects"]
-            for identity in prerequisites:
-                require(identity in subjects and (self.c.track.qualify_external(identity, subjects[identity]) if type(subjects[identity]) is dict
-                    else self.c.track.accepted(identity, _qualified=subjects[identity]) is not None),
-                        "Accepted prerequisite qualification missing")
-        else:
-            prerequisites = self.c.track.publication_prerequisites(_capture=subjects) if self.c.track is not None else ()
-        observations = self.current_original(_issues=issues, _prerequisites=prerequisites, _dispatch=_dispatch)
+        observations = self.current_original(_issues=issues, _dispatch=_dispatch)
+        selected = [i for i in issues if i.identity.issue_id == p["issue_id"]]
+        require(len(selected) == 1 and self.c.original_matches(selected[0], allow_closed=True),
+                "Original scope or native dependencies changed")
+        if self.c.track is None:
+            require(not p["native_prerequisites"], "Native prerequisites need actual accepted completion")
+        # H10 included predecessor observations in consent and logical identity.
+        # Authenticate those bytes through record(), retain them as provenance,
+        # and replace only the selected operand with its fresh observation.
+        retained = self.record()
+        if retained is not None:
+            frozen = retained["view"]["original_observation"]
+            require(set(observations) <= set(frozen), "Selected publication operand changed")
+            observations = {**frozen, **observations}
         if _qualified is not None:
             require(observations == _qualified["observations"], "Original-ticket scope or native evidence changed")
-        else:
-            selected = [i for i in issues if i.identity.issue_id == p["issue_id"]]
-            require(len(selected) == 1 and self.c.original_matches(selected[0], allow_closed=True), "Original scope or native dependencies changed")
-            if self.c.track is None:
-                require(not p["native_prerequisites"], "Native prerequisites need actual accepted completion")
-            else:
-                for issue in issues:
-                    self.c.track.original_issue(issue.identity, issue, allow_external=True)
         identity = None
         if _capture is not None:
             repo = {}
@@ -269,7 +265,7 @@ class PersonalPublication:
         require([enrollment_rules(self.read, p["repository"], p["owner"], item["ref"].removeprefix("refs/heads/"), _identity=identity)
                  for item in p["branch_rules"]] == p["branch_rules"], "Original branch requirements changed")
         if _capture is not None:
-            _capture.update(prerequisites=prerequisites, subjects=subjects, identity=identity, observations=observations, issues=issues)
+            _capture.update(identity=identity, observations=observations, issues=issues)
         return observations
 
     def review_binding(self, *, _observed=None):
@@ -308,22 +304,12 @@ class PersonalPublication:
             binding["source_origin"] = self.c.source_origin(historical=True)
         return digest(binding)
 
-    def original_bases(self, *, prerequisites=None):
-        primary = self.target.api + "/issues/" + str(self.personal.plan["issue"])
-        # The accepted metadata-only helper needs no execution coordinator.
-        # A constructed coordinator still must explicitly expose its track.
-        if not hasattr(self, "c") or self.c.track is None:
-            return (primary,)
-        # Product passes its same-stage accepted native closure. Publication's
-        # existing full-preflight map remains compatible and independently read.
-        originals = (self.c.track.originals if prerequisites is None else prerequisites)
-        return (primary, *(self.target.api + "/issues/" + str(number)
-            for number in sorted(self.c.track.witnessed_issue(i).number for i in originals)
-            if number != self.personal.plan["issue"]))
+    def original_bases(self):
+        return (self.target.api + "/issues/" + str(self.personal.plan["issue"]),)
 
     @measured("publication.current_original")
-    def current_original(self, *, _issues=None, _prerequisites=None, _dispatch=False):
-        bases = self.original_bases() if _prerequisites is None else self.original_bases(prerequisites=_prerequisites)
+    def current_original(self, *, _issues=None, _dispatch=False):
+        bases = self.original_bases()
         issues = [] if _issues is None else _issues
         result = read_originals(self.read, self.personal.repository_id, self.personal.plan["repository"]["name"], bases,
             clock=self.clock, request_limit=self.service.limits.request_limit, _issues=issues,
@@ -340,17 +326,6 @@ class PersonalPublication:
         if self.c.track is not None and (selected_member(self.c.track.selection, chosen) is not True
                 or chosen.identity in self.c.track.selection.context):
             raise PersonalBlocked("CURRENT_TASK_REMOVED_FROM_SELECTION", "No new dispatch after membership changes; original settlement remains separate.")
-        if self.c.track is not None:
-            observation = getattr(self.c, "current_observation", None)
-            require(observation is not None, "Current native task context is required")
-            from .discovery import DependencyPlanner
-            reviews, authority = self.c.track.external_reviews(observation.snapshot)
-            planner = DependencyPlanner(authority=authority, clock=self.clock)
-            for review in reviews:
-                if review.identity == chosen.identity and planner._verified((observation.snapshot,), chosen, review, self.clock()):
-                    require(not review.completed and review.executable and review.policy == "KNOWN"
-                        and review.specification == "KNOWN" and not review.conflicts,
-                        "Current independent task disposition does not permit new dispatch")
         require(self.c.record() is None or "disposition" not in self.c.record(), "The owning attempt was explicitly cancelled/superseded")
 
     def remote(self, *, _identity=None):

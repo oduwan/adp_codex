@@ -75,15 +75,15 @@ def governance(root, *, _revision="HEAD", _regular_modes=("100644", "100755")):
     return result
 
 
-def selection(repo, remote, expected_id, transport, *, backlog=None, task=None):
+def selection(repo, remote, expected_id, transport, *, backlog=None, task=None, accepted=()):
     with operation_scope(settings_for(transport), name="enrollment.selection"):
-        return _selection(repo, remote, expected_id, transport, backlog=backlog, task=task)
+        return _selection(repo, remote, expected_id, transport, backlog=backlog, task=task, accepted=accepted)
 
 
-def _selection(repo, remote, expected_id, transport, *, backlog=None, task=None):
+def _selection(repo, remote, expected_id, transport, *, backlog=None, task=None, accepted=()):
     checkout = local_checkout(repo, remote)
     owner = owned_repository(transport, checkout["repository"], expected_id)
-    observation = inspect_project(checkout, transport, owner["repository_id"], personal_owner=owner, selection=backlog, task=task)
+    observation = inspect_project(checkout, transport, owner["repository_id"], personal_owner=owner, selection=backlog, task=task, accepted=accepted)
     return observation, owner
 
 

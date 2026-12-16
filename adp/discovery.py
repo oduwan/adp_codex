@@ -319,7 +319,7 @@ class DependencyPlanner:
 
     def plan(self, snapshots: tuple[Snapshot, ...], *, previous: Track | None = None,
              reviews: tuple[ReadinessReview, ...] = (), memory: tuple[MemoryProgressAdapter, ...] = (),
-             selection: Selection | None = None, _decision_facts=None) -> Track:
+             selection: Selection | None = None, _decision_facts=None, _accepted: tuple[Issue, ...] = ()) -> Track:
         require(type(snapshots) is tuple and 0 < len(snapshots) <= 16, "Select bounded repository snapshots")
         now = self.clock()
         integer(now)
@@ -368,12 +368,27 @@ class DependencyPlanner:
                 require(repo.memory_id == record.memory_repository_id, "Memory and provider repository mapping differs")
                 require(record.identity not in live_progress, "Duplicate memory binding")
                 live_progress[record.identity] = record
+        # Personal INIT/NEXT supplies existing immutable COMPLETE facts. These
+        # terminal identities do not depend on today's historical graph or PRs.
+        accepted_facts = {i.identity: i for i in _accepted}
+        require(len(accepted_facts) == len(_accepted) and len(accepted_facts) <= MAX_ITEMS,
+                "Conflicting accepted completion identities")
+        for identity, issue in accepted_facts.items():
+            require(identity.repository_id in repositories, "Accepted completion repository differs")
+            observations.setdefault(identity, issue)
+            route = (repositories[identity.repository_id].name.lower(), issue.number)
+            require(route not in numbers or numbers[route] == identity,
+                    "Current Issue conflicts with its recorded completion identity")
+            numbers[route] = identity
         graph = {identity: set() for identity in observations}
         native_edges = {identity: set() for identity in observations}
         pending_assessments, own_exclusions, known_noncompletion = {}, set(), set()
         missing, tentative, heads, linked, assessments, diagnostics = {}, {}, {}, {}, {}, []
         for identity, issue in observations.items():
             missing[identity], tentative[identity], heads[identity], linked[identity] = [], [], [], []
+            if identity in accepted_facts:
+                assessments[identity] = None
+                continue
             review = review_map.get(identity)
             if review is None and identity in old:
                 verified = [r for r in old[identity].reviews if self._verified(snapshots, issue, r, now)]
@@ -419,6 +434,11 @@ class DependencyPlanner:
         statuses, reasons, own_complete, local_statuses = {}, {}, {}, {}
         for identity, issue in observations.items():
             previous_item, snapshot, review = old.get(identity), snapshot_map.get(identity), assessments[identity]
+            if identity in accepted_facts:
+                own_complete[identity] = True
+                statuses[identity] = local_statuses[identity] = Status.DONE
+                reasons[identity] = ["Recorded accepted completion fact"]
+                continue
             why = []
             status = Status.READY
             own_complete[identity] = snapshot is not None and complete_snapshot(snapshot, (identity,), fields=(
@@ -537,7 +557,7 @@ class DependencyPlanner:
             # lives in reviews/progress and original Worker/effect records.
             history = (digest(observations[identity]),)
             require(len(head_history) <= 64, "PR evidence capacity exhausted; explicit disposition required")
-            repo = snapshot_map[identity].repository if identity in snapshot_map else prior.repository
+            repo = snapshot_map[identity].repository if identity in snapshot_map else repositories[identity.repository_id]
             member = selection is None or selected_member(selection, observations[identity]) is True
             executable = member and not (selection is not None and identity in selection.context
                 or assessments[identity] is not None and not assessments[identity].executable)

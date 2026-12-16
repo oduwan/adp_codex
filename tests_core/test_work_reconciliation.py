@@ -34,17 +34,17 @@ class WorkReconciliationTests(TrackFixture):
         self.assertEqual(data(witnessed.issue), scope["context"]["original"])
         self.assertEqual(PersonalTrack(self.c).originals[identity], witnessed)
         self.assertNotEqual(self.c.track.archive.reference(witnessed), self.c.track.archive.frozen_reference(identity))
-        self.assertEqual(self.c.track.publication_prerequisites(), ())
+        self.c.fresh()
         seed = self.c.track.seed()
         stale = replace(seed, issues=tuple(replace(i, relations=(Relation("BLOCKED_BY",
             Target(self.name, 2, next(o.issue.identity.issue_id for o in self.c.track.originals.values() if o.issue.number == 2)),
             "NATIVE", "fixture:old-edge"),)) if i.identity == identity else i for i in seed.issues))
         with patch.object(self.c.track, "seed", return_value=stale):
-            self.assertEqual(self.c.track.publication_prerequisites(), ())
+            self.c.fresh()
         missing = replace(self.c.contract_issue(), relations=(Relation("BLOCKED_BY", Target(self.name, 99, "I_unavailable"),
             "NATIVE", "fixture:required"),))
         with patch.object(self.c, "contract_issue", return_value=missing), self.assertRaises(PersonalBlocked) as absent:
-            self.c.track.publication_prerequisites()
+            self.c.fresh()
         self.assertEqual(absent.exception.reason, "WORK_CONTRACT_CHANGED")
         other = next(i for i, original in self.c.track.originals.items() if original.issue.number == 2)
         changed = replace(self.c.track.originals[other].issue, labels=("scope:restricted",))

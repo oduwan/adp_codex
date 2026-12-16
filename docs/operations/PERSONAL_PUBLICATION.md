@@ -296,7 +296,7 @@ headers, is preserved. Credentials, raw errors and private configuration never
 enter worker prompts, portable memory, product source or GitHub comments.
 
 Dependent publication also uses this same owner and operation budget for current
-accepted-prerequisite Product reads. Exact-head PR inventory selects the existing
+historical accepted-prerequisite Product reads (retired from ordinary execution by R11). Exact-head PR inventory selects the existing
 forge GET grammar, including canonical owner/branch encoding and bounded pages.
 It shares Product's page/Link checks before the forge consumer drops headers.
 Historical reads remain GET-only; repository/account binding, exact merged PR
@@ -339,3 +339,26 @@ The original focused and additional security inventories are separate; historica
 failures and independent findings remain retained. Exact final SHA, Python
 3.11/3.12 results, CI and independent review are reported in the Issue/Draft PR.
 Neither this document nor synthetic PASS is genuine M8 runtime qualification.
+
+
+## H11 task boundary and retained H10 consent (#170)
+
+Publication reads the selected Issue, its own direct blocker identities and
+current governing material. It does not discover or audit predecessor Issues,
+PRs, CI, merges or feature workspaces. Both dispatch callbacks retain current
+source/tree/ref, selected contract, membership, policy, credentials, consent,
+ownership, review and budget checks.
+
+An existing H10 `view.original_observation` contains predecessor entries in its
+approval and logical-step hash. The authenticated stored entries remain frozen
+provenance; only the selected Issue entry is replaced by a fresh observation
+for comparison. They are never represented as fresh predecessor checks. Current
+selected material changes still refuse. Original intent, approval, claim,
+attempt, charge, settlement and stable logical identity remain intact. Ordinary
+reconciliation precedes a separately authorized eligible same-step successor;
+unknown effects stay fenced and present effects cannot be duplicated.
+
+The retained H10 measurements show operation-watchdog exhaustion after object
+acknowledgements, before a final ref-CAS request. The successful Issue1 run and
+H10 differ in engine/task/object scope. Truncated diagnostics cannot establish
+exclusive predecessor cost or promise a live timing result. Limits are unchanged.

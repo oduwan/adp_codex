@@ -230,38 +230,26 @@ class PublicationPrerequisiteTransportTests(LifecycleCLI,unittest.TestCase):
     def test_default_native_preview_and_qualified_dispatch_preserve_predecessor_and_budget(self):
         f,pub,native,parent,before,receipt,raw=self.dependent()
         from adp.personal_product import PersonalProduct
-        transports=[];init=PersonalProduct.__init__
-        def historical(product,*args,**kwargs):
-            init(product,*args,**kwargs)
-            transports.append(product.transport)
         actions=deepcopy(f.c.memory.inspect()['state']['execution']['actions'])
         effect_root=f.c.memory.control/'network-effects'
         effects={str(p.relative_to(effect_root)):p.read_bytes() for p in effect_root.rglob('owner.json')}
-        with patch.object(PersonalProduct,'__init__',historical):proposal=pub.preview()
+        accesses=[]
+        reply=native.reply
+        def task_only(method,path,body):
+            if '/issues/1' in path or '/pulls/'+str(f.all_pulls[0]['number']) == path.removeprefix(f.prefix):
+                accesses.append(path)
+                raise AssertionError('Accepted predecessor must not be accessed')
+            return reply(method,path,body)
+        native.reply=task_only
+        with patch.object(PersonalTrack,'audit_accepted',side_effect=AssertionError('No historical qualification')), \
+                patch.object(PersonalProduct,'__init__',side_effect=AssertionError('No historical Product')):
+            proposal=pub.preview()
         self.assertTrue(proposal['approval'].startswith('publish3.'))
-        expected=f.prefix+'/pulls?state=all&head='+quote(f.name.split('/')[0]+':'+f.all_pulls[0]['head']['ref'],safe='')+'&per_page=100&page=1'
-        self.assertIn(expected,[p for _,p,_ in native.calls])
-        self.assertTrue(transports)
-        self.assertTrue(all(isinstance(t,NativeReadOnly) and t.transport is pub.transport for t in transports))
         self.assertEqual(native.credentials,1)
         self.assertFalse(pub.path.exists());self.assertEqual(parent.inspect(),before);self.assertEqual(receipt.read_bytes(),raw)
         self.assertEqual(f.c.memory.inspect()['state']['execution']['actions'],actions)
         self.assertEqual({str(p.relative_to(effect_root)):p.read_bytes() for p in effect_root.rglob('owner.json')},effects)
-        reply=native.reply
-        for field in ('source','actor','base'):
-            def changed(method,path,body,field=field):
-                status,value,headers=reply(method,path,body)
-                if path==f.prefix+'/pulls/'+str(f.all_pulls[0]['number']):
-                    value=deepcopy(value)
-                    if field=='source':value['head']['sha']='f'*40
-                    elif field=='actor':value['merged_by']['id']=92
-                    else:value['base']['ref']='unapproved'
-                return status,value,headers
-            native.reply=changed
-            with self.subTest(field=field),self.assertRaises(ADPError):pub.preview()
-            self.assertFalse(pub.path.exists());self.assertEqual(parent.inspect(),before)
-        native.reply=reply
-        proposal=pub.preview()
+        self.assertEqual(set(proposal['result']['original_observation']), {'https://github.com/'+f.name+'/issues/2'})
         workers=deepcopy(f.c.workers.records());preflights=[]
         class PreflightComplete(Exception):pass
         def no_effect(*args,validate=None,**kwargs):
@@ -271,13 +259,16 @@ class PublicationPrerequisiteTransportTests(LifecycleCLI,unittest.TestCase):
             result=validate()
             self.assertIs(result[0],pub.service);self.assertEqual(result[1],pub.target.ref)
             reads=native.calls[native_start:]
-            self.assertIn(('GET',f.prefix+'/pulls/'+str(f.all_pulls[0]['number'])),[(m,p) for m,p,_ in reads])
+            self.assertFalse(any('/pulls/' in p or '/issues/1' in p for m,p,_ in reads))
+            self.assertTrue(any('/issues/2/dependencies/blocked_by' in p for m,p,_ in reads))
+            result=validate()  # The same real gate also protects the final CAS boundary.
             self.assertTrue(all(b is budget for _,_,b in reads))
             preflights.append((budget,start,budget.calls))
             raise PreflightComplete('Controlled stop after real dispatch preflight; before upload/CAS')
         with patch.object(pub.port,'submit',side_effect=no_effect):
             with self.assertRaisesRegex(PreflightComplete,'real dispatch preflight'):
                 pub.publish(reviewed=proposal['approval'],authorized=True,assume_quiescence=True,confirm_project_rules=True)
+        self.assertEqual(accesses,[])
         self.assertEqual(len(preflights),1);self.assertGreater(preflights[0][2],preflights[0][1])
         self.assertEqual(parent.inspect(),before);self.assertEqual(receipt.read_bytes(),raw)
         self.assertEqual(f.c.workers.records(),workers)

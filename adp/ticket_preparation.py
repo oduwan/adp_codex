@@ -338,7 +338,7 @@ class TicketPreparer:
         snapshots = tuple(adapter.discover() for adapter in self.adapters)
         return self.planner.plan(snapshots, reviews=reviews, previous=previous)
 
-    def prepare(self, scope, proposal, review, *, readiness_reviews=(), additions=(), previous=None):
+    def prepare(self, scope, proposal, review, *, readiness_reviews=(), additions=(), previous=None, _admitted=None):
         require(type(scope) is OriginalScope and type(proposal) is Proposal, "Expected typed preparation inputs")
         original = self.archive.original(scope.original_reference)
         clauses, paths, checks, dependencies = validate_proposal(original, scope, proposal)
@@ -366,7 +366,10 @@ class TicketPreparer:
                     or not _fresh(approval.observed_at, approval.expires_at, now)
                     or not _receipt(approval.evidence, self.authority, "ticket/scope-addition", addition_subject(approval))):
                 return PreparationResult(Status.BLOCKED_OPERATOR, ("Specific external operator approval of added scope is missing",))
-        track = self.observe(reviews=readiness_reviews, previous=previous)
+        if _admitted is not None:
+            from .discovery_schema import validate_track
+            validate_track(_admitted)
+        track = _admitted if _admitted is not None else self.observe(reviews=readiness_reviews, previous=previous)
         candidates = tuple(c for c in track.candidates if c.identity == original.issue.identity)
         if len(candidates) != 1:
             return PreparationResult(Status.UNKNOWN, ("Original task is absent or ambiguous in refreshed track",))
@@ -402,7 +405,7 @@ class TicketPreparer:
             if self.planner._verified(track.snapshots, candidate.issue, r, now))
         # Keep the authenticated disposition evidence for the entire prerequisite
         # closure, not only the selected task's own readiness receipt.
-        prerequisite_reviews, visited, pending = [], set(), list(candidate.prerequisites)
+        prerequisite_reviews, visited, pending = [], set(), list(candidate.prerequisites) if _admitted is None else []
         candidates_by_id = {c.identity: c for c in track.candidates}
         while pending:
             identity = pending.pop()
@@ -425,7 +428,7 @@ class TicketPreparer:
             return PreparationResult(Status.UNKNOWN, ("Clock or discovery freshness changed during preparation",))
         # Reapply accepted M4 semantics to the same frozen observations. This is
         # no new discovery request and cannot silently change the reviewed DAG.
-        reassessed = DependencyPlanner(authority=self.planner.authority, clock=lambda: finished).plan(
+        reassessed = track if _admitted is not None else DependencyPlanner(authority=self.planner.authority, clock=lambda: finished).plan(
             track.snapshots, reviews=readiness_reviews, previous=previous)
         if reassessed != track:
             latest = next(c for c in reassessed.candidates if c.identity == candidate.identity)

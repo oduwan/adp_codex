@@ -98,19 +98,13 @@ class TargetedProductReadTests(unittest.TestCase):
                 row = original(*a);row["ref"][field] = value;return row
             with patch.object(f.service, "_repository", side_effect=changed), self.subTest(field=field), self.assertRaises(ADPError):
                 product_refs(f.service, "refs/heads/trunk")
-    def test_selected_closure_excludes_unrelated_successor_but_requires_accepted_predecessor(self):
+    def test_publication_operands_are_the_selected_task_only(self):
         p = PersonalPublication.__new__(PersonalPublication)
         p.target = SimpleNamespace(api="/repos/owned/project")
         p.personal = SimpleNamespace(plan={"issue": 2})
-        track = SimpleNamespace(originals={"first": SimpleNamespace(issue=SimpleNamespace(number=1)),
-            "third": SimpleNamespace(issue=SimpleNamespace(number=3))}, publication_prerequisites=Mock(return_value=("first",)))
-        p.c = SimpleNamespace(track=track)
-        self.assertEqual(p.original_bases(prerequisites=track.publication_prerequisites()),
-            ("/repos/owned/project/issues/2", "/repos/owned/project/issues/1"))
-        self.assertEqual(len(p.original_bases()), 3)  # Publication keeps its retained full-preflight map.
-        track.publication_prerequisites.side_effect = ADPError("No accepted native predecessor")
-        with self.assertRaisesRegex(ADPError, "accepted native"):
-            p.original_bases(prerequisites=track.publication_prerequisites())
+        p.c = SimpleNamespace(track=Mock(side_effect=AssertionError("No track qualification")))
+        self.assertEqual(p.original_bases(), ("/repos/owned/project/issues/2",))
+        self.assertFalse(p.c.track.mock_calls)
 
     def test_scoped_policy_refs_do_not_replace_signed_global_inventory(self):
         from adp.network_git import GitHubPolicyAdapter
