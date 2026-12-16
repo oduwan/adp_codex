@@ -413,7 +413,7 @@ class ProductCoordinator(PersonalCoordinator):
             # NEXT owns its existing separate track/old-owner/child namespace path.
             # Never pass the old owning lease/view through that transition.
             if result["status"] == "NEXT_PROPOSED" and choices.next_reviewed is not None:
-                from .personal_product import PersonalProduct
+                from .personal_report import PersonalReport
                 require("NEXT" in choices.operations and choices.authorize_memory,
                         "Separate successor admission is not delegated")
                 require(result["result"]["approval"] == choices.next_reviewed

@@ -61,7 +61,7 @@ class WorkReconciliationTests(TrackFixture):
         # There is no COMPLETE receipt for this current task. Its changed
         # contract must refuse; accepted-fact authority is covered separately.
         with self.assertRaises(PersonalBlocked) as status:
-            self.c.track.status()
+            self.c.track.status(runtimes=self.runtime_by_identity)
         self.assertEqual(status.exception.reason, "WORK_CONTRACT_CHANGED")
         with self.assertRaises(PersonalBlocked) as stale:
             self.c.fresh()
