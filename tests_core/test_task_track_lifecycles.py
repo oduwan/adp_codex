@@ -10,6 +10,7 @@ import time
 from urllib.parse import parse_qs
 from pathlib import Path
 import unittest
+from types import MethodType
 from unittest.mock import patch
 
 from adp.codex_runtime import CodexExecRuntime
@@ -91,25 +92,22 @@ class TaskTrackLifecycleTests(LifecycleCLI, unittest.TestCase):
         old_workers = {identifier for identity in f.c.track.originals if identity.issue_id != f.personal.plan['issue_id']
             if (receipt := f.c.track.accepted(identity)) is not None for identifier in receipt['workers']}
         observe = CodexExecRuntime.observe
+        observers = {runtime: runtime.observe for runtime in {f.runtime, *f.runtime_by_identity.values()}}
         def current_worker(runtime, identifier, **kw):
             if identifier in old_workers:
                 accesses.append(identifier)
                 raise AssertionError('Historical Worker replay during task execution')
-            return observe(runtime, identifier, **kw)
+            return observers[runtime](identifier, **kw) if runtime in observers else observe(runtime, identifier, **kw)
         with ExitStack() as instances, patch.object(f.http, 'request', native), patch.object(f.transport, 'get', discovery), \
                 patch.object(CodexExecRuntime, 'observe', current_worker), \
                 patch.object(PersonalTrack, 'audit_accepted', side_effect=AssertionError('No historical audit')) as audit, \
                 patch.object(DependencyPlanner, 'plan', side_effect=AssertionError('No planning during admitted task')) as planner:
             # Prospective captures bind observe on instances as well as the
             # class. Fence both so no fixture adapter can bypass this assertion.
-            for runtime in {f.runtime, *f.runtime_by_identity.values()}:
-                bound = runtime.observe
-                def instance_worker(identifier, _bound=bound, **kw):
-                    if identifier in old_workers:
-                        accesses.append(identifier)
-                        raise AssertionError('Historical instance Worker replay during task execution')
-                    return _bound(identifier, **kw)
-                instances.enter_context(patch.object(runtime, 'observe', instance_worker))
+            for runtime in observers:
+                # Preserve native bound-method identity so _runtime requests
+                # the original immutable capture, as it does in production.
+                instances.enter_context(patch.object(runtime, 'observe', MethodType(current_worker, runtime)))
             yield calls
             audit.assert_not_called(); planner.assert_not_called()
         self.assertEqual(accesses, [])
@@ -216,15 +214,16 @@ class TaskTrackLifecycleTests(LifecycleCLI, unittest.TestCase):
             # Current material remains live even though legacy entries are frozen.
             selected = f.transport.api.responses[f.prefix+'/issues/2'].body
             before_body = selected['body']; selected['body'] += ' Changed current acceptance.'
-            with self.assertRaises(ADPError):pub.preview()
+            with self.assertRaises(ADPError) as changed:pub.preview()
+            self.assertEqual(getattr(changed.exception, 'reason', None), 'WORK_CONTRACT_CHANGED')
             selected['body'] = before_body
             product = f.personal.feature/'product'; source_bytes = product.read_bytes()
             product.write_bytes(source_bytes+b'current user edit')
-            with self.assertRaises(ADPError):pub.preview()
+            with self.assertRaisesRegex(ADPError, 'source|clean|dirty'):pub.preview()
             product.write_bytes(source_bytes)
             permissions = f.transport.api.responses[f.prefix].body['permissions']
             previous_push = permissions['push']; permissions['push'] = False
-            with self.assertRaises(ADPError):pub.preview()
+            with self.assertRaisesRegex(ADPError, 'owner|permission|access'):pub.preview()
             permissions['push'] = previous_push
             # Old native material may change without requalifying the acceptance.
             f.transport.api.responses[f.prefix+'/issues/1'].body['body'] += ' Later predecessor work.'
