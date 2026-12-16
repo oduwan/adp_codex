@@ -16,19 +16,55 @@ import re
 import shutil
 import time
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 from .discovery_github import ENROLLMENT_PATH, PATH, Response as ReadResponse
 from .errors import ADPError
 from .network_git import GitHubTarget, NetworkUncertain, REF_QUERY, REFS_QUERY, UPDATE_REFS_MUTATION
 from .network_http import NetworkTransportError, RequestNotLaunched, Response, _supported, supervised_output
 from .execution_ports import UnconfirmedValidation
-from .personal_network_child import context, validate_personal
+from .personal_network_child import context, head_inventory, validate_personal
 from .schema import decode, fields, require
 from .github_rules import checked, retained_error
 from .runtime_limits import (AuthorizationPredicate, BudgetRefusal, causal_details, reached, request_allowance,
     request_remaining, settings_for, http_request, authorization_require)
 from .personal_storage import PersonalBlocked
 from .personal_rules import PERSONAL_REF_QUERY
+
+
+def validate_forge_page(path, response, headers):
+    """Existing Product page predicate, shared by historical publication reads."""
+    try:
+        page = int(parse_qs(path.partition("?")[2])["page"][0])
+        rows = json.loads(response.body)
+        require(type(rows) is list and len(rows) <= 100 and page <= 20, "Incomplete forge page")
+        expected = parse_qs(path.partition("?")[2], strict_parsing=True)
+        relations = set()
+        targets = {}
+        link = dict(headers).get("link")
+        for entry in (() if link is None else link.split(",")):
+            require(bool(entry.strip()), "Empty pagination entry")
+            match = re.fullmatch(r'\s*<([^>]+)>;\s*rel="(next|prev|first|last)"\s*', entry)
+            require(match is not None and match[2] not in relations, "Malformed or duplicate pagination control")
+            relations.add(match[2])
+            url = urlsplit(match[1])
+            query = parse_qs(url.query, keep_blank_values=True, strict_parsing=True)
+            number = query.get("page", [])
+            require(len(number) == 1 and re.fullmatch(r"[1-9][0-9]*", number[0]) is not None, "Ambiguous page")
+            target = int(number[0])
+            targets[match[2]] = target
+            require(1 <= target <= 20 and url.scheme == "https" and url.netloc == "api.github.com"
+                    and url.path == path.partition("?")[0] and not url.fragment
+                    and query == {**expected, "page": [str(target)]}, "Unsafe or unsupported pagination URL")
+            require((match[2] != "next" or target == page + 1 and len(rows) == 100)
+                    and (match[2] != "prev" or target == page - 1)
+                    and (match[2] != "first" or target == 1)
+                    and (match[2] != "last" or target >= page and (target == page or len(rows) == 100)),
+                    "Nonsequential or contradictory forge pagination")
+        require("next" not in targets or "last" not in targets or targets["next"] <= targets["last"],
+                "Next page contradicts final page")
+    except (ADPError, ValueError, TypeError, KeyError):
+        raise NetworkTransportError("UNKNOWN: incomplete or ambiguous forge pagination") from None
 
 
 class PersonalGitHubTransport:
@@ -181,6 +217,8 @@ class PersonalGitHubTransport:
             require(validated.status == reply["status"], "Unknown native control headers or exhausted rate budget")
             require(not (method == "GET" and reply["status"] == 200 and "/rules/branches/" in path
                     and "?" not in path and any(k == "link" for k, _ in headers)), "Ambiguous nonpaginated rules response")
+            if method == "GET" and reply["status"] == 200 and head_inventory(path):
+                validate_forge_page(path, Response(reply["status"], raw), validated.headers)
             # Rejected responses cannot be resurfaced through the read adapter.
             self.last_response = (reply["status"], raw, headers)
             reached("http.response_validated")

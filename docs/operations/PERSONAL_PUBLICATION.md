@@ -295,6 +295,14 @@ header processing, including benign repeated/empty headers and strict control
 headers, is preserved. Credentials, raw errors and private configuration never
 enter worker prompts, portable memory, product source or GitHub comments.
 
+Dependent publication also uses this same owner and operation budget for current
+accepted-prerequisite Product reads. Exact-head PR inventory selects the existing
+forge GET grammar, including canonical owner/branch encoding and bounded pages.
+It shares Product's page/Link checks before the forge consumer drops headers.
+Historical reads remain GET-only; repository/account binding, exact merged PR
+identity/source/base/actor and current acceptance checks still apply. This grants
+no PR, merge, report or issue mutation to the publication transport.
+
 ## Outcomes, restart and qualification
 
 The coordinator persists exact consent, a real canonical task/action, actual M2

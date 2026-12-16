@@ -25,7 +25,19 @@ from adp.network_http_child import MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, MAX_RESPON
 from urllib.parse import quote, unquote
 
 
+def head_inventory(path):
+    if type(path) is not str:
+        return False
+    route, _, query = path.partition("?")
+    return route.endswith("/pulls") and any(part.partition("=")[0].lower() == "head" for part in query.split("&"))
+
+
 def validate_personal(method, path, body, seconds):
+    if method == "GET" and head_inventory(path):
+        # Historical Product reads share this publication owner. Keep the
+        # exact-head grammar authoritative, including malformed head queries.
+        from adp.forge_http_child import validate_request as forge_request
+        return forge_request(method, path, body, seconds)
     if method == "GET" and type(path) is str:
         match = re.fullmatch(r"/repos/[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}/branches/([^/?]+)/protection", path)
         if match:
