@@ -198,6 +198,11 @@ class NextTests(AdvanceFixture):
         self.now += 1
         second = self.c.advance_preview(selected, transport=self.http)
         self.assertEqual(first['approval'], second['approval'])
+        old_issue = self.transport.api.responses[self.prefix + '/issues/1'].body
+        old_issue['body'] += ' Later work on this accepted result.'
+        self.all_pulls[0]['body'] += ' Historical PR metadata edit.'
+        historical_edit = self.c.advance_preview(selected, transport=self.http)
+        self.assertEqual(first['approval'], historical_edit['approval'])
         self.unchanged(before, workers, effects)
         altered = replace(selected, next_choices=replace(selected.next_choices, paths=('other',)))
         with self.assertRaisesRegex(ADPError, 'changed under the original invocation lease'):

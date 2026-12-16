@@ -257,6 +257,10 @@ class ProductCoordinator(PersonalCoordinator):
             "checkout": checkout, "facts": facts, "window": p["window"],
             "next_intent": digest(read_private(self.personal.state / "next-intent.json", optional=True))}
         stable = {**view, "track": {**current, "native_observed_at": 0}}
+        if current["next_issue"] is not None:
+            completion_digests = {digest(i): digest(r) for i, r in completed.items()}
+            stable["snapshot"] = {**self.track.next_subject(observation.snapshot, current["next_issue"],
+                completions=completion_digests), "completions": completion_digests}
         return view, "personal-advance:" + digest({"view": stable, "credential": binding}), binding
 
     def _accepted_report(self, choices, transport):
