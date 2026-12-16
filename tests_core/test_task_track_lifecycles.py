@@ -248,6 +248,85 @@ class TaskTrackLifecycleTests(LifecycleCLI, unittest.TestCase):
         item = pub.guard._snapshot(f.c.task_id, row['requirement'])[2]
         self.assertEqual(item['last']['settlement']['lineage']['ordinal'], 2)
 
+    def test_outer_next_uses_accepted_facts_with_pilot_ci_not_required(self):
+        from adp.personal_runner import AdvanceSelection
+        f = self.f
+        # This is the retained prospective pilot's admitted CI mode, selected
+        # at enrollment. Unknown/constrained current feature policy still refuses PUSH.
+        _, token = f.c.invocation()
+        self.assertEqual(f.c.run(reviewed=token, authorized=True)['status'], 'LOCAL_DRAFT_CODE_REVIEWED')
+        pub = PersonalPublication(f.c, transport=f.http)
+        pub.preview()
+        rules, effects = deepcopy(f.http.server.rules), deepcopy(f.http.effects)
+        f.http.server.rules.append({'type': 'required_status_checks'})
+        try:
+            with self.assertRaises(ADPError) as policy:pub.preview()
+            self.assertEqual(getattr(policy.exception, 'reason', None), 'FEATURE_POLICY_UNVERIFIED')
+            self.assertEqual(f.http.effects, effects)
+        finally:
+            f.http.server.rules[:] = rules
+        f.local_and_publish(); self.accepted()
+        selected = AdvanceSelection(('NEXT',), 'NEXT', authorize_memory=True, next_choices=f.next_choices(2))
+        with self.assertRaisesRegex(ADPError, 'settled original REPORT'):
+            f.c.advance_preview(selected, transport=f.http)
+        self.report()
+        identity = typed(Identity, f.personal.intent['original']['identity'])
+        receipt = f.c.track.accepted(identity)
+        with self.assertRaisesRegex(ADPError, 'Synchronize'):
+            f.c.advance_preview(selected, transport=f.http)
+        f.synchronize(receipt['merge'])
+        f.personal.feature.rename(f.personal.feature.with_name('unavailable-outer-next-predecessor'))
+        f.c = ProductCoordinator(load_state(f.personal.directory), f.transport, None,
+            runtime=f.runtime, clock=lambda:f.now)
+        parent = f.c.memory
+        before, workers, effects = parent.inspect(), deepcopy(f.c.workers.records()), deepcopy(f.http.effects)
+        requests = len(f.requests)
+        with patch.object(PersonalTrack, 'audit_accepted', side_effect=AssertionError('No old product audit')) as audit, \
+                patch.object(f.runtime, 'observe', side_effect=AssertionError('No old Worker observation')) as observe:
+            first = f.c.advance_preview(selected, transport=f.http)
+            self.assertEqual(first['result']['subject'], 'NEXT')
+            f.transport.api.responses[f.prefix+'/issues/1'].body['body'] += ' Later accepted-task work.'
+            f.all_pulls[0]['body'] += ' Later historical PR edit.'
+            self.assertEqual(f.c.advance_preview(selected, transport=f.http)['approval'], first['approval'])
+            successor = f.transport.api.responses[f.prefix+'/issues/2'].body
+            body = successor['body']; successor['body'] += ' Changed successor material.'
+            self.assertNotEqual(f.c.advance_preview(selected, transport=f.http)['approval'], first['approval'])
+            successor['body'] = body
+            altered = replace(selected, next_choices=replace(selected.next_choices, paths=('other',)))
+            with self.assertRaisesRegex(ADPError, 'changed under the original invocation lease'):
+                f.c.advance(altered, reviewed=first['approval'], authorized=True, transport=f.http)
+            self.assertEqual(parent.inspect(), before)
+            proposal = f.c.advance(selected, reviewed=first['approval'], authorized=True, transport=f.http)
+            self.assertEqual(proposal['status'], 'NEXT_PROPOSED')
+            wrong = replace(selected, next_reviewed='personal-next:'+('0'*64),
+                setup_approved=proposal['result']['setup_approval'])
+            wrong_view = f.c.advance_preview(wrong, transport=f.http)
+            with self.assertRaisesRegex(ADPError, 'Exact successor approvals changed'):
+                f.c.advance(wrong, reviewed=wrong_view['approval'], authorized=True, transport=f.http)
+            self.assertEqual(parent.inspect(), before)
+            approved = replace(selected, next_reviewed=proposal['result']['approval'],
+                setup_approved=proposal['result']['setup_approval'])
+            outer = f.c.advance_preview(approved, transport=f.http)
+            result = f.c.advance(approved, reviewed=outer['approval'], authorized=True, transport=f.http)
+            self.assertEqual(result['status'], 'NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
+            child = load_state(Path(result['directory']))
+            self.assertEqual(child.plan['checkout']['head'], receipt['merge'])
+            self.assertEqual(child.plan['issue'], 2)
+            self.assertIsNone(parent.inspect()['state']['owner'])
+            self.assertTrue(child.memory().inspect()['local_owner'])
+            self.assertFalse((child.state/'run.json').exists())
+            self.assertEqual(list((child.state/'workers').glob('*.json')), [])
+            after = parent.inspect()
+            intent = (f.personal.state/'next-intent.json').read_bytes()
+            replay = f.c.advance(approved, reviewed=outer['approval'], authorized=True, transport=f.http)
+            self.assertEqual(replay['status'], 'NEXT_ALREADY_ENROLLED')
+            self.assertEqual(parent.inspect(), after)
+            self.assertEqual((f.personal.state/'next-intent.json').read_bytes(), intent)
+            audit.assert_not_called(); observe.assert_not_called()
+        self.assertEqual(f.c.workers.records(), workers)
+        self.assertEqual(len(f.requests), requests)
+        self.assertEqual(f.http.effects, effects)
+
     def test_new_direct_blocker_before_scope_refuses_without_following_target(self):
         f = self.f
         route = f.prefix+'/issues/1/dependencies/blocked_by?per_page=100&page=1'
