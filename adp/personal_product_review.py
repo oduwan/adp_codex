@@ -189,7 +189,6 @@ class ProductCoordinator(PersonalCoordinator):
         from .errors import GitError
         from .git import value
         from .personal_report import PersonalReport
-        from .personal_product import PersonalProduct
         from .personal_storage import read_private
         require(self.track is not None, "NEXT requires the current selector and retained track")
         cancelled = (self.record() or {}).get("disposition") is not None
@@ -221,8 +220,14 @@ class ProductCoordinator(PersonalCoordinator):
         binding = http.credential_binding
         with service.bounded(name="personal.advance_preview", seconds=None if self.recoverable() else p["window"]["expires_at"] - self.clock()):
             service._check_stop()
-            current, observation, completed = self.track.status(transport=http)
             identity = typed(Issue, self.personal.intent["original"]).identity
+            accepted = self.track.accepted(identity)
+            require(accepted is not None or cancelled, "NEXT requires the actual accepted original predecessor")
+            if accepted is not None:
+                report = report or PersonalReport(self, transport=http)
+                reported = report.report_status()
+                require(reported["status"] == "REPORTED", "NEXT requires the settled original REPORT")
+            current, observation, completed = self.track.status(transport=http)
             accepted = completed.get(identity)
             disposition = (self.record() or {}).get("disposition")
             settled = next((r for r in current["issues"] if r["identity"] == data(identity)), None)
@@ -230,10 +235,6 @@ class ProductCoordinator(PersonalCoordinator):
             require(accepted is not None and accepted["setup"] == self.personal.intent["approval"]
                 or cancelled and settled is not None and settled["status"] == disposition["kind"],
                 "NEXT requires actual accepted/reported work or an explicitly settled cancellation")
-            if accepted is not None:
-                report = report or PersonalReport(self, transport=http)
-                reported = report.report_status()
-                require(reported["status"] == "REPORTED", "NEXT requires the settled original REPORT")
             facts = {"base_ref": "refs/heads/" + p["repository"]["default_branch"],
                 "base_sha": self.track.native_base(self, current=True)}
             checkout = observation.checkout

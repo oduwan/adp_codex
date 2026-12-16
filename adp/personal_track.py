@@ -378,7 +378,7 @@ class PersonalTrack:
     def current(self, *, task=None):
         p = self.personal.plan
         observation, owner = selection(Path(p["checkout"]["path"]), p["checkout"]["remote"], self.personal.repository_id, self.c.transport, backlog=self.selection, task=task,
-            accepted=tuple(i for i in self.originals if self.accepted(i) is not None))
+            accepted=tuple(i for i in self.originals if self.accepted(i) is not None) if task is None else ())
         require(owner == p["owner"] and observation.repository == self.index["repository"]
                 and complete_snapshot(observation.snapshot, ()), "Current repository, ownership or native inventory is unknown")
         if self.selection is None:
@@ -791,10 +791,17 @@ class PersonalTrack:
         from .discovery import DependencyPlanner, review_subject
         from .discovery_types import Identity, ReadinessReview, Status
         from .guard_types import Attestation
+        # A recorded admission/report already requires these COMPLETE facts.
+        # Refuse missing evidence before discovery can reopen its old subjects.
+        required = [typed(Identity, row["identity"]) for row in self.admission()["completions"]]
+        if read_private(self.personal.state / "report.json", optional=True) is not None:
+            required.append(typed(Identity, self.link["identity"]))
+        for identity in required:
+            require(self.accepted(identity) is not None, "Required accepted completion fact is unavailable")
         observation = self.current()
         snapshot, completed, receipts = observation.snapshot, {}, {}
         current_issues = {i.identity: i for i in snapshot.issues}
-        historical, inapplicable, dispositions = {}, {}, {}
+        dispositions = {}
         links = self.links()
         active = []
         for link in links:
@@ -825,7 +832,7 @@ class PersonalTrack:
                     "ACTIVE_CAMPAIGN", "ACTIVE_RESERVATION") if d in dispositions), "UNSETTLED_GUARD")
                 raise PersonalBlocked("TRACK_GUARD_UNSETTLED", "", status="PENDING" if detail in ("ACTIVE_RESERVATION", "ACTIVE_CAMPAIGN") else "BLOCKED", subreason=detail)
             if accepted is not None:
-                historical[identity] = completed[identity] = accepted
+                completed[identity] = accepted
             else:
                 journal = read_private(personal.state / "run.json", optional=True)
                 disposition = journal.get("disposition") if journal else None
@@ -899,14 +906,12 @@ class PersonalTrack:
             candidate = by_identity.get(identity)
             if candidate is None:
                 rows.append({"issue": issue.number, "identity": data(identity), "status": "UNKNOWN",
-                    "m4_status": "UNKNOWN", "native_blockers": [], "completion": "HISTORICAL" if identity in historical else "NOT_ACCEPTED",
+                    "m4_status": "UNKNOWN", "native_blockers": [], "completion": "HISTORICAL" if identity in completed else "NOT_ACCEPTED",
                     "applicability": "REQUIRED_CURRENT_TASK_OBSERVATION_UNAVAILABLE"})
                 continue
             blockers = [self.originals[dependency].issue.number if dependency in self.originals else "UNKNOWN"
                 for dependency in candidate.prerequisites if by_identity[dependency].status != Status.DONE]
             status = str(candidate.status)
-            if identity in inapplicable:
-                status = "NEEDS_CONTRACT_REASSESSMENT" if inapplicable[identity] == "WORK_CONTRACT_CHANGED" else "UNKNOWN"
             if identity not in completed and blockers:
                 # Display native blocking alongside, not instead of, actual M4
                 # semantic readiness. No unreviewed task is called READY.
@@ -916,8 +921,8 @@ class PersonalTrack:
                 eligible.append(identity)
             rows.append({"issue": issue.number, "identity": data(identity), "status": dispositions.get(identity, status),
                 "m4_status": str(candidate.status), "native_blockers": blockers,
-                "completion": "ACCEPTED_COMPLETION_FACT" if identity in historical else "NOT_ACCEPTED",
-                "applicability": inapplicable.get(identity, "CURRENT" if identity in completed else "NOT_ASSESSED")})
+                "completion": "ACCEPTED_COMPLETION_FACT" if identity in completed else "NOT_ACCEPTED",
+                "applicability": "CURRENT" if identity in completed else "NOT_ASSESSED"})
         eligible.sort(key=lambda i: next(n for n, c in enumerate(ordered) if c.identity == i))
         next_identity = eligible[0] if eligible else None
         next_blocker = None
@@ -988,7 +993,7 @@ class PersonalTrack:
                         "details": list(candidate.reasons)}
                     break
         return {"status": "ACTIVE_ORIGINAL" if active else "COMPLETE" if terminal_complete
-                else "NEXT_SCOPE_REQUIRED" if next_identity else "NEEDS_CONTRACT_REASSESSMENT" if inapplicable else "BLOCKED", "issues": rows,
+                else "NEXT_SCOPE_REQUIRED" if next_identity else "BLOCKED", "issues": rows,
             "next_issue": current_issues[next_identity].number if next_identity else None,
             "next_blocker": next_blocker,
             "next_admission": "NOT_AUTHORIZED", "native_observed_at": snapshot.observed_at,

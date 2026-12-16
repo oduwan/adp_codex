@@ -36,6 +36,18 @@ class CurrentTrackTests(TrackFixture):
         self.transport.api.responses[self.prefix + f'/issues/{number}/dependencies/blocked_by?per_page=100&page=1'] = Response(200, list(dependencies))
         return row
 
+    def test_settled_cancel_without_eligible_successor_is_blocked(self):
+        self.enroll_track(numbers=(1,))
+        _, token = self.c.invocation('cancel')
+        self.c.run(reviewed=token, authorized=True, operation='cancel')
+        before = self.c.memory.inspect()
+        status, _, completed = self.track.status()
+        self.assertEqual(status['status'], 'BLOCKED')
+        self.assertIsNone(status['next_issue'])
+        self.assertFalse(completed)
+        self.assertEqual(self.c.memory.inspect(), before)
+        self.assertEqual(self.requests, [])
+
     def test_dynamic_next_after_settled_cancel_is_current_and_no_successor_worker(self):
         for number in (1, 2, 3):
             self.transport.api.responses[self.prefix + '/issues/' + str(number)].body['milestone'] = {'number': 1}

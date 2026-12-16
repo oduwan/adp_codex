@@ -281,8 +281,49 @@ class TaskTrackLifecycleTests(LifecycleCLI, unittest.TestCase):
         parent = f.c.memory
         before, workers, effects = parent.inspect(), deepcopy(f.c.workers.records()), deepcopy(f.http.effects)
         requests = len(f.requests)
+        path = f.c.track.completion_path(identity)
+        raw = path.read_bytes()
+        withheld = path.with_suffix('.missing-fact-fixture')
+        def unavailable(owner, *, own=False, conflict=False):
+            if conflict:
+                broken = deepcopy(receipt); broken['setup'] = 'personal:'+('0'*64)
+                path.write_text(json.dumps(broken))
+            else:
+                path.rename(withheld)
+            try:
+                with patch.object(f.transport, 'get', side_effect=AssertionError('No native discovery for missing facts')) as discovery, \
+                        patch.object(f.http, 'request', side_effect=AssertionError('No native qualification for missing facts')) as native:
+                    with self.assertRaisesRegex(ADPError, 'Accepted completion' if conflict else 'Required accepted completion fact'):
+                        owner.track.status()
+                    if own:
+                        with self.assertRaisesRegex(ADPError, 'actual accepted original predecessor'):
+                            owner.advance_preview(selected, transport=f.http)
+                    discovery.assert_not_called(); native.assert_not_called()
+                if not own:
+                    # The child was already admitted. Its selected task still
+                    # observes its own contract without consulting old facts.
+                    get, calls = f.transport.get, []
+                    def selected_read(route, **kw):
+                        calls.append(route)
+                        if route == f.prefix+'/issues/1' or route.startswith(f.prefix+'/issues/1/'):
+                            raise AssertionError('No predecessor discovery in admitted child')
+                        return get(route, **kw)
+                    with patch.object(f.transport, 'get', selected_read), \
+                            patch.object(DependencyPlanner, 'plan', side_effect=AssertionError('No planning during admitted child')) as planning:
+                        current = owner.fresh()
+                        self.assertEqual(next(i.number for i in current.snapshot.issues if i.identity.issue_id == child.plan['issue_id']), 2)
+                        with patch.object(owner.track, 'accepted', side_effect=AssertionError('No historical facts during selected observation')) as facts:
+                            observed = owner.track.current(task=child.plan['issue'])
+                            self.assertEqual(next(i.number for i in observed.snapshot.issues if i.identity.issue_id == child.plan['issue_id']), 2)
+                            facts.assert_not_called()
+                        planning.assert_not_called()
+                    self.assertFalse(any(p == f.prefix+'/issues/1' or p.startswith(f.prefix+'/issues/1/') for p in calls))
+            finally:
+                if conflict:path.write_bytes(raw)
+                else:withheld.rename(path)
         with patch.object(PersonalTrack, 'audit_accepted', side_effect=AssertionError('No old product audit')) as audit, \
                 patch.object(f.runtime, 'observe', side_effect=AssertionError('No old Worker observation')) as observe:
+            unavailable(f.c, own=True)
             first = f.c.advance_preview(selected, transport=f.http)
             self.assertEqual(first['result']['subject'], 'NEXT')
             f.transport.api.responses[f.prefix+'/issues/1'].body['body'] += ' Later accepted-task work.'
@@ -322,6 +363,10 @@ class TaskTrackLifecycleTests(LifecycleCLI, unittest.TestCase):
             self.assertEqual(replay['status'], 'NEXT_ALREADY_ENROLLED')
             self.assertEqual(parent.inspect(), after)
             self.assertEqual((f.personal.state/'next-intent.json').read_bytes(), intent)
+            child_owner = ProductCoordinator(child, f.transport, None, runtime=f.runtime, clock=lambda:f.now)
+            unavailable(child_owner)
+            unavailable(child_owner, conflict=True)
+            self.assertEqual(path.read_bytes(), raw)
             audit.assert_not_called(); observe.assert_not_called()
         self.assertEqual(f.c.workers.records(), workers)
         self.assertEqual(len(f.requests), requests)
