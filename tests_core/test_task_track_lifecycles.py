@@ -2,7 +2,7 @@
 
 All providers and Worker captures are synthetic. No pilot/model/live forge use.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from copy import deepcopy
 from dataclasses import replace
 import json
@@ -96,10 +96,20 @@ class TaskTrackLifecycleTests(LifecycleCLI, unittest.TestCase):
                 accesses.append(identifier)
                 raise AssertionError('Historical Worker replay during task execution')
             return observe(runtime, identifier, **kw)
-        with patch.object(f.http, 'request', native), patch.object(f.transport, 'get', discovery), \
+        with ExitStack() as instances, patch.object(f.http, 'request', native), patch.object(f.transport, 'get', discovery), \
                 patch.object(CodexExecRuntime, 'observe', current_worker), \
                 patch.object(PersonalTrack, 'audit_accepted', side_effect=AssertionError('No historical audit')) as audit, \
                 patch.object(DependencyPlanner, 'plan', side_effect=AssertionError('No planning during admitted task')) as planner:
+            # Prospective captures bind observe on instances as well as the
+            # class. Fence both so no fixture adapter can bypass this assertion.
+            for runtime in {f.runtime, *f.runtime_by_identity.values()}:
+                bound = runtime.observe
+                def instance_worker(identifier, _bound=bound, **kw):
+                    if identifier in old_workers:
+                        accesses.append(identifier)
+                        raise AssertionError('Historical instance Worker replay during task execution')
+                    return _bound(identifier, **kw)
+                instances.enter_context(patch.object(runtime, 'observe', instance_worker))
             yield calls
             audit.assert_not_called(); planner.assert_not_called()
         self.assertEqual(accesses, [])
@@ -141,8 +151,10 @@ class TaskTrackLifecycleTests(LifecycleCLI, unittest.TestCase):
             if number < 3:
                 f.synchronize(receipt['merge'])
                 before = deepcopy(f.c.workers.records())
-                with patch.object(PersonalTrack, 'audit_accepted', side_effect=AssertionError('No old product audit')):
+                with patch.object(PersonalTrack, 'audit_accepted', side_effect=AssertionError('No old product audit')) as audit, \
+                        patch.object(f.runtime, 'observe', side_effect=AssertionError('No historical NEXT Worker read')) as observe:
                     f.advance(number + 1)
+                    audit.assert_not_called(); observe.assert_not_called()
 
                 self.assertEqual(f.c.workers.records(), [])
         self.assertEqual(f.c.track.status(transport=f.http)[0]['status'], 'COMPLETE')
@@ -290,8 +302,8 @@ class TaskTrackLifecycleTests(LifecycleCLI, unittest.TestCase):
         finally:
             journal.change(lambda execution, state, tasks: execution['actions'].pop(identifier))
         f.personal.feature.rename(f.personal.feature.with_name('unavailable-completed-feature'))
-        with patch.object(f.runtime, 'observe', side_effect=AssertionError('No old Worker replay')), \
-                patch.object(PersonalTrack, 'audit_accepted', side_effect=AssertionError('No old qualification')):
+        with patch.object(f.runtime, 'observe', side_effect=AssertionError('No old Worker replay')) as observe, \
+                patch.object(PersonalTrack, 'audit_accepted', side_effect=AssertionError('No old qualification')) as audit:
             proposal = f.c.track.next_preview(f.product, choices)
             result = f.c.track.next(f.product, choices, reviewed=proposal['approval'],
                 setup_approval=proposal['setup_approval'], authorized=True)
@@ -299,6 +311,7 @@ class TaskTrackLifecycleTests(LifecycleCLI, unittest.TestCase):
             replay = f.c.track.next(f.product, choices, reviewed=proposal['approval'],
                 setup_approval=proposal['setup_approval'], authorized=True)
             self.assertEqual(replay['status'], 'NEXT_ALREADY_ENROLLED')
+            audit.assert_not_called(); observe.assert_not_called()
         self.assertEqual(path.read_bytes(), raw)
 
 
