@@ -234,6 +234,9 @@ class PublicationPrerequisiteTransportTests(LifecycleCLI,unittest.TestCase):
         def historical(product,*args,**kwargs):
             init(product,*args,**kwargs)
             transports.append(product.transport)
+        actions=deepcopy(f.c.memory.inspect()['state']['execution']['actions'])
+        effect_root=f.c.memory.control/'network-effects'
+        effects={str(p.relative_to(effect_root)):p.read_bytes() for p in effect_root.rglob('owner.json')}
         with patch.object(PersonalProduct,'__init__',historical):proposal=pub.preview()
         self.assertTrue(proposal['approval'].startswith('publish3.'))
         expected=f.prefix+'/pulls?state=all&head='+quote(f.name.split('/')[0]+':'+f.all_pulls[0]['head']['ref'],safe='')+'&per_page=100&page=1'
@@ -242,6 +245,8 @@ class PublicationPrerequisiteTransportTests(LifecycleCLI,unittest.TestCase):
         self.assertTrue(all(isinstance(t,NativeReadOnly) and t.transport is pub.transport for t in transports))
         self.assertEqual(native.credentials,1)
         self.assertFalse(pub.path.exists());self.assertEqual(parent.inspect(),before);self.assertEqual(receipt.read_bytes(),raw)
+        self.assertEqual(f.c.memory.inspect()['state']['execution']['actions'],actions)
+        self.assertEqual({str(p.relative_to(effect_root)):p.read_bytes() for p in effect_root.rglob('owner.json')},effects)
         reply=native.reply
         for field in ('source','actor','base'):
             def changed(method,path,body,field=field):
@@ -262,15 +267,18 @@ class PublicationPrerequisiteTransportTests(LifecycleCLI,unittest.TestCase):
         def no_effect(*args,validate=None,**kwargs):
             self.assertIsNotNone(validate)
             budget=pub.service._budget.get();self.assertIs(budget,current_budget());start=budget.calls
+            native_start=len(native.calls)
             result=validate()
             self.assertIs(result[0],pub.service);self.assertEqual(result[1],pub.target.ref)
+            reads=native.calls[native_start:]
+            self.assertIn(('GET',f.prefix+'/pulls/'+str(f.all_pulls[0]['number'])),[(m,p) for m,p,_ in reads])
+            self.assertTrue(all(b is budget for _,_,b in reads))
             preflights.append((budget,start,budget.calls))
             raise PreflightComplete('Controlled stop after real dispatch preflight; before upload/CAS')
         with patch.object(pub.port,'submit',side_effect=no_effect):
             with self.assertRaisesRegex(PreflightComplete,'real dispatch preflight'):
                 pub.publish(reviewed=proposal['approval'],authorized=True,assume_quiescence=True,confirm_project_rules=True)
         self.assertEqual(len(preflights),1);self.assertGreater(preflights[0][2],preflights[0][1])
-        self.assertTrue(all(b is preflights[0][0] for _,_,b in native.calls[-(preflights[0][2]-preflights[0][1]):]))
         self.assertEqual(parent.inspect(),before);self.assertEqual(receipt.read_bytes(),raw)
         self.assertEqual(f.c.workers.records(),workers)
         self.assertFalse(any(m in ('PUT','PATCH','DELETE') or m=='POST' and p!='/graphql' for m,p,_ in native.calls))
