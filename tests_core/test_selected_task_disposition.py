@@ -238,3 +238,27 @@ class SelectedTaskDispositionTests(unittest.TestCase):
             self.assertEqual(refused.exception.reason, 'CURRENT_READINESS_REASSESSMENT_REQUIRED')
             self.assertEqual(self.roles(f), ['original'])
             self.assert_no_effect(f)
+
+    def test_legacy_current_signed_adverse_admission_survives_missing_provider_row(self):
+        with self.fixture() as f:
+            self.enroll_with_provider(f, lambda r, s: replace(r, conflicts=('Selected specification and policy conflict',)))
+            from adp.personal_runner import PersonalCoordinator
+            # Reproduce the old registration rule; preserve the real signed
+            # claim and immutable admission rather than fabricating a signature.
+            with patch.object(PersonalCoordinator, 'selected_readiness', return_value=None):
+                f.enroll_track()
+            legacy = f.track.admission()
+            legacy.pop('readiness_review_version', None)
+            f.c.readiness = SimpleNamespace(reviews=lambda snapshots: ())
+            with patch.object(f.track, 'admission', return_value=legacy):
+                with self.assertRaises(PersonalBlocked) as refused:
+                    _, token = f.c.invocation()
+                    f.c.run(reviewed=token, authorized=True)
+            self.assertEqual(refused.exception.reason, 'CURRENT_READINESS_REASSESSMENT_REQUIRED')
+            self.assertEqual(self.roles(f), [])
+            self.assert_no_effect(f)
+            self.provider(f)  # A genuinely current positive resolves the old adverse disposition.
+            with patch.object(f.track, 'admission', return_value=legacy):
+                self.assertEqual(f.scope_only().identity.issue_id, f.personal.plan['issue_id'])
+            self.assertEqual(self.roles(f), ['original'])
+            self.assert_no_effect(f)

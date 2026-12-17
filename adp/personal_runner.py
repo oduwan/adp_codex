@@ -598,7 +598,20 @@ class PersonalCoordinator:
             and verifier._verified((snapshot,), issue, r, self.clock())]
         require(len(verified) <= 1, "Conflicting current selected readiness reviews")
         own = verified[0] if verified else None
-        if own is not None and adverse_readiness(own):
+        effective = own
+        if effective is None and admitted and self.track is not None:
+            # Missing provider output cannot erase an applicable signed adverse
+            # decision retained by a pre-correction admission.
+            from .discovery_types import ReadinessReview
+            historical = [typed(ReadinessReview, row)
+                for row in self.track.admission().get("readiness_reviews", ()) if row["identity"] == data(issue.identity)]
+            if any(adverse_readiness(r) and r.observed_at <= self.clock() <= r.expires_at for r in historical):
+                from .discovery_schema import contract_digest
+                seed = next(i for i in self.track.seed().issues if i.identity == issue.identity)
+                if contract_digest(seed, **self.personal.plan["contract_policy"]) == contract_digest(issue, **self.personal.plan["contract_policy"]):
+                    effective = next((r for r in self.track.admitted_reviews() if r.identity == issue.identity
+                        and r.observed_at <= self.clock() <= r.expires_at), None)
+        if effective is not None and adverse_readiness(effective):
             raise PersonalBlocked("CURRENT_READINESS_REASSESSMENT_REQUIRED",
                 "The current independent task disposition does not permit new execution; retain historical results.")
         if admitted and own is not None and self.track is not None:
