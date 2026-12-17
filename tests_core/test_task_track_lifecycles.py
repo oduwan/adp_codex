@@ -149,6 +149,33 @@ class TaskTrackLifecycleTests(LifecycleCLI, unittest.TestCase):
             if number < 3:
                 f.synchronize(receipt['merge'])
                 before = deepcopy(f.c.workers.records())
+                if number == 1:
+                    # Provider signs the actual planning context: accepted #1
+                    # is absent even though #2 retains its direct native edge.
+                    from types import SimpleNamespace
+                    from discovery_fixtures import Authority, assessed
+                    from adp.personal_storage import PersonalBlocked
+                    authority = Authority()
+                    def adverse(snapshots):
+                        self.assertNotIn(receipt['identity'], [vars(i.identity) for i in snapshots[0].issues])
+                        return tuple(r for r in assessed(snapshots[0], authority,
+                            observed_at=f.now, expires_at=f.now + 600,
+                            conflicts=('Selected successor conflict',)) if r.identity.issue_id ==
+                                f.transport.api.responses[f.prefix + '/issues/2'].body['node_id'])
+                    f.c.readiness = SimpleNamespace(reviews=adverse)
+                    f.c.readiness_authority = authority
+                    effects, links = deepcopy(f.http.effects), f.c.track.links()
+                    choices = f.next_choices(2)
+                    with self.assertRaises(PersonalBlocked) as refused:
+                        f.c.track.next_preview(f.product, choices)
+                    self.assertEqual(refused.exception.reason, 'CURRENT_READINESS_REASSESSMENT_REQUIRED')
+                    self.assertEqual(f.c.workers.records(), before)
+                    self.assertEqual(f.http.effects, effects)
+                    self.assertEqual(f.c.track.links(), links)
+                    self.assertFalse(choices.directory.exists())
+                    self.assertTrue(f.c.memory.observation()['local_owner'])
+                    f.c.readiness = None
+                    f.c.readiness_authority = None
                 with patch.object(PersonalTrack, 'audit_accepted', side_effect=AssertionError('No old product audit')) as audit, \
                         patch.object(f.runtime, 'observe', side_effect=AssertionError('No historical NEXT Worker read')) as observe:
                     f.advance(number + 1)

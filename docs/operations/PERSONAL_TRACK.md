@@ -21,6 +21,24 @@ returns the existing WORK_CONTRACT_CHANGED boundary without following it.
 Current task source/ref, contract, policy, authority, ownership, conflicts,
 consent, effect settlement and budget checks remain live.
 
+Missing independent Scope preparation permits the selected Scope role. A current
+verified adverse selected disposition instead returns
+`CURRENT_READINESS_REASSESSMENT_REQUIRED` before new Workers or effects, at INIT,
+NEXT and task dispatch. Provider inputs during a task contain only that task;
+unrelated or unverified rows are not supplied as authenticated Worker facts.
+Inferred BLOCKED_BY, DUPLICATE_OF and SUPERSEDED_BY remain unresolved until the
+existing exact inference dismissal or applicable confirmation resolves them.
+Generic Scope PASS cannot resolve an inference, including after a permitted
+pre-Scope contract edit. Confirmation outside the admitted dependency context
+returns `WORK_CONTRACT_CHANGED` for a new track decision without target reads.
+Existing admission records and Scope bundles mark the verified readiness rows
+with `readiness_review_version: 1`; cold task execution reuses those facts.
+Unmarked legacy rows require local authentication at the original observation
+time before presentation. No predecessor qualification or validity extension is
+implied, and an unverifiable presentation row cannot resolve an inference.
+A retained pre-correction READY packet also stops if its selected relationships
+remain unresolved; an authoritative COMPLETE fact remains terminal.
+
 COMPLETE qualifies the current result once and writes the existing immutable
 receipt. Re-entry consumes it. REPORT keeps R10's informational receipt path;
 NEXT still requires its settled original report and safe ownership transfer.

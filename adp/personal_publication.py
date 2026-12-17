@@ -49,7 +49,7 @@ def decision_token(view, binding, *, prefix='publish3'):
     return prefix + '.' + digest({'view':material,'private_credential':binding})
 
 
-def read_originals(read, repository_id, name, bases, *, clock, request_limit, _issues=None, contract_policy=None, required_fields=()):
+def read_originals(read, repository_id, name, bases, *, clock, request_limit, _issues=None, _snapshots=None, contract_policy=None, required_fields=()):
     """Existing stable bounded native original read; never a complete inventory."""
     require(type(bases) is tuple and 1 <= len(bases) <= 8 and len(set(bases)) == len(bases), "Bounded unique task operands required")
     observer = GitHubDiscoveryAdapter(name, read,
@@ -84,6 +84,9 @@ def read_originals(read, repository_id, name, bases, *, clock, request_limit, _i
     if incomplete is not None:
         raise PersonalBlocked("REQUIRED_ISSUE_OBSERVATION_INCOMPLETE", "Required native observation " + incomplete.name +
             " is " + incomplete.status + "; resolve pagination, access or relevant drift before dispatch.")
+    if _snapshots is not None:
+        from .discovery_types import Snapshot
+        _snapshots.append(Snapshot(repo, tuple(_issues), (), tuple(observer._coverage_items), observer._now))
     return contracts
 
 
@@ -311,18 +314,21 @@ class PersonalPublication:
     def current_original(self, *, _issues=None, _dispatch=False):
         bases = self.original_bases()
         issues = [] if _issues is None else _issues
+        snapshots = []
         result = read_originals(self.read, self.personal.repository_id, self.personal.plan["repository"]["name"], bases,
-            clock=self.clock, request_limit=self.service.limits.request_limit, _issues=issues,
+            clock=self.clock, request_limit=self.service.limits.request_limit, _issues=issues, _snapshots=snapshots,
             contract_policy=self.personal.plan.get("contract_policy"),
             required_fields=(("milestone",) if _dispatch and self.c.track and self.c.track.selection.milestone is not None else ()) +
                 (("labels",) if _dispatch and self.c.track and self.c.track.selection.labels else ()))
         self.last_original_issues = tuple(issues)
+        self.last_original_snapshot = snapshots[0]
         return result
 
     def require_current_dispatch(self):
         from .discovery import selected_member
         chosen = next(i for i in self.last_original_issues if i.number == self.personal.plan["issue"])
         self.c.original_matches(chosen)
+        self.c.selected_readiness(self.last_original_snapshot, chosen, admitted=True)
         if self.c.track is not None and (selected_member(self.c.track.selection, chosen) is not True
                 or chosen.identity in self.c.track.selection.context):
             raise PersonalBlocked("CURRENT_TASK_REMOVED_FROM_SELECTION", "No new dispatch after membership changes; original settlement remains separate.")

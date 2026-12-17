@@ -209,6 +209,13 @@ class PersonalTrack:
         planned = DependencyPlanner(authority=c.readiness_authority, clock=c.clock).plan((snapshot,),
             reviews=tuple(typed(ReadinessReview, r) for r in view["readiness_reviews"]))
         candidate = next(item for item in planned.candidates if item.identity.issue_id == c.personal.plan["issue_id"])
+        c.selected_readiness(snapshot, candidate.issue,
+            reviews=tuple(typed(ReadinessReview, r) for r in view["readiness_reviews"]), authority=c.readiness_authority)
+        verifier = DependencyPlanner(authority=c.readiness_authority, clock=c.clock)
+        issues = {i.identity: i for i in snapshot.issues}
+        view["readiness_reviews"] = [data(r) for r in (typed(ReadinessReview, row) for row in view["readiness_reviews"])
+            if r.identity in {candidate.identity, *candidate.prerequisites} and r.identity in issues
+            and verifier._verified((snapshot,), issues[r.identity], r, c.clock())]
         require(candidate.status in (Status.READY, Status.NEEDS_SPEC)
                 and all(next(item for item in planned.candidates if item.identity == dependency).status == Status.DONE
                     for dependency in candidate.prerequisites), "Initial task prerequisites need accepted facts or independent external readiness")
@@ -280,7 +287,7 @@ class PersonalTrack:
             _, source, claims = unsigned_policy(c)
             immutable(root / "admissions" / (digest(c.personal.intent["original"]["identity"]) + ".json"),
                 {"policy_snapshot": data(source), "policy_sources": [data(claim) for claim in claims], "completions": [],
-                 "readiness_reviews": view.get("readiness_reviews", [])})
+                 "readiness_reviews": view.get("readiness_reviews", []), "readiness_review_version": 1})
             snapshot_reference = content(root / "observations", data(snapshot))
             link = {"schema_version": 1, "root": str(root), "index": digest(index),
                 "identity": c.personal.intent["original"]["identity"], "directory": str(c.personal.directory),
@@ -371,7 +378,9 @@ class PersonalTrack:
                  and admission == self.personal.descriptor["base"]["admission"])
                 and admission is not None,
                 "Complete the original next intent/track attachment before any execution")
-        fields(admission, "policy_snapshot policy_sources completions" + (" readiness_reviews" if "readiness_reviews" in admission else ""))
+        fields(admission, "policy_snapshot policy_sources completions" + (" readiness_reviews" if "readiness_reviews" in admission else "")
+            + (" readiness_review_version" if "readiness_review_version" in admission else ""))
+        require("readiness_review_version" not in admission or type(admission["readiness_review_version"]) is int and admission["readiness_review_version"] == 1, "Unsupported admitted readiness provenance")
         self.seed()  # Existence alone is not a qualified immutable snapshot.
 
     @with_reads
@@ -652,12 +661,32 @@ class PersonalTrack:
             _capture[identity] = (memory, now, product, receipt, item)
         return receipt
 
+    def admitted_reviews(self, *, snapshot=None, reviews=None):
+        """Authenticate presentation of old admission claims at their own time.
+
+        Old admissions could retain raw provider rows. This local proof check
+        never refreshes an admitted completion or acquires new authority.
+        """
+        from .discovery import DependencyPlanner
+        if snapshot is None:
+            admission, snapshot = self.admission(), self.seed()
+            reviews = admission.get("readiness_reviews", ())
+            if type(admission.get("readiness_review_version")) is int and admission["readiness_review_version"] == 1:
+                return tuple(typed(ReadinessReview, row) for row in reviews)
+            completed = {typed(Identity, row["identity"]) for row in admission["completions"]}
+            snapshot = replace(snapshot, issues=tuple(i for i in snapshot.issues if i.identity not in completed))
+        issues = {i.identity: i for i in snapshot.issues}
+        verifier = DependencyPlanner(authority=self.c.readiness_authority, clock=self.c.clock)
+        return tuple(r for r in (typed(ReadinessReview, row) for row in reviews)
+            if r.identity in issues and verifier._verified((snapshot,), issues[r.identity], r, snapshot.observed_at))
+
     @with_reads
     def external_reviews(self, snapshot):
         """Existing independent M4 provider; no receipt or authority cache."""
         provider, authority = self.c.readiness, self.c.readiness_authority
         reviews = tuple(provider.reviews((snapshot,))) if provider is not None else ()
         self.current_external_reviews = reviews  # Invocation-local observation only.
+        self.current_external_snapshot = snapshot
         return reviews, authority
 
     @network_operation("track.completion_preview", service=lambda self, product, **k: product.service)
@@ -889,7 +918,7 @@ class PersonalTrack:
         planner = DependencyPlanner(authority=HistoricalAuthority(), clock=self.c.clock)
         merged = {r.identity: r for r in reviews}
         for review in external:
-            if review.identity not in completed and (review.identity not in merged or review.identity in current_issues and planner._verified((snapshot,), current_issues[review.identity], review, self.c.clock())):
+            if review.identity not in completed and (review.identity not in merged or review.identity in current_issues and planner._verified((planning_snapshot,), current_issues[review.identity], review, self.c.clock())):
                 # Current authenticated adverse disposition must not disappear
                 # behind a historical/prepared positive. Its old fact remains.
                 merged[review.identity] = review
@@ -981,6 +1010,8 @@ class PersonalTrack:
                         "reason": "COMPETING_CURRENT_FACTS_UNAVAILABLE", "details": list(competitor.reasons)}
                     next_identity = None
                     break
+        if next_identity is not None:
+            self.c.selected_readiness(planning_snapshot, current_issues[next_identity], reviews=external, authority=external_authority)
         terminal_complete = all(c.status == Status.DONE for c in planned.candidates if c.selected and c.executable) and any(
             c.selected and c.executable for c in planned.candidates)
         if not active and next_identity is None and next_blocker is None:
@@ -1009,7 +1040,12 @@ class PersonalTrack:
         selected = next(i.identity for i in snapshot.issues if i.number == issue_number)
         context = relevant_context((snapshot,), selected, work_policy=self.personal.plan["contract_policy"])
         identities = {typed(Identity, row["contract"]["identity"] if "contract" in row else row["identity"]) for row in context}
-        return tuple(r for r in getattr(self, "current_external_reviews", ()) if r.identity in identities)
+        from .discovery import DependencyPlanner
+        verifier = DependencyPlanner(authority=self.c.readiness_authority, clock=self.c.clock)
+        witnessed = self.current_external_snapshot
+        issues = {i.identity: i for i in witnessed.issues}
+        return tuple(r for r in getattr(self, "current_external_reviews", ()) if r.identity in identities and r.identity in issues
+            and verifier._verified((witnessed,), issues[r.identity], r, self.c.clock()))
 
     def next_subject(self, snapshot, issue_number, *, completions=None, _legacy=False):
         if not _legacy:
@@ -1275,7 +1311,7 @@ class PersonalTrack:
                 "project_evidence": r["ci"], "accepted_at": r["accepted_at"]} for r in completed.values()]
             immutable(self.root / "admissions" / (digest(link["identity"]) + ".json"),
                 {"policy_snapshot": data(source), "policy_sources": [data(claim) for claim in claims], "completions": summaries,
-                 "readiness_reviews": view["readiness_reviews"]})
+                 "readiness_reviews": view["readiness_reviews"], "readiness_review_version": 1})
             immutable(personal.state / LINK, link)
             immutable(self.root / "links" / (digest(link["identity"]) + ".json"), link)
             return {"status": "NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED", "issue": plan["issue"],

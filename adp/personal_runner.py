@@ -585,6 +585,38 @@ class PersonalCoordinator:
         self._check_checkout(local_checkout(Path(p["checkout"]["path"]), p["checkout"]["remote"]))
         self.live()
 
+    def selected_readiness(self, snapshot, issue, *, reviews=None, authority=None, admitted=False):
+        """Verify only the selected disposition; no planning or target reads."""
+        from .discovery import DependencyPlanner, adverse_readiness
+        if reviews is None:
+            snapshot = replace(snapshot, issues=(issue,), pulls=tuple(p for p in snapshot.pulls
+                if any(r.kind == "PULL_REQUEST" and r.target.issue_id == p.identity.issue_id for r in issue.relations)))
+            reviews = tuple(self.readiness.reviews((snapshot,))) if self.readiness is not None else ()
+            authority = self.readiness_authority
+        verifier = DependencyPlanner(authority=authority, clock=self.clock)
+        verified = [r for r in reviews if r.identity == issue.identity
+            and verifier._verified((snapshot,), issue, r, self.clock())]
+        require(len(verified) <= 1, "Conflicting current selected readiness reviews")
+        own = verified[0] if verified else None
+        if own is not None and adverse_readiness(own):
+            raise PersonalBlocked("CURRENT_READINESS_REASSESSMENT_REQUIRED",
+                "The current independent task disposition does not permit new execution; retain historical results.")
+        if admitted and own is not None and self.track is not None:
+            declared = {Identity(issue.identity.repository_id, r.target.issue_id) for r in issue.relations
+                if r.kind == "BLOCKED_BY" and r.confidence == "NATIVE"
+                and r.target.repository.lower() == snapshot.repository.name.lower() and r.target.issue_id is not None}
+            declared.update(i for r in self.track.admitted_reviews()
+                if r.identity == issue.identity for i in r.confirmed_dependencies)
+            if any(i not in declared for i in own.confirmed_dependencies):
+                raise PersonalBlocked("WORK_CONTRACT_CHANGED", "A newly confirmed relationship requires a track admission decision.")
+        if admitted and self.track is not None and (self.personal.state / "prepared-track.json").exists():
+            from .personal_track_preparation import require_retained_meaning
+            row = self.record()
+            if row is not None and row["original_review"] is not None:
+                bundle = self.worker(row["original_review"])["context"]["track_preparation"]
+                require_retained_meaning(self.track, bundle, current=own)
+        return own
+
     @historical_operation
     def fresh(self, *, _history_capture=None, _reconcile=False, _continuation=False, _planning=False):
         """Complete remote admission; routine local transitions use local()."""
@@ -639,6 +671,8 @@ class PersonalCoordinator:
         else:
             self.original_matches(original[0])
         self.current_observation = observation
+        if not _planning:
+            self.current_task_review = self.selected_readiness(observation.snapshot, original[0], admitted=True)
         if self.track is not None:
             if self.record() is None or self.record()["phase"] in ("SCOPE", "FEATURE", "FEATURE_TRANSITION"):
                 self.track.native_base(self)
@@ -1361,13 +1395,14 @@ class PersonalCoordinator:
             require(owner == p["owner"] and canonical(self.transport, p["repository"]["name"], self.personal.repository_id) == p["repository"],
                     "Current validation repository, permissions or default branch changed")
             numbers = [p["issue"]]
-            issues = []
+            issues, snapshots = [], []
             read_originals(self.transport, self.personal.repository_id, p["repository"]["name"], tuple("/repos/" + p["repository"]["name"] + "/issues/" + str(n) for n in numbers),
-                clock=self.clock, request_limit=budget.maximum_calls, _issues=issues, contract_policy=p["contract_policy"],
+                clock=self.clock, request_limit=budget.maximum_calls, _issues=issues, _snapshots=snapshots, contract_policy=p["contract_policy"],
                 required_fields=(("milestone",) if self.track and self.track.selection.milestone is not None else ()) +
                     (("labels",) if self.track and self.track.selection.labels else ()))
             selected = [i for i in issues if i.identity.issue_id == p["issue_id"]]
             require(len(selected) == 1 and self.original_matches(selected[0]), "Original scope or native dependencies changed")
+            self.selected_readiness(snapshots[0], selected[0], admitted=True)
             if self.track is None:
                 require(not p["native_prerequisites"], "Native prerequisites need actual accepted completion")
             require([enrollment_rules(self.transport, p["repository"], owner, item["ref"].removeprefix("refs/heads/"))

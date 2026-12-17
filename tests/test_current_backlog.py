@@ -131,14 +131,30 @@ class CurrentBacklogTests(unittest.TestCase):
         self.assertEqual(len(full.calls) - len(transport.calls), 12)
         self.assertNotIn(denied, transport.calls)
         self.assertTrue(self.planner.plan((snapshot,), selection=selection).selection_complete)
-        required, transport = discover(self.rows, selection=selection, task=2, changed={denied: Response(403, {}),
-            "/repos/alpha/product/issues/2/dependencies/blocked_by?per_page=100&page=1": Response(200, [self.rows[3]])})
-        self.assertNotIn(denied, transport.calls)
-        self.assertTrue(__import__('adp.discovery', fromlist=['complete_snapshot']).complete_snapshot(required, (required.issues[3].identity,)))
-        required, _ = discover(self.rows, selection=selection, task=2, changed={
-            "/repos/alpha/product/issues/2/dependencies/blocked_by?per_page=100&page=1": Response(200, [self.rows[3]]),
+        edge = "/repos/alpha/product/issues/2/dependencies/blocked_by?per_page=100&page=1"
+        required, transport = discover(self.rows, selection=selection, changed={edge: Response(200, [self.rows[3]])})
+        from adp.discovery import complete_snapshot
+        self.assertIn("/repos/alpha/product/issues/4/dependencies/blocked_by?per_page=100&page=1", transport.calls)
+        self.assertTrue(complete_snapshot(required, (required.issues[3].identity,)))
+        required, _ = discover(self.rows, selection=selection, changed={edge: Response(200, [self.rows[3]]),
             "/repos/alpha/product/issues/4/dependencies/blocked_by?per_page=100&page=1": Response(403, {})})
-        self.assertFalse(__import__('adp.discovery', fromlist=['complete_snapshot']).complete_snapshot(required, (required.issues[3].identity,)))
+        self.assertFalse(complete_snapshot(required, (required.issues[3].identity,)))
+
+    def test_task_observes_selected_identity_and_direct_edge_without_reading_target(self):
+        from adp.discovery import complete_snapshot
+        from adp.discovery_types import Identity
+        selection = Selection("repo-opaque-A", milestone=1, context=(Identity("repo-opaque-A", self.rows[0]["node_id"]),))
+        edge = "/repos/alpha/product/issues/2/dependencies/blocked_by?per_page=100&page=1"
+        snapshot, transport = discover(self.rows, selection=selection, task=2, changed={edge: Response(200, [self.rows[3]]),
+            "/repos/alpha/product/issues/4/dependencies/blocked_by?per_page=100&page=1": Response(403, {})})
+        selected = next(i for i in snapshot.issues if i.number == 2)
+        self.assertEqual(selected.identity.issue_id, self.rows[1]["node_id"])
+        self.assertTrue(complete_snapshot(snapshot, (selected.identity,)))
+        direct = [r for r in selected.relations if r.kind == "BLOCKED_BY" and r.confidence == "NATIVE"]
+        self.assertEqual([(r.target.number, r.target.issue_id) for r in direct], [(4, self.rows[3]["node_id"])])
+        self.assertIn(edge, transport.calls)
+        self.assertFalse(any(path == "/repos/alpha/product/issues/4" or path.startswith("/repos/alpha/product/issues/4/")
+            for path in transport.calls), transport.calls)
 
     def test_malformed_inventory_member_cannot_disappear_into_complete_selection(self):
         malformed = {"number": 5, "milestone": {"number": 1}, "title": "Unknown identity"}

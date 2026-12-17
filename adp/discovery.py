@@ -278,6 +278,18 @@ def classify_pulls(issue, snapshot, *, owned=None):
     return tuple(result)
 
 
+def inference_resolved(relation, review, target):
+    """Existing explicit disposition of one inferred work relationship."""
+    return review is not None and (digest(relation) in review.dismissed_inferences
+        or target is not None and (target in review.confirmed_dependencies or target == review.duplicate_of))
+
+
+def adverse_readiness(review):
+    return (review.conflicts or review.specification != "KNOWN" or not review.scope.strip()
+        or not review.acceptance or review.policy != "KNOWN" or not review.policy_references
+        or not review.executable or review.completed or review.duplicate_of is not None)
+
+
 class DependencyPlanner:
     """Readiness is a proposal. Even READY never grants operation authority."""
     def __init__(self, *, authority: ReadinessAuthority | None = None, clock=None):
@@ -417,8 +429,7 @@ class DependencyPlanner:
                         native_edges[identity].add(target)
                 elif relation.kind in {"BLOCKED_BY", "DUPLICATE_OF", "SUPERSEDED_BY"}:
                     accepted = assessments[identity]
-                    if accepted is None or (digest(relation) not in accepted.dismissed_inferences
-                            and not (target is not None and (target in accepted.confirmed_dependencies or target == accepted.duplicate_of))):
+                    if not inference_resolved(relation, accepted, target):
                         tentative[identity].append("Tentative " + relation.kind + " requires independent confirmation: " + relation.source)
                 elif relation.kind == "SUB_ISSUE" and assessments[identity] is None:
                     tentative[identity].append("Native sub-issue hierarchy needs bounded parent/child scope assessment")

@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.extend((str(ROOT / 'tests'), str(ROOT / 'tests_m7')))
 from personal_track_fixtures import TrackFixture
 from discovery_fixtures import issue, responses, Authority, assessed
+from adp.discovery import DependencyPlanner
 from adp.discovery_github import Response
 from adp.discovery_schema import digest
 from adp.discovery_types import Selection
@@ -19,7 +20,7 @@ from adp.personal_product import PersonalProduct
 from adp.personal_storage import PersonalBlocked
 from adp.guard_types import data
 from adp.errors import ADPError
-from adp.discovery_types import ReadinessReview
+from adp.discovery_types import Identity, ReadinessReview
 from adp.discovery_schema import typed
 
 
@@ -127,6 +128,7 @@ class CurrentTrackTests(TrackFixture):
         external.update(state='closed', state_reason='completed')
         route = self.prefix + '/issues/1/dependencies/blocked_by?per_page=100&page=1'
         self.transport.api.responses[route] = Response(200, [external])
+        self.transport.api.responses[self.prefix + '/issues/1'].body['body'] += '\nBlocked by #4'
         self.enroll()
         with self.assertRaisesRegex(ADPError, 'Initial task prerequisites'):
             PersonalTrack.registration(self.c, (1, 2, 3))
@@ -135,6 +137,7 @@ class CurrentTrackTests(TrackFixture):
             snapshot = snapshots[0]
             return tuple(authority.sign(snapshots, replace(r, evidence=None,
                 completed=completed and r.identity.issue_id == external['node_id'],
+                confirmed_dependencies=(Identity(self.rid, external['node_id']),) if r.identity.issue_id == self.personal.plan['issue_id'] else (),
                 observed_at=snapshot.observed_at - (400 if stale else 0),
                 expires_at=self.now - 1 if stale else self.now + 300)) for r in assessed(snapshot, authority))
         self.c.readiness_authority = authority
@@ -148,11 +151,23 @@ class CurrentTrackTests(TrackFixture):
         self.assertEqual(PersonalTrack.registration(self.c, (1, 2, 3))[1], token)
         self.track = PersonalTrack.register(self.c, (1, 2, 3), reviewed=token, authorized=True)
         admitted_body = external['body']
-        # The admitted external fact is context. Later task execution neither
-        # calls the readiness provider nor revisits the external task/PR.
-        self.c.readiness = SimpleNamespace(reviews=lambda *a: (_ for _ in ()).throw(AssertionError('No readiness refresh during task')))
-        packet = self.scope_only()
-        self.assertEqual(len(packet.dependencies), 1)
+        # The admitted external fact is context. Only the current selected
+        # disposition can be refreshed; predecessors are never provider input.
+        def selected_only(snapshots):
+            self.assertEqual([i.number for s in snapshots for i in s.issues], [1])
+            return ()
+        self.c.readiness = SimpleNamespace(reviews=selected_only)
+        get, calls = self.transport.get, []
+        def no_target(path, **kw):
+            calls.append(path)
+            if path == self.prefix + '/issues/4' or path.startswith(self.prefix + '/issues/4/'):
+                raise AssertionError('No admitted target refresh')
+            return get(path, **kw)
+        with patch.object(self.transport, 'get', no_target), patch.object(DependencyPlanner,
+                'plan', side_effect=AssertionError('No planner in admitted Scope')):
+            packet = self.scope_only()
+        self.assertEqual(packet.dependencies, (Identity(self.rid, external['node_id']),))
+        self.assertFalse(any('/issues/4' in path for path in calls))
         external['body'] += ' Later work on this externally accepted result.'
         self.c.fresh()
         context = self.c.context('develop')
@@ -163,6 +178,39 @@ class CurrentTrackTests(TrackFixture):
         with self.assertRaises(PersonalBlocked) as closed:self.c.fresh()
         self.assertEqual(closed.exception.reason, 'CURRENT_TASK_CLOSED')
         self.assertEqual(len(self.requests), 1)
+
+    def test_confirmed_inference_uses_admitted_external_completion_without_target_read(self):
+        external = self.add_native(4)
+        external.update(state='closed', state_reason='completed')
+        self.transport.api.responses[self.prefix + '/issues/1'].body['body'] += '\nBlocked by #4'
+        self.enroll()
+        authority = Authority()
+        def reviews(snapshots):
+            snapshot = snapshots[0]
+            return tuple(authority.sign(snapshots, replace(r, evidence=None,
+                confirmed_dependencies=(Identity(self.rid, external['node_id']),) if r.identity.issue_id == self.personal.plan['issue_id'] else (),
+                completed=r.identity.issue_id == external['node_id']))
+                for r in assessed(snapshot, authority, observed_at=snapshot.observed_at, expires_at=self.now + 600))
+        self.c.readiness = SimpleNamespace(reviews=reviews)
+        self.c.readiness_authority = authority
+        _, token = PersonalTrack.registration(self.c, (1, 2, 3))
+        self.track = PersonalTrack.register(self.c, (1, 2, 3), reviewed=token, authorized=True)
+        from adp.personal_runner import PersonalCoordinator
+        self.c = PersonalCoordinator(self.personal, self.transport, self.c.ci_transport,
+            runtime=self.runtime, clock=lambda: self.now)
+        self.track = self.c.track
+        self.assertIsNone(self.c.readiness_authority)
+        get, calls = self.transport.get, []
+        def no_target(path, **kw):
+            calls.append(path)
+            if path == self.prefix + '/issues/4' or path.startswith(self.prefix + '/issues/4/'):
+                raise AssertionError('No confirmed target refresh')
+            return get(path, **kw)
+        with patch.object(self.transport, 'get', no_target), patch.object(DependencyPlanner, 'plan', side_effect=AssertionError('No task planner')):
+            packet = self.scope_only()
+        self.assertEqual(packet.dependencies, (Identity(self.rid, external['node_id']),))
+        self.assertEqual([r['purpose'] for r in self.c.workers.records()], ['original'])
+        self.assertFalse(any('/issues/4' in path for path in calls))
 
     def test_recorded_acceptance_remains_done_when_old_contract_changes(self):
         from adp.discovery import DependencyPlanner
