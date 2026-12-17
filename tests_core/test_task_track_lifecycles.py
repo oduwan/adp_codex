@@ -201,11 +201,13 @@ class TaskTrackLifecycleTests(LifecycleCLI, unittest.TestCase):
         # by accepted predecessor operands, using the original read helper.
         def h10_original(owner, *, _issues=None, _dispatch=False):
             issues = [] if _issues is None else _issues
+            snapshots = []
             result = read_originals(owner.read, f.rid, f.name,
                 (f.prefix+'/issues/2', f.prefix+'/issues/1'), clock=owner.clock,
-                request_limit=owner.service.limits.request_limit, _issues=issues,
+                request_limit=owner.service.limits.request_limit, _issues=issues, _snapshots=snapshots,
                 contract_policy=owner.personal.plan['contract_policy'])
             owner.last_original_issues = tuple(issues)
+            owner.last_original_snapshot = snapshots[0]
             return result
         dispatch = pub.validate_dispatch
         reached = []
