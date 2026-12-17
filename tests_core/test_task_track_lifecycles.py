@@ -119,6 +119,15 @@ class TaskTrackLifecycleTests(LifecycleCLI, unittest.TestCase):
     def test_zero_one_several_predecessors_execution_and_next_without_old_workspaces(self):
         f = self.f
         counts, previews = [], []
+        # Exercise a newer accepted original than the registration witness.
+        f.transport.api.responses[f.prefix + '/issues/1'].body['body'] += ' Accepted parent clarification.'
+        f.c.fresh(_reconcile=True)
+        # The second successor uses only an inferred edge and a signed
+        # confirmation; the first successor also retains its native edge.
+        f.transport.api.responses[f.prefix + '/issues/3'].body['body'] += '\nDepends on #2'
+        route = f.prefix + '/issues/3/dependencies/blocked_by?per_page=100&page=1'
+        f.transport.api.responses[route] = type(f.transport.api.responses[route])(200, [])
+        previous = None
         for number in (1, 2, 3):
             if number > 1:
                 target = f.http_by_identity[typed(Identity, f.personal.intent['original']['identity'])]
@@ -133,6 +142,15 @@ class TaskTrackLifecycleTests(LifecycleCLI, unittest.TestCase):
                         'seconds': time.monotonic()-at})
                     return result
                 with patch.object(PersonalPublication, 'preview', measured):f.local_and_publish()
+                if previous is not None:
+                    packet = f.c.track.archive.packet(read_private(f.personal.state / 'prepared-track.json')['packet'])
+                    self.assertEqual(packet.dependencies, (previous,))
+                    bundle = f.c.original_approval()['context']['track_preparation']
+                    original = next(o for o in bundle['originals'] if o['issue']['identity'] == vars(previous))
+                    admitted = next(r for r in f.c.track.admission()['completions'] if r['identity'] == vars(previous))
+                    self.assertEqual(digest(original), admitted['original'])
+                    if number == 2:
+                        self.assertIn('Accepted parent clarification.', original['issue']['body'])
                 self.accepted()
                 self.report()
                 self.reopen()  # Cold source/evidence owners must stay task-local.
@@ -176,12 +194,34 @@ class TaskTrackLifecycleTests(LifecycleCLI, unittest.TestCase):
                     self.assertTrue(f.c.memory.observation()['local_owner'])
                     f.c.readiness = None
                     f.c.readiness_authority = None
+                from types import SimpleNamespace
+                from discovery_fixtures import Authority, assessed
+                previous = typed(Identity, receipt['identity'])
+                selected = next(i for i, o in f.c.track.originals.items() if o.issue.number == number + 1)
+                authority = Authority()
+                def positive(snapshots, dependency=previous, successor=selected):
+                    self.assertNotIn(dependency, [i.identity for i in snapshots[0].issues])
+                    return tuple(r for r in assessed(snapshots[0], authority,
+                        observed_at=f.now, expires_at=f.now + 600, confirmed_dependencies=(dependency,))
+                        if r.identity == successor)
+                f.c.readiness = SimpleNamespace(reviews=positive)
+                f.c.readiness_authority = authority
+                inventory = f.transport.api.responses[f.prefix + '/issues?state=all&sort=created&direction=asc&per_page=100&page=1'].body
+                inventory[:] = [row for row in inventory if row['node_id'] != previous.issue_id]
+                status = f.c.track.status(transport=f.http)[0]
+                self.assertEqual(status['next_issue'], number + 1)
+                self.assertEqual(next(row['m4_status'] for row in status['issues'] if row['issue'] == number + 1), 'READY')
                 with patch.object(PersonalTrack, 'audit_accepted', side_effect=AssertionError('No old product audit')) as audit, \
                         patch.object(f.runtime, 'observe', side_effect=AssertionError('No historical NEXT Worker read')) as observe:
                     f.advance(number + 1)
                     audit.assert_not_called(); observe.assert_not_called()
 
                 self.assertEqual(f.c.workers.records(), [])
+                self.assertIsNone(f.c.readiness_authority)  # Actual cold child coordinator.
+                self.assertNotIn(previous, [i.identity for i in f.c.track.seed().issues])
+                own = [r for r in f.c.track.admitted_reviews() if r.identity == selected]
+                self.assertEqual(len(own), 1)
+                self.assertEqual(own[0].confirmed_dependencies, (previous,))
         self.assertEqual(f.c.track.status(transport=f.http)[0]['status'], 'COMPLETE')
         self.assertEqual([n for n, _ in counts], [0, 1, 2])
         self.assertEqual(len({p['requests'] for p in previews}), 1, previews)

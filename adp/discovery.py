@@ -436,7 +436,8 @@ class DependencyPlanner:
             accepted = assessments[identity]
             if accepted is not None:
                 for target in (*accepted.confirmed_dependencies, *((accepted.duplicate_of,) if accepted.duplicate_of else ())):
-                    if target not in observations or target not in snapshot_map:
+                    if target not in observations or (target not in snapshot_map
+                            and not (target in accepted_facts and target != accepted.duplicate_of)):
                         missing[identity].append("Confirmed prerequisite/canonical task is outside the observed inventory")
                     else:
                         graph[identity].add(target)

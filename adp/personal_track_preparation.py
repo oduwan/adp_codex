@@ -82,15 +82,6 @@ def semantic_bundle(track, *, _plan=None):
     issues = {i.identity: i for i in snapshot.issues}
     originals[selected] = track.archive.original(track.archive.freeze(snapshot, selected))
     seen = {selected}
-    for edge in current.relations:
-        if edge.kind == "BLOCKED_BY" and edge.confidence == "NATIVE":
-            matches = [i for i in issues.values() if i.number == edge.target.number
-                and i.identity.issue_id == edge.target.issue_id and edge.target.repository == snapshot.repository.name]
-            require(len(matches) == 1, "Admitted dependency identity unavailable")
-            identity = matches[0].identity
-            seen.add(identity)
-            if identity not in originals:
-                originals[identity] = track.archive.original(track.archive.freeze(snapshot, identity))
     lineage = track.admission()
     external = track.admitted_reviews()
     # Retain only authenticated admission claims for the selected
@@ -103,6 +94,28 @@ def semantic_bundle(track, *, _plan=None):
             next(i for i in track.seed().issues if i.identity == selected), **p["contract_policy"]):
         external = tuple(r for r in external if r.identity != selected)
     confirmed = tuple(i for r in external if r.identity == selected for i in r.confirmed_dependencies)
+    # A handoff can omit accepted Issues from discovery. Recover only direct
+    # admitted context, from its existing completion/packet/original records.
+    needed = set(confirmed) | {Identity(selected.repository_id, edge.target.issue_id) for edge in current.relations
+        if edge.kind == "BLOCKED_BY" and edge.confidence == "NATIVE"
+        and edge.target.repository == snapshot.repository.name and edge.target.issue_id is not None}
+    for completion in lineage["completions"]:
+        identity = typed(Identity, completion["identity"])
+        if identity in needed:
+            packet = track.archive.packet(completion["packet"])
+            original = track.archive.original(packet.original_reference)
+            require(original.issue.identity == identity and digest(original) == completion["original"],
+                "Admitted completion context differs from its accepted original")
+            originals[identity], issues[identity] = original, original.issue
+    for edge in current.relations:
+        if edge.kind == "BLOCKED_BY" and edge.confidence == "NATIVE":
+            matches = [i for i in issues.values() if i.number == edge.target.number
+                and i.identity.issue_id == edge.target.issue_id and edge.target.repository == snapshot.repository.name]
+            require(len(matches) == 1, "Admitted dependency identity unavailable")
+            identity = matches[0].identity
+            seen.add(identity)
+            if identity not in originals:
+                originals[identity] = track.archive.original(track.archive.freeze(snapshot, identity))
     for identity in confirmed:
         require(identity in issues, "Confirmed prerequisite requires a new track admission")
         seen.add(identity)
@@ -118,7 +131,6 @@ def semantic_bundle(track, *, _plan=None):
             and snapshot.repository.checkout_ref == p["checkout"]["ref"], "Preparation source differs from the approved window")
     # Admission's original snapshot is immutable. Mechanical predecessor proof
     # summaries are frozen into that exact semantic bundle before its Reviewer.
-    lineage = track.admission()
     completions = lineage["completions"]
     return {"schema_version": 2, "selected": data(selected), "snapshot": data(snapshot), "contract_policy": p["contract_policy"],
         "originals": [data(o) for i, o in sorted(originals.items()) if i in seen], "scope": data(scope),

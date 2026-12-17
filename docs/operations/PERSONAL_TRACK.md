@@ -31,6 +31,12 @@ existing exact inference dismissal or applicable confirmation resolves them.
 Generic Scope PASS cannot resolve an inference, including after a permitted
 pre-Scope contract edit. Confirmation outside the admitted dependency context
 returns `WORK_CONTRACT_CHANGED` for a new track decision without target reads.
+Confirmed dependencies may use the same immutable COMPLETE identities as native
+edges, even when the predecessor is absent from current discovery. NEXT retains
+the signed confirmation; Scope obtains any missing direct context from the
+existing admission completion's packet and exact original, without predecessor
+reads or requalification. Missing facts and conflicting identities still stop.
+
 Existing admission records and Scope bundles mark the verified readiness rows
 with `readiness_review_version: 1`; cold task execution reuses those facts.
 Unmarked legacy rows require local authentication at the original observation

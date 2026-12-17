@@ -18,6 +18,43 @@ class PlannerTests(unittest.TestCase):
         self.authority = Authority()
         self.planner = DependencyPlanner(authority=self.authority, clock=lambda: 100)
 
+    def test_confirmed_dependency_can_use_accepted_fact(self):
+        original, _ = discover([issue(1)])
+        accepted = original.issues[0]
+        current, _ = discover([issue(2, body="Depends on #1")])
+        reviews = assessed(current, self.authority, confirmed_dependencies=(accepted.identity,))
+        planned = self.planner.plan((current,), reviews=reviews, _accepted=(accepted,))
+        candidates = {c.identity: c for c in planned.candidates}
+        self.assertEqual(candidates[accepted.identity].status, Status.DONE)
+        successor = candidates[current.issues[0].identity]
+        self.assertEqual(successor.status, Status.READY)
+        self.assertEqual(successor.prerequisites, (accepted.identity,))
+        missing = self.planner.plan((current,), reviews=reviews)
+        self.assertEqual(missing.candidates[0].status, Status.BLOCKED_DEPENDENCY)
+
+    def test_accepted_fact_does_not_resolve_other_missing_or_adverse_meaning(self):
+        original, _ = discover([issue(1)])
+        accepted = original.issues[0]
+        current, _ = discover([issue(2, body="Depends on #1")])
+        for changes, expected in (({}, Status.NEEDS_SPEC),
+                ({"confirmed_dependencies": (Identity(accepted.identity.repository_id, "I_missing"),)}, Status.BLOCKED_DEPENDENCY),
+                ({"confirmed_dependencies": (accepted.identity,), "conflicts": ("Selected conflict",)}, Status.NEEDS_SPEC)):
+            with self.subTest(changes=changes):
+                planned = self.planner.plan((current,), reviews=assessed(current, self.authority, **changes), _accepted=(accepted,))
+                self.assertEqual(next(c for c in planned.candidates if c.identity == current.issues[0].identity).status, expected)
+        for body in ("Duplicate of #1", "Superseded by #1"):
+            alias, _ = discover([issue(2, body=body)])
+            for dependencies in ((), (accepted.identity,)):
+                planned = self.planner.plan((alias,), reviews=assessed(alias, self.authority,
+                    duplicate_of=accepted.identity, confirmed_dependencies=dependencies), _accepted=(accepted,))
+                selected = next(c for c in planned.candidates if c.identity == alias.issues[0].identity)
+                self.assertEqual(selected.status, Status.BLOCKED_DEPENDENCY)
+                self.assertIn("Confirmed prerequisite/canonical task is outside the observed inventory", selected.reasons)
+        conflicting, _ = discover([issue(1, iid="I_replacement"), issue(2, body="Depends on #1")])
+        with self.assertRaisesRegex(ADPError, "Current Issue conflicts with its recorded completion identity"):
+            self.planner.plan((conflicting,), reviews=assessed(conflicting, self.authority,
+                confirmed_dependencies=(accepted.identity,)), _accepted=(accepted,))
+
     def test_unresolved_inferred_targets_need_explicit_confirmation_or_dismissal(self):
         for body in ("Depends on #999", "Blocked by other/private#1", "Duplicate of #999", "Superseded by #999"):
             snapshot, _ = discover([issue(body=body)])
