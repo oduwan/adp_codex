@@ -1425,22 +1425,63 @@ class PersonalProduct:
     @network_operation("product.execute_ci", enabled=lambda self, operation, **k: operation == "CI")
     @historical_operation
     def execute(self, operation, *, reviewed, authorized, accept_native=False, confirm_no_checks=False, reassess_review=None, _lease=None):
+        return self._execute(operation, reviewed=reviewed, authorized=authorized, accept_native=accept_native,
+            confirm_no_checks=confirm_no_checks, reassess_review=reassess_review, _lease=_lease)
+
+    @historical_operation
+    def _execute_review_stage(self, *, authorized, reassess_review, validate, _lease):
+        """Prepare and admit the composed REVIEW under its existing owner."""
+        require(_lease is not None, "Composed REVIEW requires the advance lease")
+        with invocation_lock(self.c.memory.control, lease=_lease):
+            return self._execute("REVIEW", reviewed=None, authorized=authorized, reassess_review=reassess_review,
+                _lease=_lease, _validate_stage=validate)
+
+    def _execute(self, operation, *, reviewed, authorized, accept_native=False, confirm_no_checks=False,
+                 reassess_review=None, _lease=None, _validate_stage=None):
         require(authorized is True, "Separately authorize this finite personal execution")
+        proposal = None
+        if _validate_stage is not None:
+            row = self.record()
+            require(row is not None and row["pull"] is not None, "Original PR required")
+            fresh = (self.c.recoverable() and reassess_review is None and row["review"] is None
+                and not any(e["view"]["operation"] == "REVIEW" or e["phase"] not in ("COMPLETE", "INTERRUPTED")
+                            for e in row["execution"]))
+            if fresh:
+                with self.service.bounded(name="product.execution_preview"):
+                    self.c.prepare_task_clock()
+                    proposal = self.execution_preview(operation)
+                stage = proposal
+            else:
+                stage = self.execution_preview(operation, reassess_review=reassess_review)
+            _validate_stage(stage["result"])
+            reviewed = stage["approval"]
+
         with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory) as lease, \
                 self.c.task_clock_boundary(lease,nested=_lease is not None):
             row = self.record()
             require(row is not None and row["pull"] is not None, "Original PR required")
+            if proposal is not None:
+                # The proposal shares this lease and checkpoint. Worker admission
+                # and the Product facts and PR checks still observe current GitHub.
+                observed = self.c.live()
+                view = proposal["result"]
+                require(view["checkpoint"] == observed["checkpoint"] and view["generation"] == observed["state"]["generation"]
+                    and view["journal"] == digest(row) and view["workers"] == digest(self.c.workers.records())
+                    and view["runtime_limits"] == self.service.limits.values()
+                    and proposal["binding"] == self.transport.credential_binding, "Execution proposal changed")
             entry = next((r for r in row["execution"] if r["approval"] == reviewed), None)
             admitted = entry is None
             if entry is None:
                 require(not self.c.episode or row["schema_version"] == 2, "Legacy execution is observation-only")
-                with self.service.bounded():
-                    # Preserve a legacy full-view answer across only this
-                    # invocation's own clock-admission checkpoint.
-                    checkpoint = self.c.prepare_task_clock()
-                    proposal = self.execution_preview(operation, approved=reviewed, accept_native=accept_native,
-                        confirm_no_checks=confirm_no_checks, reassess_review=reassess_review,_checkpoint=checkpoint)
-                require(proposal["approval"] == reviewed, "Execution proposal changed")
+                if proposal is None:
+                    with self.service.bounded():
+                        # Preserve a legacy full-view answer across only this
+                        # invocation's own clock-admission checkpoint.
+                        checkpoint = self.c.prepare_task_clock()
+                        proposal = self.execution_preview(operation, approved=reviewed, accept_native=accept_native,
+                            confirm_no_checks=confirm_no_checks, reassess_review=reassess_review,_checkpoint=checkpoint)
+                require(proposal["approval"] == reviewed == self.token(proposal["result"], proposal["binding"]),
+                        "Execution proposal changed")
                 if operation == 'REVIEW' and reassess_review is None and row['review'] is not None:
                     selected = self.c.worker(row['review'])
                     existing = [e for e in row['execution'] if e['view']['operation'] == 'REVIEW'

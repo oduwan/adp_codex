@@ -2,6 +2,8 @@
 
 No live model, target, pilot, installation or authority is exercised here.
 """
+from collections import Counter
+from contextlib import contextmanager
 from copy import deepcopy
 import hashlib
 import json
@@ -11,14 +13,18 @@ import shutil
 import time
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qsl, urlsplit
 
 from adp.codex_runtime import CodexExecRuntime
 from adp.discovery_schema import digest
+from adp.errors import ADPError
 from adp.execution_memory import invocation_lock
 from adp.git import value
+from adp.personal_product import PersonalProduct
+from adp.personal_product_review import ProductCoordinator
 from adp.personal_publication import PersonalPublication
-from adp.personal_storage import load_state
-from adp.runtime_limits import RuntimeLimits, RuntimeSettings
+from adp.personal_storage import PersonalBlocked, load_state
+from adp.runtime_limits import RuntimeLimits, RuntimeSettings, causal_details, current_budget
 from adp.schema import key
 from test_personal_hotfix_lifecycle import LifecycleCLI
 import test_personal_plan_material as private_plan
@@ -26,6 +32,126 @@ import test_personal_plan_material as private_plan
 
 CONTENT = 'qualified H6 product\n'
 TICKET = 'Write product exactly as ' + repr(CONTENT) + '; preserve every other file.'
+
+
+class ProductReadTrace:
+    """Count original transport entries before diagnostics can drop a scope."""
+    request_ms = 2600
+
+    def __init__(self, http):
+        self.http = http
+        self.at_ms = int(time.monotonic() * 1000)
+        self.calls = []
+        self.proposals = []
+        self.review_approval = None
+        self.decision = None
+        self.proposal = None
+        self.mutations = 0
+        self.scope = 0
+        self.budget = None
+        self.inside_request = False
+        self.discovery_reads = 0
+        self.review_budget_ms = None
+
+    @contextmanager
+    def capture(self, runtime):
+        request = self.http.request
+        read_discovery = self.http.f.transport.get
+        dispatch = runtime.dispatch
+        wait = runtime.wait
+        create = PersonalProduct.create_pr
+        pr = PersonalProduct._proposed
+        execution = PersonalProduct.execution_preview
+        # The real supervisor runs in a child. Give it the same clock origin
+        # as the harness so its genuine receipt can bind the physical attempt.
+        clock = runtime.directory / 'fixture-clock'
+        shim = runtime.directory / 'fixture-supervisor.py'
+        shim.write_text('import runpy, time\nfrom pathlib import Path\n'
+            f'origin = int(Path({str(clock)!r}).read_text()) / 1000\n'
+            'native = time.monotonic\nstarted = native()\n'
+            'time.monotonic = lambda: origin + native() - started\n'
+            f'runpy.run_path({str(runtime.supervisor)!r}, run_name="__main__")\n')
+
+        def launch(worker, **kwargs):
+            clock.write_text(str(self.at_ms))
+            with patch.object(runtime, 'supervisor', shim):
+                return dispatch(worker, **kwargs)
+
+        def finish(request_id):
+            result = wait(request_id)
+            receipt = runtime.directory / (request_id + '.stop.json')
+            if receipt.exists():
+                self.at_ms = max(self.at_ms, json.loads(receipt.read_bytes())['capture']['stopped_ms'])
+            return result
+
+        def record(kind, operand):
+            budget = current_budget()
+            if budget is not self.budget:
+                self.scope += 1
+                self.budget = budget
+            self.calls.append((self.decision, budget.name if budget else 'discovery', self.scope,
+                self.proposal, self.mutations, kind, repr(operand)))
+
+        def discovery(path):
+            if not self.inside_request:
+                route = urlsplit(path)
+                record('read', (route.path, sorted(parse_qsl(route.query))))
+                self.discovery_reads += 1
+            return read_discovery(path)
+
+        def count(method, path, body, **kwargs):
+            route = urlsplit(path)
+            if route.path == '/graphql':
+                operand = (' '.join(body['query'].split()), sorted(body['variables'].items()))
+                read = not body['query'].lstrip().startswith('mutation')
+            else:
+                operand = (route.path, sorted(parse_qsl(route.query)))
+                read = method == 'GET'
+            record('read' if read else 'write', operand)
+            self.inside_request = True
+            try:
+                return request(method, path, body, **kwargs)
+            finally:
+                self.inside_request = False
+                self.at_ms += self.request_ms
+                if not read:
+                    self.mutations += 1
+
+        def created(owner, **kwargs):
+            result = create(owner, **kwargs)
+            task = owner.c.memory.observation()['tasks'][key(owner.c.task_id)]
+            self.review_budget_ms = owner.guard._task_remaining(task, require_active=True)
+            return result
+
+        def proposal(function):
+            def observed(owner, operation, **kwargs):
+                earlier = self.proposal
+                self.proposal = (operation, 'reconstructed' if kwargs.get('approved') else 'initial')
+                start = len(self.calls)
+                try:
+                    result = function(owner, operation, **kwargs)
+                    if operation == 'REVIEW':
+                        self.review_approval = result['approval']
+                    return result
+                finally:
+                    self.proposals.append((*self.proposal, len(self.calls) - start))
+                    self.proposal = earlier
+            return observed
+
+        with patch('time.monotonic', side_effect=lambda: self.at_ms / 1000), \
+                patch.object(self.http, 'request', count), \
+                patch.object(self.http.f.transport, 'get', discovery), \
+                patch.object(runtime, 'dispatch', launch), patch.object(runtime, 'wait', finish), \
+                patch.object(PersonalProduct, 'create_pr', created), \
+                patch.object(PersonalProduct, '_proposed', proposal(pr)), \
+                patch.object(PersonalProduct, 'execution_preview', proposal(execution)):
+            yield
+
+    def evidence(self):
+        counts = Counter(self.calls)
+        return [{'decision': decision, 'operation': operation, 'scope': scope, 'proposal': proposal,
+            'preceding_mutations': mutations, 'kind': kind, 'operand': operand, 'count': count}
+            for (decision, operation, scope, proposal, mutations, kind, operand), count in counts.items()]
 
 
 class HotfixComposedQualification(LifecycleCLI, unittest.TestCase):
@@ -101,6 +227,243 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
     def emit(self, phase, **facts):
         row = dict(phase=phase, **facts); self.proofs.append(row)
         print('H6_COMPOSED ' + json.dumps(row, sort_keys=True), flush=True)
+
+    def published(self):
+        p = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+        self.ok('run', '--reviewed', p['approval'], '--authorize-execution', status='LOCAL_DRAFT_CODE_REVIEWED')
+        p = self.ok('publication-preview', status='PUBLICATION_PROPOSED')
+        self.ok('publish', '--reviewed', p['approval'], '--authorize-publication', '--accept-plan-unavailable',
+            '--assume-administrative-quiescence', '--confirm-project-publication-rules', status='PUBLISHED_UNACCEPTED')
+        self.current_authority()
+
+    def published_pr(self):
+        self.published()
+        p = self.ok('pr-preview', '--title', self.title, '--body', self.body, status='PR_PROPOSED')
+        self.ok('pr-create', '--reviewed', p['approval'], '--title', self.title, '--body', self.body,
+            '--authorize-pr', '--accept-plan-unavailable', *self.effect, status='PR_PRESENT')
+        self.reopen()
+
+    def spend_until(self, trace, remaining_ms):
+        with invocation_lock(self.f.c.memory.control, memory=self.f.c.memory):
+            self.f.c.open_task_clock()
+            interval = self.clock()
+            trace.at_ms = interval['open']['started_ms'] + interval['allowance_ms'] - interval['charged_ms'] - remaining_ms
+            self.f.c.close_task_clock()
+
+    def test_composed_pr_review_read_counts(self):
+        self.published()
+        f = self.f
+        earlier = deepcopy(f.c.workers.records())
+        trace = ProductReadTrace(f.http)
+        options = ('--allow-operation', 'PR', '--allow-operation', 'REVIEW', '--stop-after', 'REVIEW',
+            '--title', self.title, '--body', self.body, '--accept-plan-unavailable', *self.effect)
+        with trace.capture(f.runtime):
+            # H11 uses 98 timed calls through PR accounting in this script.
+            # Leave the same 171.657 s as the pilot at the REVIEW boundary.
+            self.spend_until(trace, 98 * trace.request_ms + 171657)
+            before = self.clock()['charged_ms']
+            trace.decision = 'preview'
+            p = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
+            trace.decision = 'apply'
+            result, code = self.command('advance', *options, '--reviewed', p['approval'], '--authorize-execution')
+        self.reopen()
+        self.emit('PR_REVIEW_COUNTS', proposals=trace.proposals, transport=len(trace.calls),
+            instant_discovery_reads=trace.discovery_reads, review_budget_ms=trace.review_budget_ms,
+            charged_ms=self.clock()['charged_ms'] - before, groups=trace.evidence(), result=result['status'])
+        self.assertEqual((code, result['status']), (0, 'PRODUCT_REVIEWED'), (result, self.rejections[-3:]))
+        self.assertAlmostEqual(trace.review_budget_ms, 171657, delta=1)
+        self.assertEqual([p[:2] for p in trace.proposals if p[0] == 'REVIEW'], [('REVIEW', 'initial')])
+        self.assertTrue(any(row['operation'] == 'personal.worker_admission' for row in trace.evidence()))
+        self.assertEqual([stage['stage'] for stage in result['stages']], ['PR', 'REVIEW'])
+        records = f.c.workers.records()
+        self.assertEqual([w for w in records if w['purpose'] != 'product'], earlier)
+        product, = [w for w in records if w['purpose'] == 'product']
+        self.assertEqual((product['purpose'], product['phase']), ('product', 'ACCOUNTED'))
+        self.assertTrue(product['observation']['stopped'])
+        self.assertEqual(f.requests[-1].id, product['request']['id'])
+        self.assertEqual(len(f.all_pulls), 1)
+        self.assertIsNone(self.clock()['open'])
+
+    def test_separate_review_approval_cold_apply_reobserves_changed_operands(self):
+        self.published_pr()
+        f = self.f
+        preview = f.product.execution_preview('REVIEW')
+        self.reopen()
+        workers = deepcopy(f.c.workers.records())
+        apply = lambda **kwargs: f.product.execute('REVIEW', reviewed=preview['approval'], **kwargs)
+        with self.assertRaisesRegex(ADPError, 'Separately authorize'):
+            apply(authorized=False)
+        with patch.object(f, 'now', preview['result']['expires_at']), self.assertRaises(ADPError):
+            apply(authorized=True)
+        pull = f.all_pulls[0]
+        api = f.transport.api.responses
+        issue = api[f.prefix + '/issues/1'].body
+        repo = api[f.prefix].body
+        branch = api[f.prefix + '/branches/trunk'].body
+        for label, item, changes in (
+            ('contract', issue, {'body': issue['body'] + ' Changed acceptance.'}),
+            ('PR state', pull, {'state': 'closed'}),
+            ('PR identity', pull, {'node_id': 'PR-replacement'}),
+            ('policy', branch, {'fixture_policy_operand': True}),
+            ('permissions', repo['permissions'], {'push': False}),
+            ('owner', f.transport.account.body, {'id': 92}),
+        ):
+            preview = f.product.execution_preview('REVIEW')
+            with self.subTest(drift=label), patch.dict(item, changes), self.assertRaises(ADPError):
+                apply(authorized=True)
+            self.assertEqual(f.c.workers.records(), workers)
+        remote = f.product.target.ref
+        base = 'refs/heads/trunk'
+        for ref, replacement in ((remote, value(f.store, 'rev-parse', base)), (base, f.c.revision())):
+            preview = f.product.execution_preview('REVIEW')
+            original = value(f.store, 'rev-parse', ref)
+            value(f.store, 'update-ref', ref, replacement, original)
+            try:
+                with self.subTest(ref=ref), self.assertRaises(ADPError):
+                    apply(authorized=True)
+            finally:
+                value(f.store, 'update-ref', ref, original, replacement)
+            self.assertEqual(f.c.workers.records(), workers)
+        trace = ProductReadTrace(f.http)
+        # A separate legacy approval binds its checkpoint. The failed real
+        # invocations above closed their own accounting intervals.
+        preview = f.product.execution_preview('REVIEW')
+        self.reopen()
+        with trace.capture(f.runtime):
+            result = apply(authorized=True)
+        self.assertEqual(result['status'], 'PRODUCT_REVIEWED')
+        self.assertEqual([p[:2] for p in trace.proposals], [('REVIEW', 'reconstructed')])
+        self.assertEqual([w for w in f.c.workers.records() if w['purpose'] != 'product'], workers)
+
+    def test_composed_review_checks_late_conflicting_pr_and_direct_blocker(self):
+        self.published_pr()
+        f = self.f
+        admission = ProductCoordinator.observe_work_contract
+        observed = []
+        conflict_observations = []
+
+        def late_blocker(coordinator, worker):
+            from adp.discovery_github import Response
+            self.assertEqual(worker['purpose'], 'product')
+            responses = f.transport.api.responses
+            timeline = f.prefix + '/issues/1/timeline?per_page=100&page=1'
+            other = deepcopy(f.all_pulls[0])
+            other.update(id=2042, number=42, node_id='PR-conflicting',
+                url='https://api.github.com' + f.prefix + '/pulls/42',
+                html_url='https://github.com/' + f.name + '/pull/42')
+            event = {'event': 'cross-referenced', 'source': {'issue': {**other, 'pull_request': {}}}}
+            f.all_pulls.append(other)
+            try:
+                with patch.dict(responses, {timeline: Response(200, [event])}), self.assertRaises(PersonalBlocked) as conflict:
+                    admission(coordinator, worker)
+                conflict_observations.append(conflict.exception.reason)
+            finally:
+                f.all_pulls.pop()
+            route = f.prefix + '/issues/1/dependencies/blocked_by?per_page=100&page=1'
+            observed.append(worker['request']['id'])
+            with patch.dict(responses, {route: Response(200, [responses[f.prefix + '/issues/2'].body])}):
+                try:
+                    return admission(coordinator, worker)
+                except PersonalBlocked as blocked:
+                    conflict_observations.append(blocked.reason)
+                    raise
+
+        p = self.ok('product-preview', '--for-operation', 'review', status='ADVANCE_PROPOSED')
+        before = len(f.requests)
+        with patch.object(ProductCoordinator, 'observe_work_contract', late_blocker):
+            denied, code = self.command('product-resume', '--for-operation', 'review', '--reviewed', p['approval'],
+                '--authorize-execution')
+        self.assertEqual((code, denied['status']), (4, 'BLOCKED'), denied)
+        self.assertEqual(conflict_observations, ['ACTIVE_PR_RECONCILIATION_REQUIRED', 'WORK_CONTRACT_CHANGED'])
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(len(f.requests), before)
+
+    def test_composed_review_time_exhaustion_preserves_attempt_for_explicit_recovery(self):
+        self.published_pr()
+        f = self.f
+        trace = ProductReadTrace(f.http)
+        workers = deepcopy(f.c.workers.records())
+        roles = f.c.workers.role_usage()
+        effects = deepcopy(f.http.effects)
+        mutations = deepcopy(f.http.server.mutations)
+        review_only = ('--allow-operation', 'REVIEW', '--stop-after', 'REVIEW')
+        admission = ProductCoordinator.observe_work_contract
+        refusals = []
+
+        def capture_refusal(coordinator, worker):
+            try:
+                return admission(coordinator, worker)
+            except ADPError as error:
+                refusals.append(causal_details(error))
+                raise
+
+        with trace.capture(f.runtime), patch.object(ProductCoordinator, 'observe_work_contract', capture_refusal):
+            self.spend_until(trace, 185000)
+            trace.decision = 'preview'
+            p = self.ok('advance-preview', *review_only, status='ADVANCE_PROPOSED')
+            trace.decision = 'apply'
+            denied, code = self.command('advance', *review_only, '--reviewed', p['approval'],
+                '--authorize-execution')
+        self.reopen()
+        self.emit('REVIEW_EXHAUSTION', proposals=trace.proposals, transport=len(trace.calls),
+            charged_ms=self.clock()['charged_ms'], refusals=refusals, blockers=denied['blockers'])
+        self.assertEqual((code, denied['status']), (4, 'BLOCKED'), denied)
+        self.assertEqual([r['reason'] for r in refusals], ['OPERATION_TIME_EXHAUSTED'])
+        records = f.c.workers.records()
+        failed, = [w for w in records if w['purpose'] == 'product']
+        self.assertEqual((failed['purpose'], failed['phase']), ('product', 'SETTLED'))
+        facts = failed['attempt']['facts']
+        self.assertEqual([facts[k] for k in ('dispatch', 'stop', 'effect', 'outcome', 'verdict')],
+            ['NOT_DISPATCHED', 'NOT_STARTED', 'NONE', 'NOTRUN', None])
+        self.assertIsNone(f.product.record()['review'])
+        self.assertIsNone(f.product.record()['execution'][-1]['result'])
+        self.assertEqual([w for w in records if w['purpose'] != 'product'], workers)
+        self.assertEqual(len(f.requests), len(workers))
+        self.assertEqual(f.c.workers.role_usage(), roles)
+        task = f.c.memory.observation()['tasks'][key(f.c.task_id)]
+        assignment = task['assignments'][failed['assignment']['assignment_id']]
+        self.assertEqual((assignment['status'], assignment['result']), ('incomplete', None))
+        _, _, guard = f.c.guard._snapshot(f.c.task_id, failed['requirement'])
+        self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], 1)
+        old_clock = self.clock()
+        self.assertGreaterEqual(old_clock['charged_ms'], old_clock['allowance_ms'])
+        self.assertIsNone(old_clock['open'])
+        self.assertTrue(f.c.quiescent())
+
+        p = self.ok('task-time-preview', status='TASK_TIME_RESET_PROPOSED')
+        renewed = self.ok('reset-task-time', '--reviewed', p['approval'], '--authorize-memory-write',
+            status='TASK_TIME_RESET')
+        self.assertEqual(renewed['result']['before'], old_clock)
+        self.assertEqual(self.clock()['charged_ms'], 0)
+        self.reopen()
+        blocked, code = self.command('product-preview', '--for-operation', 'review')
+        self.assertEqual((code, blocked['status']), (4, 'BLOCKED'), blocked)
+        self.assertIn('Reconcile retained execution first', self.rejections[-1][2])
+        # Capture the internally issued approval in the fixture. The public
+        # preview above does not expose it for a stopped composed REVIEW.
+        self.assertIsNotNone(trace.review_approval)
+        self.ok('product-resume', '--for-operation', 'review', '--reviewed', trace.review_approval,
+            '--authorize-execution', status='PRODUCT_REVIEWED')
+        self.reopen()
+        records = f.c.workers.records()
+        successor, = [w for w in records if w['purpose'] == 'product' and w != failed]
+        self.assertCountEqual([w for w in records if w != successor], [*workers, failed])
+        self.assertEqual((successor['purpose'], successor['phase']), ('product', 'ACCOUNTED'))
+        self.assertEqual(successor['attempt']['predecessor'], failed['request']['id'])
+        self.assertEqual(successor['attempt']['logical_step'], failed['attempt']['logical_step'])
+        self.assertEqual(successor['attempt']['facts']['stop'], 'STOPPED')
+        self.assertTrue((f.runtime.directory / (successor['request']['id'] + '.stop.json')).exists())
+        _, _, guard = f.c.guard._snapshot(f.c.task_id, successor['requirement'])
+        self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], 2)
+        self.assertEqual(f.c.workers.role_usage(), {**roles, 'code_reviewers': roles['code_reviewers'] + 1})
+        self.assertEqual(len(f.requests), len(workers) + 1)
+        self.assertEqual((f.http.effects, f.http.server.mutations), (effects, mutations))
+        self.assertEqual(len(f.all_pulls), 1)
+        self.assertEqual((self.clock()['open'], self.clock()['waiting']), (None, None))
+        self.assertTrue(f.c.quiescent())
+        self.emit('REVIEW_RECOVERED', original_attempt=1, successor_attempt=2, launches=1,
+            effects=len(effects), forge_mutations=len(mutations), reviewer_roles=f.c.workers.role_usage()['code_reviewers'],
+            charged_ms=self.clock()['charged_ms'])
 
     def test_retained_pilot_recovery_private_plan_and_remaining_lifecycle(self):
         f = self.f

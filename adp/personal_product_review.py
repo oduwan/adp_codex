@@ -604,10 +604,10 @@ class ProductCoordinator(PersonalCoordinator):
                 if not failed and (review is None or changed_review or choices.reassess_review is not None):
                     if not permitted("REVIEW"):
                         return stop("NOT_DELEGATED", "REVIEW")
-                    proposal = f.execution_preview("REVIEW", reassess_review=choices.reassess_review)
-                    self._advance_stage(proposal["result"], choices, view["external"], binding, f.transport, revision, old)
-                    result = f.execute("REVIEW", reviewed=proposal["approval"], authorized="REVIEW" in choices.operations,
-                        reassess_review=choices.reassess_review, _lease=lease)
+                    result = f._execute_review_stage(authorized="REVIEW" in choices.operations,
+                        reassess_review=choices.reassess_review, _lease=lease,
+                        validate=lambda proposal: self._advance_stage(
+                            proposal, choices, view["external"], binding, f.transport, revision, old))
                     reached_stage("REVIEW", result)
                     failed = f.correction_feedback() is not None
                     if not failed and result["status"] != "PRODUCT_REVIEWED":
