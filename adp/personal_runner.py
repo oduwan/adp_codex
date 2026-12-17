@@ -2615,6 +2615,10 @@ class PersonalCoordinator:
                 "elapsed_seconds": retained["elapsed_seconds"] if retained else None,
                 "samples": retained["samples"] if retained else None, "payload_bytes": retained["payload_bytes"] if retained else None,
                 "permission_to_continue": "NOT_GRANTED_BY_RESULT"})
+            if settled_failure:
+                facts = worker['attempt']['facts']
+                workers[-1]['settled_attempt'] = {name: facts[name] for name in
+                    ('dispatch', 'stop', 'effect', 'outcome', 'verdict')}
             if running and status == "ACTIVE_RESERVATION":
                 status = "RUNNING"
         code_review = "NOT_RECORDED"

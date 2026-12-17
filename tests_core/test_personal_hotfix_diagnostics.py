@@ -22,6 +22,50 @@ import test_lifecycle_consumers as consumers
 
 
 class DiagnosticRetentionTests(unittest.TestCase):
+    def test_product_stop_uncertainty_keeps_the_original_causal_refusal(self):
+        from adp.personal_product import PersonalProduct
+        from adp.personal_storage import PersonalBlocked
+        from adp.runtime_limits import BudgetRefusal
+        product = PersonalProduct.__new__(PersonalProduct)
+        product.record = lambda: {'correction': {}}
+        cause = BudgetRefusal('OPERATION_TIME_EXHAUSTED', 'fixture refusal')
+        stop = PersonalBlocked('WORKER_STOP_UNCONFIRMED', 'fixture stop uncertainty')
+        with patch.object(product, 'correct', side_effect=cause), \
+                patch.object(product, 'c', SimpleNamespace(stop_workers=lambda: self.raise_error(stop)), create=True):
+            with self.assertRaises(PersonalBlocked) as caught:
+                product._execute_selected('CORRECT', {}, '')
+        self.assertEqual(caught.exception.reason, 'WORKER_STOP_UNCONFIRMED')
+        self.assertIs(caught.exception.__cause__, cause)
+        self.assertEqual(causal_details(caught.exception)['reason'], 'OPERATION_TIME_EXHAUSTED')
+
+    @staticmethod
+    def raise_error(error):
+        raise error
+
+    def test_compact_totals_survive_request_detail_truncation(self):
+        from adp.runtime_limits import reached, request_observation
+        names = ('personal.advance_preview', 'product.proposed', 'product.intent',
+                 'product.execution_preview', 'network', 'personal.worker_admission')
+        with TemporaryDirectory() as root, capture_measurements() as capture:
+            state = Path(root)
+            for name in names:
+                with operation_scope(RuntimeSettings(), name=name) as budget:
+                    for _ in range(32):
+                        with request_observation('GET', '/repos/fixture/project/issues/1'):
+                            deadline = budget.request_deadline()
+                            budget.transport_calls += 1
+                            for _ in range(12):
+                                reached('transport.entered', deadline=deadline)
+            result = _retain_measurements(SimpleNamespace(state=state), capture, 1, command='advance')
+            document = json.loads((state/'runtime-diagnostics.json').read_bytes())
+            self.assertTrue(result['truncated'])
+            self.assertGreater(document['operations_dropped'], 0)
+            self.assertEqual(document['operation_summaries_dropped'], 0)
+            self.assertEqual([r['name'] for r in document['operation_summaries']], list(names))
+            self.assertTrue(all(r['transport_calls'] == r['request_attempts'] == 32
+                                for r in document['operation_summaries']))
+            self.assertNotIn('/repos/fixture/project', json.dumps(document))
+
     def test_budget_and_guard_labels_identify_their_actual_boundary(self):
         from adp.guard import GuardRefusal
         from adp.guard_types import Decision, DecisionKind

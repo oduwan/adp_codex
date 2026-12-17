@@ -1045,7 +1045,7 @@ class PersonalWorkers:
         require(source_seal(workspace) == predecessor["result_source"] and admin_seal(workspace) == predecessor["result_admin"],
                 "Retained partial output changed; never overwrite user edits")
 
-    def execute(self, purpose, context, workspace, *, deadline=None, execution=None):
+    def execute(self, purpose, context, workspace, *, deadline=None, execution=None, _dispatch_fence=None):
         try:
             self.c.live()
             require(purpose in ROLES and type(self.c.runtime) is CodexExecRuntime, "Unsupported personal worker/runtime")
@@ -1204,6 +1204,14 @@ class PersonalWorkers:
                     owned_paths = tuple(self.c.personal.plan["paths"]) if purpose == "develop" else ()
                     prepared = self.c.runtime.prepare_dispatch(request, bound, owned_paths=owned_paths)
                     require(prepared is not None, "Original native preparation needs factual settlement")
+                if _dispatch_fence is not None:
+                    require(purpose == 'product' and 'attempt' in row and execution is not None,
+                            'Product recovery dispatch needs its original attempt')
+                    try:
+                        _dispatch_fence()
+                    except ADPError:
+                        self.settle_failure(row)
+                        raise
                 row["phase"] = "SUBMITTED"
                 self.save(row)
                 actual = (self.c.runtime.dispatch(request, dispatch_clock=row["attempt"]["dispatch_clock"], prepared=prepared, owned_paths=owned_paths)

@@ -402,7 +402,8 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
         # strings, endpoints, Worker content and credentials are never copied.
         names = {"network", "network.request", "network.inspect_ref", "network.upload", "http.request", "discovery", "enrollment.selection",
             "forge.inventory", "forge.observe", "forge.submit", "project.validation_observation",
-            "personal.validation_admission", "product.review_admission", "personal.advance_preview", "backup.export"}
+            "personal.validation_admission", "personal.worker_admission", "personal.continuation_admission",
+            "product.review_admission", "personal.advance_preview", "backup.export"}
         names.update("publication." + n for n in ("proposed", "preview", "publish", "status"))
         names.update("product." + n for n in ("proposed", "intent", "execution_preview", "execute_ci", "status",
             "report_preview", "report_observation", "report", "report_status"))
@@ -461,7 +462,11 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
             truncated |= len(raw["request_latencies_seconds"]) > 256 or len(row["work"]) != len(raw["work"])
             truncated |= bool(raw["refusals_dropped"])
             records.append(row)
+        summary_fields = ('name', 'outcome', 'wall_seconds', 'request_attempts', 'transport_calls',
+            'operation_allowance_seconds', 'operation_remaining_seconds', 'terminal_cause')
+        summaries = [{k: row[k] for k in summary_fields} for row in records]
         body = {"schema_version": 1, "invocation_wall_excluding_retention_seconds": number(elapsed), "operations": records,
+            "operation_summaries": summaries, "operation_summaries_dropped": number(capture['dropped']),
             "command": command if command in ACTIONS + ADVANCE + PUBLICATION + PRODUCT + TRACK else "UNKNOWN",
             "truncated": truncated, "operations_dropped": number(capture["dropped"]), "recording_errors": number(capture["errors"]),
             "qualification": "NOT_CLAIMED",

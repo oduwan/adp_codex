@@ -160,6 +160,92 @@ class PersonalProduct:
         return self.retained_record(self.c, _observed=_observed)
 
     @staticmethod
+    def settled_review(c, row, observed, *, workers=None):
+        """Select the exact cold successor subject from authenticated nonlaunch facts."""
+        if not c.recoverable() or c.personal.plan['execution_semantics']['version'] != 3 or row is None:
+            return None
+        pending = [e for e in row['execution'] if e['phase'] not in ('COMPLETE', 'INTERRUPTED')]
+        if len(pending) != 1 or pending[0] is not row['execution'][-1]:
+            return None
+        entry = pending[0]
+        view, reservation = entry['view'], entry['reservation']
+        if view['operation'] != 'REVIEW' or entry['phase'] != 'PREPARED' or entry['result'] is not None or not reservation:
+            return None
+        task = observed['tasks'][key(c.task_id)]
+        worker = c.worker(reservation['request_id'], _records=workers)
+        facts = worker.get('attempt', {}).get('facts')
+        if (worker['purpose'] != 'product' or worker['phase'] != 'SETTLED' or facts is None
+                or tuple(facts[k] for k in ('dispatch', 'stop', 'effect', 'outcome', 'verdict', 'risk'))
+                != ('NOT_DISPATCHED', 'NOT_STARTED', 'NONE', 'NOTRUN', None, None)):
+            return None
+        item = c.guard._get(observed['state'], task, worker['requirement'])
+        last = item['last'] or {}
+        settlement = last.get('settlement', {})
+        lineage = settlement.get('lineage', {})
+        roster = c.workers.records() if workers is None else workers
+        require(observed['local_owner'] and PersonalProduct.review_binding(worker) == reservation
+                and view['setup'] == c.personal.intent['approval']
+                and view['generation'] == worker['request']['generation'] == observed['state']['generation']
+                and view['revision'] == worker['request']['revision'] == task['source_revision']
+                and view['pull'] == row['pull'] == worker['context']['pull']
+                and view['validation'] == worker['context']['validation_binding']
+                and view.get('reassessment') == worker['context'].get('reassessment')
+                and (view.get('reassessment') is None or view['reassessment']['request_id'] == row['review'])
+                and item['active'] is None and last.get('context') == c.guard._context(observed['state'], task)
+                and last['action']['hypothesis'] == 'worker:' + worker['request']['id']
+                and settlement.get('facts') == facts and settlement.get('accepted') is False
+                and lineage.get('logical_step') == facts['logical_step']
+                and c.workers.physical_tail([w for w in roster if w['purpose'] == 'product'
+                    and w['context'] == worker['context']]) == worker
+                and c.workers.settled(worker, _observed=observed), "Original Product nonlaunch ownership changed")
+        from .guard import MAX_STEP_ATTEMPTS
+        from .personal_storage import PersonalBlocked
+        if lineage['ordinal'] >= MAX_STEP_ATTEMPTS:
+            raise PersonalBlocked('PROGRESS_GUARD_STOPPED', 'Original Product physical attempts exhausted',
+                subreason='OPERATOR_DECISION_REQUIRED')
+        if c.workers.role_usage(roster, _observed=observed)['code_reviewers'] >= c.personal.plan['window']['code_reviewers']:
+            raise PersonalBlocked('PERSONAL_ROLE_BUDGET_EXHAUSTED', 'Original Product role budget exhausted',
+                subreason='ROLE_BUDGET_EXHAUSTED')
+        return {'request_id': worker['request']['id'], 'attempt': lineage['ordinal'], 'logical_step': facts['logical_step'],
+                'binding': digest({'entry': entry, 'worker': worker, 'settlement': settlement})}
+
+    def _recover_review(self, subject, *, validate, reassess_review, _lease):
+        """Enter the existing physical owner under the newly reviewed advance."""
+        require(_lease is not None, 'Product recovery requires the owning advance')
+        with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory):
+            current = self.c.live()
+            row = self.record(_observed=current)
+            require(subject is not None and subject == self.settled_review(self.c, row, current),
+                    'Original Product nonlaunch changed')
+            entry = row['execution'][-1]
+            with self.service.bounded(name='product.execution_preview'):
+                self.c.prepare_task_clock()
+                proposal = self._execution_preview('REVIEW', reassess_review=reassess_review, _recovering=True)
+            validate(proposal['result'])
+            view, original = proposal['result'], entry['view']
+            material = ('setup', 'revision', 'source_ref', 'source_tree', 'generation', 'administration',
+                        'facts', 'pull', 'validation', 'review_binding', 'reassessment', 'runtime_limits',
+                        'original_relation_delta')
+            require(all(view.get(name) == original.get(name) for name in material)
+                    and proposal['binding'] == entry['binding'] == self.transport.credential_binding,
+                    'Current Product material differs from the original nonlaunch')
+            current = self.c.live()
+            require(view['checkpoint'] == current['checkpoint'] and view['journal'] == digest(self.record(_observed=current))
+                    and view['workers'] == digest(self.c.workers.records())
+                    and view['issued_at'] <= self.clock() < view['expires_at'], 'Product recovery proposal changed or expired')
+
+            def dispatch_fence():
+                from .runtime_limits import causal_require
+                self.c.live()
+                now = self.clock()
+                causal_require(view['issued_at'] <= now < view['expires_at'], 'Current Product recovery consent expired',
+                    reason='CONSENT_EXPIRED', phase='ADMISSION', clock='CONSENT_UTC', invariant='CONSENT_VALIDITY')
+                require(proposal['binding'] == self.transport.credential_binding, 'Current Product recovery credential changed')
+
+            with consent_scope(view):
+                return self._execute_selected('REVIEW', entry, entry['approval'], _dispatch_fence=dispatch_fence)
+
+    @staticmethod
     def save_record(c, row):
         from .personal_read_frame import forbid_writes
         forbid_writes()
@@ -1054,9 +1140,26 @@ class PersonalProduct:
 
     def create_pr(self, **choices):
         """One actual PR operation and its existing optional post-accounting hook."""
+        return self._create_pr(lambda: self.intent('PR', **choices), reconcile_only=choices.get('reconcile_only', False))
+
+    def _create_pr_stage(self, *, validate, _lease, title, body, **choices):
+        require(_lease is not None, 'Composed PR requires the advance lease')
+        with invocation_lock(self.c.memory.control, lease=_lease):
+            row = self.record()
+            fresh = self.c.recoverable() and (row is None or not row['intents'] and row['pull'] is None)
+            original = {} if fresh else None
+            proposal = self.proposed('PR', title=title, body=body, _original=original, _lease=_lease)
+            journal = digest(self.record()) if fresh else None
+            validate(proposal['result'])
+            if not fresh:
+                return self.create_pr(reviewed=proposal['approval'], title=title, body=body, _lease=_lease, **choices)
+            return self._create_pr(lambda: self._intent('PR', reviewed=proposal['approval'], title=title, body=body,
+                _lease=_lease, _staged=(proposal, original, journal), **choices))
+
+    def _create_pr(self, execute, *, reconcile_only=False):
         prior = (self.record() or {}).get("pull")
-        result = self.intent("PR", **choices)
-        if (prior is None and not choices.get("reconcile_only", False)
+        result = execute()
+        if (prior is None and not reconcile_only
                 and result["status"] == "PR_PRESENT" and result.get("accounting") == "RECORDED"):
             from .backup import personal as export
             backup = export(self.c, "PR_OPEN")
@@ -1064,11 +1167,19 @@ class PersonalProduct:
                 result["backup"] = backup
         return result
 
-    @network_operation("product.intent")
-    @historical_operation
     def intent(self, operation, *, reviewed, authorized, authorize_memory, assume_quiescence, confirm_rules,
                title=None, body=None, method=None, delegate=False, accept_envelope=False, accept_plan_unavailable=False,
                reconcile_only=False, _lease=None):
+        return self._intent(operation, reviewed=reviewed, authorized=authorized, authorize_memory=authorize_memory,
+            assume_quiescence=assume_quiescence, confirm_rules=confirm_rules, title=title, body=body, method=method,
+            delegate=delegate, accept_envelope=accept_envelope, accept_plan_unavailable=accept_plan_unavailable,
+            reconcile_only=reconcile_only, _lease=_lease)
+
+    @network_operation('product.intent')
+    @historical_operation
+    def _intent(self, operation, *, reviewed, authorized, authorize_memory, assume_quiescence, confirm_rules,
+                title=None, body=None, method=None, delegate=False, accept_envelope=False, accept_plan_unavailable=False,
+                reconcile_only=False, _lease=None, _staged=None):
         require(reconcile_only is True and authorize_memory is True
                 or not reconcile_only and authorized is True and authorize_memory is True and assume_quiescence is True and confirm_rules is True,
                 "Separate exact operator effect, memory migration, project rules and quiescence approvals required")
@@ -1114,8 +1225,22 @@ class PersonalProduct:
                         and self.c.record()["coordination"] is None, "Observe original effect only; no replacement authorization")
             retained = old is not None
             if old is None or durable:
-                proposed = self.proposed(operation, approved=reviewed, title=title, body=body, method=method, delegate=delegate,
-                    _original=original,_lease=lease)
+                if _staged is None:
+                    proposed = self.proposed(operation, approved=reviewed, title=title, body=body, method=method, delegate=delegate,
+                        _original=original,_lease=lease)
+                else:
+                    proposed, original, journal = _staged
+                    observed = self.c.live()
+                    v = proposed['result']
+                    require(operation == 'PR' and _lease is not None and durable and old is None and not previous
+                        and v['operation'] == 'PR' and (v['title'], v['body']) == (title, body)
+                        and v['checkpoint'] == observed['checkpoint'] and v['generation'] == observed['state']['generation']
+                        and v['runtime_limits'] == self.service.limits.values()
+                        and journal == digest(self.record(_observed=observed))
+                        and v['original_observation'] == original['observations']
+                        and v['issued_at'] <= self.clock() < v['expires_at']
+                        and proposed['binding'] == self.transport.credential_binding
+                        and reviewed == self.token(v, proposed['binding'], durable=True), 'PR proposal changed')
                 require(proposed["approval"] == reviewed and proposed.get("result") is not None, "Product proposal changed")
                 require("plan_disabled_rules_assent" not in proposed["result"] or accept_plan_unavailable is True,
                         "PLAN_UNAVAILABLE: separately accept this exact operation's plan-disabled rules warrant")
@@ -1366,9 +1491,14 @@ class PersonalProduct:
         execution = next((r for r in reversed(row["execution"]) if r["view"]["operation"] == "CI"), None)
         return tuple(typed(RequiredCheck, c) for c in execution["checks"]) if execution is not None else ()
 
+    def execution_preview(self, operation, *, approved=None, accept_native=False, confirm_no_checks=False, reassess_review=None, _checkpoint=None):
+        return self._execution_preview(operation, approved=approved, accept_native=accept_native,
+            confirm_no_checks=confirm_no_checks, reassess_review=reassess_review, _checkpoint=_checkpoint)
+
     @network_operation("product.execution_preview")
     @historical_operation
-    def execution_preview(self, operation, *, approved=None, accept_native=False, confirm_no_checks=False, reassess_review=None, _checkpoint=None):
+    def _execution_preview(self, operation, *, approved=None, accept_native=False, confirm_no_checks=False,
+                           reassess_review=None, _checkpoint=None, _recovering=False):
         require(operation in ("CI", "REVIEW", "CORRECT"), "Unsupported one-issue execution")
         require(reassess_review is None or operation == "REVIEW", "Reassessment requires explicit REVIEW")
         self.predecessors()
@@ -1398,7 +1528,7 @@ class PersonalProduct:
                 if not github_ci_required(self.personal.plan):
                     require(latest["native_policy"] == facts["policy"]["digest"], "Native policy changed; reassess approved review scope")
                 if reassess_review is not None:
-                    reassessment = self.reassessment(reassess_review, proposing=True)
+                    reassessment = self.reassessment(reassess_review, proposing=not _recovering)
             if operation == "CORRECT":
                 require(self.correction_feedback() is not None, "Only actual in-scope failure/rejection permits correction")
             observed = self.c.memory.observation()
@@ -1528,7 +1658,7 @@ class PersonalProduct:
             with consent_scope(entry["view"]):
                 return self._execute_selected(operation, entry, reviewed, _admitted=admitted)
 
-    def _execute_selected(self, operation, entry, reviewed, *, _admitted=False):
+    def _execute_selected(self, operation, entry, reviewed, *, _admitted=False, _dispatch_fence=None):
         if operation == "CI":
             if entry["phase"] == "PREPARED" and not _admitted:
                 self.local()
@@ -1536,6 +1666,7 @@ class PersonalProduct:
             require(entry["view"]["revision"] == self.c.revision(), "Original CI consent source changed")
             result = self.observe_ci(entry)
         else:
+            original_failure = None
             try:
                 if operation == "REVIEW":
                     require(entry["view"]["revision"] == self.c.revision(), "Original review consent source changed")
@@ -1544,7 +1675,8 @@ class PersonalProduct:
                         require(self.facts() == entry["view"]["facts"], "Current product policy or base changed")
                         self.pull(expected_base=entry["view"]["facts"]["base_sha"])
                     require(self.validation_binding() == entry["view"]["validation"], "Approved CI binding changed")
-                    worker = self.c.resume_product_review(entry)
+                    worker = (self.c.resume_product_review(entry) if _dispatch_fence is None else
+                        self.c.resume_product_review(entry, _dispatch_fence=_dispatch_fence))
                     if worker is None:
                         if not _admitted:
                             with self.service.bounded():
@@ -1581,8 +1713,16 @@ class PersonalProduct:
                             self.local()
                             self.original()
                     result = self.correct(entry)
+            except (ADPError, OSError) as error:
+                original_failure = error
+                raise
             finally:
-                self.c.stop_workers()
+                try:
+                    self.c.stop_workers()
+                except (ADPError, OSError) as stop_failure:
+                    if original_failure is not None:
+                        raise stop_failure from original_failure
+                    raise
         row = self.record()
         retained = next(r for r in row["execution"] if r["approval"] == reviewed)
         retained.update(phase="COMPLETE", result=result); self.save(row)

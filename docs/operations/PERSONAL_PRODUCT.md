@@ -102,6 +102,23 @@ ADP never executes or changes target CI.
 
 ## Bounded correction and durable recovery
 
+After a positively settled Product nonlaunch, `product-preview --for-operation review`
+can propose a single physical successor. Its public `product_recovery` identifies
+the retained request and ordinal. Answer with `product-resume --for-operation
+review --reviewed TOKEN --authorize-execution`. An explicit REVIEW-only advance
+offers the same decision. For an enrollment that needs ordinary continuation,
+first follow the `CONTINUATION_PROPOSED` and ordinary `resume` decisions. The new
+REVIEW decision revalidates the original source, scope, PR, policy and actual
+nonlaunch under a current machine grant. It preserves the original consent as
+evidence, the physical lineage, and the original allowances. Use the same
+explicit reassessment selector if the stopped operation had one.
+
+If the cumulative task allowance is exhausted, a separately approved
+`task-time-preview` and `reset-task-time --reviewed TOKEN --authorize-memory-write`
+can renew the stopped task clock. Obtain a fresh REVIEW decision afterwards.
+Check `product-status` for the retained result. Unresolved effects, missing
+stop evidence, changed material and exhausted physical attempts block recovery.
+
 Actual failed checks/rejected review are same-ticket feedback. Use
 `product-preview --for-operation correct` and its authorized `product-resume`.
 Original scope, paths, task, role counts and expiry remain. Protocol-2 Product

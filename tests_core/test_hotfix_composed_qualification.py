@@ -43,7 +43,6 @@ class ProductReadTrace:
         self.at_ms = int(time.monotonic() * 1000)
         self.calls = []
         self.proposals = []
-        self.review_approval = None
         self.decision = None
         self.proposal = None
         self.mutations = 0
@@ -52,6 +51,8 @@ class ProductReadTrace:
         self.inside_request = False
         self.discovery_reads = 0
         self.review_budget_ms = None
+        self.dispatch_clock = None
+        self.native_elapsed_ms = None
 
     @contextmanager
     def capture(self, runtime):
@@ -59,7 +60,8 @@ class ProductReadTrace:
         read_discovery = self.http.f.transport.get
         dispatch = runtime.dispatch
         wait = runtime.wait
-        create = PersonalProduct.create_pr
+        create_name = '_create_pr' if hasattr(PersonalProduct, '_create_pr') else 'create_pr'
+        create = getattr(PersonalProduct, create_name)
         pr = PersonalProduct._proposed
         execution = PersonalProduct.execution_preview
         # The real supervisor runs in a child. Give it the same clock origin
@@ -74,6 +76,7 @@ class ProductReadTrace:
 
         def launch(worker, **kwargs):
             clock.write_text(str(self.at_ms))
+            self.dispatch_clock = kwargs.get('dispatch_clock')
             with patch.object(runtime, 'supervisor', shim):
                 return dispatch(worker, **kwargs)
 
@@ -81,7 +84,9 @@ class ProductReadTrace:
             result = wait(request_id)
             receipt = runtime.directory / (request_id + '.stop.json')
             if receipt.exists():
-                self.at_ms = max(self.at_ms, json.loads(receipt.read_bytes())['capture']['stopped_ms'])
+                stopped = json.loads(receipt.read_bytes())['capture']['stopped_ms']
+                self.native_elapsed_ms = stopped - self.dispatch_clock['started_ms']
+                self.at_ms = max(self.at_ms, stopped)
             return result
 
         def record(kind, operand):
@@ -117,8 +122,8 @@ class ProductReadTrace:
                 if not read:
                     self.mutations += 1
 
-        def created(owner, **kwargs):
-            result = create(owner, **kwargs)
+        def created(owner, *args, **kwargs):
+            result = create(owner, *args, **kwargs)
             task = owner.c.memory.observation()['tasks'][key(owner.c.task_id)]
             self.review_budget_ms = owner.guard._task_remaining(task, require_active=True)
             return result
@@ -129,10 +134,7 @@ class ProductReadTrace:
                 self.proposal = (operation, 'reconstructed' if kwargs.get('approved') else 'initial')
                 start = len(self.calls)
                 try:
-                    result = function(owner, operation, **kwargs)
-                    if operation == 'REVIEW':
-                        self.review_approval = result['approval']
-                    return result
+                    return function(owner, operation, **kwargs)
                 finally:
                     self.proposals.append((*self.proposal, len(self.calls) - start))
                     self.proposal = earlier
@@ -142,7 +144,7 @@ class ProductReadTrace:
                 patch.object(self.http, 'request', count), \
                 patch.object(self.http.f.transport, 'get', discovery), \
                 patch.object(runtime, 'dispatch', launch), patch.object(runtime, 'wait', finish), \
-                patch.object(PersonalProduct, 'create_pr', created), \
+                patch.object(PersonalProduct, create_name, created), \
                 patch.object(PersonalProduct, '_proposed', proposal(pr)), \
                 patch.object(PersonalProduct, 'execution_preview', proposal(execution)):
             yield
@@ -258,9 +260,9 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         options = ('--allow-operation', 'PR', '--allow-operation', 'REVIEW', '--stop-after', 'REVIEW',
             '--title', self.title, '--body', self.body, '--accept-plan-unavailable', *self.effect)
         with trace.capture(f.runtime):
-            # H11 uses 98 timed calls through PR accounting in this script.
+            # H12 uses 79 timed calls through PR accounting in this script.
             # Leave the same 171.657 s as the pilot at the REVIEW boundary.
-            self.spend_until(trace, 98 * trace.request_ms + 171657)
+            self.spend_until(trace, 79 * trace.request_ms + 171657)
             before = self.clock()['charged_ms']
             trace.decision = 'preview'
             p = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
@@ -273,6 +275,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.assertEqual((code, result['status']), (0, 'PRODUCT_REVIEWED'), (result, self.rejections[-3:]))
         self.assertAlmostEqual(trace.review_budget_ms, 171657, delta=1)
         self.assertEqual([p[:2] for p in trace.proposals if p[0] == 'REVIEW'], [('REVIEW', 'initial')])
+        self.assertEqual([p for p in trace.proposals if p[0] == 'PR'], [('PR', 'initial', 18)])
         self.assertTrue(any(row['operation'] == 'personal.worker_admission' for row in trace.evidence()))
         self.assertEqual([stage['stage'] for stage in result['stages']], ['PR', 'REVIEW'])
         records = f.c.workers.records()
@@ -409,12 +412,16 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             charged_ms=self.clock()['charged_ms'], refusals=refusals, blockers=denied['blockers'])
         self.assertEqual((code, denied['status']), (4, 'BLOCKED'), denied)
         self.assertEqual([r['reason'] for r in refusals], ['OPERATION_TIME_EXHAUSTED'])
+        self.assertEqual(denied['blockers'][0]['cause'], refusals[0])
         records = f.c.workers.records()
         failed, = [w for w in records if w['purpose'] == 'product']
         self.assertEqual((failed['purpose'], failed['phase']), ('product', 'SETTLED'))
         facts = failed['attempt']['facts']
         self.assertEqual([facts[k] for k in ('dispatch', 'stop', 'effect', 'outcome', 'verdict')],
             ['NOT_DISPATCHED', 'NOT_STARTED', 'NONE', 'NOTRUN', None])
+        published, = [w for w in denied['result']['workers'] if w['role'] == 'product']
+        self.assertEqual(published['settled_attempt'], {k: facts[k] for k in
+            ('dispatch', 'stop', 'effect', 'outcome', 'verdict')})
         self.assertIsNone(f.product.record()['review'])
         self.assertIsNone(f.product.record()['execution'][-1]['result'])
         self.assertEqual([w for w in records if w['purpose'] != 'product'], workers)
@@ -430,19 +437,30 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.assertIsNone(old_clock['open'])
         self.assertTrue(f.c.quiescent())
 
+        f.now += 10000  # Expire the original machine window and Product consent.
+        exhausted, code = self.command('product-preview', '--for-operation', 'review')
+        self.assertEqual((code, exhausted['blockers'][0]['code']), (4, 'TASK_TIME_EXHAUSTED'), exhausted)
         p = self.ok('task-time-preview', status='TASK_TIME_RESET_PROPOSED')
         renewed = self.ok('reset-task-time', '--reviewed', p['approval'], '--authorize-memory-write',
             status='TASK_TIME_RESET')
         self.assertEqual(renewed['result']['before'], old_clock)
         self.assertEqual(self.clock()['charged_ms'], 0)
         self.reopen()
-        blocked, code = self.command('product-preview', '--for-operation', 'review')
-        self.assertEqual((code, blocked['status']), (4, 'BLOCKED'), blocked)
-        self.assertIn('Reconcile retained execution first', self.rejections[-1][2])
-        # Capture the internally issued approval in the fixture. The public
-        # preview above does not expose it for a stopped composed REVIEW.
-        self.assertIsNotNone(trace.review_approval)
-        self.ok('product-resume', '--for-operation', 'review', '--reviewed', trace.review_approval,
+        recovery = self.ok('product-preview', '--for-operation', 'review', status='ADVANCE_PROPOSED')
+        self.assertEqual(recovery['result']['product_recovery']['request_id'], failed['request']['id'])
+        # A second fixture-only reset deliberately invalidates this exact H12
+        # decision. Rejected replay must never recreate its pending response.
+        p = self.ok('task-time-preview', status='TASK_TIME_RESET_PROPOSED')
+        self.ok('reset-task-time', '--reviewed', p['approval'], '--authorize-memory-write', status='TASK_TIME_RESET')
+        before_replay = self.clock()
+        for _ in range(2):
+            replay, code = self.command('product-resume', '--for-operation', 'review', '--reviewed',
+                recovery['approval'], '--authorize-execution')
+            self.assertEqual((code, replay['status']), (4, 'BLOCKED'), replay)
+            self.assertEqual(self.clock(), before_replay)
+            self.assertEqual(len(f.requests), len(workers))
+        recovery = self.ok('product-preview', '--for-operation', 'review', status='ADVANCE_PROPOSED')
+        self.ok('product-resume', '--for-operation', 'review', '--reviewed', recovery['approval'],
             '--authorize-execution', status='PRODUCT_REVIEWED')
         self.reopen()
         records = f.c.workers.records()

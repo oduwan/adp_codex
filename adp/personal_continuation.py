@@ -192,8 +192,13 @@ def _subject(c, *, _fence=True, _clock=False):
             continue
         if name == "product.json":
             from .personal_product import PersonalProduct
-            private = PersonalProduct.retained_record(c)
-        require(all(e["phase"] in ("COMPLETE", "INTERRUPTED") for e in private.get("execution", [])), "Reconcile retained execution first")
+            private = PersonalProduct.retained_record(c, _observed=observed)
+            if any(e['phase'] not in ('COMPLETE', 'INTERRUPTED') for e in private['execution']):
+                require(PersonalProduct.settled_review(c, private, observed, workers=workers) is not None,
+                        'Reconcile retained execution first')
+        else:
+            require(all(e['phase'] in ('COMPLETE', 'INTERRUPTED') for e in private.get('execution', [])),
+                    'Reconcile retained execution first')
         intents = private.get("intents", [])
         if name == "publication.json":
             from .personal_publication import PersonalPublication

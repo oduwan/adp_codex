@@ -151,9 +151,6 @@ class ProductCoordinator(PersonalCoordinator):
         require(self.memory.observation()["checkpoint"] == checkpoint, "Advance canonical subject changed")
         retained = {name: digest(read_private(self.personal.state / name, optional=True))
             for name in ("product.json", "publication.json", "report.json", "track-link.json", "next-intent.json")}
-        if choices.reassess_review is not None:
-            require(getattr(self, "product", None) is not None, "Current Product Review required")
-            self.product.reassessment(choices.reassess_review, proposing=True)
         view = {"invocation": invocation, "selection": selected, "external": external, "retained": retained,
             "original": current_work, "original_witness": digest(self.personal.intent["original"]),
             "governance": self.personal.intent["governance"],
@@ -162,6 +159,23 @@ class ProductCoordinator(PersonalCoordinator):
             "report_rule": "Existing PersonalReport accepted-completion summary, original Issue target only; no closure/edit",
             "future_source": "Only the exact independently reviewed source produced by this admitted RUN/CORRECT",
             "acceptance": "Separate actual observed completion token required", "successor": "Separate exact NEXT/setup tokens; no child Worker"}
+        product = getattr(self, 'product', None)
+        if _consent is not None and type(product) is PersonalProduct:
+            observed = self.memory.observation()
+            row = product.record(_observed=observed)
+            recovery = product.settled_review(self, row, observed)
+            if recovery is not None:
+                original = row['execution'][-1]
+                require(choices.operations == ('REVIEW',) and choices.stop_after == 'REVIEW'
+                        and choices.reassess_review == (original['view'].get('reassessment') or {}).get('request_id'),
+                        'Select REVIEW alone for the original Product nonlaunch')
+                require(binding == original['binding'] and old == original['view']['revision']
+                        and all(external[k] == original['view']['facts'][k] for k in ('base_ref', 'base_sha', 'policy')),
+                        'Current Product material differs from the original nonlaunch')
+                view['product_recovery'] = recovery
+        if choices.reassess_review is not None:
+            require(product is not None, 'Current Product Review required')
+            product.reassessment(choices.reassess_review, proposing='product_recovery' not in view)
         if _consent is not None:
             from .personal_continuation import _subject
             _, subject = _subject(self, _fence=False, _clock=True)
@@ -375,12 +389,25 @@ class ProductCoordinator(PersonalCoordinator):
                     pending = self.memory.observation()['tasks'][key(self.task_id)]['execution_clock']['waiting']
                     require(pending is None or pending['choice'].get('operation') == 'advance',
                         'Answer the pending ordinary execution decision before resolution advance')
+                durable = self._durable_advance(choices)
+                choice = self._advance_choice() if durable else None
+                decision = reviewed.removeprefix('personal-advance:') if durable and type(reviewed) is str else None
+                if decision is not None and choices.operations == ('REVIEW',) and choices.stop_after == 'REVIEW':
+                    from .personal_product import PersonalProduct
+                    observed = self.memory.observation()
+                    clock = observed['tasks'][key(self.task_id)]['execution_clock']
+                    consumed = ((clock['last'] or {}).get('decision') or {}).get('decision')
+                    if clock['open'] is None and clock['waiting'] is None and consumed == decision:
+                        row = PersonalProduct.retained_record(self, _observed=observed)
+                        require(not row or not row['execution'] or row['execution'][-1]['phase'] != 'COMPLETE',
+                                'Original REVIEW decision was consumed; observe its retained result')
+                failure = None
+                bound = None
                 try:
-                    durable = self._durable_advance(choices)
                     if durable:
                         from .personal_continuation import _revalidate, _subject, machine_admission
-                        decision = reviewed.removeprefix('personal-advance:')
-                        bound = _revalidate(self, decision, self._advance_choice())
+                        require(decision is not None, 'Exact advance approval required')
+                        bound = _revalidate(self, decision, choice)
                         clock = self.memory.observation()['tasks'][key(self.task_id)]['execution_clock']
                         consent = self.personal.grant
                         old_state, old_tasks = self.memory._read_ref(consent['checkpoint'])
@@ -401,16 +428,22 @@ class ProductCoordinator(PersonalCoordinator):
                             from .personal_product import PersonalProduct
                             PersonalProduct(self, transport=transport)
                     result = self._advance_selected(choices, view, binding, lease, transport)
-                    if durable:
+                    if durable and view.get('product_recovery') is None:
                         from .personal_continuation import _park_refusal
-                        _park_refusal(self, decision, self._advance_choice())
-                except (ADPError, OSError):
-                    if self._durable_advance(choices):
+                        _park_refusal(self, decision, choice)
+                except (ADPError, OSError) as error:
+                    failure = error
+                    if bound is not None:
                         from .personal_continuation import _park_refusal
-                        _park_refusal(self, reviewed.removeprefix('personal-advance:'), self._advance_choice(), _lease=lease)
+                        _park_refusal(self, decision, choice, _lease=lease)
                     raise
                 finally:
-                    self.stop_workers()
+                    try:
+                        self.stop_workers()
+                    except (ADPError, OSError) as stop_error:
+                        if failure is not None:
+                            raise stop_error from failure
+                        raise
             # NEXT owns its existing separate track/old-owner/child namespace path.
             # Never pass the old owning lease/view through that transition.
             if result["status"] == "NEXT_PROPOSED" and choices.next_reviewed is not None:
@@ -468,8 +501,14 @@ class ProductCoordinator(PersonalCoordinator):
         product = read_private(self.personal.state / "product.json", optional=True)
         if product is not None:
             product = PersonalProduct.retained_record(self)
-        retained = [{"approval": e["approval"], "operation": e["view"]["operation"], "phase": e["phase"]}
-            for e in product["execution"] if e["phase"] not in ("COMPLETE", "INTERRUPTED")] if product else []
+        recovery = view.get('product_recovery')
+        incomplete = [e for e in product['execution'] if e['phase'] not in ('COMPLETE', 'INTERRUPTED')] if product else []
+        if recovery is not None:
+            require(choices.operations == ('REVIEW',) and through == 4
+                    and recovery == PersonalProduct.settled_review(self, product, observed),
+                    'Original Product nonlaunch changed before recovery')
+            incomplete = []  # settled_review proved the sole exact incomplete entry.
+        retained = [{"approval": e["approval"], "operation": e["view"]["operation"], "phase": e["phase"]} for e in incomplete]
         intents = list(product["intents"]) if product else []
         report = read_private(self.personal.state / "report.json", optional=True)
         publication = read_private(self.personal.state / "publication.json", optional=True)
@@ -509,6 +548,14 @@ class ProductCoordinator(PersonalCoordinator):
                 if recovering is not None and identifier == recovering["requirement"] and item["active"] is not None:
                     continue  # code_replan authenticated its live original permit; allocate no replacement.
                 self.allowed(identifier, _observed=observed)
+        if recovery is not None:
+            f = PersonalProduct(self, transport=transport)
+            revision = self.revision()
+            result = f._recover_review(recovery, reassess_review=choices.reassess_review, _lease=lease,
+                validate=lambda proposal: self._advance_stage(
+                    proposal, choices, view['external'], binding, f.transport, revision, revision))
+            reached_stage('REVIEW', result)
+            return stop(result['status'], result)
         if self.record() is None or self.record()["phase"] != "LOCAL_DRAFT_CODE_REVIEWED":
             if not permitted("RUN"):
                 return stop("NOT_DELEGATED", "RUN")
@@ -555,10 +602,9 @@ class ProductCoordinator(PersonalCoordinator):
             if row is None or row["pull"] is None:
                 if not permitted("PR"):
                     return stop("NOT_DELEGATED", "PR")
-                proposal = f.proposed("PR", title=choices.title, body=choices.body, _lease=lease)
-                self._advance_stage(proposal["result"], choices, view["external"], binding, f.transport, revision, old)
-                result = f.create_pr(reviewed=proposal["approval"], authorized="PR" in choices.operations,
-                    title=choices.title, body=choices.body, **effect)
+                result = f._create_pr_stage(authorized="PR" in choices.operations, title=choices.title, body=choices.body,
+                    validate=lambda proposal: self._advance_stage(
+                        proposal, choices, view["external"], binding, f.transport, revision, old), **effect)
                 reached_stage("PR", result)
                 if result["status"] != "PR_PRESENT" or result.get("accounting") != "RECORDED":
                     return stop(result["status"], result)
@@ -749,7 +795,7 @@ class ProductCoordinator(PersonalCoordinator):
                 and safety.approval == safety.guard.baseline == self.guard._baseline(requirement, state, task, item),
                 "Current original M1/M2 canonical approval required")
 
-    def resume_product_review(self, entry):
+    def resume_product_review(self, entry, *, _dispatch_fence=None):
         if self.recoverable() and entry['reservation'] is not None:
             # The physical owner reconciles the original attempt and admits
             # an eligible successor. Its expired request watchdog is never
@@ -778,6 +824,7 @@ class ProductCoordinator(PersonalCoordinator):
             require(context == worker['context'] and context.get('reassessment') == view.get('reassessment'),
                 'Original Product review context/selection changed')
             return self.workers.execute('product',context,self.personal.feature,
+                **({'_dispatch_fence': _dispatch_fence} if _dispatch_fence is not None else {}),
                 **({'execution':entry['approval']} if not self.episode else {}))
         requirement = self.requirement("product")
         state, task, item = self.guard._snapshot(self.task_id, requirement)
