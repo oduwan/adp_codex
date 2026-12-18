@@ -384,6 +384,12 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.assertEqual(len(f.requests), before)
 
     def test_composed_review_time_exhaustion_preserves_attempt_for_explicit_recovery(self):
+        self.recover_first_review(expire_recovery=False)
+
+    def test_first_review_recovery_fences_expiry_before_and_after_allocation(self):
+        self.recover_first_review(expire_recovery=True)
+
+    def recover_first_review(self, *, expire_recovery):
         self.published_pr()
         f = self.f
         trace = ProductReadTrace(f.http)
@@ -450,6 +456,10 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.reopen()
         recovery = self.ok('product-preview', '--for-operation', 'review', status='ADVANCE_PROPOSED')
         self.assertEqual(recovery['result']['product_recovery']['request_id'], failed['request']['id'])
+        if expire_recovery:
+            self.reopen()
+            self.check_review_recovery_expiry(recovery, ('--for-operation', 'review'), failed)
+            return
         # A second fixture-only reset deliberately invalidates this exact H12
         # decision. Rejected replay must never recreate its pending response.
         p = self.ok('task-time-preview', status='TASK_TIME_RESET_PROPOSED')
@@ -529,7 +539,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.assertEqual((code, refused['blockers'][0]['code']), (4, 'OPERATION_TIME_EXHAUSTED'), refused)
         self.reopen()
         first, = [w for w in f.c.workers.records() if w not in workers]
-        self.assert_reassessment_nonlaunch(first, ordinal=1)
+        self.assert_review_nonlaunch(first, ordinal=1)
         self.assertEqual((len(f.requests), f.c.workers.role_usage()), (launches, roles))
         clock = self.clock()
         self.assertGreaterEqual(clock['charged_ms'], clock['allowance_ms'])
@@ -552,7 +562,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.assertEqual((recovery['request_id'], recovery['attempt']), (first['request']['id'], 1))
         self.reopen()
         if expire_recovery:
-            self.check_reassessment_expiry(approved, options, first)
+            self.check_review_recovery_expiry(approved, options, first)
             return
         if expire_original:
             refused, code = self.command('product-resume', *options, '--reviewed', approved['approval'])
@@ -572,7 +582,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
                 self.reopen()
                 self.assertCountEqual(f.c.workers.records(), [*workers, first])
                 self.assertEqual(f.product.record()['execution'][-1], entry)
-                self.assert_reassessment_nonlaunch(first, ordinal=1)
+                self.assert_review_nonlaunch(first, ordinal=1)
                 approved = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
                 self.assertEqual(approved['result']['product_recovery'], recovery)
                 self.reopen()
@@ -616,7 +626,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.assertEqual((f.http.effects, f.http.server.mutations), forge)
         self.assertEqual((self.clock()['open'], self.clock()['waiting']), (None, None))
 
-    def check_reassessment_expiry(self, approved, options, first):
+    def check_review_recovery_expiry(self, approved, options, first):
         f = self.f
         workers = f.c.workers.records()
         roles = f.c.workers.role_usage()
@@ -649,7 +659,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         with patch.object(PersonalWorkers, 'execute', expire_before_seed):
             refuse(approved)
         self.assertEqual(f.c.workers.records(), workers)
-        self.assert_reassessment_nonlaunch(first, ordinal=1)
+        self.assert_review_nonlaunch(first, ordinal=1)
         approved = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
         self.assertEqual(approved['result']['product_recovery']['attempt'], 1)
         self.reopen()
@@ -658,17 +668,18 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         records = f.c.workers.records()
         successor, = [w for w in records if w.get('attempt', {}).get('predecessor') == first['request']['id']]
         self.assertCountEqual([w for w in records if w != successor], workers)
-        self.assert_reassessment_nonlaunch(successor, ordinal=2)
+        self.assert_review_nonlaunch(successor, ordinal=2)
         self.assertEqual(successor['attempt']['logical_step'], first['attempt']['logical_step'])
         self.assertIsNotNone(successor['attempt']['dispatch_clock'])
         self.assertEqual((len(f.requests), f.c.workers.role_usage()), (launches, roles))
         self.assertEqual((f.http.effects, f.http.server.mutations), forge)
         self.assertIsNone(self.clock()['open'])
         self.assertTrue(f.c.quiescent())
-        self.emit('REASSESSMENT_EXPIRY_FENCES', before_allocation=1, settled_after_allocation=2, launches=0,
+        phase = 'REASSESSMENT_EXPIRY_FENCES' if 'reassessment' in first['context'] else 'REVIEW_EXPIRY_FENCES'
+        self.emit(phase, before_allocation=1, settled_after_allocation=2, launches=0,
             reviewer_charges=0, forge_mutations=0, active_reservations=0)
 
-    def assert_reassessment_nonlaunch(self, worker, *, ordinal):
+    def assert_review_nonlaunch(self, worker, *, ordinal):
         self.assertEqual((worker['purpose'], worker['phase']), ('product', 'SETTLED'))
         facts = worker['attempt']['facts']
         self.assertEqual(tuple(facts[k] for k in ('dispatch', 'stop', 'effect', 'outcome', 'verdict')),

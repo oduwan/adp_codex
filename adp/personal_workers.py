@@ -1124,7 +1124,7 @@ class PersonalWorkers:
                 if recoverable:
                     row["attempt"] = {"logical_step": digest({"task": self.c.task_id, "purpose": purpose, "context": context, "workspace": str(workspace)}),
                         "predecessor": predecessor["request"]["id"] if predecessor else None, "dispatch_clock": None, "facts": None, "checkpoint": None}
-                if _dispatch_fence is not None and 'reassessment' in context:
+                if _dispatch_fence is not None:
                     _dispatch_fence(row)
                 self.save(row)  # Count the request before M1/M2 allocation or launch.
                 if execution is not None:
