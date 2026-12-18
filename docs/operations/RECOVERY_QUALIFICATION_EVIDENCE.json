@@ -1,0 +1,1855 @@
+{
+  "accepted_checkpoints": {
+    "A": {
+      "ancestor_of_entry": true,
+      "commit": "4e253e3284e137439615a2ae5d8aa2d1c92dfb53",
+      "tree": "5a03a654df7a25d18b8f3d9e9f5694297f30401d"
+    },
+    "B": {
+      "ancestor_of_entry": true,
+      "commit": "78c85937eefcb6a602523438fa6725d1ab54f4b0",
+      "tree": "b41b90adbcd6646d9b7b34fb4e064a484832749f"
+    },
+    "C": {
+      "ancestor_of_entry": true,
+      "commit": "e6d5cde70c77c9c24d44d7fe89900fffcabaa771",
+      "tree": "5be385a7d782f6532c52809d684238d7f61b6c59"
+    },
+    "D": {
+      "ancestor_of_entry": true,
+      "commit": "82f4af0bd2f9f10a97823d02d1ee3fed37aebc1c",
+      "tree": "cb447589085435282b6e653230d172322296539a"
+    },
+    "E": {
+      "ancestor_of_entry": true,
+      "commit": "2241934f1ecaf5b9703a68b8ac23418fdc69ec8e",
+      "tree": "01f1016b4702b835afae54961f86a73e0f581b64"
+    },
+    "F": {
+      "ancestor_of_entry": true,
+      "commit": "c7e5f92fe33704c36273b59aedc9f52d1cd72c36",
+      "tree": "ccffd5b3c887403616e160d68c3ba068b963f81c"
+    }
+  },
+  "accepted_entry": {
+    "ancestor_of_entry": true,
+    "commit": "c7e5f92fe33704c36273b59aedc9f52d1cd72c36",
+    "tree": "ccffd5b3c887403616e160d68c3ba068b963f81c"
+  },
+  "actual_commands": "Exact private command/checkpoint receipts are retained; portable equivalent: TMPDIR=/dev/shm PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.:tests_core:tests_m7:tests python3.11 (or python3.12) -m unittest -v <listed identities>. Initial mixed runs use e765, corrected method uses a1e; no overlapping green sum.",
+  "attribution": "New tests use parser + real personal_cli.run injection of controlled external transport/runtime/clock only, not the installed launcher. Real runtime/local Git supervision and production receipts/auth/claims/accounting apply. Provider JSON/Git semantics are controlled; this fixture launches no native HTTP client or live model. E native HTTP deadline/stop controls are reused separately. No high-level publication/acceptance PASS was seeded.",
+  "audit": [
+    {
+      "accepted_families": [
+        "B",
+        "F"
+      ],
+      "audit": "T1",
+      "current_disposition": "Accepted owner controls reused; G composed proof adds current CLI first-PR/partial/lost-PR/unknown boundaries where relevant.",
+      "historical_classification": "Open B/F: absolute setup/continuation/Issue windows",
+      "required_proof": "Delayed unchanged response, multiple waits, crash/domain/changed material facts.",
+      "status": "Accepted scoped owner evidence; shared-document Open labels historical; G composition/package remains pending"
+    },
+    {
+      "accepted_families": [
+        "B",
+        "E",
+        "F"
+      ],
+      "audit": "T2",
+      "current_disposition": "Accepted owner controls reused; G composed proof adds current CLI first-PR/partial/lost-PR/unknown boundaries where relevant.",
+      "historical_classification": "Open B/F: publication/product/execution proposals",
+      "required_proof": "Intent versus current dispatch, all later owners.",
+      "status": "Accepted scoped owner evidence; shared-document Open labels historical; G composition/package remains pending"
+    },
+    {
+      "accepted_families": [
+        "B",
+        "E"
+      ],
+      "audit": "T3",
+      "current_disposition": "Accepted owner controls reused; G composed proof adds current CLI first-PR/partial/lost-PR/unknown boundaries where relevant.",
+      "historical_classification": "Open B/E: shrinking shared operation/request budget",
+      "required_proof": "Independent preparation/request/cleanup with one cumulative active fuse.",
+      "status": "Accepted scoped owner evidence; shared-document Open labels historical; G composition/package remains pending"
+    },
+    {
+      "accepted_families": [
+        "B",
+        "D"
+      ],
+      "audit": "T4",
+      "current_disposition": "Accepted owner controls reused; G composed proof adds current CLI first-PR/partial/lost-PR/unknown boundaries where relevant.",
+      "historical_classification": "Open B/D: Worker reservation precedes actual dispatch",
+      "required_proof": "Slow preparation cannot spend Worker runtime.",
+      "status": "Accepted scoped owner evidence; shared-document Open labels historical; G composition/package remains pending"
+    },
+    {
+      "accepted_families": [
+        "C",
+        "D"
+      ],
+      "audit": "T5",
+      "current_disposition": "Accepted owner controls reused; G composed proof adds current CLI first-PR/partial/lost-PR/unknown boundaries where relevant.",
+      "historical_classification": "Open C/D: stopped TIMEOUT still reaches containment path",
+      "required_proof": "Stopped operational failure versus unknown stop and actual verdict.",
+      "status": "Accepted scoped owner evidence; shared-document Open labels historical; G composition/package remains pending"
+    },
+    {
+      "accepted_families": [
+        "C",
+        "E"
+      ],
+      "audit": "T6",
+      "current_disposition": "Accepted owner controls reused; G composed proof adds current CLI first-PR/partial/lost-PR/unknown boundaries where relevant.",
+      "historical_classification": "Open C: late Guard/effect accounting",
+      "required_proof": "Exact late factual settlement, immutable charge, no old-permit dispatch.",
+      "status": "Accepted scoped owner evidence; shared-document Open labels historical; G composition/package remains pending"
+    },
+    {
+      "accepted_families": [
+        "D"
+      ],
+      "audit": "T7",
+      "current_disposition": "Accepted owner controls reused; G composed proof adds current CLI first-PR/partial/lost-PR/unknown boundaries where relevant.",
+      "historical_classification": "Open D: local stage deadlines/recovery",
+      "required_proof": "Crash around STAGE/Candidate/COMMIT/source projection; preserve prior stages.",
+      "status": "Accepted scoped owner evidence; shared-document Open labels historical; G composition/package remains pending"
+    },
+    {
+      "accepted_families": [
+        "A",
+        "C",
+        "D"
+      ],
+      "audit": "T8",
+      "current_disposition": "Accepted owner controls reused; G composed proof adds current CLI first-PR/partial/lost-PR/unknown boundaries where relevant.",
+      "historical_classification": "Code partially repaired; other purposes open D",
+      "required_proof": "Retained replan/delivery tests plus all roles and partial Developer artifacts.",
+      "status": "Accepted scoped owner evidence; shared-document Open labels historical; G composition/package remains pending"
+    },
+    {
+      "accepted_families": [
+        "C",
+        "E",
+        "G"
+      ],
+      "audit": "T9",
+      "current_disposition": "Accepted owner controls reused; G composed proof adds current CLI first-PR/partial/lost-PR/unknown boundaries where relevant.",
+      "historical_classification": "Open C/E: whole-publication consumed claim/PRESENT-only",
+      "required_proof": "Claim/SUBMITTED crashes, partial transfer, settled successor, lost CAS.",
+      "status": "Accepted scoped owner evidence; shared-document Open labels historical; G composition/package remains pending"
+    },
+    {
+      "accepted_families": [
+        "E"
+      ],
+      "audit": "T10",
+      "current_disposition": "Accepted owner controls reused; G composed proof adds current CLI first-PR/partial/lost-PR/unknown boundaries where relevant.",
+      "historical_classification": "Open E: repository-only hazard identity",
+      "required_proof": "Exact request/supervisor binding, restart stop recovery, unknown-stop fence.",
+      "status": "Accepted scoped owner evidence; shared-document Open labels historical; G composition/package remains pending"
+    },
+    {
+      "accepted_families": [
+        "E",
+        "F"
+      ],
+      "audit": "T11",
+      "current_disposition": "Accepted owner controls reused; G composed proof adds current CLI first-PR/partial/lost-PR/unknown boundaries where relevant.",
+      "historical_classification": "Open E: PR/MERGE/REPORT success-only recovery",
+      "required_proof": "Positive failure/nonlaunch and exact lost-response adoption; no blind POST.",
+      "status": "Accepted scoped owner evidence; shared-document Open labels historical; G composition/package remains pending"
+    },
+    {
+      "accepted_families": [
+        "E",
+        "F"
+      ],
+      "audit": "T12",
+      "current_disposition": "Accepted owner controls reused; G composed proof adds current CLI first-PR/partial/lost-PR/unknown boundaries where relevant.",
+      "historical_classification": "Open E/F: CI read charges and review erasure",
+      "required_proof": "Unavailable/rate-limited GET versus genuine CI failure; retained applicable review.",
+      "status": "Accepted scoped owner evidence; shared-document Open labels historical; G composition/package remains pending"
+    },
+    {
+      "accepted_families": [
+        "B",
+        "F"
+      ],
+      "audit": "T13",
+      "current_disposition": "Accepted owner controls reused; G composed proof adds current CLI first-PR/partial/lost-PR/unknown boundaries where relevant.",
+      "historical_classification": "Open B/F: expired partial setup",
+      "required_proof": "Each setup persisted boundary; same intent/owner with current authority.",
+      "status": "Accepted scoped owner evidence; shared-document Open labels historical; G composition/package remains pending"
+    },
+    {
+      "accepted_families": [
+        "F"
+      ],
+      "audit": "T14",
+      "current_disposition": "Accepted owner controls reused; G composed proof adds current CLI first-PR/partial/lost-PR/unknown boundaries where relevant.",
+      "historical_classification": "Open B/F: partial NEXT and old child window",
+      "required_proof": "Each handoff boundary; one child and one initial allowance.",
+      "status": "Accepted scoped owner evidence; shared-document Open labels historical; G composition/package remains pending"
+    },
+    {
+      "accepted_families": [
+        "B",
+        "C",
+        "D",
+        "E",
+        "F"
+      ],
+      "audit": "T15",
+      "current_disposition": "Accepted owner controls reused; G composed proof adds current CLI first-PR/partial/lost-PR/unknown boundaries where relevant.",
+      "historical_classification": "Open C/F: continuation/cancellation/acceptance readers",
+      "required_proof": "Settled failures and late factual acceptance under authentic current authority.",
+      "status": "Accepted scoped owner evidence; shared-document Open labels historical; G composition/package remains pending"
+    },
+    {
+      "accepted_families": [
+        "E"
+      ],
+      "audit": "T16",
+      "current_disposition": "Accepted owner controls reused; G composed proof adds current CLI first-PR/partial/lost-PR/unknown boundaries where relevant.",
+      "historical_classification": "Open C/E: ticket effects",
+      "required_proof": "Exact desired-state/observed-version recovery and intervening edits.",
+      "status": "Accepted scoped owner evidence; shared-document Open labels historical; G composition/package remains pending"
+    },
+    {
+      "accepted_families": [
+        "F"
+      ],
+      "audit": "T17",
+      "current_disposition": "Accepted owner controls reused; G composed proof adds current CLI first-PR/partial/lost-PR/unknown boundaries where relevant.",
+      "historical_classification": "Open F: success-only Worker history/acceptance",
+      "required_proof": "Failed predecessor plus authentic selected PASS through prerequisite/NEXT.",
+      "status": "Accepted scoped owner evidence; shared-document Open labels historical; G composition/package remains pending"
+    },
+    {
+      "accepted_families": [
+        "B",
+        "C",
+        "D",
+        "F"
+      ],
+      "audit": "T18",
+      "current_disposition": "Accepted owner controls reused; G composed proof adds current CLI first-PR/partial/lost-PR/unknown boundaries where relevant.",
+      "historical_classification": "Open B/C/D: general Conductor",
+      "required_proof": "Interrupted validation and all stopped/nonlaunch/result recovery under shared API.",
+      "status": "Accepted scoped owner evidence; shared-document Open labels historical; G composition/package remains pending"
+    }
+  ],
+  "baseline_failures": [
+    {
+      "disposition": "Separate documented preexisting NOT_REQUIRED-versus-UNKNOWN expectation; not counted PASS.",
+      "source": "82f4af0bd2f9f10a97823d02d1ee3fed37aebc1c",
+      "test": "test_personal_product.PersonalProductTests.test_one_pr_lost_ack_independent_review_manual_default_and_verified_merge"
+    },
+    {
+      "disposition": "Separate documented preexisting incidental original_issue refusal expectation; not counted PASS.",
+      "source": "82f4af0bd2f9f10a97823d02d1ee3fed37aebc1c",
+      "test": "test_personal_report.PersonalReportFlowTests.test_one_lost_response_report_reconciles_exact_original_without_duplicate_or_budget_reset"
+    }
+  ],
+  "boundaries": {
+    "full_58": "DEFERRED",
+    "installation_activation": "NOT_RUN",
+    "issues_122_115": "OPEN; stop for operator review",
+    "live_pilot_worker_target_execution_publication": "NOT_RUN",
+    "merge_release": "NOT_RUN",
+    "target_reset_reenrollment_acceptance": "NOT_RUN"
+  },
+  "code_checkpoint": "a1e97ece864f5f24716455f692a5d2353427e523",
+  "code_tree": "bcaad26f303664e6caeab5fcb43147124d5faa69",
+  "count_rule": "Do not sum overlapping green counts. Preserve actual case/source/interpreter; accepted component evidence is not a whole-candidate rerun. Changed consumers use later accepted owner controls and G composed evidence.",
+  "da77383": {
+    "ancestor": true,
+    "commit": "da77383d5b12b61b08b960eeb1c9c572560611bf",
+    "format_patch_sha256": "d1d830eb6a4fae6dc026e6ea203ea0cb0be03eca2bd1fb7f9d604821b81ba958"
+  },
+  "exact_private_command_record_sha256": "276f28d2a8716fb4ee94a962bac005e6e26e307bf47ca7b70649066dfd1e1d2c",
+  "findings": [
+    {
+      "accepted_disposition_or_residual": "A retained Code replan; D Worker stages; F actual history controls",
+      "finding": "R1 never-launched Code replan",
+      "historical_classification": "Retained fix; generalized recovery still open",
+      "original_owner_proof": "A retains b7065e2; D generalizes. `test_code_replan` same-SHA/retirement/one child.",
+      "report": "R1"
+    },
+    {
+      "accepted_disposition_or_residual": "A/D/C exact inbox and interrupted-slot negatives",
+      "finding": "R2 replanned delivery conflict",
+      "historical_classification": "Retained fix",
+      "original_owner_proof": "A retains b54809f; D/C preserve exact inbox and interrupted-slot negatives.",
+      "report": "R2"
+    },
+    {
+      "accepted_disposition_or_residual": "A original credential binding; E current publication authority",
+      "finding": "R3 overwritten credential binding",
+      "historical_classification": "Retained fix",
+      "original_owner_proof": "A retains da77383 `replan_binding`; combined replan-to-PUSH exact-ref integration.",
+      "report": "R3"
+    },
+    {
+      "accepted_disposition_or_residual": "A/E runtime validators; 60 accepted and61 refused, no default change",
+      "finding": "R4 request 60 rejected",
+      "historical_classification": "Retained fix",
+      "original_owner_proof": "A retains ec6c613; runtime-limit validators accept 60, reject 61, defaults unchanged.",
+      "report": "R4"
+    },
+    {
+      "accepted_disposition_or_residual": "A/D/E native supervisor signal/stop controls",
+      "finding": "R5 cancellation before handlers",
+      "historical_classification": "Retained prospective fix; no historical stop reconstruction",
+      "original_owner_proof": "A/E retain signal masking and bound supervisor controls.",
+      "report": "R5"
+    },
+    {
+      "accepted_disposition_or_residual": "A/D/E absolute deadline and whole-tree cleanup stop",
+      "finding": "R6 stale post-Popen I/O allowance",
+      "historical_classification": "Retained fix",
+      "original_owner_proof": "A/E retain absolute deadline recheck, detached-child reap and unknown-stop negative.",
+      "report": "R6"
+    },
+    {
+      "accepted_disposition_or_residual": "Durable timing observability only; historical latency cause UNKNOWN; performance/full58 deferred",
+      "finding": "R7 unmeasured durability span",
+      "historical_classification": "Retained observability; latency cause unknown",
+      "original_owner_proof": "A/E keep durable stop boundary; performance expansion separate. No inferred wire time.",
+      "report": "R7"
+    },
+    {
+      "accepted_disposition_or_residual": "A current Memory runtime-limit fixture retained",
+      "finding": "R8 obsolete Guard fixture schema",
+      "historical_classification": "Retained test fix",
+      "original_owner_proof": "A retains real current Memory runtime-limit test, original 120-second permit.",
+      "report": "R8"
+    },
+    {
+      "accepted_disposition_or_residual": "A actual readiness/clock fixture retained",
+      "finding": "R9 detached PID readiness assumption",
+      "historical_classification": "Retained fixture fix",
+      "original_owner_proof": "A retains actual readiness/controlled clock; no threshold increase.",
+      "report": "R9"
+    },
+    {
+      "accepted_disposition_or_residual": "A/E actual exact remote feature-ref CAS retained",
+      "finding": "R10 wrong publication effects list",
+      "historical_classification": "Retained fixture fix",
+      "original_owner_proof": "A checks native feature ref and one expected-old update.",
+      "report": "R10"
+    },
+    {
+      "accepted_disposition_or_residual": "A original ERROR retained; G protected TemporaryDirectory0700 and explicit private M1/evidence paths, no inferred historical umask",
+      "finding": "R11 unsafe synthetic umask",
+      "historical_classification": "Harness disposition",
+      "original_owner_proof": "A retained unsafe-umask ERROR; G actual protected fixture/receipt validators, not a process-umask measurement.",
+      "report": "R11"
+    },
+    {
+      "accepted_disposition_or_residual": "Explicit3.11.18/3.12.16 and approved synthetic author; no target inference",
+      "finding": "R12 author identity/unversioned Python",
+      "historical_classification": "Historical environment choice",
+      "original_owner_proof": "A/G use explicit approved identity and versioned lanes; no inferred target result.",
+      "report": "R12"
+    },
+    {
+      "accepted_disposition_or_residual": "B-F paired focused evidence retained; all three new G composed identities now PASS per3.11.18/3.12.16",
+      "finding": "R13 unavailable Python 3.11",
+      "historical_classification": "Coverage gap to close",
+      "original_owner_proof": "G runs focused checks in actual 3.11 and 3.12; old 80-run remains 3.12 only.",
+      "report": "R13"
+    },
+    {
+      "accepted_disposition_or_residual": "Focused exact-ID inventory only; full58 denominator remains deferred",
+      "finding": "R14 broad inventory mismatch",
+      "historical_classification": "Explicit separate full-qualification gap",
+      "original_owner_proof": "G records focused IDs/source; full #58 deferred, no rewritten denominator.",
+      "report": "R14"
+    },
+    {
+      "accepted_disposition_or_residual": "Historical missing stop remains UNKNOWN; E prospective authentic-native evidence reusable",
+      "finding": "R15 absent original network stop receipt",
+      "historical_classification": "Historical unresolved fact",
+      "original_owner_proof": "E/G preserve marker/UNKNOWN; a prospective fix cannot authenticate the missing receipt.",
+      "report": "R15"
+    },
+    {
+      "accepted_disposition_or_residual": "Installer initialize historical cause UNKNOWN, residual113; G package review only, no install",
+      "finding": "R16 intermittent installer initialize timeout",
+      "historical_classification": "Separate #113; historical cause unknown",
+      "original_owner_proof": "G prepares exact package; no installation/discovery retry in this assignment.",
+      "report": "R16"
+    },
+    {
+      "accepted_disposition_or_residual": "Historical incomplete original observation remains UNKNOWN; B/F current-material refusal retained",
+      "finding": "R17 incomplete original observation",
+      "historical_classification": "Historical unknown",
+      "original_owner_proof": "A/F preserve prior refusal; subsequent complete observation is not a claimed source fix.",
+      "report": "R17"
+    },
+    {
+      "accepted_disposition_or_residual": "Runtime Skill catalog residual113; verify package/skill contents separately, no historical capability claim",
+      "finding": "R18 missing Skill catalog entry",
+      "historical_classification": "Separate #113; historical unknown",
+      "original_owner_proof": "G distinguishes verified generation handoff from runtime capability.",
+      "report": "R18"
+    },
+    {
+      "accepted_disposition_or_residual": "Helper warning insufficient cause; residual113, no speculative correction",
+      "finding": "R19 helper-path warning",
+      "historical_classification": "Rejected sufficient-cause hypothesis",
+      "original_owner_proof": "Separate #113; owned-home control still timed out; no speculative source fix.",
+      "report": "R19"
+    },
+    {
+      "accepted_disposition_or_residual": "E typed current nonlaunch, nested uncertainty/native-negative precedence and durable effect settlement",
+      "finding": "R20 authorization exception/no launch",
+      "historical_classification": "Open actual classification defect",
+      "original_owner_proof": "E typed positive nonlaunch, nested uncertainty/stop negatives, durable whole-step recovery.",
+      "report": "R20"
+    },
+    {
+      "accepted_disposition_or_residual": "B/E original clocks and retained acknowledgements; old failed invariant staysUNKNOWN",
+      "finding": "R21 narrowed publication allowance",
+      "historical_classification": "Observed shape; failed invariant unknown",
+      "original_owner_proof": "B/E separate clocks; reproduce 300\u2192220.674 entry with positive remaining refusal.",
+      "report": "R21"
+    },
+    {
+      "accepted_disposition_or_residual": "E closed causal diagnostics/redaction prospectively; no retrospective launch/stop inference",
+      "finding": "R22 missing failed invariant",
+      "historical_classification": "Open safe attribution gap",
+      "original_owner_proof": "E fixed invariant/phase/clock labels and redaction controls; no historical inference.",
+      "report": "R22"
+    },
+    {
+      "accepted_disposition_or_residual": "A retained wrong-exception ERROR plus corrected classification-only result",
+      "finding": "R23 wrong control exception base",
+      "historical_classification": "Retained harness correction",
+      "original_owner_proof": "A retains original ERROR plus corrected classification-only result; E production controls.",
+      "report": "R23"
+    },
+    {
+      "accepted_disposition_or_residual": "A repaired F8 real consent/Memory/transport/CAS, original error retained",
+      "finding": "R24 removed history fixture module",
+      "historical_classification": "A fixture defect",
+      "original_owner_proof": "Current observation/consent/transport/CAS and independently isolated named fences.",
+      "report": "R24"
+    }
+  ],
+  "issue": 122,
+  "new_cases": {
+    "3.11.18": {
+      "test_composed_first_pr.ComposedFirstPR.test_ordinary_cli_run_and_advance_to_one_first_pr": {
+        "evidence_id": "composed-311.log",
+        "source": "e7655de3fe6bda0632a024aeb7f15683ad23bf4e",
+        "status": "PASS"
+      },
+      "test_composed_first_pr.ComposedFirstPR.test_partial_transfer_successor_then_lost_pr_response_cold_reconciliation": {
+        "evidence_id": "composed-corrected-311.log",
+        "source": "a1e97ece864f5f24716455f692a5d2353427e523",
+        "status": "PASS"
+      },
+      "test_composed_first_pr.ComposedFirstPR.test_unknown_current_transport_stop_blocks_cold_successor": {
+        "evidence_id": "composed-311.log",
+        "source": "e7655de3fe6bda0632a024aeb7f15683ad23bf4e",
+        "status": "PASS"
+      }
+    },
+    "3.12.16": {
+      "test_composed_first_pr.ComposedFirstPR.test_ordinary_cli_run_and_advance_to_one_first_pr": {
+        "evidence_id": "composed-312.log",
+        "source": "e7655de3fe6bda0632a024aeb7f15683ad23bf4e",
+        "status": "PASS"
+      },
+      "test_composed_first_pr.ComposedFirstPR.test_partial_transfer_successor_then_lost_pr_response_cold_reconciliation": {
+        "evidence_id": "composed-corrected-312.log",
+        "source": "a1e97ece864f5f24716455f692a5d2353427e523",
+        "status": "PASS"
+      },
+      "test_composed_first_pr.ComposedFirstPR.test_unknown_current_transport_stop_blocks_cold_successor": {
+        "evidence_id": "composed-312.log",
+        "source": "e7655de3fe6bda0632a024aeb7f15683ad23bf4e",
+        "status": "PASS"
+      }
+    }
+  },
+  "new_raw_runs": [
+    {
+      "disposition": "Mixed original run retained: ordinary and unknown PASS; missing initial approved PR operands fails before PR dispatch/loss hook. Fixture correction only; no product defect.",
+      "evidence_id": "composed-311.log",
+      "exit_status": 1,
+      "proofs": [
+        {
+          "pr_mutations": 1,
+          "pull_id": 2010,
+          "ref_mutations": 1,
+          "reviewed_sha": "00d9bae0511703d1aeff061d735cb0e8e0cc95bc",
+          "role_usage": {
+            "candidate_reviewers": 1,
+            "code_reviewers": 1,
+            "developers": 1,
+            "scope_reviewers": 1
+          },
+          "task_allowance_ms": 1800000,
+          "task_used_ms": 47957,
+          "tree": "b550380db5d61ecf9aa6d1beecf71a3b04bcfafa",
+          "worker_launches": 4,
+          "worker_records_sha256": "effbf4149eac7e9c2f28fcfa521c313b6162a4dfd6f73ddcc4a58358d305527d"
+        },
+        {
+          "disposition": "Preserve original owner/claim/request. No successor or adoption without authentic settlement.",
+          "effect": "UNKNOWN",
+          "missing_fact": "Authenticated stop/nonlaunch for the original current native request",
+          "original_action": "be1fdfc84184cd85f2360351e4e43736640fc14414ad562f35aabd22e0a4203c",
+          "physical_attempts": 1,
+          "pr_mutations": 0,
+          "ref_mutations": 0,
+          "reviewed_sha": "eed411a38f5a5006ff5d489a333f416a8efba60d",
+          "stop": "UNKNOWN",
+          "worker_launches": 4
+        }
+      ],
+      "python": "3.11.18 (main, Dec  1 2026, 15:54:26) [Clang 23.1.3 ]",
+      "sha256": "375d90d671190f08366bc0962c767f27036b30a9275192794a5880f31f6769ed",
+      "source": "e7655de3fe6bda0632a024aeb7f15683ad23bf4e",
+      "summary": [
+        "Ran 3 tests in 153.120s",
+        "FAILED (failures=1)"
+      ],
+      "test_ids": [
+        "test_composed_first_pr.ComposedFirstPR.test_ordinary_cli_run_and_advance_to_one_first_pr",
+        "test_composed_first_pr.ComposedFirstPR.test_partial_transfer_successor_then_lost_pr_response_cold_reconciliation",
+        "test_composed_first_pr.ComposedFirstPR.test_unknown_current_transport_stop_blocks_cold_successor"
+      ]
+    },
+    {
+      "disposition": "Corrected combined partial-publication/cold-PR control PASS; no production change or weaker assertion.",
+      "evidence_id": "composed-corrected-311.log",
+      "exit_status": 0,
+      "proofs": [
+        {
+          "pr_mutations": 1,
+          "pull_id": 2010,
+          "ref_mutations": 1,
+          "reviewed_sha": "242489d0610ec07db8f45baa8ce6f1e6768aff07",
+          "role_usage": {
+            "candidate_reviewers": 1,
+            "code_reviewers": 1,
+            "developers": 1,
+            "scope_reviewers": 1
+          },
+          "task_allowance_ms": 1800000,
+          "task_used_ms": 59922,
+          "tree": "b550380db5d61ecf9aa6d1beecf71a3b04bcfafa",
+          "worker_launches": 4,
+          "worker_records_sha256": "25b213910d291f6e3f40b45744c9e7c21f828ce594368b00878909a814a208b3"
+        },
+        {
+          "lost_pr_action": "4641df3804b772e50b32a7e89f09a561736c75d66763fa04a96a52170cc5ba4f",
+          "original_facts_preserved": true,
+          "partial_acknowledgements": 2,
+          "pr_ordinal": 1,
+          "push_ordinal": 2,
+          "push_predecessor": "0e42377384dcaeb16438085f5355d4dfc9f6298c6a8f48c6826ab1d0a8a03a50",
+          "push_successor": "a9ebf2d4258ce1549b5f70a1de823998e9dbaaf349d1068ee476a074c815e4f9",
+          "same_original_claim": true,
+          "successor_missing_objects": 5,
+          "total_object_mutations": 7
+        }
+      ],
+      "python": "3.11.18 (main, Dec  1 2026, 15:54:26) [Clang 23.1.3 ]",
+      "sha256": "38412924af3f7efba39e87c0631894f57af825dc3c059f40926311be642cf6db",
+      "source": "a1e97ece864f5f24716455f692a5d2353427e523",
+      "summary": [
+        "Ran 1 test in 65.909s",
+        "OK"
+      ],
+      "test_ids": [
+        "test_composed_first_pr.ComposedFirstPR.test_partial_transfer_successor_then_lost_pr_response_cold_reconciliation"
+      ]
+    },
+    {
+      "disposition": "Mixed original run retained: ordinary and unknown PASS; missing initial approved PR operands fails before PR dispatch/loss hook. Fixture correction only; no product defect.",
+      "evidence_id": "composed-312.log",
+      "exit_status": 1,
+      "proofs": [
+        {
+          "pr_mutations": 1,
+          "pull_id": 2010,
+          "ref_mutations": 1,
+          "reviewed_sha": "00d9bae0511703d1aeff061d735cb0e8e0cc95bc",
+          "role_usage": {
+            "candidate_reviewers": 1,
+            "code_reviewers": 1,
+            "developers": 1,
+            "scope_reviewers": 1
+          },
+          "task_allowance_ms": 1800000,
+          "task_used_ms": 47124,
+          "tree": "b550380db5d61ecf9aa6d1beecf71a3b04bcfafa",
+          "worker_launches": 4,
+          "worker_records_sha256": "4672e9d4fa84835882e66df25181188e2567709ea36892572564932579a5deb7"
+        },
+        {
+          "disposition": "Preserve original owner/claim/request. No successor or adoption without authentic settlement.",
+          "effect": "UNKNOWN",
+          "missing_fact": "Authenticated stop/nonlaunch for the original current native request",
+          "original_action": "5c75361292542aa0d38519304bc8631fe4cbaf6b0c89d24cb73ad8fae66d1816",
+          "physical_attempts": 1,
+          "pr_mutations": 0,
+          "ref_mutations": 0,
+          "reviewed_sha": "b633c0258d3613c360056d8de897979f9cdec7f1",
+          "stop": "UNKNOWN",
+          "worker_launches": 4
+        }
+      ],
+      "python": "3.12.16 (main, Dec  1 2026, 15:53:36) [Clang 23.1.3 ]",
+      "sha256": "fef6b8b317baca578627e7c5e6e5b3767f64bf3b5215a9ec92339910f325270d",
+      "source": "e7655de3fe6bda0632a024aeb7f15683ad23bf4e",
+      "summary": [
+        "Ran 3 tests in 149.288s",
+        "FAILED (failures=1)"
+      ],
+      "test_ids": [
+        "test_composed_first_pr.ComposedFirstPR.test_ordinary_cli_run_and_advance_to_one_first_pr",
+        "test_composed_first_pr.ComposedFirstPR.test_partial_transfer_successor_then_lost_pr_response_cold_reconciliation",
+        "test_composed_first_pr.ComposedFirstPR.test_unknown_current_transport_stop_blocks_cold_successor"
+      ]
+    },
+    {
+      "disposition": "Corrected combined partial-publication/cold-PR control PASS; no production change or weaker assertion.",
+      "evidence_id": "composed-corrected-312.log",
+      "exit_status": 0,
+      "proofs": [
+        {
+          "pr_mutations": 1,
+          "pull_id": 2010,
+          "ref_mutations": 1,
+          "reviewed_sha": "242489d0610ec07db8f45baa8ce6f1e6768aff07",
+          "role_usage": {
+            "candidate_reviewers": 1,
+            "code_reviewers": 1,
+            "developers": 1,
+            "scope_reviewers": 1
+          },
+          "task_allowance_ms": 1800000,
+          "task_used_ms": 58927,
+          "tree": "b550380db5d61ecf9aa6d1beecf71a3b04bcfafa",
+          "worker_launches": 4,
+          "worker_records_sha256": "7fce2e47b739a139766a007c1184d9440f984aebd53ab0a79d70c4891927aab1"
+        },
+        {
+          "lost_pr_action": "beea5797206ae80db9bd66ce311abb40aac77ffee5a7b86ca3f8467092032c60",
+          "original_facts_preserved": true,
+          "partial_acknowledgements": 2,
+          "pr_ordinal": 1,
+          "push_ordinal": 2,
+          "push_predecessor": "5c834e463de4ce0ec81b9401a3194c4def9962037b8d564b06e42eff46b88b83",
+          "push_successor": "baf2e376396dd7637ee9829ad103d96ae251471faa0a5f9e3090fe69f97f01ff",
+          "same_original_claim": true,
+          "successor_missing_objects": 5,
+          "total_object_mutations": 7
+        }
+      ],
+      "python": "3.12.16 (main, Dec  1 2026, 15:53:36) [Clang 23.1.3 ]",
+      "sha256": "4ddeea1a3a41371a5694f02c587f5290dbf4d7cfb7d26ecdd3730ea500a5a081",
+      "source": "a1e97ece864f5f24716455f692a5d2353427e523",
+      "summary": [
+        "Ran 1 test in 64.598s",
+        "OK"
+      ],
+      "test_ids": [
+        "test_composed_first_pr.ComposedFirstPR.test_partial_transfer_successor_then_lost_pr_response_cold_reconciliation"
+      ]
+    }
+  ],
+  "production_tree": "3c61a3b88bba74c256f35b48cda8e1a49d12cc54",
+  "retained_log_integrity": {
+    "hashed": 62,
+    "hashed_without_prior_expected_digest": 10,
+    "mismatches": 0,
+    "prior_expected_digest_matches": 52
+  },
+  "reused_logs": [
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue117-r1/focused-34b58c9-311.log",
+      "python": "Python 3.11.18",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "dc81b546f2ba789addc4462a05481c7640f11b25bb97262a3750674371d55f4a",
+      "source": "34b58c9d3eec06fe3bfb458d180696863fafa82b",
+      "summary": [
+        "Ran 54 tests in 375.675s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue117-r1/focused-34b58c9-312.log",
+      "python": "Python 3.12.16",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "8e7ae079eaab684649fffbac7021343266be4eb53048802922068b7f624f807d",
+      "source": "34b58c9d3eec06fe3bfb458d180696863fafa82b",
+      "summary": [
+        "Ran 54 tests in 368.849s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue117-r1/focused-4c3d8f3-311.log",
+      "python": "Python 3.11.18",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "9ae9ebf230d0a83654d61d314371163ea1769d79baa17f203667fcfe52564865",
+      "source": "4c3d8f3b206687f0e4f980f4ceeb652062c7ccd7",
+      "summary": [
+        "Ran 8 tests in 230.417s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue117-r1/focused-4c3d8f3-312.log",
+      "python": "Python 3.12.16",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "c29bbb123a1bf955221f5bca7cf6a38c2b0d937d97690e7b0f5661ae9a78cf9b",
+      "source": "4c3d8f3b206687f0e4f980f4ceeb652062c7ccd7",
+      "summary": [
+        "Ran 8 tests in 228.834s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue117-r1/focused-8cdb249-311.log",
+      "python": "Python 3.11.18",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "df8ba219cdc79520022aafbd1677798c46d1491b758208c730ae42422a051f7f",
+      "source": "8cdb249d2117df9fd688e1e3bfd9c89ab9c2f543",
+      "summary": [
+        "Ran 6 tests in 138.530s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue117-r1/focused-8cdb249-312.log",
+      "python": "Python 3.12.16",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "b30b84792e10d16eea0bb68a1d79a5b26a9c06218e38ff92a9f9e20e497673ec",
+      "source": "8cdb249d2117df9fd688e1e3bfd9c89ab9c2f543",
+      "summary": [
+        "Ran 6 tests in 137.842s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue117-r2/focused-78c8593-311.log",
+      "python": "Python 3.11.18",
+      "reuse_status": "RETAINED_NONPASS_OR_COMPONENT_HISTORY; select actual PASS identities only",
+      "sha256": "2dd15d8fcc44d9dab08f69f24b162f5b769530fe4f51bf3f7cf7940f6a0ad58e",
+      "source": "78c85937eefcb6a602523438fa6725d1ab54f4b0",
+      "summary": [
+        "Ran 4 tests in 66.897s",
+        "FAILED (errors=1)"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue117-r2/native-stop-corrected-78c8593-311.log",
+      "python": "Python 3.11.18",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "6880c38df54653919f778935abd57bc600584e238c0f39904047192ab0345971",
+      "source": "78c85937eefcb6a602523438fa6725d1ab54f4b0",
+      "summary": [
+        "Ran 1 test in 6.613s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue117-r2/focused-78c8593-312.log",
+      "python": "Python 3.12.16",
+      "reuse_status": "RETAINED_NONPASS_OR_COMPONENT_HISTORY; select actual PASS identities only",
+      "sha256": "e31cbd484a706b24d0eb3c17744c520d58fa7fb617863ea4bbfd7b5fe30a26a8",
+      "source": "78c85937eefcb6a602523438fa6725d1ab54f4b0",
+      "summary": [
+        "Ran 4 tests in 66.372s",
+        "FAILED (errors=1)"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue117-r2/native-stop-corrected-78c8593-312.log",
+      "python": "Python 3.12.16",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "4a49b01199c380ad084847af58ee312850bcfb065843c5c6e3a8384b30c7798a",
+      "source": "78c85937eefcb6a602523438fa6725d1ab54f4b0",
+      "summary": [
+        "Ran 1 test in 6.639s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/review-r1-r2-20261210/baseline-9da2888-counterexamples-312.log",
+      "python": "3.12.16",
+      "reuse_status": "RETAINED_NONPASS_OR_COMPONENT_HISTORY; select actual PASS identities only",
+      "sha256": "f8de41e81f9c21595c4aec87d79d8faebf35952be5b38965bc4cab9f03f18f4a",
+      "source": "9da288874f7b14244cc137d48c9a99529644da13",
+      "summary": [
+        "Ran 2 tests in 16.100s",
+        "FAILED (failures=2)"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/review-r1-r2-20261210/final-affected-311-e6d5cde.log",
+      "python": "3.11.18",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "691050c776fffe313ecf14869c587d15c07b9e330de5ceab3bed640a84a144cf",
+      "source": "e6d5cde70c77c9c24d44d7fe89900fffcabaa771",
+      "summary": [
+        "Ran 7 tests in 109.613s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/review-r1-r2-20261210/final-affected-312-e6d5cde.log",
+      "python": "3.12.16",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "254d23d2421a5908f8c65e5d896a5219da220626c6ecd91e38b2219026e6763b",
+      "source": "e6d5cde70c77c9c24d44d7fe89900fffcabaa771",
+      "summary": [
+        "Ran 7 tests in 107.665s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/review-r1-r2-20261210/final-journal-311-a37b1df.log",
+      "python": "3.11.18",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "20c07f8578fd725d16eab75ee9dfab1c3e74bea4f564dbd1dc746965310a5206",
+      "source": "a37b1df230f4985a11c032cc116cd725a93b8f0b",
+      "summary": [
+        "Ran 15 tests in 192.837s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/review-r1-r2-20261210/final-journal-312-a37b1df.log",
+      "python": "3.12.16",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "842a5354433451ad91769751a1d7fdaa9efd558de85eb8a206b1719d10d98ca7",
+      "source": "a37b1df230f4985a11c032cc116cd725a93b8f0b",
+      "summary": [
+        "Ran 15 tests in 187.542s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/review-r1-r2-20261210/pending-failure-receipt-a37b1df-312.log",
+      "python": "3.12.16",
+      "reuse_status": "RETAINED_NONPASS_OR_COMPONENT_HISTORY; select actual PASS identities only",
+      "sha256": "a200a56910dee19e33e66635f6ecd27e6a2558a299bdb858a55c2d1e0bab27c2",
+      "source": "a37b1df230f4985a11c032cc116cd725a93b8f0b",
+      "summary": [
+        "Ran 1 test in 17.124s",
+        "FAILED (failures=1)"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/review-r1-r2-20261210/pending-failure-receipt-corrective-312.log",
+      "python": "3.12.16",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "6216abd7b2e005ea3424d8afcb13a4c66362bfafbd9212556c9a1bbe21cda1aa",
+      "source": null,
+      "summary": [
+        "Ran 1 test in 20.257s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": false,
+      "path": "evidence/private-issue119/final-311.log",
+      "python": "3.11.18",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "1e757599b189156ec4f310463a6c78f2a44f43ea0b700d58a45ef066491dd929",
+      "source": "31d431b46713c44c5f47750d84b31f1e53f988d4",
+      "summary": [
+        "Ran 16 tests in 524.713s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": false,
+      "path": "evidence/private-issue119/final-312.log",
+      "python": "3.12.16",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "52759046950a3baf15c30dece2ce56c4a336b8ef508fca3c889cf5388e7dc745",
+      "source": "31d431b46713c44c5f47750d84b31f1e53f988d4",
+      "summary": [
+        "Ran 16 tests in 521.953s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": false,
+      "path": "evidence/private-issue119/sequential-311.log",
+      "python": "3.11.18",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "aa34df2ffd8fa33bbf7cd557f83d62a7244dea7d2108a1fe01c43eed98ad5bc2",
+      "source": "f6257a503545dd3ec05d685f6c579bf926eea3d1",
+      "summary": [
+        "Ran 1 test in 38.107s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": false,
+      "path": "evidence/private-issue119/sequential-312.log",
+      "python": "3.12.16",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "3b90d5f6dd945d8aa9bc0abfaf28fef72c62873cf86d0f3e3fbab8adace8c6d1",
+      "source": "f6257a503545dd3ec05d685f6c579bf926eea3d1",
+      "summary": [
+        "Ran 1 test in 37.770s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": false,
+      "path": "evidence/private-issue119/focused-311.log",
+      "python": "3.11.18",
+      "reuse_status": "RETAINED_NONPASS_OR_COMPONENT_HISTORY; select actual PASS identities only",
+      "sha256": "23a26507ac03aac31716007866157867061cf0fe6eef9da3aaec062598733470",
+      "source": "4c35c02a48fa77b6995cc50e94c59f7bc882f9c7",
+      "summary": [
+        "Ran 111 tests in 1652.367s",
+        "FAILED (failures=1, errors=1)"
+      ]
+    },
+    {
+      "expected_digest_checked": false,
+      "path": "evidence/private-issue119/focused-312.log",
+      "python": "3.12.16",
+      "reuse_status": "RETAINED_NONPASS_OR_COMPONENT_HISTORY; select actual PASS identities only",
+      "sha256": "d7b7a87118ac261fac1cd1b5dde98f790708371e135e1af41433a507f82b39bf",
+      "source": "4c35c02a48fa77b6995cc50e94c59f7bc882f9c7",
+      "summary": [
+        "Ran 111 tests in 1634.375s",
+        "FAILED (failures=1, errors=1)"
+      ]
+    },
+    {
+      "expected_digest_checked": false,
+      "path": "evidence/private-issue119-r123/focused-311.log",
+      "python": "3.11.18",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "ad58a91789913029066392189f52fabcb551b0a065dd09cf89c14f565a044400",
+      "source": "8e685e11240a19bbda1817b5c60328ee37659708",
+      "summary": [
+        "Ran 18 tests in 431.957s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": false,
+      "path": "evidence/private-issue119-r123/focused-312.log",
+      "python": "3.12.16",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "546710dcbd5bc4c5c55f008d1b6a8216dd9e498ac2f9ca3ae147be692ebb4206",
+      "source": "8e685e11240a19bbda1817b5c60328ee37659708",
+      "summary": [
+        "Ran 18 tests in 428.331s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": false,
+      "path": "evidence/private-issue119-r123/final-focused-311.log",
+      "python": "3.11.18",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "e8e213575b9ab34f347ffb38e38c6efe13089ee86e1ff1676966c9147657b57b",
+      "source": "82f4af0bd2f9f10a97823d02d1ee3fed37aebc1c",
+      "summary": [
+        "Ran 3 tests in 118.214s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": false,
+      "path": "evidence/private-issue119-r123/final-focused-312.log",
+      "python": "3.12.16",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "cf7e11b0d23c8e7a586223501267ba65a6b74cc6d3316818804ab60e1fbf2155",
+      "source": "82f4af0bd2f9f10a97823d02d1ee3fed37aebc1c",
+      "summary": [
+        "Ran 3 tests in 117.159s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue120/candidate-196725e-ports311.log",
+      "python": "3.11.18 (main, Dec  1 2026, 15:54:26) [Clang 23.1.3 ]",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "9f9f7bbbdb7738984033de61dfaacfd447822ba6def09bcd7e0bad74d4abb10b",
+      "source": "196725e0a9279f77b20c33b0d82a03f57b8f601b",
+      "summary": [
+        "Ran 101 tests in 32.637s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue120/candidate-196725e-owners311.log",
+      "python": "3.11.18 (main, Dec  1 2026, 15:54:26) [Clang 23.1.3 ]",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "492a38bcaa72ce8c03b038dd0914aa1a7fbc3a7063c060b3c770ac0ff378bffe",
+      "source": "196725e0a9279f77b20c33b0d82a03f57b8f601b",
+      "summary": [
+        "Ran 33 tests in 1125.166s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue120/candidate-196725e-ports312.log",
+      "python": "3.12.16 (main, Dec  1 2026, 15:53:36) [Clang 23.1.3 ]",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "83579dabd77bbafd3bf723a4f558d1c2575df59075fb47d18aff41f2ef0f0580",
+      "source": "196725e0a9279f77b20c33b0d82a03f57b8f601b",
+      "summary": [
+        "Ran 101 tests in 30.624s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue120/candidate-196725e-owners312.log",
+      "python": "3.12.16 (main, Dec  1 2026, 15:53:36) [Clang 23.1.3 ]",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "4e6f3c9fe5f30a480d13e205f8bdf9c8becc7668d6a57c5431e835f0c26cb6de",
+      "source": "196725e0a9279f77b20c33b0d82a03f57b8f601b",
+      "summary": [
+        "Ran 33 tests in 1113.798s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue120-r1r4/final-311-ports.log",
+      "python": "3.11.18 (main, Dec  1 2026, 15:54:26) [Clang 23.1.3 ]",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "05e918ab1f3f701d7bb8c5af19af1fe8105d55abb85af8d5b73fbaec39a3a838",
+      "source": "a8fa38d487b02c9085afed3b4d84afdb45fc1c38",
+      "summary": [
+        "Ran 67 tests in 8.067s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue120-r1r4/final-311-owners.log",
+      "python": "3.11.18 (main, Dec  1 2026, 15:54:26) [Clang 23.1.3 ]",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "65a038412092c7e3f6695f4ccec8b45a033dd7ff513802a0b28509a3aa71e4cd",
+      "source": "a8fa38d487b02c9085afed3b4d84afdb45fc1c38",
+      "summary": [
+        "Ran 20 tests in 840.287s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue120-r1r4/final-312-ports.log",
+      "python": "3.12.16 (main, Dec  1 2026, 15:53:36) [Clang 23.1.3 ]",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "d572f1fd2ec39f31b2ffeb543b12ceb35cff0382c5357a68ffc159a34d8f1048",
+      "source": "a8fa38d487b02c9085afed3b4d84afdb45fc1c38",
+      "summary": [
+        "Ran 67 tests in 8.087s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue120-r1r4/final-312-owners.log",
+      "python": "3.12.16 (main, Dec  1 2026, 15:53:36) [Clang 23.1.3 ]",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "1f94f2ff8c31a5266d04f7251d0282ad26b3aa81697a495d9ce717351c55fbc7",
+      "source": "a8fa38d487b02c9085afed3b4d84afdb45fc1c38",
+      "summary": [
+        "Ran 20 tests in 830.790s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue120-r1a-r4a/final-311-corrections.log",
+      "python": "3.11.18 (main, Dec  1 2026, 15:54:26) [Clang 23.1.3 ]",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "43ea3cac23c38a2e4f46dbf4a315802b1c9be7fdb66c15cbc0843822267d7757",
+      "source": "2241934f1ecaf5b9703a68b8ac23418fdc69ec8e",
+      "summary": [
+        "Ran 8 tests in 557.211s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue120-r1a-r4a/final-311-regressions.log",
+      "python": "3.11.18 (main, Dec  1 2026, 15:54:26) [Clang 23.1.3 ]",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "872db367d499a56bf2543288a4b70e7e7b471d3742f0cbeaa8565c384c750b36",
+      "source": "2241934f1ecaf5b9703a68b8ac23418fdc69ec8e",
+      "summary": [
+        "Ran 6 tests in 350.160s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue120-r1a-r4a/final-312-corrections.log",
+      "python": "3.12.16 (main, Dec  1 2026, 15:53:36) [Clang 23.1.3 ]",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "6560f77249f80f1381cc8e75936d43406e1bd3157985ef75380374d06ec91080",
+      "source": "2241934f1ecaf5b9703a68b8ac23418fdc69ec8e",
+      "summary": [
+        "Ran 8 tests in 547.328s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue120-r1a-r4a/final-312-regressions.log",
+      "python": "3.12.16 (main, Dec  1 2026, 15:53:36) [Clang 23.1.3 ]",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "1867df06f56b75e446b9878b7f0cc0b2895e0857057376457a107c3a31ecbda5",
+      "source": "2241934f1ecaf5b9703a68b8ac23418fdc69ec8e",
+      "summary": [
+        "Ran 6 tests in 346.481s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121/ea8fff3-focused-311.log",
+      "python": "3.11.18",
+      "reuse_status": "RETAINED_NONPASS_OR_COMPONENT_HISTORY; select actual PASS identities only",
+      "sha256": "a595b0afb94de80d9339432cd32da0406d61fe3bee93e3fcb458a12d47315e99",
+      "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+      "summary": [
+        "Ran 48 tests in 2505.778s",
+        "FAILED (failures=1, errors=4)"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121/e5541d5-focused-311.log",
+      "python": "3.11.18",
+      "reuse_status": "RETAINED_NONPASS_OR_COMPONENT_HISTORY; select actual PASS identities only",
+      "sha256": "15b850c16bd47a6dbc9ccdf209b4cd44075135d16e6d6bbbfd2e7f0b2928524e",
+      "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+      "summary": [
+        "Ran 20 tests in 1919.846s",
+        "FAILED (failures=1)"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121/bfaa2fc-exhaustion-311.log",
+      "python": "3.11.18",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "b69c15f1dcbb10843ad10c852474d84ffcb31d754b356c9b45e72887f685873c",
+      "source": "bfaa2fced7e5829dfd0b6f1e7d814ac3403bf02d",
+      "summary": [
+        "Ran 1 test in 30.708s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121/7213e23-roles-311.log",
+      "python": "3.11.18",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "326d77289a038509085e6ca6ba1bbf7e9304be5444c168a2e41c21af33f4f2ae",
+      "source": "7213e23dabcd6a94fa91972e0a9d8b4e0eb80603",
+      "summary": [
+        "Ran 1 test in 344.264s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121/7213e23-later-owners-311.log",
+      "python": "3.11.18",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "5c22ae2813463dda4c901c70a0538e98cc67fb2dd4ed8f8fd75376a272e5fef8",
+      "source": "7213e23dabcd6a94fa91972e0a9d8b4e0eb80603",
+      "summary": [
+        "Ran 3 tests in 48.817s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121/006ee6c-ci-wait-311.log",
+      "python": "3.11.18",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "411b9ba862131b089270546f7eb42b649f0df5b128e94d2dfcbb16372d018b1c",
+      "source": "006ee6ce39f2cd58dd97035ed98fc2d883a08db9",
+      "summary": [
+        "Ran 1 test in 52.084s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121/ea8fff3-focused-312.log",
+      "python": "3.12.16",
+      "reuse_status": "RETAINED_NONPASS_OR_COMPONENT_HISTORY; select actual PASS identities only",
+      "sha256": "9a2d9ac5aaa50c2a2c8dff3e106d7635db2d34fedbc4f3f3f6079506f666b239",
+      "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+      "summary": [
+        "Ran 48 tests in 2472.654s",
+        "FAILED (failures=1, errors=4)"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121/e5541d5-focused-312.log",
+      "python": "3.12.16",
+      "reuse_status": "RETAINED_NONPASS_OR_COMPONENT_HISTORY; select actual PASS identities only",
+      "sha256": "e3b842baeb7ed1ceefda85a229003d6c012efc465697204a0cf619d5203a96f1",
+      "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+      "summary": [
+        "Ran 20 tests in 1887.172s",
+        "FAILED (failures=1)"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121/bfaa2fc-exhaustion-312.log",
+      "python": "3.12.16",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "d61b7c69d22eb2125caaf6f110dd9c5f7a7dd0edbc11513619ac5b2ee3bd9dd7",
+      "source": "bfaa2fced7e5829dfd0b6f1e7d814ac3403bf02d",
+      "summary": [
+        "Ran 1 test in 30.592s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121/7213e23-roles-312.log",
+      "python": "3.12.16",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "8180b011dfbccf945a515f635e5faf516671500e0f35a1a3e4665187d4dd621e",
+      "source": "7213e23dabcd6a94fa91972e0a9d8b4e0eb80603",
+      "summary": [
+        "Ran 1 test in 340.025s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121/7213e23-later-owners-312.log",
+      "python": "3.12.16",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "107dcc4b5f8440d7e1a52304ebdbbb27c18659d3d718ef7cd263671481281f15",
+      "source": "7213e23dabcd6a94fa91972e0a9d8b4e0eb80603",
+      "summary": [
+        "Ran 3 tests in 47.936s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121/006ee6c-ci-wait-312.log",
+      "python": "3.12.16",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "440495811e4601c2490071ed067c7a25dcd917e88888c7536ce5bd1656dad331",
+      "source": "006ee6ce39f2cd58dd97035ed98fc2d883a08db9",
+      "summary": [
+        "Ran 1 test in 51.099s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121-r1-r4/frozen-1db-all-311.log",
+      "python": "3.11.18",
+      "reuse_status": "RETAINED_NONPASS_OR_COMPONENT_HISTORY; select actual PASS identities only",
+      "sha256": "e1cc77406298460a915c346ae3db7bb21e7721b82aff510abeecf880c1ebd17c",
+      "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+      "summary": [
+        "Ran 18 tests in 3444.047s",
+        "FAILED (failures=2, errors=3)"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121-r1-r4/frozen-1db-r4-312.log",
+      "python": "3.12.16",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "2942bece1a288cbb916d9583cfc0d57f2b7fd91072d51da41cb9e5466687517a",
+      "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+      "summary": [
+        "Ran 1 test in 134.327s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121-r1-r4/frozen-1db-remaining-312.log",
+      "python": "3.12.16",
+      "reuse_status": "RETAINED_NONPASS_OR_COMPONENT_HISTORY; select actual PASS identities only",
+      "sha256": "cc7f6befdac4af0e2f578126364da7e34b5512eb960fb253df3b18eaf7955f8f",
+      "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+      "summary": [
+        "Ran 16 tests in 3133.023s",
+        "FAILED (failures=2, errors=3)"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121-r1-r4/frozen-6df-r3-312.log",
+      "python": "3.12.16",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "a5185e69f7c0a246fd5efb1e7ec37a046f4312552e86d0b1c7606521bddd7a25",
+      "source": "6df71d9bcd594335b72e76021756cbf22e13ee27",
+      "summary": [
+        "Ran 1 test in 119.728s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121-r1-r4/frozen-918-corrected-311.log",
+      "python": "3.11.18",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "0231831306f8b7715f396d2117e394f2fc50b1ede58e2d9e3a81483c1dfacef0",
+      "source": "91809d746baaec8b992f0feb98e0e3561be0877e",
+      "summary": [
+        "Ran 6 tests in 2436.284s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121-r1-r4/frozen-918-source-correction-312.log",
+      "python": "3.12.16",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "261bb86cca60c72a912017da9f2a41d20b564578ca739587c9c4975580539952",
+      "source": "91809d746baaec8b992f0feb98e0e3561be0877e",
+      "summary": [
+        "Ran 1 test in 116.135s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121-r1-r4/frozen-ab52-corrected-312.log",
+      "python": "3.12.16",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "049d3be5fbe7f0f161be7503a24803d8bd0f0cce98f64f576eaaf87ba8c74d38",
+      "source": "ab52b9d3ed296508dc678e1a03301f24e8dedd0c",
+      "summary": [
+        "Ran 5 tests in 2024.962s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121-r1a/frozen-e41-311.log",
+      "python": "3.11.18",
+      "reuse_status": "RETAINED_NONPASS_OR_COMPONENT_HISTORY; select actual PASS identities only",
+      "sha256": "8af0635e3332c1a8c0d3f2b3887db1f5442f11482edc6cad04ad5b1e16d04195",
+      "source": "e41f78a88ed06e43dacd83f34affe5dbd6f56b51",
+      "summary": [
+        "Ran 4 tests in 1114.355s",
+        "FAILED (failures=1)"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121-r1a/frozen-49a-corrected-311.log",
+      "python": "3.11.18",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "6da2cb8987da4ac789d8671ec2e6605c5edb3926627af024f0b103615151b5c2",
+      "source": "49a12c5e8ebb82df9fcaf594c92b636f3284f69f",
+      "summary": [
+        "Ran 1 test in 671.208s",
+        "OK"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121-r1a/frozen-e41-312.log",
+      "python": "3.12.16",
+      "reuse_status": "RETAINED_NONPASS_OR_COMPONENT_HISTORY; select actual PASS identities only",
+      "sha256": "a94dd2e48b4831563983240ae2664243a253161edaf853a2f2f8395af2092b2b",
+      "source": "e41f78a88ed06e43dacd83f34affe5dbd6f56b51",
+      "summary": [
+        "Ran 4 tests in 1099.419s",
+        "FAILED (failures=1)"
+      ]
+    },
+    {
+      "expected_digest_checked": true,
+      "path": "evidence/private-issue121-r1a/frozen-49a-corrected-312.log",
+      "python": "3.12.16",
+      "reuse_status": "SOURCE_ATTRIBUTED_COMPONENT_EVIDENCE; applicability limited by source_correspondence and later accepted owners",
+      "sha256": "3ee4b0afef96c13bb2553cbfd686f7956c061ab4745653269621f19616706417",
+      "source": "49a12c5e8ebb82df9fcaf594c92b636f3284f69f",
+      "summary": [
+        "Ran 1 test in 656.327s",
+        "OK"
+      ]
+    }
+  ],
+  "reused_source_correspondence": [
+    {
+      "entry_blob": "bcdeb7d4fe7acb39189a300c5598ae54502ad86d",
+      "methods": [
+        {
+          "entry_AST_sha256": "aebcfd587d81fe4ad4350e9da821846b6fdddadca131023ef899ef73daf92c97",
+          "name": "clock_start",
+          "same_AST": true,
+          "source_AST_sha256": "aebcfd587d81fe4ad4350e9da821846b6fdddadca131023ef899ef73daf92c97"
+        },
+        {
+          "entry_AST_sha256": "c47fc0ac2d060bc7e619f1b546067053088aedb0c1f45e7647adf731b2b8f4ca",
+          "name": "clock_charge",
+          "same_AST": true,
+          "source_AST_sha256": "c47fc0ac2d060bc7e619f1b546067053088aedb0c1f45e7647adf731b2b8f4ca"
+        },
+        {
+          "entry_AST_sha256": "d55d6e6935541c25941e62080c072aefcd611edb74ad6d5fbbd7ea0c9bdb6d1f",
+          "name": "clock_wait",
+          "same_AST": true,
+          "source_AST_sha256": "d55d6e6935541c25941e62080c072aefcd611edb74ad6d5fbbd7ea0c9bdb6d1f"
+        },
+        {
+          "entry_AST_sha256": "70b603dc08c9e0f972ca3eb1a97679baea608ffe7df37e58dfa862b28934e3fd",
+          "name": "clock_resume",
+          "same_AST": true,
+          "source_AST_sha256": "70b603dc08c9e0f972ca3eb1a97679baea608ffe7df37e58dfa862b28934e3fd"
+        },
+        {
+          "entry_AST_sha256": "3548619c12d27a16cc4dd3e0e0f6851cdcd90ad5de1610c6ec626248fc5b964e",
+          "name": "clock_recover",
+          "same_AST": true,
+          "source_AST_sha256": "3548619c12d27a16cc4dd3e0e0f6851cdcd90ad5de1610c6ec626248fc5b964e"
+        }
+      ],
+      "owner": "B",
+      "path": "adp/runtime_limits.py",
+      "source": "78c85937eefcb6a602523438fa6725d1ab54f4b0",
+      "source_blob": "49e9d7ed26a64a70943f597ad8c1be7da74a9f71",
+      "whole_blob_identical": false
+    },
+    {
+      "entry_blob": "419101de82d6e5056d7b602078e5a3c41d6fab13",
+      "methods": [
+        {
+          "entry_AST_sha256": "66e42091ed3f4f15e94d478379f04e854697fd29100366fd07a7965f42e5c466",
+          "name": "preview",
+          "same_AST": true,
+          "source_AST_sha256": "66e42091ed3f4f15e94d478379f04e854697fd29100366fd07a7965f42e5c466"
+        }
+      ],
+      "owner": "B",
+      "path": "adp/personal_continuation.py",
+      "source": "78c85937eefcb6a602523438fa6725d1ab54f4b0",
+      "source_blob": "677b5aadfebb72dc6c8161107176a5747f83a16e",
+      "whole_blob_identical": false
+    },
+    {
+      "entry_blob": "cf28f8e410665b7f5b66901c476ebd6eba5150c2",
+      "methods": [
+        {
+          "entry_AST_sha256": "4d046710d0644151013fa89ce85f9eb211e5b4a1c6e52fd0a2251e072492152b",
+          "name": "ProgressGuard.settle",
+          "same_AST": false,
+          "source_AST_sha256": "8fb6a5d675f3ac45bde58a1acb9bbfe9de649abe53d4332dda1b9d42916c25d6"
+        },
+        {
+          "entry_AST_sha256": "5cfc56504870d1687787c8efa8be27796f3a6d200b3265eb5e75c85768c1671b",
+          "name": "ProgressGuard.successor",
+          "same_AST": true,
+          "source_AST_sha256": "5cfc56504870d1687787c8efa8be27796f3a6d200b3265eb5e75c85768c1671b"
+        },
+        {
+          "entry_AST_sha256": "38ec42275d2495a10f9530227479144e4fc91ebacb31a605b9adf0237988bc67",
+          "name": "ProgressGuard.begin",
+          "same_AST": false,
+          "source_AST_sha256": "248ce813ca4123a3b9481331eef704e72f46dfd0a9c84925b1f6847419ef6778"
+        }
+      ],
+      "owner": "C",
+      "path": "adp/guard.py",
+      "source": "e6d5cde70c77c9c24d44d7fe89900fffcabaa771",
+      "source_blob": "3ab387b4814cf159ceec9bf8d1e03b03f2803a6a",
+      "whole_blob_identical": false
+    },
+    {
+      "entry_blob": "f034cd4bb0fc5ad52f2386ac02151df41188aca7",
+      "methods": [
+        {
+          "entry_AST_sha256": "df5bf7177eef5dd5d0a12b8ff0e57c7f342f5dddf3a38ac86f6849ad75460af0",
+          "name": "CodexExecRuntime.prepare_dispatch",
+          "same_AST": true,
+          "source_AST_sha256": "df5bf7177eef5dd5d0a12b8ff0e57c7f342f5dddf3a38ac86f6849ad75460af0"
+        },
+        {
+          "entry_AST_sha256": "662ca215f5f3dea5257b112b988246cc9050a60957df5064eb9eb94317e3f820",
+          "name": "CodexExecRuntime.dispatch",
+          "same_AST": true,
+          "source_AST_sha256": "662ca215f5f3dea5257b112b988246cc9050a60957df5064eb9eb94317e3f820"
+        },
+        {
+          "entry_AST_sha256": "ffffac1575632742f5ce9b6c06e612d3383ab3eee171dd1b6069df0a23bac446",
+          "name": "CodexExecRuntime.observe",
+          "same_AST": true,
+          "source_AST_sha256": "ffffac1575632742f5ce9b6c06e612d3383ab3eee171dd1b6069df0a23bac446"
+        }
+      ],
+      "owner": "D",
+      "path": "adp/codex_runtime.py",
+      "source": "82f4af0bd2f9f10a97823d02d1ee3fed37aebc1c",
+      "source_blob": "f034cd4bb0fc5ad52f2386ac02151df41188aca7",
+      "whole_blob_identical": true
+    },
+    {
+      "entry_blob": "6b0cccf6b0c5a355ce7caac83a6973b5552a629a",
+      "methods": [
+        {
+          "entry_AST_sha256": "8312c41873d38ccba13fa4425c547dba95d1ea6cf2ae06f6a18990893ff289cb",
+          "name": "LocalGitExecution.run",
+          "same_AST": true,
+          "source_AST_sha256": "8312c41873d38ccba13fa4425c547dba95d1ea6cf2ae06f6a18990893ff289cb"
+        }
+      ],
+      "owner": "D",
+      "path": "adp/execution_ports.py",
+      "source": "82f4af0bd2f9f10a97823d02d1ee3fed37aebc1c",
+      "source_blob": "a7bb9417f339d189586ae7dc2e844b9c0cebf4cc",
+      "whole_blob_identical": false
+    },
+    {
+      "entry_blob": "762da63fbeb91864afb2eb870c1e102526dbb941",
+      "methods": [
+        {
+          "entry_AST_sha256": "94458a879a17e0eb500a5b7c6ec2494cd55fc43fd3c7f84ac0bae40fb5cebc7e",
+          "name": "ExecutionJournal._claim",
+          "same_AST": true,
+          "source_AST_sha256": "94458a879a17e0eb500a5b7c6ec2494cd55fc43fd3c7f84ac0bae40fb5cebc7e"
+        },
+        {
+          "entry_AST_sha256": "b8178d965df9e9535a2945c9007c7b30284b0dcf9670ca882a7a266d1293a8f3",
+          "name": "ExecutionJournal.effect_facts",
+          "same_AST": true,
+          "source_AST_sha256": "b8178d965df9e9535a2945c9007c7b30284b0dcf9670ca882a7a266d1293a8f3"
+        },
+        {
+          "entry_AST_sha256": "49638d4e8440f04c0b3eeb227f19923b109bd2fdfbd3497476db8797e3ad9a2e",
+          "name": "ExecutionJournal.settle_effect",
+          "same_AST": true,
+          "source_AST_sha256": "49638d4e8440f04c0b3eeb227f19923b109bd2fdfbd3497476db8797e3ad9a2e"
+        },
+        {
+          "entry_AST_sha256": "02ff1ba4924077225b85dcc6d24d01661a599f059086acbe5d7d9d8f563e445e",
+          "name": "ExecutionJournal.effect_prior",
+          "same_AST": true,
+          "source_AST_sha256": "02ff1ba4924077225b85dcc6d24d01661a599f059086acbe5d7d9d8f563e445e"
+        },
+        {
+          "entry_AST_sha256": "d59f921a1fe07c0cb78a352c5b4be1d605473dbbe57cd62cbdcae85fb16bc72b",
+          "name": "ExecutionJournal.response",
+          "same_AST": true,
+          "source_AST_sha256": "d59f921a1fe07c0cb78a352c5b4be1d605473dbbe57cd62cbdcae85fb16bc72b"
+        },
+        {
+          "entry_AST_sha256": "a0554d2e08b99a782ad0207fc58dd2cfb2ebfb4b1511a900fb14c4d72f7a7284",
+          "name": "ExecutionJournal.observe_effect",
+          "same_AST": true,
+          "source_AST_sha256": "a0554d2e08b99a782ad0207fc58dd2cfb2ebfb4b1511a900fb14c4d72f7a7284"
+        }
+      ],
+      "owner": "E",
+      "path": "adp/execution_memory.py",
+      "source": "2241934f1ecaf5b9703a68b8ac23418fdc69ec8e",
+      "source_blob": "ca9d6bb1c06e5a02c265580fbd3e6082dc5598d1",
+      "whole_blob_identical": false
+    },
+    {
+      "owner": "E",
+      "path": "adp/network_git.py",
+      "source": "2241934f1ecaf5b9703a68b8ac23418fdc69ec8e",
+      "whole_blob_identical": true
+    },
+    {
+      "owner": "E",
+      "path": "adp/network_http.py",
+      "source": "2241934f1ecaf5b9703a68b8ac23418fdc69ec8e",
+      "whole_blob_identical": true
+    },
+    {
+      "owner": "E",
+      "path": "adp/github_product.py",
+      "source": "2241934f1ecaf5b9703a68b8ac23418fdc69ec8e",
+      "whole_blob_identical": true
+    },
+    {
+      "owner": "E",
+      "path": "adp/execution_github.py",
+      "source": "2241934f1ecaf5b9703a68b8ac23418fdc69ec8e",
+      "whole_blob_identical": true
+    },
+    {
+      "owner": "E",
+      "path": "adp/execution_supervisor.py",
+      "source": "2241934f1ecaf5b9703a68b8ac23418fdc69ec8e",
+      "whole_blob_identical": true
+    },
+    {
+      "owner": "E",
+      "path": "adp/discovery_github.py",
+      "source": "2241934f1ecaf5b9703a68b8ac23418fdc69ec8e",
+      "whole_blob_identical": true
+    },
+    {
+      "owner": "E",
+      "path": "tests_core/test_network_recovery.py",
+      "source": "2241934f1ecaf5b9703a68b8ac23418fdc69ec8e",
+      "whole_blob_identical": true
+    },
+    {
+      "owner": "E",
+      "path": "tests_core/test_effect_ordering.py",
+      "source": "2241934f1ecaf5b9703a68b8ac23418fdc69ec8e",
+      "whole_blob_identical": true
+    },
+    {
+      "owner": "E",
+      "path": "tests_core/test_bounded_http_ports.py",
+      "source": "2241934f1ecaf5b9703a68b8ac23418fdc69ec8e",
+      "whole_blob_identical": true
+    },
+    {
+      "path": "adp/git.py",
+      "source": "4c35c02a48fa77b6995cc50e94c59f7bc882f9c7",
+      "whole_blob_identical": true
+    },
+    {
+      "path": "tests_core/test_git_io_bounds.py",
+      "source": "4c35c02a48fa77b6995cc50e94c59f7bc882f9c7",
+      "whole_blob_identical": true
+    },
+    {
+      "path": "adp/bounded_http_child.py",
+      "source": "196725e0a9279f77b20c33b0d82a03f57b8f601b",
+      "whole_blob_identical": true
+    },
+    {
+      "path": "tests_core/test_bounded_http_ports.py",
+      "source": "196725e0a9279f77b20c33b0d82a03f57b8f601b",
+      "whole_blob_identical": true
+    }
+  ],
+  "review_receipts": [
+    {
+      "evidence_id": "accepted-proof-review.md",
+      "sha256": "e241ba123ba70dd4f09af53a28a5bf77fd3282b526a5f5c7c0c573446dfd6b45"
+    },
+    {
+      "evidence_id": "accepted-proof-attribution.json",
+      "sha256": "60e9afee69017448ffe3d8d5146aa621ec38c4fbdc7517c28b99cf32a59514f9"
+    },
+    {
+      "evidence_id": "operator-path-source-review.md",
+      "sha256": "894c357c442ca87254ee906dd263a0ce0fd952bf9801a4885a9567cb6f71e61a"
+    },
+    {
+      "evidence_id": "composed-pr-operand-fixture-diagnosis-e765.md",
+      "sha256": "a5427671912f64b0bdaeabf4cd47319d3aa1078ad3aedb5ace18187014fb6646"
+    },
+    {
+      "evidence_id": "review-a1e-source-tests.md",
+      "sha256": "968134e02b0510c28410b8fe1a57d4d9d4f8f518071bed0ceb8ab7b738b01e19"
+    }
+  ],
+  "scaffold": [
+    {
+      "evidence_id": "scaffold-311.log",
+      "exit_status": 0,
+      "outcome": "PASS",
+      "python": "3.11.18 (main, Dec  1 2026, 15:54:26) [Clang 23.1.3 ]",
+      "sha256": "90ec40eb15c0b50dfcc9762b74aa7325e27fded26e8ca958fd62481a90f6133b",
+      "source": "07adce7686da5091804934c5f6167e9b6a90890a",
+      "unit_methods": 5,
+      "validator": "PASS"
+    },
+    {
+      "evidence_id": "scaffold-312.log",
+      "exit_status": 0,
+      "outcome": "PASS",
+      "python": "3.12.16 (main, Dec  1 2026, 15:53:36) [Clang 23.1.3 ]",
+      "sha256": "aaa75b49302c1f815724b7f8fa68f5f77afa8b8c4c98a8f9df77c9791cc343b7",
+      "source": "07adce7686da5091804934c5f6167e9b6a90890a",
+      "unit_methods": 5,
+      "validator": "PASS"
+    }
+  ],
+  "scope": "Final composed engineering qualification; no accepted production changes",
+  "selected_lifecycle_evidence": {
+    "3.11": {
+      "test_effect_owner_boundaries.TicketBoundaryTests.test_ticket_three_admitted_nonlaunches_keep_predecessors_and_exhaust": {
+        "accepted_group": "original_51",
+        "source": "7213e23dabcd6a94fa91972e0a9d8b4e0eb80603",
+        "status": "PASS"
+      },
+      "test_general_attempts.GeneralAttemptTests.test_three_admitted_attempts_return_operator_decision_without_fourth_execution": {
+        "accepted_group": "original_51",
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.CIConsumers.test_ordinary_ci_cli_wait_is_durable_and_late_unchanged_answer_reuses_reviews": {
+        "accepted_group": "original_51",
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.CIConsumers.test_unavailable_ci_retains_review_and_fresh_same_material_reuses_it_until_finite_exhaustion": {
+        "accepted_group": "original_51",
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.CorrectionConsumers.test_nonlaunch_does_not_spend_role_in_direct_and_finite_correction": {
+        "accepted_group": "original_51",
+        "source": "7213e23dabcd6a94fa91972e0a9d8b4e0eb80603",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.GeneralConsumers.test_existing_productflow_settled_parents_and_all_effect_predecessors_complete_once": {
+        "accepted_group": "R1_R4_18",
+        "evidence": "frozen-1db-all-311.log",
+        "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.LocalHistoryConsumers.test_safe_local_predecessor_survives_wait_status_and_expired_cancel": {
+        "accepted_group": "original_51",
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.SetupConsumers.test_exact_admitted_setup_resumes_each_boundary_after_expiry_without_execution": {
+        "accepted_group": "original_51",
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.TrackHistoryConsumers.test_authentic_unsuccessful_roster_survives_acceptance_history_and_interrupted_next": {
+        "accepted_group": "R1_R4_18",
+        "evidence": "frozen-1db-all-311.log",
+        "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+        "status": "PASS"
+      },
+      "test_lifecycle_corrections.GeneralLifecycleCorrections.test_current_native_review_fence_on_cold_merge_successor": {
+        "accepted_group": "R1a_4",
+        "evidence_id": "frozen-49a-corrected-311.log",
+        "source": "49a12c5e8ebb82df9fcaf594c92b636f3284f69f",
+        "status": "PASS"
+      },
+      "test_lifecycle_corrections.GeneralLifecycleCorrections.test_ready_pr_cold_resume_recovers_original_merge_nonlaunch_or_applied_lost_observation": {
+        "accepted_group": "R1a_4",
+        "evidence_id": "frozen-e41-311.log",
+        "source": "e41f78a88ed06e43dacd83f34affe5dbd6f56b51",
+        "status": "PASS"
+      },
+      "test_lifecycle_report_correction.ReportHistoryCorrection.test_native_applied_report_without_response_reconciles_then_history_and_next": {
+        "accepted_group": "R1_R4_18",
+        "evidence": "frozen-1db-all-311.log",
+        "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+        "status": "PASS"
+      }
+    },
+    "3.12": {
+      "test_effect_owner_boundaries.TicketBoundaryTests.test_ticket_three_admitted_nonlaunches_keep_predecessors_and_exhaust": {
+        "accepted_group": "original_51",
+        "source": "7213e23dabcd6a94fa91972e0a9d8b4e0eb80603",
+        "status": "PASS"
+      },
+      "test_general_attempts.GeneralAttemptTests.test_three_admitted_attempts_return_operator_decision_without_fourth_execution": {
+        "accepted_group": "original_51",
+        "source": "ea8fff3e8ae09ccdcdd1e27a8e012b544a6e4984",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.CIConsumers.test_ordinary_ci_cli_wait_is_durable_and_late_unchanged_answer_reuses_reviews": {
+        "accepted_group": "original_51",
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.CIConsumers.test_unavailable_ci_retains_review_and_fresh_same_material_reuses_it_until_finite_exhaustion": {
+        "accepted_group": "original_51",
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.CorrectionConsumers.test_nonlaunch_does_not_spend_role_in_direct_and_finite_correction": {
+        "accepted_group": "original_51",
+        "source": "7213e23dabcd6a94fa91972e0a9d8b4e0eb80603",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.GeneralConsumers.test_existing_productflow_settled_parents_and_all_effect_predecessors_complete_once": {
+        "accepted_group": "R1_R4_18",
+        "evidence": "frozen-1db-remaining-312.log",
+        "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.LocalHistoryConsumers.test_safe_local_predecessor_survives_wait_status_and_expired_cancel": {
+        "accepted_group": "original_51",
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.SetupConsumers.test_exact_admitted_setup_resumes_each_boundary_after_expiry_without_execution": {
+        "accepted_group": "original_51",
+        "source": "e5541d5b0462de5fc634546a776f630b8cc1f19c",
+        "status": "PASS"
+      },
+      "test_lifecycle_consumers.TrackHistoryConsumers.test_authentic_unsuccessful_roster_survives_acceptance_history_and_interrupted_next": {
+        "accepted_group": "R1_R4_18",
+        "evidence": "frozen-1db-remaining-312.log",
+        "source": "1db6524383f688a307420e0fd930d10bc3c0abcc",
+        "status": "PASS"
+      },
+      "test_lifecycle_corrections.GeneralLifecycleCorrections.test_current_native_review_fence_on_cold_merge_successor": {
+        "accepted_group": "R1a_4",
+        "evidence_id": "frozen-49a-corrected-312.log",
+        "source": "49a12c5e8ebb82df9fcaf594c92b636f3284f69f",
+        "status": "PASS"
+      },
+      "test_lifecycle_corrections.GeneralLifecycleCorrections.test_ready_pr_cold_resume_recovers_original_merge_nonlaunch_or_applied_lost_observation": {
+        "accepted_group": "R1a_4",
+        "evidence_id": "frozen-e41-312.log",
+        "source": "e41f78a88ed06e43dacd83f34affe5dbd6f56b51",
+        "status": "PASS"
+      },
+      "test_lifecycle_report_correction.ReportHistoryCorrection.test_native_applied_report_without_response_reconciles_then_history_and_next": {
+        "accepted_group": "R1_R4_18",
+        "evidence": "frozen-6df-r3-312.log",
+        "source": "6df71d9bcd594335b72e76021756cbf22e13ee27",
+        "status": "PASS"
+      }
+    }
+  },
+  "source_reuse": "All accepted production and existing test blobs remain identical to c7e5f92. Only one new test file is added. Ordinary/unknown methods and every helper retain e765 AST; corrected partial method uses a1e. All old source/interpreter/nonpass attributions remain historical, not new whole-candidate execution."
+}

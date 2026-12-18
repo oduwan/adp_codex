@@ -41,16 +41,26 @@ class PersonalTrackCLIFixtureTests(TrackFixture):
         self.enroll()
         common = ["--repo", str(self.a), "--remote", "forge", "--directory", str(self.personal.directory),
             "--track-issue", "1", "--track-issue", "2", "--track-issue", "3"]
-        before = snapshot(self.base)
+        # #87's existing CLI measurement owner writes one bounded diagnostic
+        # projection for previews/refusals. It is not execution/canonical state.
+        def protected():
+            rows = snapshot(self.base)
+            private = str(self.personal.state.relative_to(self.base))
+            return {k: v for k, v in rows.items() if k not in (private, private + "/runtime-diagnostics.json")}
+        before = protected()
+        canonical = self.personal.memory().inspect()
         proposed, code = personal_run(parser().parse_args(["personal", "track-preview", *common]),
             transport=self.transport, runtime=self.runtime, clock=lambda: self.now)
         self.assertEqual(code, 0)
         self.assertEqual(proposed["status"], "TRACK_PROPOSED")
         self.assertNotIn("snapshot", proposed["result"])
-        self.assertEqual(snapshot(self.base), before)
+        self.assertEqual(proposed["runtime_diagnostics"]["status"], "RETAINED")
+        self.assertEqual(protected(), before)
+        self.assertEqual(self.personal.memory().inspect(), canonical)
         declined, code = personal_run(parser().parse_args(["personal", "track-enroll", *common,
             "--reviewed", proposed["approval"]]), transport=self.transport, runtime=self.runtime, clock=lambda: self.now)
         self.assertEqual(code, 4)
         self.assertEqual(declined["status"], "BLOCKED")
-        self.assertEqual(snapshot(self.base), before)
+        self.assertEqual(protected(), before)
+        self.assertEqual(self.personal.memory().inspect(), canonical)
         self.assertEqual(self.requests, [])

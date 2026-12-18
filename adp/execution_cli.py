@@ -34,17 +34,14 @@ def add_commands(commands, common):
         command.add_argument("--test-runtime", action="store_true", help="Explicit synthetic runtime qualification only")
         if name=='resume':
             command.add_argument('--adopt-generation',action='store_true',help='Explicitly adopt the existing finite profile window after confirmed M1 handoff')
-    upgrade = commands.add_parser("execution-upgrade", parents=[common], help="Explicit owned v2 to v3 execution-journal upgrade")
-    upgrade.add_argument("--authorize-memory-write", action="store_true")
-    upgrade.add_argument("--track-lifecycle", action="store_true", help="Explicitly select product-flow v2 and finite track v3")
 
 
-def load_controller(path, config):
+def load_controller(path, config, memory):
     # This is explicitly selected operator Python, equivalent to installing a
     # PolicyAuthority extension. Never resolve it from repository/issue text.
     path = safe_path(path.absolute())
     require(path.is_file() and path.stat().st_size <= 65536, "Controller must be a bounded regular Python file")
-    require(not path.is_relative_to(config.root) and not path.is_relative_to(config.storage),
+    require(not path.is_relative_to(config.root) and not path.is_relative_to(memory.directory),
             "Trusted controller code must be outside product and memory worktrees")
     spec = importlib.util.spec_from_file_location("adp_operator_controller", path)
     require(spec is not None and spec.loader is not None, "Cannot load selected operator controller")
@@ -53,7 +50,9 @@ def load_controller(path, config):
     spec.loader.exec_module(module)
     controller = module.build(config)
     require(type(controller) is Controller and type(controller.conductor) is Conductor, "Controller must build the typed Conductor")
-    require(controller.conductor.memory.config == config, "Controller selected a different memory/repository")
+    actual = controller.conductor.memory
+    require((actual.directory, actual.repository_id, actual.ref, actual.author) ==
+            (memory.directory, memory.repository_id, memory.ref, memory.author), "Controller selected a different canonical namespace")
     require(type(controller.admissions) is tuple and all(type(a) is Admission for a in controller.admissions), "Typed admitted tasks are required")
     return controller
 
@@ -63,10 +62,10 @@ def run(args):
         raise AuthorityError("Execution/resume/handoff requires explicit --authorize-execution")
     require(getattr(args,'controller',None) is not None,'Select an explicit --controller or installed operator profile')
     require(not getattr(args,'adopt_generation',False),'Use the installed profile adoption entry or advanced typed controller method')
-    config = Config.discover(args.repo, remote=args.remote, repository_id=args.repository_id,
-        branch=args.branch, storage=args.storage, config=args.config)
-    config.require_storage()
-    controller = load_controller(args.controller, config)
+    config = Config.discover(args.repo, remote=args.remote, repository_id=args.repository_id, config=args.config)
+    from .cli import local_memory
+    memory = local_memory(config, args)
+    controller = load_controller(args.controller, config, memory)
     conductor = controller.conductor
     selected = conductor
     if controller.track is not None:

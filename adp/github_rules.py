@@ -21,7 +21,7 @@ def checked(read, name: str, path: str, *, retain_final_response=False) -> Respo
     parser._halt, parser._requests = False, 0
     response = parser._get(path)
     # A final rate-exhausted 200 remains valid for discovery, never for a write.
-    return Response(0, None) if response.status == 200 and parser._halt and not retain_final_response else response
+    return Response(0, None, causal=response.causal or (("reason", "GITHUB_CONTROL_UNVERIFIED"), ("http_status", 200))) if response.status == 200 and parser._halt and not retain_final_response else response
 
 
 def plan_error(response: Response, path: str) -> dict | None:

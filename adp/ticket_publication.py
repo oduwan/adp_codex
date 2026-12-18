@@ -45,10 +45,11 @@ class TicketPublisher:
     def __init__(self, conductor, admission, service, *, envelope="OBSERVED_VERSION"):
         from .conductor import Conductor
         require(type(conductor) is Conductor and type(service) is GitHubCAS
-                and service.target.memory_id == conductor.memory.config.identity
+                and service.target.memory_id == conductor.memory.repository_id
                 and admission.identity.repository_id == service.target.memory_id, "Actual pinned ticket execution ports required")
         self.c, self.admission, self.service, self.envelope = conductor, admission, service, envelope
         self.service.bind_control(conductor.memory.control)
+        self.service.bind_journal(conductor.journal)
 
     def _current(self, preparer):
         # The preparer may hold the frozen snapshots used by an independently
@@ -58,6 +59,31 @@ class TicketPublisher:
         rows = [candidate for candidate in track.candidates if candidate.identity == self.admission.identity]
         require(len(rows) == 1, "Ticket missing or ambiguous")
         return track, rows[0]
+
+    @staticmethod
+    def _permit(row):
+        return typed(Permit,row['effect']['permit'] if 'effect' in row else row['permit'])
+
+    def _proof(self,purpose,subject,payload):
+        return self.c._grant(purpose,subject,context=dict(task_id=self.admission.task_id,
+            ticket_effect_id=payload['action_id'],payload=payload))
+
+    def _leaf(self,logical):
+        rows = self.c.journal.inspect()['state']['execution']['ticket_effects']
+        matches = [(aid,row) for aid,row in rows.items() if row.get('effect',{}).get('logical_step') == logical or aid == logical]
+        if not matches:return logical,None
+        parents = {row['effect']['predecessor'] for _,row in matches if 'effect' in row}
+        leaves = [(aid,row) for aid,row in matches if 'effect' not in row or row['effect']['permit'] is None
+            or row['effect']['permit']['token'] not in parents]
+        require(len(leaves) == 1,'Original ticket unit has no unique sequential attempt')
+        return leaves[0]
+
+    def _settle(self,identifier,row):
+        if (self.service.effect_path(identifier)/'owner.json').exists():self.service.recover_request(identifier)
+        facts = self.c.journal.settle_effect(identifier,self.c.guard,self.service,self._proof)
+        if self.c.guard.retryable(facts):
+            self.c.journal.ticket_assignment(identifier)
+        return facts
 
     def _policy(self, permit, request):
         c, admission = self.c, self.admission
@@ -147,118 +173,146 @@ class TicketPublisher:
             c.guard.register(admission.task_id, requirement, receipt)
         expected = inputs.proposal.expected_issue_revision
         for index, (method, path, body, effect) in enumerate(operations):
-            effect_id = digest({"bundle": digest(bundle), "index": index, "repository": admission.identity.repository_id})
-            row = c.journal.inspect()["state"]["execution"]["ticket_effects"].get(effect_id)
-            current_track, current = self._current(preparer)
-            if row is not None and row["status"] == "OBSERVED":
-                require(row["generation"] == generation, "Stale observed ticket generation")
-                self._retained_observation(preparer.archive, effect_id, row)
-                if not self._finish(row, typed(Permit, row["permit"]), rid, row["receipt"]):
-                    return "BLOCKED"
-                expected = row["observed_revision"]
-                continue
-            if row is None:
-                require(current.issue.revision == expected, "Ticket version changed before effect")
-                _, _, item = c.guard._snapshot(admission.task_id, rid)
-                if item["active"] is not None:
-                    require(item["active"]["action"]["actor"] == "conductor:ticket-effect"
-                            and item["active"]["action"]["hypothesis"] == effect_id, "Unreconciled ticket reservation")
-                    permit = Permit(item["active"]["id"], c.guard._decision(rid, *c.guard._snapshot(admission.task_id, rid)))
-                else:
-                    permit = c.guard.begin(admission.task_id, rid, Action("conductor:ticket-effect", ActionKind.CHECK,
-                        effect_id, "Observe this exact authorized existing-ticket change", seconds=min(300, admission.seconds)))
-                pending = [dict(a, assignment_id=aid) for aid, a in c.memory.inspect()["tasks"][key(admission.task_id)]["assignments"].items()
-                           if a["status"] == "pending" and a["worker"] == "ticket:" + effect_id]
-                require(len(pending) <= 1, "Duplicate ticket assignments")
-                assignment = pending[0] if pending else c.memory.assign(admission.task_id, "ticket:" + effect_id)
-                request = TicketEditRequest(Operation.TICKET_EDIT, issue_id=admission.identity.issue_id, number=number,
-                    issue_revision=expected, edit_reference=reference, edit_digest=digest(effect), envelope=self.envelope)
-                row = {"task_id": admission.task_id, "generation": generation, "requirement": rid, "permit": data(permit),
-                    "request": data(request), "reference": reference, "status": "PREPARED", "observed_revision": None,
-                    "receipt": "ticket:pending", "assignment": assignment["assignment_id"]}
-                c.journal.change(lambda execution, state, tasks: execution["ticket_effects"].update({effect_id: row}))
-            require(row["generation"] == generation and row["reference"] == reference, "Stale ticket effect generation")
-            permit, request = typed(Permit, row["permit"]), typed(TicketEditRequest, row["request"])
-            if row["status"] == "PREPARED":
-                require(current.issue.revision == expected, "Ticket changed at dispatch")
-                self._policy(permit, request)
-                identity = self.service.request("GET", base)
-                live = self.service.request("GET", base + f"/issues/{number}")
-                require(identity.get("node_id") == self.service.target.node_id and identity.get("id") == self.service.target.database_id
-                        and live.get("node_id") == admission.identity.issue_id and live.get("number") == number,
-                        "Immutable GitHub repository/issue identity changed")
-                if method != "PATCH":
-                    edge = dependency_edits[index - (1 if diff else 0)]
-                    dependency = next((v.issue for v in current_track.candidates if v.identity == edge.dependency), None)
-                    require(dependency is not None, "Dependency identity missing from complete inventory")
-                    live_dependency = self.service.request("GET", base + f"/issues/{dependency.number}")
-                    require(live_dependency.get("node_id") == edge.dependency.issue_id
-                            and live_dependency.get("id") == edge.database_id,
-                            "Native dependency database/node identity differs")
-                # Recheck actual complete M4 version after independent transport
-                # reads. This remains observed-version, never a CAS guarantee.
-                _, checked = self._current(preparer)
-                require(checked.issue.revision == expected, "Ticket changed after authorization reads")
-                self._authorize(inputs, track, preparer)
-                c._ownership(generation)
-                provider, plan, authorization = self._policy(permit, request)
-                require(provider.decide(plan, authorization).effect == Effect.ALLOW, "Fresh ticket policy refused")
-                c._grant("ticket/edit", subject, context=bundle)
-                c._grant("ticket/observed-version", subject, context=bundle)
-                claim = c.memory.control / ("ticket-intent-" + effect_id + ".json")
-                try:
-                    fd = os.open(claim, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                except OSError:
-                    raise Conflict("UNKNOWN: consumed ticket intent; observation required") from None
-                with os.fdopen(fd, "wb") as stream:
-                    stream.write(encode({"effect": effect_id, "generation": generation, "request": digest(request)}))
-                    stream.flush(); os.fsync(stream.fileno())
-                sync_directory(c.memory.control)
-                c.journal.change(lambda execution, state, tasks: execution["ticket_effects"][effect_id].update(status="SUBMITTED"))
-                try:
-                    c._ownership(generation)
+            with self.service.bounded(name='ticket.unit'):
+                logical = digest({"bundle": digest(bundle), "index": index, "repository": admission.identity.repository_id})
+                effect_id,row = self._leaf(logical)
+                current_track, current = self._current(preparer)
+                predecessor = None
+                if row is not None and 'effect' in row and row['status'] != 'OBSERVED' and row['effect']['permit'] is not None:
+                    if (self.service.effect_path(effect_id)/'owner.json').exists():self.service.recover_request(effect_id)
+                    present = (all(getattr(current.issue,name) == value for name,value in body.items()) if method == 'PATCH' else
+                        any(r.kind == 'BLOCKED_BY' and r.confidence == 'NATIVE' and r.target.issue_id == effect['edge']['dependency']['issue_id']
+                            for r in current.issue.relations) == effect['edge']['add'])
+                    original_facts=c.journal.effect_facts(effect_id,self.service)
+                    if present and c.guard.retryable(original_facts):
+                        self._settle(effect_id,row)
+                        return 'CONFLICT'  # The observed version changed after proven original nonexecution.
+                    if present and not self.service.unconfirmed_contexts():
+                        receipt = self._observation(preparer.archive,effect_id,current_track)
+                        c.journal.change(lambda e,s,t:e['ticket_effects'][effect_id].update(status='OBSERVED',
+                            observed_revision=current.issue.revision,receipt=receipt))
+                        row = c.journal.inspect()['state']['execution']['ticket_effects'][effect_id]
+                    else:
+                        facts = self._settle(effect_id,row)
+                        if not c.guard.retryable(facts):return 'UNKNOWN'
+                        predecessor = row['effect']['permit']['token']
+                        effect_id = digest(dict(logical_step=logical,predecessor=predecessor));row = None
+                if row is not None and row["status"] == "OBSERVED":
+                    require(row["generation"] == generation, "Stale observed ticket generation")
+                    self._retained_observation(preparer.archive, effect_id, row)
+                    if not self._finish(row, self._permit(row), rid, row["receipt"]):
+                        return "BLOCKED"
+                    expected = row["observed_revision"]
+                    continue
+                if row is None:
+                    require(current.issue.revision == expected, "Ticket version changed before effect")
+                    c._active_clock(admission)
+                    _, _, item = c.guard._snapshot(admission.task_id, rid)
+                    request = TicketEditRequest(Operation.TICKET_EDIT, issue_id=admission.identity.issue_id, number=number,
+                        issue_revision=expected, edit_reference=reference, edit_digest=digest(effect), envelope=self.envelope)
+                    row = {"task_id": admission.task_id, "generation": generation, "requirement": rid,
+                        "request": data(request), "reference": reference, "status": "PREPARED", "observed_revision": None,
+                        "receipt": "ticket:pending", "assignment": None}
+                    c.journal.declare_effect(effect_id,row,c.guard,admission.task_id,rid,logical,
+                        Action('conductor:ticket-effect',ActionKind.CHECK,effect_id,
+                            'Observe this exact authorized existing-ticket change',seconds=min(admission.seconds,self.service.limits.operation_timeout_seconds)),
+                        predecessor=predecessor,collection='ticket_effects')
+                    c.journal.reserve_effect(effect_id,c.guard,self._proof)
+                    row = c.journal.inspect()['state']['execution']['ticket_effects'][effect_id]
+                elif 'effect' in row and row['effect']['permit'] is None:
+                    c._active_clock(admission);c.journal.reserve_effect(effect_id,c.guard,self._proof)
+                    row = c.journal.inspect()['state']['execution']['ticket_effects'][effect_id]
+                require(row["generation"] == generation and row["reference"] == reference, "Stale ticket effect generation")
+                permit, request = self._permit(row), typed(TicketEditRequest, row["request"])
+                if row["status"] == "PREPARED":
+                    require(current.issue.revision == expected, "Ticket changed at dispatch")
+                    self._policy(permit, request)
+                    identity = self.service.request("GET", base)
+                    live = self.service.request("GET", base + f"/issues/{number}")
+                    require(identity.get("node_id") == self.service.target.node_id and identity.get("id") == self.service.target.database_id
+                            and live.get("node_id") == admission.identity.issue_id and live.get("number") == number,
+                            "Immutable GitHub repository/issue identity changed")
+                    if method != "PATCH":
+                        edge = dependency_edits[index - (1 if diff else 0)]
+                        dependency = next((v.issue for v in current_track.candidates if v.identity == edge.dependency), None)
+                        require(dependency is not None, "Dependency identity missing from complete inventory")
+                        live_dependency = self.service.request("GET", base + f"/issues/{dependency.number}")
+                        require(live_dependency.get("node_id") == edge.dependency.issue_id
+                                and live_dependency.get("id") == edge.database_id,
+                                "Native dependency database/node identity differs")
+                    # Recheck actual complete M4 version after independent transport
+                    # reads. This remains observed-version, never a CAS guarantee.
+                    _, checked = self._current(preparer)
+                    require(checked.issue.revision == expected, "Ticket changed after authorization reads")
                     self._authorize(inputs, track, preparer)
+                    c._ownership(generation)
+                    provider, plan, authorization = self._policy(permit, request)
+                    require(provider.decide(plan, authorization).effect == Effect.ALLOW, "Fresh ticket policy refused")
                     c._grant("ticket/edit", subject, context=bundle)
                     c._grant("ticket/observed-version", subject, context=bundle)
-                    _, checked = self._current(preparer)
-                    require(checked.issue.revision == expected, "Ticket changed at final effect boundary")
-                    self._policy(permit, request)
-                    self.service.request(method, path, body)
-                except Exception:
-                    # Includes DELETE's native 204: only the following full M4
-                    # observation may establish the actual state, not this error.
-                    pass
-            fresh_track, fresh = self._current(preparer)
-            if method == "PATCH":
-                present = all(getattr(fresh.issue, name) == value for name, value in body.items())
-            else:
-                edge = dependency_edits[index - (1 if diff else 0)]
-                native = [relation for relation in fresh.issue.relations
-                          if relation.kind == "BLOCKED_BY" and relation.confidence == "NATIVE"]
-                present = any(relation.target.issue_id == edge.dependency.issue_id for relation in native) == edge.add
-            status = "OBSERVED" if present and not self.service.unconfirmed_contexts() else "UNKNOWN"
-            receipt = self._observation(preparer.archive, effect_id, fresh_track)
-            c.journal.change(lambda execution, state, tasks: execution["ticket_effects"][effect_id].update(
-                status=status, observed_revision=fresh.issue.revision if present else None, receipt=receipt))
-            if status != "OBSERVED":
-                return "UNKNOWN"
-            # Retained canonical result makes a stopped reply/restart idempotent.
-            if not self._finish(row, permit, rid, receipt):
-                return "BLOCKED"
-            expected = fresh.issue.revision
+                    claim = c.memory.control / ("ticket-intent-" + effect_id + ".json")
+                    try:
+                        fd = os.open(claim, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    except OSError:
+                        raise Conflict("UNKNOWN: consumed ticket intent; observation required") from None
+                    with os.fdopen(fd, "wb") as stream:
+                        stream.write(encode({"effect": effect_id, "generation": generation, "request": digest(request)}))
+                        stream.flush(); os.fsync(stream.fileno())
+                    sync_directory(c.memory.control)
+                    claim_value = {'effect':effect_id,'generation':generation,'request':digest(request)}
+                    self.service.declare_effect(effect_id,claim_value,bound=row.get('effect',{}).get('clock'))
+                    c.journal.change(lambda execution, state, tasks: execution["ticket_effects"][effect_id].update(status="SUBMITTED"))
+                    try:
+                        c._ownership(generation)
+                        self._authorize(inputs, track, preparer)
+                        c._grant("ticket/edit", subject, context=bundle)
+                        c._grant("ticket/observed-version", subject, context=bundle)
+                        _, checked = self._current(preparer)
+                        require(checked.issue.revision == expected, "Ticket changed at final effect boundary")
+                        self._policy(permit, request)
+                        with self.service.effect(effect_id,claim_value,bound=row.get('effect',{}).get('clock')):
+                            self.service.request(method, path, body,final=True)
+                    except Exception:
+                        # Includes DELETE's native 204: only the following full M4
+                        # observation may establish the actual state, not this error.
+                        pass
+                fresh_track, fresh = self._current(preparer)
+                if method == "PATCH":
+                    present = all(getattr(fresh.issue, name) == value for name, value in body.items())
+                else:
+                    edge = dependency_edits[index - (1 if diff else 0)]
+                    native = [relation for relation in fresh.issue.relations
+                              if relation.kind == "BLOCKED_BY" and relation.confidence == "NATIVE"]
+                    present = any(relation.target.issue_id == edge.dependency.issue_id for relation in native) == edge.add
+                status = "OBSERVED" if present and not self.service.unconfirmed_contexts() else "UNKNOWN"
+                receipt = self._observation(preparer.archive, effect_id, fresh_track)
+                c.journal.change(lambda execution, state, tasks: execution["ticket_effects"][effect_id].update(
+                    status=status, observed_revision=fresh.issue.revision if present else None, receipt=receipt))
+                if status != "OBSERVED":
+                    if 'effect' in row:self._settle(effect_id,row)
+                    return "UNKNOWN"
+                # Retained canonical result makes a stopped reply/restart idempotent.
+                if not self._finish(row, permit, rid, receipt):
+                    return "BLOCKED"
+                expected = fresh.issue.revision
         return "PREPARING"  # fresh complete DAG + independently reviewed packet required
 
     def _finish(self, row, permit, rid, receipt):
         c, task_id = self.c, self.admission.task_id
         state, task, item = c.guard._snapshot(task_id, rid)
-        if item["active"] is not None:
+        if 'effect' in row:
+            identifier = next(aid for aid,value in c.journal.inspect()['state']['execution']['ticket_effects'].items()
+                if 'effect' in value and value['effect']['permit'] is not None and value['effect']['permit']['token'] == permit.token)
+            facts = self._settle(identifier,row)
+            require(facts['effect'] == 'PRESENT' and facts['stop'] == 'STOPPED','Original ticket effect is not factually settled')
+        elif item["active"] is not None:
             c.guard.observe(task_id, rid, permit, Observation(Outcome.PASS, (receipt,), tuple(item["unresolved"])))
         assignment = c.memory.inspect()["tasks"][key(task_id)]["assignments"][row["assignment"]]
         envelope = {"schema_version": 1, "task_key": key(task_id), "assignment_id": row["assignment"],
                 "generation": row["generation"], "worker": assignment["worker"], "source_revision": assignment["source_revision"],
                 "result": {"outcome": "PASS", "summary": "Observed the authorized ticket effect", "evidence": [receipt]}}
         from .config import load_json
-        inbox = c.memory.path / "inbox" / (key(row["assignment"]) + ".json")
+        inbox = c.memory.inbox / (key(row["assignment"]) + ".json")
         if inbox.exists():
             require(load_json(inbox) == envelope, "Conflicting immutable ticket delivery")
         if assignment["status"] == "pending":
@@ -327,6 +381,9 @@ class TicketPublisher:
                         "Historical preparation guard stop remains binding")
                 self._retained_observation(preparer.archive, effect_id, row)
                 continue
+            if 'effect' in row and row['effect']['permit'] is not None:
+                if row['status'] == 'OBSERVED':self._retained_observation(preparer.archive,effect_id,row)
+                self._settle(effect_id,row)
             reference = row["reference"]
             require(reference.startswith("ticket-effect:"), "Invalid private ticket effect reference")
             fingerprint = reference.split(":", 1)[1]
@@ -335,11 +392,27 @@ class TicketPublisher:
             bundle = json_value(preparer.archive._read(preparer.archive.directory / ("effect-" + fingerprint + ".json")), 1048576)
             require(digest(bundle) == fingerprint, "Ticket effect evidence hash differs")
             index = next((i for i in range(len(bundle["operations"])) if digest({"bundle": digest(bundle),
-                "index": i, "repository": self.admission.identity.repository_id}) == effect_id), None)
+                "index": i, "repository": self.admission.identity.repository_id}) == row.get('effect',{}).get('logical_step',effect_id)), None)
             require(index is not None, "Canonical ticket effect missing from retained proposal")
+            if 'effect' in row and row['status'] != 'OBSERVED':
+                if row['effect']['permit'] is None:
+                    # Existing recover already dispatches authorized unclaimed
+                    # PREPARED units; a declaration with no admission is the
+                    # same initial path, never a recovered consumed permit.
+                    inputs=typed(PreparationInputs,bundle['inputs'])
+                    return self.publish(inputs,track=typed(Track,bundle['track']),preparer=preparer,
+                        dependency_edits=tuple(typed(DependencyEdit,edge) for edge in bundle['edges'])) == 'PREPARING'
+                prior=c.journal.effect_prior(effect_id,c.guard)
+                if prior is not None and c.guard.retryable(prior):
+                    leaf,_=self._leaf(row['effect']['logical_step'])
+                    if leaf != effect_id:continue
+                    inputs=typed(PreparationInputs,bundle['inputs'])
+                    return self.publish(inputs,track=typed(Track,bundle['track']),preparer=preparer,
+                        dependency_edits=tuple(typed(DependencyEdit,edge) for edge in bundle['edges'])) == 'PREPARING'
+                if (self.service.effect_path(effect_id)/'owner.json').exists():self.service.recover_request(effect_id)
             if row["status"] == "OBSERVED":
                 self._retained_observation(preparer.archive, effect_id, row)
-                if not self._finish(row, typed(Permit, row["permit"]), row["requirement"], row["receipt"]):
+                if not self._finish(row, self._permit(row), row["requirement"], row["receipt"]):
                     return False
                 continue
             claim = c.memory.control / ("ticket-intent-" + effect_id + ".json")
@@ -357,10 +430,11 @@ class TicketPublisher:
                 present = any(r.kind == "BLOCKED_BY" and r.confidence == "NATIVE" and r.target.issue_id == edge.dependency.issue_id
                     for r in current.issue.relations) == edge.add
             if not present or self.service.unconfirmed_contexts():
+                if 'effect' in row:self._settle(effect_id,row)
                 return False
             receipt = self._observation(preparer.archive, effect_id, track)
             c.journal.change(lambda execution, state, tasks: execution["ticket_effects"][effect_id].update(
                 status="OBSERVED", observed_revision=current.issue.revision, receipt=receipt))
-            if not self._finish(row, typed(Permit, row["permit"]), row["requirement"], receipt):
+            if not self._finish(row, self._permit(row), row["requirement"], receipt):
                 return False
         return True

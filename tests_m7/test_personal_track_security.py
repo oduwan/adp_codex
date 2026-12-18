@@ -80,7 +80,7 @@ class PersonalTrackSecurityTests(TrackFixture):
         old = self.c.original_approval()["context"]["track_preparation"]
         self.assertNotEqual(old["snapshot"], data(self.track.current().snapshot))
         repo["allow_merge_commit"] = True
-        rid = self.c.requirement("develop")
+        rid = self.c.requirement("develop", _admit=True)
         for n in range(3):
             permit = self.c.guard.begin(self.c.task_id, rid, Action("personal:coordinator", ActionKind.CHECK, "negative:" + str(n), "Bounded negative"))
             self.c.guard.observe(self.c.task_id, rid, permit, Observation(Outcome.FAIL, ("fixture:failed",), (self.personal.plan["criterion"],)))

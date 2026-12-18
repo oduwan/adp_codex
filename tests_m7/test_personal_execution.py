@@ -118,6 +118,7 @@ class PersonalExecutionTests(PersonalFixture):
     def test_check_entry_recovers_a_permit_missing_after_canonical_allocation(self):
         self.enroll()
         self.c.initialize_run()
+        self.c.requirement("develop", _admit=True)
         row = self.c.record()
         row.update(phase="CHECKS", developer="synthetic-only-accounting-fixture")
         self.c.save(row)
@@ -244,6 +245,10 @@ class PersonalExecutionTests(PersonalFixture):
         if purpose == "develop":
             (Path(request.workspace) / "product").write_text("original ticket implemented\n")
         result = WorkerResult(Outcome.PASS, purpose != "develop", () if purpose == "develop" else (purpose,), "Synthetic offline fixture verdict")
+        if purpose == "develop":
+            result = replace(result, summary=json.dumps({"change": "Synthetic in-scope fixture change",
+                "checks": [{"command": "fixture-local-check", "outcome": "PASS", "result": "Synthetic validation; not real Codex or CI"}],
+                "limitations": "Patched runtime fixture only"}))
         observed = RuntimeObservation(request.id, self.runtime.host, RuntimeStatus.COMPLETED, "synthetic-context:" + request.id,
             result, "runtime:synthetic:" + request.id, 1, digest(request), 1, 100, True)
         self.observed[request.id] = observed

@@ -1,5 +1,32 @@
 # Personal project enrollment
 
+New ordinary personal enrollments use optional GitHub CI by default. Omitted or
+false `github_ci` records `check_requirements=NOT_REQUIRED`, identity
+`NOT_REQUESTED`, and empty native CI inventories in the approved plan. The CLI
+exposes `--github-ci` / `--no-github-ci`; the Skill accepts ordinary language and
+asks no CI question on omission. CI-specific `--check` and native-record operands
+require the true selection. Local project tests and full original requirements
+remain mandatory; these operands describe remote CI, not a local test command.
+
+True selects the existing exact-SHA native CI path, including its original
+observation charges, stop semantics and fresh premerge qualification. Fresh true
+plans with no named checks stay unqualified; no-check assent cannot turn an
+explicit mandatory selection into absence. Existing approved PRESENT, UNKNOWN
+and VERIFIED_ABSENT plans keep their original interpretation and prompt bytes.
+
+When off, NOT_REQUIRED is an approved policy disposition, not an observation,
+verified absence, or PASS. No CI identity request, CI Guard reservation or CI
+observation charge is made. Product review, current native policy, PR readiness,
+independent native approvals and late merge authorization remain binding. Native
+required checks may independently prevent merge; optional CI does not waive them.
+NEXT inherits the parent choice unless an explicit new choice is bound by the
+existing successor proposal and both approval tokens. There is no in-place
+amendment of an already approved enrollment or renewal of its deadline.
+
+The CI observation steps below apply only when CI is required. Historical evidence
+continues to describe its actual source and approved policy.
+
+
 Issue #37 adds an explicit operator-managed backend for one personally owned
 GitHub.com HTTPS repository and one original open issue. It needs the existing
 `gh auth login`, supported Codex CLI login and an explicit Git author. It does
@@ -29,11 +56,16 @@ Review and confirm the complete plan and its `approval`. Only then repeat the
 same plan arguments with `apply --approve APPROVAL --authorize-memory-write`.
 The approval encodes the original finite window and plan digest, so changed
 operands, original ticket, source or evidence are rejected. Apply automatically
-creates owned mode-0700 local coordination checkout, bare coordination remote
-and private evidence, initializes actual M1, claims only pristine ownership and
-performs the accepted guard/execution migration. It creates no product branch
+creates one owned mode-0700 namespace containing `coordination.git/` (bare),
+`control/`, `inbox/` and private evidence. It initializes the complete current M1,
+Guard and execution schemas directly and claims only pristine ownership. It creates no product branch
 and launches no model. A small private pointer in the original Git common
 directory prevents silently renewing the same issue in another directory.
+
+Routine output is compact JSON; `adp --pretty ...` retains the full indented
+proposal. Successful apply returns `plan: null` without changing its exact
+approval or protected stored plan. See [causal diagnostics and status](CAUSAL_DIAGNOSTICS.md)
+for read-only liveness and refusal semantics.
 
 Keep the returned directory. Use `status`, `doctor` or `reconnect` with it.
 These commands preserve counters and ownership. `doctor --check-runtime` on
@@ -89,6 +121,26 @@ CAS. A fresh exact-committed-SHA Reviewer supplies code approval. Requests,
 results, context IDs and bound stop receipts remain private and generation
 fenced. Unknown delivery or stop evidence never permits replacement dispatch.
 
+New execution consents bind personal development protocol 2. The Developer
+implements original-ticket behavior and scoped tests in admitted paths, executes
+new/changed tests and affected focused regressions, corrects actual findings and
+revalidates within the unchanged Worker bounds. Existing tools only: no installs,
+network, unrelated suites or acceptance claims. Scratch belongs in a temporary
+directory inside the granted workspace and must be removed; disable bytecode and
+persistent caches. Non-admitted source and Git administration remain protected.
+PASS is a locally validated candidate ready for independent review, always
+`approved=false`, `criteria=[]`. Its existing bounded summary contains JSON
+`change`, `checks` (command, actual PASS outcome and result), and `limitations`.
+Unavailable/failed local validation retains FAIL or NOTRUN; a summary cannot
+replace independent review or project-owned CI. No universal test runner is added.
+
+The run journal's version 2 and invocation consent bind this prospective policy.
+Version-1 historical prompts/results remain authentic as originally issued and
+readable; old live run/resume or new dispatch explicitly refuses rather than
+upgrading an old grant. Fresh accounting-episode descriptors likewise bind
+version 2 before consent; existing version-1 episodes remain observation-only.
+Neither path renews a window, changes old counters, nor rewrites old receipts.
+
 The original setup/run delegation produces **local drafts only**. M10-A adds a
 separate [feature publication approval](PERSONAL_PUBLICATION.md), requiring its
 explicit project-policy assent and personal administrative-quiescence warrant;
@@ -139,3 +191,18 @@ explicitly labeled as offline tests. Genuine Developer → checks → Reviewer
 runtime qualification and any pilot operation require a later separately
 authorized M8 gate. No installation, pilot enrollment or pilot execution is
 part of implementing this backend.
+
+## Current storage and optional backup
+
+Immutable plan version2 names the actual directory/store/control/inbox/private/
+marker/ref. Unsupported old plans refuse before setup writes. Reconnect retains
+current-format original consent; no import or renewal occurs.
+
+Backup is off by default. `--use-redundant-copy` selects the product repository;
+`--backup-repository owner/repo` requires that opt-in. Selection is part of the
+approved plan and NEXT's approved choice. Only newly observed/accounted PR-open
+and newly accepted ticket completion trigger export. Reads, status, previews,
+reconciliation and repeated completion do not. A different destination lacking
+an already authenticated recipient reports `UNAVAILABLE` before requests; no
+arbitrary discovery or permission widening is performed. See
+[current M1 integration](CURRENT_M1_INTEGRATION.md).

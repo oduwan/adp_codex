@@ -14,6 +14,7 @@ from adp.network_git import GitHubCAS, GitHubTarget, UPDATE_REFS_MUTATION
 from adp.network_http import NetworkTransportError
 from adp.personal_network import PersonalDiscoveryRead, PersonalGitHubTransport
 from adp import personal_network_child as child
+from adp.runtime_limits import DEFAULTS
 
 
 class PersonalNetworkTests(unittest.TestCase):
@@ -32,13 +33,14 @@ class PersonalNetworkTests(unittest.TestCase):
         self.http = PersonalGitHubTransport(self.target)
         self.http.bind_repository(self.target.node_id, self.target.database_id)
 
-    def reply(self, raw, seconds, *, child, environment=None):
+    def reply(self, raw, seconds, *, child, environment=None, role="http"):
         self.assertGreater(seconds, 0)
-        self.assertLessEqual(seconds, 5)
+        self.assertLessEqual(seconds, DEFAULTS.request_timeout_seconds)
         self.assertEqual(child, "personal_network_child.py")
         value = json.loads(raw)
         self.calls.append(value)
         if value["kind"] == "credential":
+            self.assertEqual(role, "credential")
             self.assertLessEqual(set(environment or {}), {"LANG", "LC_ALL", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"})
             return json.dumps({"context": self.actor, "token": self.token, "version": "2.105.0"}).encode()
         self.assertEqual(value["token"], self.token)

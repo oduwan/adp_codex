@@ -1,0 +1,299 @@
+"""H4 production CLI/advance over disposable Git, native controlled roles and HTTP.
+
+No live model/provider/pilot qualification is claimed by these fixtures.
+"""
+from copy import deepcopy
+from pathlib import Path
+import time
+import traceback
+import unittest
+from unittest.mock import patch
+
+from adp.cli import parser
+from adp.personal_cli import run
+from adp.personal_product import PersonalProduct
+from adp.personal_report import PersonalReport
+from adp.personal_product_review import ProductCoordinator
+from adp.personal_publication import PersonalPublication
+from adp.personal_storage import load_state
+from adp.schema import key
+from network_fixtures import gv
+import test_lifecycle_consumers as consumers
+
+
+class LifecycleCLI:
+    fixture_type = consumers.TrackHistoryConsumers
+    title = 'Original task implementation'
+    body = 'Implement the admitted task. Refs #1'
+    effect = ('--authorize-memory-write','--assume-administrative-quiescence','--confirm-project-rules')
+
+    def setUp(self):
+        self.rejections=[]
+        self.f=self.fixture_type('runTest');self.f.setUp();self.addCleanup(self.f.doCleanups)
+        self.owners=[]
+        for cls in (PersonalPublication,PersonalProduct,PersonalReport):
+            init=cls.__init__
+            def bound(obj,*args,_init=init,**kw):
+                _init(obj,*args,**kw);self.owners.append(obj)
+                obj.transport.authorize_write=self.write_authorized
+            self.enterContext(patch.object(cls,'__init__',bound))
+        self.f.native_track();self.f.local_and_publish()
+        self.f.http.authorize_write=self.write_authorized
+
+    def write_authorized(self):
+        owners=[o for o in self.owners if getattr(o,'_dispatching',False) or getattr(o,'_writing',None) is not None]
+        self.assertEqual(len(owners),1)
+        return owners[0].write_authorized()
+
+    def command(self,verb,*extra):
+        import adp.personal_cli as cli
+        f=self.f
+        args=parser().parse_args(['codex',verb,'--personal','--repo',str(f.a),'--remote','forge',
+            '--directory',str(f.personal.directory),*extra])
+        causal=cli.causal_details
+        def retained(error):
+            if isinstance(error,BaseException):
+                self.rejections.append((verb,type(error).__name__,str(error),traceback.format_tb(error.__traceback__)))
+            return causal(error)
+        with patch.object(cli,'causal_details',retained):
+            return run(args,transport=f.transport,runtime=f.runtime,clock=lambda:f.now,publication_transport=f.http)
+
+    def ok(self,verb,*extra,status):
+        result,code=self.command(verb,*extra)
+        self.assertEqual((code,result['status']),(0,status),(result,self.rejections[-3:]))
+        return result
+
+    def reopen(self):
+        f=self.f;f.personal=load_state(f.personal.directory)
+        f.c=ProductCoordinator(f.personal,f.transport,None,runtime=f.runtime,clock=lambda:f.now)
+        f.product=PersonalProduct(f.c,transport=f.http)
+        return f.product
+
+    def clock(self):
+        return self.f.personal.memory().observation()['tasks'][key(self.f.c.task_id)]['execution_clock']
+
+    def current_authority(self):
+        f=self.f;workers=deepcopy(f.c.workers.records())
+        with patch.object(f.runtime,'dispatch',side_effect=AssertionError('Retain completed applicable Workers')):
+            proposed,code=self.command('status','--for-operation','resume','--seconds','3600')
+            self.assertEqual(code,0,proposed)
+            if proposed['status']=='CONTINUATION_PROPOSED':
+                consent=self.ok('resume','--reviewed',proposed['approval'],'--authorize-execution',status='CONTINUATION_AUTHORIZED')
+                approval=consent['result']['execution_preview']['approval']
+            else:
+                self.assertEqual(proposed['status'],'PREVIEW',proposed);approval=proposed['approval']
+            self.ok('resume','--reviewed',approval,'--authorize-execution',status='LOCAL_DRAFT_CODE_REVIEWED')
+        self.reopen();self.assertEqual(f.c.workers.records(),workers)
+
+    def create_pr(self):
+        p=self.ok('pr-preview','--title',self.title,'--body',self.body,status='PR_PROPOSED')
+        return self.ok('pr-create','--reviewed',p['approval'],'--title',self.title,'--body',self.body,
+            '--authorize-pr',*self.effect,status='PR_PRESENT')
+
+    def reviewed(self):
+        self.create_pr()
+        self.current_authority()
+        p=self.ok('ci-preview',status='ADVANCE_PROPOSED')
+        self.ok('check-ci','--reviewed',p['approval'],'--authorize-execution',status='NOT_REQUIRED')
+        p=self.ok('product-preview','--for-operation','review',status='ADVANCE_PROPOSED')
+        self.ok('product-resume','--for-operation','review','--reviewed',p['approval'],
+            '--authorize-execution',status='PRODUCT_REVIEWED')
+        self.reopen()
+
+    def manual_merge(self):
+        """The controlled external project actor, without an ADP merge invocation."""
+        f=self.f;p=next(p for p in f.all_pulls if p['head']['ref']==f.personal.plan['feature']['branch']);p['draft']=False;source=f.c.revision()
+        old=gv(f.store,'rev-parse','refs/heads/trunk')
+        merged=gv(f.store,'commit-tree',gv(f.store,'rev-parse',source+'^{tree}'),'-p',old,'-p',source,
+            '-m','Controlled external manual merge')
+        gv(f.store,'update-ref','refs/heads/trunk',merged,old)
+        p.update(merged=True,state='closed',merge_commit_sha=merged,merged_by={'id':91})
+        f.transport.api.responses[f.prefix+'/branches/trunk'].body['commit']={'sha':merged}
+        return merged
+
+    def accepted(self):
+        self.reviewed();self.manual_merge()
+        self.ok('product-status',status='MERGED_EXTERNALLY_VERIFIED')
+        p=self.ok('completion-preview',status='COMPLETION_PROPOSED')
+        self.ok('complete','--reviewed',p['approval'],'--authorize-memory-write',
+            '--confirm-project-acceptance',status='ACCEPTED_COMPLETION')
+        self.reopen()
+
+class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
+    def pending_report_projection(self):
+        from adp.personal_report import PersonalReport
+        self.accepted();f=self.f;p=self.ok('report-preview',status='REPORT_PROPOSED')
+        with patch('adp.personal_report.report_target_witness',side_effect=OSError('Controlled lost REPORT projection')):
+            result,code=self.command('report','--reviewed',p['approval'],'--authorize-report',*self.effect)
+        self.assertEqual((code,result['status']),(4,'BLOCKED'),result)
+        self.reopen();report=PersonalReport(f.c,transport=f.http);row=report.report_record()
+        action=deepcopy(report.journal.effect_row(row['action']))
+        self.assertIsNone(row['after']);self.assertIsNotNone(row['comment'])
+        self.assertIsNone(f.c.record()['coordination']);self.assertIsNone(self.clock()['open'])
+        self.assertEqual(report.journal.effect_prior(row['action'],report.guard)['effect'],'PRESENT')
+        return p['approval'],row['action'],action
+
+    def test_expired_report_projection_readback_charges_new_actual_work_and_replays_locally(self):
+        from adp.execution_memory import invocation_lock
+        approval,identifier,original=self.pending_report_projection();f=self.f
+        before=deepcopy(self.clock());workers=deepcopy(f.c.workers.records());effects=deepcopy(f.http.effects)
+        f.now+=10000;self.reopen();at=[time.monotonic()+20000];reads=[];request=f.http.request
+        def observed(method,path,body,**kw):
+            self.assertEqual(method,'GET');self.assertIsNotNone(self.clock()['open'])
+            reads.append((path,self.clock()['open']['id']))
+            result=request(method,path,body,**kw);at[0]+=2
+            return result
+        with patch('time.monotonic',side_effect=lambda:at[0]),patch.object(f.http,'request',observed):
+            self.ok('report','--reviewed',approval,'--reconcile-only','--authorize-memory-write',status='REPORTED')
+        self.reopen();self.assertTrue(reads);self.assertIsNone(self.clock()['open'])
+        self.assertEqual(self.clock()['charged_ms'],before['charged_ms']+2000*len(reads))
+        self.assertEqual(self.clock()['last']['id'],reads[0][1])
+        self.assertEqual(f.product.journal.effect_row(identifier),original)
+        self.assertEqual(f.c.workers.records(),workers);self.assertEqual(f.http.effects,effects)
+        with patch('time.monotonic',side_effect=lambda:at[0]),invocation_lock(f.c.memory.control,memory=f.c.memory):
+            f.c.prepare_task_clock();clock=self.clock()
+            at[0]=(clock['open']['started_ms']+clock['allowance_ms']-clock['charged_ms']+1000)/1000
+            f.c.close_task_clock()
+        closed=deepcopy(self.clock())
+        with patch.object(f.http,'request',side_effect=AssertionError('Completed REPORT replay has no HTTP')):
+            self.ok('report','--reviewed',approval,'--reconcile-only','--authorize-memory-write',status='REPORTED')
+        self.assertEqual(self.clock(),closed);self.assertEqual(f.http.effects,effects)
+
+    def test_report_projection_unknown_readback_stop_keeps_original_transport_fence(self):
+        from adp.execution_ports import UnconfirmedValidation
+        approval,identifier,original=self.pending_report_projection();f=self.f
+        workers=deepcopy(f.c.workers.records());effects=deepcopy(f.http.effects);f.now+=10000;self.reopen()
+        with patch.object(f.http,'request',side_effect=UnconfirmedValidation('fixture:report-cleanup',str(f.personal.directory))):
+            result,code=self.command('report','--reviewed',approval,'--reconcile-only','--authorize-memory-write')
+        self.assertEqual((code,result['status']),(4,'BLOCKED'),result)
+        self.reopen();active=deepcopy(self.clock());self.assertIsNotNone(active['open'])
+        self.assertTrue(list(f.c.memory.control.glob('network-stop-*.json')))
+        with patch.object(f.http,'request',side_effect=AssertionError('Unknown cleanup stop prohibits another read')):
+            result,code=self.command('report','--reviewed',approval,'--reconcile-only','--authorize-memory-write')
+        self.assertEqual((code,result['status']),(4,'BLOCKED'),result)
+        self.reopen();self.assertEqual(self.clock(),active)
+        self.assertEqual(f.product.journal.effect_row(identifier),original)
+        self.assertEqual(f.c.workers.records(),workers);self.assertEqual(f.http.effects,effects)
+
+    def test_pr_delayed_answer_cold_restart_and_closed_idle_clock(self):
+        f=self.f;p=self.ok('pr-preview','--title',self.title,'--body',self.body,status='PR_PROPOSED')
+        before=deepcopy(self.clock());workers=deepcopy(f.c.workers.records())
+        self.assertIsNone(before['open'])
+        f.now+=400;self.reopen()
+        result=self.ok('pr-create','--reviewed',p['approval'],'--title',self.title,'--body',self.body,
+            '--authorize-pr',*self.effect,status='PR_PRESENT')
+        self.reopen();self.assertIsNone(self.clock()['open'])
+        self.assertEqual(f.c.workers.records(),workers);self.assertEqual(len(f.all_pulls),1)
+        self.assertEqual(self.clock()['allowance_ms'],before['allowance_ms'])
+        effects=deepcopy(f.http.effects)
+        self.ok('pr-create','--reviewed',p['approval'],'--authorize-pr',*self.effect,status='PR_PRESENT')
+        self.assertEqual(f.http.effects,effects)
+
+    def test_delegated_merge_delayed_answer_preserves_separate_authority(self):
+        self.reviewed();f=self.f;f.all_pulls[0]['draft']=False
+        p=self.ok('merge-preview','--delegate-merge',status='MERGE_PROPOSED')
+        workers=deepcopy(f.c.workers.records());f.now+=400;self.reopen()
+        refused,code=self.command('merge','--reviewed',p['approval'],'--authorize-merge',*self.effect)
+        self.assertEqual((code,refused['status']),(4,'BLOCKED'),refused)
+        self.assertFalse(any(m=='PUT' for m,_,_ in f.http.effects))
+        self.ok('merge','--reviewed',p['approval'],'--authorize-merge','--delegate-merge',
+            '--accept-head-atomic-base-observed',*self.effect,status='MERGED_DELEGATED_VERIFIED')
+        self.reopen();self.assertIsNone(self.clock()['open']);self.assertEqual(f.c.workers.records(),workers)
+
+    def test_completion_answer_survives_expired_enclosing_authority(self):
+        self.reviewed();self.manual_merge();f=self.f
+        p=self.ok('completion-preview',status='COMPLETION_PROPOSED')
+        workers=deepcopy(f.c.workers.records());f.now+=10000;self.reopen();self.current_authority()
+        self.ok('complete','--reviewed',p['approval'],'--authorize-memory-write',
+            '--confirm-project-acceptance',status='ACCEPTED_COMPLETION')
+        self.reopen();self.assertIsNone(self.clock()['open']);self.assertEqual(f.c.workers.records(),workers)
+
+    def test_manual_merge_cannot_waive_new_native_required_ci(self):
+        self.reviewed();self.manual_merge();f=self.f;workers=deepcopy(f.c.workers.records())
+        rules=f.http.rules
+        rules.append({'type':'required_status_checks','parameters':{'required_status_checks':[
+            {'context':'unit','integration_id':7}],'strict_required_status_checks_policy':True}})
+        result,code=self.command('product-status')
+        self.assertEqual((code,result['status']),(4,'EXTERNAL_MERGE_OBSERVED_UNQUALIFIED'),result)
+        result,code=self.command('completion-preview')
+        self.assertEqual((code,result['status']),(4,'BLOCKED'),result)
+        self.assertEqual(f.c.workers.records(),workers);self.assertFalse(any(m=='PUT' for m,_,_ in f.http.effects))
+
+    def test_explicit_resets_after_acceptance_preserve_original_receipt_and_report(self):
+        from adp.execution_memory import invocation_lock
+        self.accepted();f=self.f;workers=deepcopy(f.c.workers.records())
+        identity=next(i for i,o in f.c.track.originals.items() if o.issue.number==1)
+        path=f.c.track.completion_path(identity);original=path.read_bytes()
+        for n in range(2):
+            p=self.ok('task-time-preview',status='TASK_TIME_RESET_PROPOSED')
+            self.ok('reset-task-time','--reviewed',p['approval'],'--authorize-memory-write',status='TASK_TIME_RESET')
+            self.reopen();self.assertIsNone(self.clock()['open'])
+            if n==0:
+                at=[time.monotonic()]
+                with patch('time.monotonic',side_effect=lambda:at[0]),invocation_lock(f.c.memory.control,memory=f.c.memory):
+                    f.c.prepare_task_clock();at[0]+=.001;f.c.close_task_clock()
+        p=self.ok('report-preview',status='REPORT_PROPOSED')
+        self.ok('report','--reviewed',p['approval'],'--authorize-report',*self.effect,status='REPORTED')
+        self.assertEqual(path.read_bytes(),original);self.assertEqual(f.c.workers.records(),workers)
+
+    def test_fresh_ci_and_product_preview_require_existing_explicit_continuation(self):
+        self.create_pr();f=self.f;workers=deepcopy(f.c.workers.records())
+        with patch.object(f.runtime,'dispatch',side_effect=AssertionError('Preview cannot launch a Worker')):
+            p=self.ok('ci-preview',status='CONTINUATION_PROPOSED')
+            self.assertTrue(p['approval'].startswith('pc2.'))
+            p=self.ok('product-preview','--for-operation','review',status='CONTINUATION_PROPOSED')
+            self.assertTrue(p['approval'].startswith('pc2.'))
+        self.assertEqual(f.c.workers.records(),workers)
+        self.current_authority()
+        self.ok('ci-preview',status='ADVANCE_PROPOSED')
+
+    def test_report_delayed_answer_retains_accepted_history_and_one_effect(self):
+        self.accepted();f=self.f;workers=deepcopy(f.c.workers.records())
+        p=self.ok('report-preview',status='REPORT_PROPOSED');f.now+=400;self.reopen()
+        self.ok('report','--reviewed',p['approval'],'--authorize-report',*self.effect,status='REPORTED')
+        self.reopen();self.assertIsNone(self.clock()['open']);self.assertEqual(f.c.workers.records(),workers)
+        self.assertEqual(len(f.all_comments),1)
+        self.ok('report','--reviewed',p['approval'],'--reconcile-only','--authorize-memory-write',status='REPORTED')
+        self.assertEqual(len(f.all_comments),1)
+
+    def test_next_delayed_setup_and_replay_observe_same_unstarted_child(self):
+        self.accepted();f=self.f
+        p=self.ok('report-preview',status='REPORT_PROPOSED')
+        self.ok('report','--reviewed',p['approval'],'--authorize-report',*self.effect,status='REPORTED')
+        self.reopen();merged=f.all_pulls[0]['merge_commit_sha'];f.synchronize(merged)
+        options=('--next-issue','2','--path','product','--feature-branch','work/issue-2','--no-github-ci','--seconds','1800')
+        p=self.ok('next-preview',*options,status='NEXT_PROPOSED');f.now+=10000;self.reopen()
+        result=self.ok('next',*options,'--reviewed',p['approval'],'--setup-approved',p['setup_approval'],
+            '--authorize-memory-write',status='NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
+        child=load_state(Path(result['result']['directory']));before=child.memory().observation()
+        self.assertFalse(before['tasks']);self.assertIsNone(before['state']['execution'].get('personal_grant'))
+        self.ok('next',*options,'--reviewed',p['approval'],'--setup-approved',p['setup_approval'],
+            '--authorize-memory-write',status='NEXT_ALREADY_ENROLLED')
+        self.assertEqual(child.memory().observation(),before)
+
+    def test_next_cold_continuation_after_parent_release_preserves_original_child(self):
+        import adp.personal_track as track
+        from adp.personal_storage import read_private
+        self.accepted();f=self.f;p=self.ok('report-preview',status='REPORT_PROPOSED')
+        self.ok('report','--reviewed',p['approval'],'--authorize-report',*self.effect,status='REPORTED')
+        self.reopen();workers=deepcopy(f.c.workers.records());f.synchronize(f.all_pulls[0]['merge_commit_sha'])
+        options=('--next-issue','2','--path','product','--feature-branch','work/issue-2','--no-github-ci','--seconds','1800')
+        p=self.ok('next-preview',*options,status='NEXT_PROPOSED')
+        execute=(*options,'--reviewed',p['approval'],'--setup-approved',p['setup_approval'],'--authorize-memory-write')
+        with patch.object(track,'apply_personal',side_effect=OSError('Controlled original parent release gap')):
+            result,code=self.command('next',*execute)
+        self.assertEqual((code,result['status']),(4,'BLOCKED'),result)
+        original=read_private(f.personal.state/'next-intent.json')
+        self.assertIsNone(f.c.memory.observation()['state']['owner'])
+        effects=deepcopy(f.http.effects)
+        f.all_comments.clear()  # A later external deletion cannot revoke the admitted transfer.
+        f.now=original['view']['plan']['window']['expires_at']+1000
+        self.reopen()
+        result=self.ok('next',*execute,status='NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
+        child=load_state(Path(result['result']['directory']));before=child.memory().observation()
+        self.assertEqual(child.admission_plan,original['view']['plan'])
+        self.assertFalse(before['tasks']);self.assertIsNone(before['state']['execution'].get('personal_grant'))
+        self.ok('next',*execute,status='NEXT_ALREADY_ENROLLED')
+        self.assertEqual(child.memory().observation(),before)
+        self.assertEqual(f.c.workers.records(),workers);self.assertEqual(f.http.effects,effects)
+        self.assertEqual(len(f.all_comments),0)

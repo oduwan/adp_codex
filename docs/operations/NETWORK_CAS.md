@@ -124,11 +124,13 @@ preflight precedes uploads. Bounds: SHA1, at most16 missing commits/two parents,
 512 objects, 32 levels, 1MiB per object and 8MiB total. Submodules, extra headers,
 noncanonical dates/messages/order and unrepresentable path bytes are unsupported.
 
-An operation has a fixed45s dispatch budget and128-call maximum; no further
-request launches after the dispatch budget expires. Each request has at most5s
-plus bounded stop cleanup and a1MiB response cap. Supervisor probing, bounded
-stop/reaping and local journal bookkeeping can extend total wall time beyond45s;
-45s is not an unconditional end-to-end wall-clock guarantee. The trusted HTTP child uses TLS
+An outer operation uses the centralized [runtime profile](RUNTIME_LIMITS.md),
+with defaults of150s/128 requests and10s per request. Nested phases share its
+absolute deadline/counter; no further request launches after exhaustion.
+Existing consent/permits remain literal and can only reduce these allowances.
+The1MiB response cap, supervisor cancellation/reaping and local Git bounds are
+unchanged; cooperative local work and stop cleanup are not an unconditional
+preemptive wall-clock guarantee. The trusted HTTP child uses TLS
 verification, private stdin credentials and a minimal environment. The accepted
 Linux subreaper bounds blocking DNS, TLS and partial responses, then proves stop.
 No token is in command arguments, worker environment/prompts, stop receipts,
@@ -141,6 +143,56 @@ authenticated reobservation yields PRESENT; attempted old/absent/different state
 is UNKNOWN. Missing rules/protection/permissions, active branch constraints,
 nonempty legacy protection inventory for creation and inaccessible metadata
 refuse. GitHub Enterprise/SSH, SHA256 and other provider protocols are unsupported.
+
+## Issue86 — bounded positive reachability
+
+`network_objects.closure()` first completes the original missing-commit/tree/blob
+preflight. It collects only exact boolean positives from the existing pinned,
+authenticated `GitHubCAS.known_commit()` requests. No tracking ref, path name,
+previous attempt or missing/ambiguous response establishes presence.
+
+Within that same call it can authenticate each known commit's literal snapshot:
+the commit's tree edge and complete tree/blob descendants, without walking its
+parent history. Every locally read object is SHA1/type/length checked and parsed
+with the existing byte-preserving payload grammar. Shared subtrees/blobs use
+their exact OIDs, regardless of path. The invocation-local parsed operands bind
+OID to type; conflicting edges refuse. All reads use `--no-replace-objects`;
+grafts and replace refs cannot supply a different graph. No graph survives return,
+restart or failure. There is no persistent remote-object inventory or new source
+of mutation authority.
+
+Only a completed snapshot proof permits omission. The result is a filtered
+subsequence of the already preflighted topological upload tuple. Multiple known
+parent boundaries may contribute; a known target commit needs no object upload.
+The same 512-object,16-commit,32-depth,1MiB-object/8MiB-total envelope covers
+mandatory and optional unique reads together. Known roots retain their encounter
+depth; proof never resets counters or gets a second IO allowance. Parsed objects
+already read by the mandatory walk are reused without another byte read.
+
+| Local proof condition | Result before any object POST |
+| --- | --- |
+| All required known snapshots complete within the original bounds | Omit only their literally reachable OIDs |
+| Optional proof cannot fit the remaining object/byte/commit/depth envelope | Discard omission set; upload original preflighted tuple |
+| Known snapshot has unsupported pure commit/tree representation (including signed/extra-header/non-UTC commits) | Same bounded complete-upload fallback |
+| Shallow repository | Same complete-upload fallback; shallow history establishes no presence |
+| Promisor/partial-clone configuration | Explicit refusal before object reads, preventing unbudgeted lazy fetching |
+| Missing/corrupt local object, OID/type/size mismatch, reader/provenance failure | Refuse; no partial graph establishes presence |
+| Deadline exhaustion, cancellation or transport uncertainty | Original refusal/stop semantics; never an optimization fallback |
+| Denied/ambiguous/wrong-SHA remote observation | Original fail-closed remote observation contract |
+
+Local cost is one configuration observation bounded to64KiB (the named
+partialclone/promisor key patterns refuse even if their configured value would
+disable fetching), a shallow-state observation
+when applicable, and at most a size plus byte read for each additional unique
+known-snapshot object (with existing pinned-reader administration checks). No
+per-object HTTP existence query is added. Optional work consumes the original
+monotonic Budget; current authorization is rechecked after proof, before upload,
+and again after upload before exact expected-old CAS. The negative-only
+`len(required_objects)+1` admission uses the verified filtered tuple and promises
+no capacity for future reads. Partial immutable uploads remain possible on later
+exhaustion, with no automatic retry or replacement intent. Original SHA ACKs,
+durable CAS receipt, target observation, #85 accounting/predecessor gates and
+observation-only reconciliation remain unchanged.
 
 ## Outcome taxonomy
 

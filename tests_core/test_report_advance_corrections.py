@@ -1,0 +1,344 @@
+"""Isolated actual REPORT/advance methods; native child operands, no Workers.
+
+The accepted receipt and upstream COMPLETE/Product results are fixed boundary
+operands, not full lifecycle or native-pilot qualification claims.
+"""
+import base64
+import copy
+from contextlib import nullcontext
+from dataclasses import replace
+import json
+from pathlib import Path
+import tempfile
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from adp.discovery_schema import digest
+from adp.discovery_types import Identity, Issue
+from adp.errors import ADPError
+from adp.guard_types import DecisionKind, data
+from adp.network_git import NetworkUncertain
+from adp.personal_network import PersonalGitHubTransport
+from adp.personal_product_review import ProductCoordinator
+from adp.personal_report import PersonalReport
+from adp.personal_runner import AdvanceSelection
+from adp.personal_storage import LIMIT, read_private
+from adp.runtime_limits import DEFAULTS, current_budget
+from adp.schema import encode, key
+from adp.storage import atomic
+
+
+class ReservationReached(Exception):
+    """Stop before new accounting/effect dispatch in these boundary controls."""
+
+
+class ReportAdvanceCorrections(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.now = int(time.time())
+        self.actor = {"uid": 1001, "gh": "/trusted/gh", "config": "/owned/gh", "files": {}}
+        self.credential = "synthetic-private-gh-credential"
+        self.account = 91
+        self.http_status = 200
+        self.http_failure = None
+        self.calls = []
+        self.budgets = []
+        self.addCleanup(patch.stopall)
+        patch("adp.personal_network._supported", return_value=True).start()
+        patch.object(PersonalGitHubTransport, "_actor", side_effect=lambda: self.actor).start()
+        self.child = patch("adp.personal_network.supervised_output", side_effect=self.reply).start()
+        # Only the owning lock/clock boundaries are supplied here; no live memory
+        # or runtime is opened. The affected methods and native HTTP port are real.
+        patch("adp.personal_report.invocation_lock", side_effect=lambda *a, **k: nullcontext("lease")).start()
+        self.issue = Issue(Identity("17", "I1"), 1, "https://github.com/personal/project/issues/1",
+            "Original", "Acceptance", "open", None, "2026-12-15T00:00:00Z", "a" * 64, (), (), (), (), ())
+        self.c = object.__new__(ProductCoordinator)
+        self.c.clock = lambda: self.now
+        self.c.task_id = "original"
+        self.c.episode = True
+        self.c.runtime = None
+        self.observed = {"checkpoint": "c" * 40, "health": "SYNCED", "local_owner": True, "state": {"schema_version": 3, "generation": 1,
+            "execution": {"actions": {}}, "progress_guard": {"requirements": {}}},
+            "tasks": {key(self.c.task_id): {"iteration": 1, "execution_clock": {
+                "allowance_ms": 3600000, "charged_ms": 123456, "open": None, "waiting": None}}}}
+        self.c.memory = SimpleNamespace(control=root / "control", repository_id="17",
+            observation=lambda: copy.deepcopy(self.observed), inspect=lambda: copy.deepcopy(self.observed))
+        self.c.memory.control.mkdir(mode=0o700)
+        self.c.personal = SimpleNamespace(directory=root / "personal", state=root / "personal" / "state",
+            feature=root / "feature", repository_id="17", grant=None,
+            intent={"approval": "setup", "original": data(self.issue)},
+            plan={"repository": {"name": "personal/project", "node_id": "R1", "database_id": 17},
+                "feature": {"branch": "work/issue-1"}, "checkout": {"path": str(root / "checkout")},
+                "owner": {"account_id": 91}, "issue": 1,
+                "window": {"expires_at": self.now + 600, "developers": 1}})
+        self.c.personal.state.mkdir(parents=True, mode=0o700)
+        self.c.live = Mock(side_effect=lambda **kw: copy.deepcopy(self.observed))
+        self.c.recoverable = lambda: False  # Actual accounting-episode consent lane.
+        self.c.prepare_task_clock = Mock()
+        self.c.task_clock_boundary = lambda *a, **k: nullcontext()
+        self.c.contract_issue = lambda: self.issue
+        self.c.reserve = Mock(side_effect=ReservationReached)
+        self.c.revision = lambda: "b" * 40
+        self.c.track = None
+        self.c.record = lambda: {"phase": "LOCAL_DRAFT_CODE_REVIEWED", "coordination": None}
+        self.c.workers = SimpleNamespace(records=lambda: [])
+        self.receipt = {"schema_version": 2, "identity": data(self.issue.identity), "setup": "setup",
+            "directory": str(self.c.personal.directory), "acceptance": "OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE",
+            "source": "b" * 40, "tree": "d" * 40, "pull": {"url": "https://github.com/personal/project/pull/5"},
+            "ci": {"status": "PASS"}, "merge": "e" * 40, "actor": 91}
+        self.accepted_path = root / "track" / "accepted" / (digest(self.issue.identity) + ".json")
+        self.accepted_path.parent.mkdir(parents=True, mode=0o700)
+        self.write(self.accepted_path, self.receipt)
+        self.write(self.c.personal.state / "track-link.json", {"identity": data(self.issue.identity),
+            "setup": "setup", "directory": str(self.c.personal.directory), "root": str(root / "track")})
+        self.choices = AdvanceSelection(operations=("REPORT",), stop_after="REPORT", authorize_memory=True,
+            assume_quiescence=True, confirm_rules=True)
+
+    def write(self, path, value):
+        atomic(path, encode(value, LIMIT))
+
+    def reply(self, raw, seconds, *, child, environment=None, role="http"):
+        self.assertGreater(seconds, 0)
+        self.assertLessEqual(seconds, DEFAULTS.request_timeout_seconds)
+        self.assertIsNotNone(current_budget())
+        self.budgets.append(current_budget())
+        request = json.loads(raw)
+        self.calls.append(request)
+        if request["kind"] == "credential":
+            self.assertEqual((child, role), ("personal_network_child.py", "credential"))
+            return json.dumps({"context": self.actor, "token": self.credential, "version": "2.105.0"}).encode()
+        self.assertEqual(child, "personal_report_child.py")
+        self.assertEqual((request["method"], request["path"]), ("GET", "/user"))
+        if self.http_failure is not None:raise self.http_failure
+        return json.dumps({"status": self.http_status, "body_base64": base64.b64encode(json.dumps({"id": self.account}).encode()).decode(),
+            "headers": []}).encode()
+
+    def preview(self):
+        report = PersonalReport(self.c)
+        self.assertIsNone(report.transport._token)
+        proposal = report.report_preview()
+        self.assertNotIn("facts", proposal["result"])
+        return report, proposal
+
+    def row(self, report, proposal):
+        return {"view": proposal["result"], "approval": proposal["approval"], "binding": proposal["binding"],
+            "action": report.report_key(), "requirement": None, "reservation": None, "observation": None,
+            "before": data(self.issue), "after": None, "comment": None}
+
+    def test_cold_native_fresh_and_retained_preview_use_one_bounded_credential_read_each(self):
+        before = copy.deepcopy(self.observed)
+        report, proposal = self.preview()
+        row = self.row(report, proposal)
+        report.save_report(row)
+        self.calls.clear()
+        cold = PersonalReport(self.c)
+        self.assertIsNone(cold.transport._token)
+        self.assertEqual(cold.report_preview(), proposal)
+        self.assertEqual(cold.report_preview(), proposal)
+        self.assertEqual([r["kind"] for r in self.calls], ["credential", "http"])
+        self.assertEqual(self.budgets[-1].calls, 1)
+        self.assertEqual(read_private(cold.report_path), row)
+        self.assertEqual(self.observed, before)
+
+    def test_cold_native_legacy_stopped_absent_successor_reaches_real_live_authorization(self):
+        report, proposal = self.preview()
+        row = self.row(report, proposal)
+        # A legacy retained row remains byte-for-byte material, including facts.
+        row["view"]["facts"] = {"historical": "unchanged"}
+        row["approval"] = report.token(row["view"], row["binding"])
+        report.save_report(row)
+        original = {"status": "SUBMITTED", "effect": {"logical_step": report.report_key(),
+            "permit": {"token": "old-permit"}, "settlement": "SETTLED", "outcome": "ABSENT"}}
+        self.observed["state"]["execution"]["actions"][row["action"]] = original
+        before = copy.deepcopy(self.observed)
+        self.calls.clear()
+        cold = PersonalReport(self.c)
+        self.assertIsNone(cold.transport._token)
+        cold.reconcile_report = Mock(return_value={"status": "NETWORK_ATTEMPT_STOPPED"})
+        with self.assertRaises(ReservationReached):
+            cold.report(reviewed=row["approval"], authorized=True, authorize_memory=True,
+                assume_quiescence=True, confirm_rules=True)
+        successor = read_private(cold.report_path)
+        self.assertEqual(successor["action"], digest({"logical_step": report.report_key(), "predecessor": "old-permit"}))
+        self.assertEqual({k:v for k,v in successor.items() if k != "action"}, {k:v for k,v in row.items() if k != "action"})
+        self.assertEqual([r["kind"] for r in self.calls], ["credential", "http"])
+        self.c.reserve.assert_called_once_with("personal-report:" + successor["action"])
+        self.assertEqual(self.observed, before)
+
+    def test_cold_credential_identity_change_and_unconfirmed_stop_refuse(self):
+        report, proposal = self.preview()
+        report.save_report(self.row(report, proposal))
+        for account, credential in ((92, self.credential), (91, "different-private-credential")):
+            with self.subTest(account=account, credential_changed=credential != self.credential):
+                self.account, self.credential = account, credential
+                cold = PersonalReport(self.c)
+                for _ in range(2):
+                    message = "Actual REPORT account changed" if account != 91 else "Retained REPORT material changed"
+                    with self.assertRaisesRegex(ADPError, message):
+                        cold.report_preview()
+        self.account = 91
+        from adp.execution_ports import UnconfirmedValidation
+        self.child.side_effect = UnconfirmedValidation("validation:synthetic", str(self.c.memory.control))
+        cold = PersonalReport(self.c)
+        with self.assertRaises(ADPError):
+            cold.report_preview()
+        self.assertTrue(cold.service.unconfirmed_contexts())
+        count = self.child.call_count
+        with self.assertRaises(ADPError):
+            cold.report_preview()
+        self.assertEqual(self.child.call_count, count)
+        self.c.reserve.assert_not_called()
+
+    def test_failed_identity_http_after_credential_success_never_warms_later_admission(self):
+        # A stopped rejection may be observed again; the account has never
+        # qualified. Credential loading alone must not skip the next HTTP read.
+        cold = PersonalReport(self.c)
+        self.http_status = 403
+        for _ in range(2):
+            with self.assertRaisesRegex(NetworkUncertain, "GitHub request refused \\(HTTP 403\\)"):
+                cold.report_preview()
+            self.assertIsNone(cold.transport._token)
+        self.assertEqual([r["kind"] for r in self.calls], ["credential", "http"] * 2)
+        self.assertFalse(cold.service.unconfirmed_contexts())
+        # Unlike a stopped rejection, an unconfirmed HTTP stop must fence all
+        # further native launch, even though its credential child completed.
+        from adp.execution_ports import UnconfirmedValidation
+        self.http_status = 200
+        self.http_failure = UnconfirmedValidation("validation:synthetic", str(self.c.memory.control))
+        with self.assertRaises(ADPError):
+            cold.report_preview()
+        self.assertIsNone(cold.transport._token)
+        self.assertTrue(cold.service.unconfirmed_contexts())
+        count = self.child.call_count
+        with self.assertRaises(ADPError):
+            cold.report_preview()
+        self.assertEqual(self.child.call_count, count)
+        self.c.reserve.assert_not_called()
+        self.assertFalse(cold.report_path.exists())
+
+    def test_retained_advance_preserves_existing_outer_approval_and_material(self):
+        report, proposal = self.preview()
+        row = self.row(report, proposal)
+        report.save_report(row)
+        proposed = self.c.advance_preview(self.choices)
+        expected = "personal-advance:" + digest({"selection": self.choices.values(), "report": row["approval"]})
+        self.assertEqual(proposed["approval"], expected)
+        self.assertEqual(proposed["result"]["report"], row["view"])
+        with self.assertRaises(ReservationReached):
+            self.c.advance(self.choices, reviewed=expected, authorized=True)
+        self.assertEqual(read_private(report.report_path), row)
+
+    def test_no_complete_refuses_before_native_credential_or_report_dispatch(self):
+        report = PersonalReport(self.c)
+        self.accepted_path.unlink()
+        with self.assertRaisesRegex(ADPError, "Only actual accepted completion"):
+            report.report_preview()
+        with self.assertRaisesRegex(ADPError, "Only actual accepted completion"):
+            report.report(reviewed="not-authority", authorized=True, authorize_memory=True,
+                assume_quiescence=True, confirm_rules=True)
+        self.child.assert_not_called()
+        self.c.reserve.assert_not_called()
+        self.assertFalse(report.report_path.exists())
+
+    def test_fresh_episode_advance_reconstructs_approved_inner_material_before_report_exists(self):
+        before = copy.deepcopy(self.observed)
+        proposed = self.c.advance_preview(self.choices)
+        self.assertFalse((self.c.personal.state / "report.json").exists())
+        self.now += 1
+        with self.assertRaises(ReservationReached):
+            self.c.advance(self.choices, reviewed=proposed["approval"], authorized=True)
+        retained = read_private(self.c.personal.state / "report.json")
+        self.assertEqual(retained["view"], proposed["result"]["report"])
+        self.assertEqual(retained["approval"], PersonalReport.token(retained["view"], retained["binding"]))
+        self.assertEqual([r["kind"] for r in self.calls], ["credential", "http", "credential", "http"])
+        self.assertEqual(self.observed, before)
+
+    def test_fresh_episode_advance_refuses_changed_material_and_expiry_before_reservation(self):
+        for change in ("target", "body", "completion", "credential", "selection", "expiry"):
+            with self.subTest(change=change):
+                original = copy.deepcopy(self.c.personal.intent)
+                receipt = copy.deepcopy(self.receipt)
+                credential, now = self.credential, self.now
+                proposed = self.c.advance_preview(self.choices)
+                choices = self.choices
+                if change == "target":self.c.personal.intent["original"]["url"] += "0"
+                if change == "body":self.c.personal.intent["original"]["title"] += " changed"
+                if change == "completion":
+                    receipt["merge"] = "f" * 40
+                    self.write(self.accepted_path, receipt)
+                if change == "credential":self.credential += "-changed"
+                if change == "selection":choices = replace(choices, confirm_rules=False)
+                if change == "expiry":self.now += 301
+                message = "Original report window expired" if change == "expiry" else "Accepted REPORT advance material changed"
+                with self.assertRaisesRegex(ADPError, message):
+                    self.c.advance(choices, reviewed=proposed["approval"], authorized=True)
+                self.c.reserve.assert_not_called()
+                self.assertFalse((self.c.personal.state / "report.json").exists())
+                self.c.personal.intent, self.credential, self.now = original, credential, now
+                self.write(self.accepted_path, self.receipt)
+
+    def test_missing_or_malformed_composed_consent_is_an_explicit_refusal(self):
+        for reviewed in (None, "", "wrong-prefix"):
+            with self.subTest(reviewed=reviewed), self.assertRaisesRegex(ADPError, "Exact accepted REPORT advance consent"):
+                self.c.advance(self.choices, reviewed=reviewed, authorized=True)
+        self.child.assert_not_called()
+        for reviewed in ("personal-advance:", "personal-advance:hash:invalid-inner-consent"):
+            with self.subTest(reviewed=reviewed), self.assertRaises(ADPError):
+                self.c.advance(self.choices, reviewed=reviewed, authorized=True)
+        self.c.reserve.assert_not_called()
+        self.assertFalse((self.c.personal.state / "report.json").exists())
+
+    def test_ordinary_composed_complete_then_report_and_next_use_actual_report_contract(self):
+        from adp.personal_product import PersonalProduct
+        # Fixed, settled upstream operands. _advance_selected, COMPLETE handling,
+        # report_preview, _advance_stage and NEXT gating below execute unchanged.
+        product = SimpleNamespace(record=lambda: {"pull": {"number": 5}}, predecessors=lambda: None,
+            publication_backend=lambda **kw: SimpleNamespace(record=lambda: {"view": {"revision": "b" * 40}}),
+            effect_state=lambda row, publication: ("RECORDED", DecisionKind.ALLOW),
+            status=lambda **kw: {"status": "MERGED_EXTERNALLY_VERIFIED"})
+        self.write(self.c.personal.state / "product.json", {"intents": [], "execution": []})
+        self.c.workers.settled = lambda *a, **kw: True
+        self.c.guard = SimpleNamespace(settled_action=lambda a: True)
+        choices = replace(self.choices, operations=("COMPLETE", "REPORT"), confirm_acceptance=True,
+            completion_reviewed="completion-token")
+        view = {"external": {"expected_old": "b" * 40}}
+        report, _ = self.preview()
+        http = report.transport
+        # Preserve the real accepted-result Report composition. Stop only the
+        # effectful REPORT boundary; no Worker/runtime or target POST is invoked.
+        def admitted_report(instance, **kwargs):
+            preview = instance.report_preview(approved=kwargs["reviewed"])
+            self.assertEqual(preview["approval"], kwargs["reviewed"])
+            self.assertNotIn("facts", preview["result"])
+            return {"status": "REPORTED"}
+        for stop_after, next_status, expected in (("REPORT", "NEXT_SCOPE_REQUIRED", "REPORTED"),
+                ("NEXT", "NEXT_SCOPE_REQUIRED", "NEXT_PROPOSED"), ("NEXT", "BLOCKED", "BLOCKED")):
+            with self.subTest(stop_after=stop_after, next_status=next_status):
+                track = self.c.track = SimpleNamespace(accepted=Mock(return_value=None),
+                    completion_preview=Mock(return_value={"approval": "completion-token"}),
+                    accept_completion=Mock(return_value={"status": "ACCEPTED_COMPLETION"}),
+                    status=Mock(return_value=({"status": next_status}, None, None)),
+                    next_preview=Mock(return_value={"status": "NEXT_PROPOSED"}))
+                selected = replace(choices, stop_after=stop_after, next_choices=SimpleNamespace())
+                with patch("adp.personal_product.PersonalProduct", return_value=product) as upstream, \
+                        patch.object(PersonalReport, "report", autospec=True, side_effect=admitted_report):
+                    upstream.retained_record.return_value = {"intents": [], "execution": []}
+                    result = self.c._advance_selected(selected, view, http.credential_binding, "lease", http)
+                self.assertEqual(result["status"], expected)
+                self.assertEqual([r["stage"] for r in result["stages"]], ["COMPLETE", "REPORT"])
+                track.accept_completion.assert_called_once()
+                self.assertEqual(track.next_preview.call_count, int(stop_after == "NEXT" and next_status == "NEXT_SCOPE_REQUIRED"))
+        # Existing COMPLETE token equality still refuses before REPORT.
+        with patch("adp.personal_product.PersonalProduct", return_value=product) as upstream:
+            upstream.retained_record.return_value = {"intents": [], "execution": []}
+            with self.assertRaisesRegex(ADPError, "Actual completion changed"):
+                self.c._advance_selected(replace(choices, completion_reviewed="changed"), view,
+                    http.credential_binding, "lease", http)
+
+
+if __name__ == "__main__":
+    unittest.main()

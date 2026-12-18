@@ -8,7 +8,7 @@ import unicodedata
 from . import enrollment_cli, operator_cli
 from .codex_runtime import CodexExecRuntime
 from .discovery_schema import digest
-from .enrollment import (Blocked, FAILURES, LIMIT, PROFILE, installer_root, local_checkout, public,
+from .enrollment import (Blocked, FAILURES, LIMIT, PROFILE, SCHEMA, installer_root, local_checkout, public,
                          selected_authority, selected_directory)
 from .git import SHA
 from .operator_profile import SUPPORTED
@@ -191,8 +191,8 @@ def checks(value):
 
 def plan(row):
     effects = row["effects"]
-    fields(effects, "enrollment_directory profile intent lock coordination_checkout coordination_git_directory "
-           "coordination_control local_bare_remote memory_worktree private_evidence enrollment_record memory_ref authority")
+    fields(effects, "enrollment_directory profile intent lock namespace store control inbox "
+           "private_evidence enrollment_record memory_ref backup_repository authority")
     delegation = row["delegation"]
     return {"repository": repository(row["repository"]), "checkout": checkout(row["checkout"]),
             "issue": number(row["issue"], 1), "window": window(row["window"]),
@@ -201,7 +201,7 @@ def plan(row):
             "required_reviews": number(delegation["reviews"], 1),
             "checks": checks(row["checks"]),
             "check_provider": choice(row["check_provider"], ("signed", "github")),
-            "effects": {key: label(value) for key, value in effects.items()}}
+            "effects": {key: (None if value is None else label(value)) for key, value in effects.items()}}
 
 
 def result(row):
@@ -212,8 +212,8 @@ def result(row):
     if "generation" in row:
         output["generation"] = number(row["generation"]) if row["generation"] is not None else None
     if "memory_health" in row:
-        output.update(memory_health=choice(row["memory_health"], ("SYNCED", "UNINITIALIZED", "REMOTE_AVAILABLE",
-                      "RECOVERY_REQUIRED", "REMOTE_MISMATCH")), local_owner=boolean(row["local_owner"]),
+        output.update(memory_health=choice(row["memory_health"], ("SYNCED", "UNINITIALIZED",
+                      "RECOVERY_REQUIRED")), local_owner=boolean(row["local_owner"]),
                       execution_liveness=choice(row["execution_liveness"], ("UNKNOWN",)))
     if "configuration" in row:
         output["configuration"] = choice(row["configuration"], ("CONFIGURATION_VERIFIED", "UNKNOWN"))
@@ -226,8 +226,7 @@ def result(row):
         scope = row["invocation"]
         output["invocation"] = {"profile_digest": hex_digest(scope["profile_digest"]),
                                 "trust_digest": hex_digest(scope["trust_digest"]), "checkout": checkout(scope["checkout"]),
-                                "checkpoint": revision(scope["checkpoint"]),
-                                "remote_checkpoint": revision(scope["remote_checkpoint"]) if scope["remote_checkpoint"] is not None else None,
+                                "checkpoint": revision(scope["checkpoint"]) if scope["checkpoint"] is not None else None,
                                 "recovery_journal": hex_digest(scope["recovery_journal"]) if scope["recovery_journal"] is not None else None,
                                 "recovery_slots": hex_digest(scope["recovery_slots"]),
                                 "issues": rows(scope["issues"], lambda n: number(n, 1), 8),
@@ -242,7 +241,7 @@ def result(row):
 def project(command: str, raw: dict, code: int) -> dict:
     encode(raw, LIMIT)
     fields(raw, "schema_version command mode status facts questions plan approval result blockers execution_authority")
-    require(type(raw["schema_version"]) is int and raw["schema_version"] == 1 and raw["command"] == command
+    require(type(raw["schema_version"]) is int and raw["schema_version"] == SCHEMA and raw["command"] == command
             and raw["execution_authority"] == "UNKNOWN" and raw["mode"] == ("MUTATING" if command == "apply" else "READ_ONLY"),
             "Unsupported enrollment response")
     status = choice(raw["status"], (*SUCCESS[command], *BLOCKED))
@@ -290,7 +289,7 @@ def invocation(view, operation, rounds, parallel):
     observed = view.get("result", {})
     scope = observed.get("invocation")
     recovering = operation == "resume" and view["status"] == "PENDING" and (
-        observed.get("memory_health") in ("RECOVERY_REQUIRED", "REMOTE_MISMATCH"))
+        observed.get("memory_health") in ("RECOVERY_REQUIRED"))
     if (view["status"] != "ENROLLED" and not recovering or scope is None or observed.get("local_owner") is not True
             or operation == "run" and observed.get("configuration") != "CONFIGURATION_VERIFIED"):
         return None, "INVOCATION_UNAVAILABLE"
@@ -346,7 +345,7 @@ def execution(args):
         # heads again locally, and repeat this check after native port assembly.
         if state(observe("status")) != approved_state:
             raise changed
-        return approved_state["invocation"]["remote_checkpoint"]
+        return approved_state["invocation"]["checkpoint"]
 
     try:
         selected = local_checkout(args.repo, args.remote)
@@ -390,7 +389,7 @@ def run(args):
             proposed, blocker = invocation(view, operation, args.rounds, args.maximum_parallel)
             if proposed is None:
                 action = "Check current ownership, configuration and remaining finite limits."
-                if view.get("result", {}).get("memory_health") in ("RECOVERY_REQUIRED", "REMOTE_MISMATCH"):
+                if view.get("result", {}).get("memory_health") in ("RECOVERY_REQUIRED"):
                     action = "Reconcile the retained checkpoint using the accepted M1 operator recovery procedure."
                 if blocker == "HANDOFF_WINDOW_REQUIRED":
                     action = "There is no retained finite execution window to hand off."

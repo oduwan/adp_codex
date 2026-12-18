@@ -1,0 +1,1185 @@
+{
+  "actual_pilot": "UNCHANGED_NOT_EXECUTED",
+  "evidence_review_sha256": "2c55732bdcce8a892b7ef2db0c4e550e8d1ebc53e7e228553b34afbb8d346fd3",
+  "execution_source": "4b5ea667cd42f80ea259b2554804da795d10dc3b",
+  "full_qualification": "NOTRUN",
+  "historical_errors": 5,
+  "implementation_review_sha256": "7c5ab409c62a5761482df2557c1d863e282880579df7b16f8eed84de70d2d623",
+  "kind": "DERIVED_PUBLIC_EVIDENCE_INDEX_NOT_RAW_RUNTIME_EVIDENCE",
+  "lanes": {
+    "3.11": {
+      "current_inventory": 141,
+      "fresh": 1,
+      "methods": {
+        "test_github_ci_policy.MandatoryNativeTests.test_native_merge_readiness_matrix_keeps_required_and_unknown_states_closed": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "33ae1d065a360382e6aac5a6a97557d219913742",
+          "source": "bdf1ce46d6f2b59a9dcfb5282acd12f2846928ee",
+          "status": "PASS",
+          "suite_sha256": "60f4d137713074297b70d4ad34903b526d540cfc41e86b41c1744595fb826764"
+        },
+        "test_github_ci_policy.MandatoryNativeTests.test_required_native_pass_fail_pending_unknown_and_identity_negatives": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "33ae1d065a360382e6aac5a6a97557d219913742",
+          "source": "bdf1ce46d6f2b59a9dcfb5282acd12f2846928ee",
+          "status": "PASS",
+          "suite_sha256": "60f4d137713074297b70d4ad34903b526d540cfc41e86b41c1744595fb826764"
+        },
+        "test_github_ci_policy.PolicyChoiceTests.test_retained_legacy_prepared_plan_keeps_exact_policy_and_original_consent": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "33ae1d065a360382e6aac5a6a97557d219913742",
+          "source": "bdf1ce46d6f2b59a9dcfb5282acd12f2846928ee",
+          "status": "PASS",
+          "suite_sha256": "60f4d137713074297b70d4ad34903b526d540cfc41e86b41c1744595fb826764"
+        },
+        "test_github_ci_policy.PolicyChoiceTests.test_true_preserves_discovery_exact_policy_and_approval_binding": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "33ae1d065a360382e6aac5a6a97557d219913742",
+          "source": "bdf1ce46d6f2b59a9dcfb5282acd12f2846928ee",
+          "status": "PASS",
+          "suite_sha256": "60f4d137713074297b70d4ad34903b526d540cfc41e86b41c1744595fb826764"
+        },
+        "test_personal_continuation.GrantTests.test_changed_checkpoint_source_and_unsettled_execution_refuse_without_grant": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "33ae1d065a360382e6aac5a6a97557d219913742",
+          "source": "bdf1ce46d6f2b59a9dcfb5282acd12f2846928ee",
+          "status": "PASS",
+          "suite_sha256": "60f4d137713074297b70d4ad34903b526d540cfc41e86b41c1744595fb826764"
+        },
+        "test_personal_continuation.GrantTests.test_expired_explicit_grant_preserves_admission_owner_accounting_and_limits": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "33ae1d065a360382e6aac5a6a97557d219913742",
+          "source": "bdf1ce46d6f2b59a9dcfb5282acd12f2846928ee",
+          "status": "PASS",
+          "suite_sha256": "60f4d137713074297b70d4ad34903b526d540cfc41e86b41c1744595fb826764"
+        },
+        "test_personal_continuation.GrantTests.test_expiry_before_first_run_preserves_enrollment_and_can_initialize": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "33ae1d065a360382e6aac5a6a97557d219913742",
+          "source": "bdf1ce46d6f2b59a9dcfb5282acd12f2846928ee",
+          "status": "PASS",
+          "suite_sha256": "60f4d137713074297b70d4ad34903b526d540cfc41e86b41c1744595fb826764"
+        },
+        "test_personal_continuation.GrantTests.test_genuine_unsafe_guard_refuses_without_counter_reset": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "33ae1d065a360382e6aac5a6a97557d219913742",
+          "source": "bdf1ce46d6f2b59a9dcfb5282acd12f2846928ee",
+          "status": "PASS",
+          "suite_sha256": "60f4d137713074297b70d4ad34903b526d540cfc41e86b41c1744595fb826764"
+        },
+        "test_personal_continuation.GrantTests.test_interrupted_checkpoint_recovers_exact_candidate_without_second_grant": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "33ae1d065a360382e6aac5a6a97557d219913742",
+          "source": "bdf1ce46d6f2b59a9dcfb5282acd12f2846928ee",
+          "status": "PASS",
+          "suite_sha256": "60f4d137713074297b70d4ad34903b526d540cfc41e86b41c1744595fb826764"
+        },
+        "test_personal_continuation.GrantTests.test_interruption_after_actual_cas_recovers_without_second_cas": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "33ae1d065a360382e6aac5a6a97557d219913742",
+          "source": "bdf1ce46d6f2b59a9dcfb5282acd12f2846928ee",
+          "status": "PASS",
+          "suite_sha256": "60f4d137713074297b70d4ad34903b526d540cfc41e86b41c1744595fb826764"
+        },
+        "test_personal_continuation.GrantTests.test_live_continuation_needs_no_new_grant_or_checkpoint": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "33ae1d065a360382e6aac5a6a97557d219913742",
+          "source": "bdf1ce46d6f2b59a9dcfb5282acd12f2846928ee",
+          "status": "PASS",
+          "suite_sha256": "60f4d137713074297b70d4ad34903b526d540cfc41e86b41c1744595fb826764"
+        },
+        "test_personal_continuation.GrantTests.test_real_cli_preview_apply_and_reconnect_protocol": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "c2fd4f5af6d2f2a31a93fd8f2c1b339d3a71b9bd",
+          "source": "0c6b8fa524fa743599ebf3859a0dafc966a36b80",
+          "status": "PASS",
+          "suite_sha256": "6c51cbbe61d764e536ef2551b57738a4ea7c0783582d5870b0fa919019265730"
+        },
+        "test_personal_continuation.GrantTests.test_supersession_stale_approval_repeat_and_policy_amendment_do_not_renew": {
+          "kind": "FRESH",
+          "product": "562ce357d9c7e893444de0bac896212b9f4b44ee",
+          "source": "4b5ea667cd42f80ea259b2554804da795d10dc3b",
+          "status": "PASS",
+          "suite_sha256": "8f29aea2e252f9eb6beb4dbca6f9347a5bec70480a14a489722722a6d216fb3c"
+        },
+        "test_personal_continuation.GrantTests.test_unmapped_worker_and_unsubmitted_local_effect_refuse": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+          "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+          "status": "PASS",
+          "suite_sha256": "11cae9cfb178fb84284e85ae46237a617145d18f74fbd1c112b6969c3177221b"
+        },
+        "test_personal_continuation.GrantTests.test_wrong_ref_and_current_source_refuse_without_grant": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "33ae1d065a360382e6aac5a6a97557d219913742",
+          "source": "bdf1ce46d6f2b59a9dcfb5282acd12f2846928ee",
+          "status": "PASS",
+          "suite_sha256": "60f4d137713074297b70d4ad34903b526d540cfc41e86b41c1744595fb826764"
+        },
+        "test_personal_continuation.RetainedPilotTests.test_expired_original_reviewer_before_packet_retains_actual_judgment": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+          "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+          "status": "PASS",
+          "suite_sha256": "11cae9cfb178fb84284e85ae46237a617145d18f74fbd1c112b6969c3177221b"
+        },
+        "test_personal_continuation.RetainedPilotTests.test_first_original_reviewer_after_expiry_uses_current_grant_and_original_admission": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "c2fd4f5af6d2f2a31a93fd8f2c1b339d3a71b9bd",
+          "source": "0c6b8fa524fa743599ebf3859a0dafc966a36b80",
+          "status": "PASS",
+          "suite_sha256": "6c51cbbe61d764e536ef2551b57738a4ea7c0783582d5870b0fa919019265730"
+        },
+        "test_personal_continuation.RetainedPilotTests.test_original_mandatory_unknown_expiry_new_optional_grant_review_merge_report_next": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+          "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+          "status": "PASS",
+          "suite_sha256": "2726fb1c37414845659f66031fce6de718f0a8f605f9c483fa8d7aafb84dc7f7"
+        },
+        "test_personal_continuation.RetainedPilotTests.test_retained_failed_ci_is_visible_but_not_automatic_correction_after_explicit_amendment": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+          "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+          "status": "PASS",
+          "suite_sha256": "74c1c30afe63d63edc94a40503f6530080da1ad2b46237ed01b87b375313cec2"
+        }
+      },
+      "outside_selection_NOTRUN": 122,
+      "qualified": 19,
+      "retained": 18
+    },
+    "3.12": {
+      "current_inventory": 141,
+      "fresh": 2,
+      "methods": {
+        "test_github_ci_policy.MandatoryNativeTests.test_native_merge_readiness_matrix_keeps_required_and_unknown_states_closed": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+          "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+          "status": "PASS",
+          "suite_sha256": "9158577f885a5ca0b4625ed31468adb55b166d94e2d04e3353ff4a5f209054c5"
+        },
+        "test_github_ci_policy.MandatoryNativeTests.test_required_native_pass_fail_pending_unknown_and_identity_negatives": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+          "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+          "status": "PASS",
+          "suite_sha256": "9158577f885a5ca0b4625ed31468adb55b166d94e2d04e3353ff4a5f209054c5"
+        },
+        "test_github_ci_policy.PolicyChoiceTests.test_retained_legacy_prepared_plan_keeps_exact_policy_and_original_consent": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+          "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+          "status": "PASS",
+          "suite_sha256": "9158577f885a5ca0b4625ed31468adb55b166d94e2d04e3353ff4a5f209054c5"
+        },
+        "test_github_ci_policy.PolicyChoiceTests.test_true_preserves_discovery_exact_policy_and_approval_binding": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+          "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+          "status": "PASS",
+          "suite_sha256": "9158577f885a5ca0b4625ed31468adb55b166d94e2d04e3353ff4a5f209054c5"
+        },
+        "test_personal_continuation.GrantTests.test_changed_checkpoint_source_and_unsettled_execution_refuse_without_grant": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+          "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+          "status": "PASS",
+          "suite_sha256": "9158577f885a5ca0b4625ed31468adb55b166d94e2d04e3353ff4a5f209054c5"
+        },
+        "test_personal_continuation.GrantTests.test_expired_explicit_grant_preserves_admission_owner_accounting_and_limits": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+          "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+          "status": "PASS",
+          "suite_sha256": "9158577f885a5ca0b4625ed31468adb55b166d94e2d04e3353ff4a5f209054c5"
+        },
+        "test_personal_continuation.GrantTests.test_expiry_before_first_run_preserves_enrollment_and_can_initialize": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+          "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+          "status": "PASS",
+          "suite_sha256": "9158577f885a5ca0b4625ed31468adb55b166d94e2d04e3353ff4a5f209054c5"
+        },
+        "test_personal_continuation.GrantTests.test_genuine_unsafe_guard_refuses_without_counter_reset": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+          "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+          "status": "PASS",
+          "suite_sha256": "9158577f885a5ca0b4625ed31468adb55b166d94e2d04e3353ff4a5f209054c5"
+        },
+        "test_personal_continuation.GrantTests.test_interrupted_checkpoint_recovers_exact_candidate_without_second_grant": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+          "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+          "status": "PASS",
+          "suite_sha256": "9158577f885a5ca0b4625ed31468adb55b166d94e2d04e3353ff4a5f209054c5"
+        },
+        "test_personal_continuation.GrantTests.test_interruption_after_actual_cas_recovers_without_second_cas": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+          "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+          "status": "PASS",
+          "suite_sha256": "9158577f885a5ca0b4625ed31468adb55b166d94e2d04e3353ff4a5f209054c5"
+        },
+        "test_personal_continuation.GrantTests.test_live_continuation_needs_no_new_grant_or_checkpoint": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+          "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+          "status": "PASS",
+          "suite_sha256": "9158577f885a5ca0b4625ed31468adb55b166d94e2d04e3353ff4a5f209054c5"
+        },
+        "test_personal_continuation.GrantTests.test_real_cli_preview_apply_and_reconnect_protocol": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+          "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+          "status": "PASS",
+          "suite_sha256": "9158577f885a5ca0b4625ed31468adb55b166d94e2d04e3353ff4a5f209054c5"
+        },
+        "test_personal_continuation.GrantTests.test_supersession_stale_approval_repeat_and_policy_amendment_do_not_renew": {
+          "kind": "FRESH",
+          "product": "562ce357d9c7e893444de0bac896212b9f4b44ee",
+          "source": "4b5ea667cd42f80ea259b2554804da795d10dc3b",
+          "status": "PASS",
+          "suite_sha256": "31836090c58011e1e8f9789ae5b01be294acada348db269bd6247e1cd2414d32"
+        },
+        "test_personal_continuation.GrantTests.test_unmapped_worker_and_unsubmitted_local_effect_refuse": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+          "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+          "status": "PASS",
+          "suite_sha256": "9158577f885a5ca0b4625ed31468adb55b166d94e2d04e3353ff4a5f209054c5"
+        },
+        "test_personal_continuation.GrantTests.test_wrong_ref_and_current_source_refuse_without_grant": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+          "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+          "status": "PASS",
+          "suite_sha256": "9158577f885a5ca0b4625ed31468adb55b166d94e2d04e3353ff4a5f209054c5"
+        },
+        "test_personal_continuation.RetainedPilotTests.test_expired_original_reviewer_before_packet_retains_actual_judgment": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+          "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+          "status": "PASS",
+          "suite_sha256": "9158577f885a5ca0b4625ed31468adb55b166d94e2d04e3353ff4a5f209054c5"
+        },
+        "test_personal_continuation.RetainedPilotTests.test_first_original_reviewer_after_expiry_uses_current_grant_and_original_admission": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+          "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+          "status": "PASS",
+          "suite_sha256": "9158577f885a5ca0b4625ed31468adb55b166d94e2d04e3353ff4a5f209054c5"
+        },
+        "test_personal_continuation.RetainedPilotTests.test_original_mandatory_unknown_expiry_new_optional_grant_review_merge_report_next": {
+          "kind": "RETAINED_APPLICABLE",
+          "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+          "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+          "status": "PASS",
+          "suite_sha256": "b9065b88db1cd667f5966c34677751c5d4932636c14965f51a0021ed3319b33f"
+        },
+        "test_personal_continuation.RetainedPilotTests.test_retained_failed_ci_is_visible_but_not_automatic_correction_after_explicit_amendment": {
+          "kind": "FRESH",
+          "product": "562ce357d9c7e893444de0bac896212b9f4b44ee",
+          "source": "4b5ea667cd42f80ea259b2554804da795d10dc3b",
+          "status": "PASS",
+          "suite_sha256": "1cab68ac210b361184aac74e37a52aa89995a131577c5384ca11f5fd0c5d3583"
+        }
+      },
+      "outside_selection_NOTRUN": 122,
+      "qualified": 19,
+      "retained": 17
+    }
+  },
+  "late_post_merge_or_post_acceptance_renewal": "NOTRUN_EXISTING_MANDATORY_CI_FRESHNESS_AND_OPEN_PR_CONTRACT_REMAIN",
+  "original_admission_source": "c73b839e1da236f0ed1dd40cb9c39784cb451f5c",
+  "original_composite_sha256": "02257ccf1eb6809e3c41ff0d7f579d2d005c63698500bf27ac3b45cdefbe3ce7",
+  "original_suite_index": {
+    "11cae9cfb178fb84284e85ae46237a617145d18f74fbd1c112b6969c3177221b": {
+      "elapsed_seconds": 49.042,
+      "full_inventory": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 139,
+          "PASS": 2,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "denominator": 141,
+        "status": "FAIL"
+      },
+      "inventory_bindings": {
+        "docs/operations/CURRENT_CORE_TEST_INVENTORY.json": {
+          "counts": {
+            "ERROR": 0,
+            "FAIL": 0,
+            "NOTRUN": 139,
+            "PASS": 2,
+            "SKIP": 0,
+            "TIMEOUT": 0,
+            "UNKNOWN": 0,
+            "UNSUPPORTED": 0
+          },
+          "original_denominator": 141,
+          "sha256": "4fd46de0d78ecc47a9d8db7c4c7f24fdccf0190c9c71d2e54a9fbf5c46fadaf9",
+          "status": "FAIL"
+        }
+      },
+      "log_sha256": "c2ecdf588a2df78d76683f0a0ce5a218cc7919dc0f190c1e91d74097bcc68ab1",
+      "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+      "python": "3.11.10",
+      "selected": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 0,
+          "PASS": 2,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "original_denominator": 2,
+        "status": "PASS",
+        "tests": {
+          "test_personal_continuation.GrantTests.test_unmapped_worker_and_unsubmitted_local_effect_refuse": "PASS",
+          "test_personal_continuation.RetainedPilotTests.test_expired_original_reviewer_before_packet_retains_actual_judgment": "PASS"
+        }
+      },
+      "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+      "suite_sha256": "11cae9cfb178fb84284e85ae46237a617145d18f74fbd1c112b6969c3177221b"
+    },
+    "1cab68ac210b361184aac74e37a52aa89995a131577c5384ca11f5fd0c5d3583": {
+      "elapsed_seconds": 282.144,
+      "full_inventory": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 140,
+          "PASS": 1,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "denominator": 141,
+        "status": "FAIL"
+      },
+      "inventory_bindings": {
+        "docs/operations/CURRENT_CORE_TEST_INVENTORY.json": {
+          "counts": {
+            "ERROR": 0,
+            "FAIL": 0,
+            "NOTRUN": 140,
+            "PASS": 1,
+            "SKIP": 0,
+            "TIMEOUT": 0,
+            "UNKNOWN": 0,
+            "UNSUPPORTED": 0
+          },
+          "original_denominator": 141,
+          "sha256": "4fd46de0d78ecc47a9d8db7c4c7f24fdccf0190c9c71d2e54a9fbf5c46fadaf9",
+          "status": "FAIL"
+        }
+      },
+      "log_sha256": "bf9ab07cb9bed9c303bc10ec01c0e8196b75ecb12a8a64a2b7660b75ff65be12",
+      "product": "562ce357d9c7e893444de0bac896212b9f4b44ee",
+      "python": "3.12.16",
+      "selected": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 0,
+          "PASS": 1,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "original_denominator": 1,
+        "status": "PASS",
+        "tests": {
+          "test_personal_continuation.RetainedPilotTests.test_retained_failed_ci_is_visible_but_not_automatic_correction_after_explicit_amendment": "PASS"
+        }
+      },
+      "source": "4b5ea667cd42f80ea259b2554804da795d10dc3b",
+      "suite_sha256": "1cab68ac210b361184aac74e37a52aa89995a131577c5384ca11f5fd0c5d3583"
+    },
+    "2726fb1c37414845659f66031fce6de718f0a8f605f9c483fa8d7aafb84dc7f7": {
+      "elapsed_seconds": 549.388,
+      "full_inventory": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 140,
+          "PASS": 1,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "denominator": 141,
+        "status": "FAIL"
+      },
+      "inventory_bindings": {
+        "docs/operations/CURRENT_CORE_TEST_INVENTORY.json": {
+          "counts": {
+            "ERROR": 0,
+            "FAIL": 0,
+            "NOTRUN": 140,
+            "PASS": 1,
+            "SKIP": 0,
+            "TIMEOUT": 0,
+            "UNKNOWN": 0,
+            "UNSUPPORTED": 0
+          },
+          "original_denominator": 141,
+          "sha256": "4fd46de0d78ecc47a9d8db7c4c7f24fdccf0190c9c71d2e54a9fbf5c46fadaf9",
+          "status": "FAIL"
+        }
+      },
+      "log_sha256": "11015b8ce4c0fdac282fd53092d081e3966c0258056fb3e10d228bbfaf367348",
+      "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+      "python": "3.11.10",
+      "selected": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 0,
+          "PASS": 1,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "original_denominator": 1,
+        "status": "PASS",
+        "tests": {
+          "test_personal_continuation.RetainedPilotTests.test_original_mandatory_unknown_expiry_new_optional_grant_review_merge_report_next": "PASS"
+        }
+      },
+      "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+      "suite_sha256": "2726fb1c37414845659f66031fce6de718f0a8f605f9c483fa8d7aafb84dc7f7"
+    },
+    "31836090c58011e1e8f9789ae5b01be294acada348db269bd6247e1cd2414d32": {
+      "elapsed_seconds": 13.785,
+      "full_inventory": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 140,
+          "PASS": 1,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "denominator": 141,
+        "status": "FAIL"
+      },
+      "inventory_bindings": {
+        "docs/operations/CURRENT_CORE_TEST_INVENTORY.json": {
+          "counts": {
+            "ERROR": 0,
+            "FAIL": 0,
+            "NOTRUN": 140,
+            "PASS": 1,
+            "SKIP": 0,
+            "TIMEOUT": 0,
+            "UNKNOWN": 0,
+            "UNSUPPORTED": 0
+          },
+          "original_denominator": 141,
+          "sha256": "4fd46de0d78ecc47a9d8db7c4c7f24fdccf0190c9c71d2e54a9fbf5c46fadaf9",
+          "status": "FAIL"
+        }
+      },
+      "log_sha256": "8e5e0b7e9293053ffd6038657dedbc80afafbbbd15829435d3b40ffe950779fd",
+      "product": "562ce357d9c7e893444de0bac896212b9f4b44ee",
+      "python": "3.12.16",
+      "selected": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 0,
+          "PASS": 1,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "original_denominator": 1,
+        "status": "PASS",
+        "tests": {
+          "test_personal_continuation.GrantTests.test_supersession_stale_approval_repeat_and_policy_amendment_do_not_renew": "PASS"
+        }
+      },
+      "source": "4b5ea667cd42f80ea259b2554804da795d10dc3b",
+      "suite_sha256": "31836090c58011e1e8f9789ae5b01be294acada348db269bd6247e1cd2414d32"
+    },
+    "43bfb469d8cfb3e55a300560b555b440b481bd69e70d4507eff59d48b3db1215": {
+      "elapsed_seconds": 58.454,
+      "full_inventory": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 127,
+          "PASS": 5,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "denominator": 132,
+        "status": "FAIL"
+      },
+      "inventory_bindings": {
+        "docs/operations/CURRENT_CORE_TEST_INVENTORY.json": {
+          "counts": {
+            "ERROR": 0,
+            "FAIL": 0,
+            "NOTRUN": 127,
+            "PASS": 5,
+            "SKIP": 0,
+            "TIMEOUT": 0,
+            "UNKNOWN": 0,
+            "UNSUPPORTED": 0
+          },
+          "original_denominator": 132,
+          "sha256": "11e4d7a1ef07f0555c67e8aefcc48c491feab51af959b59495f37a13f7eeffe1",
+          "status": "FAIL"
+        }
+      },
+      "log_sha256": "f2f815fbf811e3d76a3da6fe2ec98e28bb78cd17dc6713ec1ea374a207d6bfc3",
+      "product": "675eecbffd0fed6d0fda6f21b2a522197a675437",
+      "python": "3.12.16",
+      "selected": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 0,
+          "PASS": 5,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "original_denominator": 5,
+        "status": "PASS",
+        "tests": {
+          "test_personal_continuation.GrantTests.test_changed_checkpoint_source_and_unsettled_execution_refuse_without_grant": "PASS",
+          "test_personal_continuation.GrantTests.test_expired_explicit_grant_preserves_admission_owner_accounting_and_limits": "PASS",
+          "test_personal_continuation.GrantTests.test_interrupted_checkpoint_recovers_exact_candidate_without_second_grant": "PASS",
+          "test_personal_continuation.GrantTests.test_live_continuation_needs_no_new_grant_or_checkpoint": "PASS",
+          "test_personal_continuation.GrantTests.test_supersession_stale_approval_repeat_and_policy_amendment_do_not_renew": "PASS"
+        }
+      },
+      "source": "8841baabb4c6c8432da978e4f509a5327a966883",
+      "suite_sha256": "43bfb469d8cfb3e55a300560b555b440b481bd69e70d4507eff59d48b3db1215"
+    },
+    "498ae11a692beb734989b4a4745d07993108600fcc79046534af3061d635a32b": {
+      "elapsed_seconds": 190.859,
+      "full_inventory": {
+        "counts": {
+          "ERROR": 1,
+          "FAIL": 0,
+          "NOTRUN": 139,
+          "PASS": 0,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "denominator": 140,
+        "status": "FAIL"
+      },
+      "inventory_bindings": {
+        "docs/operations/CURRENT_CORE_TEST_INVENTORY.json": {
+          "counts": {
+            "ERROR": 1,
+            "FAIL": 0,
+            "NOTRUN": 139,
+            "PASS": 0,
+            "SKIP": 0,
+            "TIMEOUT": 0,
+            "UNKNOWN": 0,
+            "UNSUPPORTED": 0
+          },
+          "original_denominator": 140,
+          "sha256": "5755ec8376288c4b6068b163165ce767bb80aaf6717435875c44f0cb558a36a3",
+          "status": "FAIL"
+        }
+      },
+      "log_sha256": "657d02b9b1789a9536a9aebafe659380c8756e3e97d479a86f1baebbd92a0e31",
+      "product": "201dbc5c4704e29fd5f76428aa71e441fcf5df79",
+      "python": "3.11.10",
+      "selected": {
+        "counts": {
+          "ERROR": 1,
+          "FAIL": 0,
+          "NOTRUN": 0,
+          "PASS": 0,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "original_denominator": 1,
+        "status": "FAIL",
+        "tests": {
+          "test_personal_continuation.RetainedPilotTests.test_original_mandatory_unknown_expiry_new_optional_grant_review_merge_report_next": "ERROR"
+        }
+      },
+      "source": "397436a11d3561b9ee859d56c23d465cd7809c1e",
+      "suite_sha256": "498ae11a692beb734989b4a4745d07993108600fcc79046534af3061d635a32b"
+    },
+    "54789059a0ad8a67a902049c3a653cd18d071fcaa7f23841d1cf758231593780": {
+      "elapsed_seconds": 43.998,
+      "full_inventory": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 127,
+          "PASS": 5,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "denominator": 132,
+        "status": "FAIL"
+      },
+      "inventory_bindings": {
+        "docs/operations/CURRENT_CORE_TEST_INVENTORY.json": {
+          "counts": {
+            "ERROR": 0,
+            "FAIL": 0,
+            "NOTRUN": 127,
+            "PASS": 5,
+            "SKIP": 0,
+            "TIMEOUT": 0,
+            "UNKNOWN": 0,
+            "UNSUPPORTED": 0
+          },
+          "original_denominator": 132,
+          "sha256": "11e4d7a1ef07f0555c67e8aefcc48c491feab51af959b59495f37a13f7eeffe1",
+          "status": "FAIL"
+        }
+      },
+      "log_sha256": "682476617337e0ac0d01c6854d42299e89d8bd37febf82b1adcd66194dc77ce2",
+      "product": "675eecbffd0fed6d0fda6f21b2a522197a675437",
+      "python": "3.11.10",
+      "selected": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 0,
+          "PASS": 5,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "original_denominator": 5,
+        "status": "PASS",
+        "tests": {
+          "test_personal_continuation.GrantTests.test_changed_checkpoint_source_and_unsettled_execution_refuse_without_grant": "PASS",
+          "test_personal_continuation.GrantTests.test_expired_explicit_grant_preserves_admission_owner_accounting_and_limits": "PASS",
+          "test_personal_continuation.GrantTests.test_interrupted_checkpoint_recovers_exact_candidate_without_second_grant": "PASS",
+          "test_personal_continuation.GrantTests.test_live_continuation_needs_no_new_grant_or_checkpoint": "PASS",
+          "test_personal_continuation.GrantTests.test_supersession_stale_approval_repeat_and_policy_amendment_do_not_renew": "PASS"
+        }
+      },
+      "source": "8841baabb4c6c8432da978e4f509a5327a966883",
+      "suite_sha256": "54789059a0ad8a67a902049c3a653cd18d071fcaa7f23841d1cf758231593780"
+    },
+    "5f86a4e2441eed05564d92f37215d5be246494a6356e35022c24d7d955bce247": {
+      "elapsed_seconds": 174.004,
+      "full_inventory": {
+        "counts": {
+          "ERROR": 1,
+          "FAIL": 0,
+          "NOTRUN": 139,
+          "PASS": 0,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "denominator": 140,
+        "status": "FAIL"
+      },
+      "inventory_bindings": {
+        "docs/operations/CURRENT_CORE_TEST_INVENTORY.json": {
+          "counts": {
+            "ERROR": 1,
+            "FAIL": 0,
+            "NOTRUN": 139,
+            "PASS": 0,
+            "SKIP": 0,
+            "TIMEOUT": 0,
+            "UNKNOWN": 0,
+            "UNSUPPORTED": 0
+          },
+          "original_denominator": 140,
+          "sha256": "5755ec8376288c4b6068b163165ce767bb80aaf6717435875c44f0cb558a36a3",
+          "status": "FAIL"
+        }
+      },
+      "log_sha256": "4c9af56176ff67cf33ba52e7658b079d722433ff3a04c6a60e84526fda037d15",
+      "product": "c2fd4f5af6d2f2a31a93fd8f2c1b339d3a71b9bd",
+      "python": "3.11.10",
+      "selected": {
+        "counts": {
+          "ERROR": 1,
+          "FAIL": 0,
+          "NOTRUN": 0,
+          "PASS": 0,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "original_denominator": 1,
+        "status": "FAIL",
+        "tests": {
+          "test_personal_continuation.RetainedPilotTests.test_original_mandatory_unknown_expiry_new_optional_grant_review_merge_report_next": "ERROR"
+        }
+      },
+      "source": "0c6b8fa524fa743599ebf3859a0dafc966a36b80",
+      "suite_sha256": "5f86a4e2441eed05564d92f37215d5be246494a6356e35022c24d7d955bce247"
+    },
+    "60f4d137713074297b70d4ad34903b526d540cfc41e86b41c1744595fb826764": {
+      "elapsed_seconds": 84.117,
+      "full_inventory": {
+        "counts": {
+          "ERROR": 1,
+          "FAIL": 0,
+          "NOTRUN": 124,
+          "PASS": 13,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "denominator": 138,
+        "status": "FAIL"
+      },
+      "inventory_bindings": {
+        "docs/operations/CURRENT_CORE_TEST_INVENTORY.json": {
+          "counts": {
+            "ERROR": 1,
+            "FAIL": 0,
+            "NOTRUN": 124,
+            "PASS": 13,
+            "SKIP": 0,
+            "TIMEOUT": 0,
+            "UNKNOWN": 0,
+            "UNSUPPORTED": 0
+          },
+          "original_denominator": 138,
+          "sha256": "583baa12ab548a6697aadc685304b5cb8a6dd45912b81fb20837bec3ab4f7c88",
+          "status": "FAIL"
+        }
+      },
+      "log_sha256": "1a82b85448ebcc3cec23f3a4aa81462e63ef728133b76ac5124e80b0de353753",
+      "product": "33ae1d065a360382e6aac5a6a97557d219913742",
+      "python": "3.11.10",
+      "selected": {
+        "counts": {
+          "ERROR": 1,
+          "FAIL": 0,
+          "NOTRUN": 0,
+          "PASS": 13,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "original_denominator": 14,
+        "status": "FAIL",
+        "tests": {
+          "test_github_ci_policy.MandatoryNativeTests.test_native_merge_readiness_matrix_keeps_required_and_unknown_states_closed": "PASS",
+          "test_github_ci_policy.MandatoryNativeTests.test_required_native_pass_fail_pending_unknown_and_identity_negatives": "PASS",
+          "test_github_ci_policy.PolicyChoiceTests.test_retained_legacy_prepared_plan_keeps_exact_policy_and_original_consent": "PASS",
+          "test_github_ci_policy.PolicyChoiceTests.test_true_preserves_discovery_exact_policy_and_approval_binding": "PASS",
+          "test_personal_continuation.GrantTests.test_changed_checkpoint_source_and_unsettled_execution_refuse_without_grant": "PASS",
+          "test_personal_continuation.GrantTests.test_expired_explicit_grant_preserves_admission_owner_accounting_and_limits": "PASS",
+          "test_personal_continuation.GrantTests.test_expiry_before_first_run_preserves_enrollment_and_can_initialize": "PASS",
+          "test_personal_continuation.GrantTests.test_genuine_unsafe_guard_refuses_without_counter_reset": "PASS",
+          "test_personal_continuation.GrantTests.test_interrupted_checkpoint_recovers_exact_candidate_without_second_grant": "PASS",
+          "test_personal_continuation.GrantTests.test_interruption_after_actual_cas_recovers_without_second_cas": "PASS",
+          "test_personal_continuation.GrantTests.test_live_continuation_needs_no_new_grant_or_checkpoint": "PASS",
+          "test_personal_continuation.GrantTests.test_real_cli_preview_apply_and_reconnect_protocol": "ERROR",
+          "test_personal_continuation.GrantTests.test_supersession_stale_approval_repeat_and_policy_amendment_do_not_renew": "PASS",
+          "test_personal_continuation.GrantTests.test_wrong_ref_and_current_source_refuse_without_grant": "PASS"
+        }
+      },
+      "source": "bdf1ce46d6f2b59a9dcfb5282acd12f2846928ee",
+      "suite_sha256": "60f4d137713074297b70d4ad34903b526d540cfc41e86b41c1744595fb826764"
+    },
+    "6c51cbbe61d764e536ef2551b57738a4ea7c0783582d5870b0fa919019265730": {
+      "elapsed_seconds": 65.904,
+      "full_inventory": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 137,
+          "PASS": 3,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "denominator": 140,
+        "status": "FAIL"
+      },
+      "inventory_bindings": {
+        "docs/operations/CURRENT_CORE_TEST_INVENTORY.json": {
+          "counts": {
+            "ERROR": 0,
+            "FAIL": 0,
+            "NOTRUN": 137,
+            "PASS": 3,
+            "SKIP": 0,
+            "TIMEOUT": 0,
+            "UNKNOWN": 0,
+            "UNSUPPORTED": 0
+          },
+          "original_denominator": 140,
+          "sha256": "5755ec8376288c4b6068b163165ce767bb80aaf6717435875c44f0cb558a36a3",
+          "status": "FAIL"
+        }
+      },
+      "log_sha256": "b1faea4026bbb024034941a69fa3884766d290093f6f5b42036e3d8e04bd946f",
+      "product": "c2fd4f5af6d2f2a31a93fd8f2c1b339d3a71b9bd",
+      "python": "3.11.10",
+      "selected": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 0,
+          "PASS": 3,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "original_denominator": 3,
+        "status": "PASS",
+        "tests": {
+          "test_personal_continuation.GrantTests.test_real_cli_preview_apply_and_reconnect_protocol": "PASS",
+          "test_personal_continuation.RetainedPilotTests.test_expired_original_reviewer_before_packet_retains_actual_judgment": "PASS",
+          "test_personal_continuation.RetainedPilotTests.test_first_original_reviewer_after_expiry_uses_current_grant_and_original_admission": "PASS"
+        }
+      },
+      "source": "0c6b8fa524fa743599ebf3859a0dafc966a36b80",
+      "suite_sha256": "6c51cbbe61d764e536ef2551b57738a4ea7c0783582d5870b0fa919019265730"
+    },
+    "74c1c30afe63d63edc94a40503f6530080da1ad2b46237ed01b87b375313cec2": {
+      "elapsed_seconds": 272.414,
+      "full_inventory": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 140,
+          "PASS": 1,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "denominator": 141,
+        "status": "FAIL"
+      },
+      "inventory_bindings": {
+        "docs/operations/CURRENT_CORE_TEST_INVENTORY.json": {
+          "counts": {
+            "ERROR": 0,
+            "FAIL": 0,
+            "NOTRUN": 140,
+            "PASS": 1,
+            "SKIP": 0,
+            "TIMEOUT": 0,
+            "UNKNOWN": 0,
+            "UNSUPPORTED": 0
+          },
+          "original_denominator": 141,
+          "sha256": "4fd46de0d78ecc47a9d8db7c4c7f24fdccf0190c9c71d2e54a9fbf5c46fadaf9",
+          "status": "FAIL"
+        }
+      },
+      "log_sha256": "498043d9f426c5bf6b8a93be5903ff41f091a5de9b7363a3b817f8319a206a5c",
+      "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+      "python": "3.11.10",
+      "selected": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 0,
+          "PASS": 1,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "original_denominator": 1,
+        "status": "PASS",
+        "tests": {
+          "test_personal_continuation.RetainedPilotTests.test_retained_failed_ci_is_visible_but_not_automatic_correction_after_explicit_amendment": "PASS"
+        }
+      },
+      "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+      "suite_sha256": "74c1c30afe63d63edc94a40503f6530080da1ad2b46237ed01b87b375313cec2"
+    },
+    "86c30e2a457fa9b0a664844da23fe1b2768a498a4460461a15dab487e4902308": {
+      "elapsed_seconds": 58.457,
+      "full_inventory": {
+        "counts": {
+          "ERROR": 2,
+          "FAIL": 0,
+          "NOTRUN": 137,
+          "PASS": 1,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "denominator": 140,
+        "status": "FAIL"
+      },
+      "inventory_bindings": {
+        "docs/operations/CURRENT_CORE_TEST_INVENTORY.json": {
+          "counts": {
+            "ERROR": 2,
+            "FAIL": 0,
+            "NOTRUN": 137,
+            "PASS": 1,
+            "SKIP": 0,
+            "TIMEOUT": 0,
+            "UNKNOWN": 0,
+            "UNSUPPORTED": 0
+          },
+          "original_denominator": 140,
+          "sha256": "5755ec8376288c4b6068b163165ce767bb80aaf6717435875c44f0cb558a36a3",
+          "status": "FAIL"
+        }
+      },
+      "log_sha256": "03e75fba0ee49292981284c53688d14bdc7dbacc8fc9e7c6966a3007c3ed0ccb",
+      "product": "7fdf4462535bc833c78117b66cf2ceef3920cc78",
+      "python": "3.11.10",
+      "selected": {
+        "counts": {
+          "ERROR": 2,
+          "FAIL": 0,
+          "NOTRUN": 0,
+          "PASS": 1,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "original_denominator": 3,
+        "status": "FAIL",
+        "tests": {
+          "test_personal_continuation.GrantTests.test_real_cli_preview_apply_and_reconnect_protocol": "PASS",
+          "test_personal_continuation.RetainedPilotTests.test_expired_original_reviewer_before_packet_retains_actual_judgment": "ERROR",
+          "test_personal_continuation.RetainedPilotTests.test_first_original_reviewer_after_expiry_uses_current_grant_and_original_admission": "ERROR"
+        }
+      },
+      "source": "1b334aa8f18bef4c6011b6ed9102a324855648e8",
+      "suite_sha256": "86c30e2a457fa9b0a664844da23fe1b2768a498a4460461a15dab487e4902308"
+    },
+    "8f29aea2e252f9eb6beb4dbca6f9347a5bec70480a14a489722722a6d216fb3c": {
+      "elapsed_seconds": 15.141,
+      "full_inventory": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 140,
+          "PASS": 1,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "denominator": 141,
+        "status": "FAIL"
+      },
+      "inventory_bindings": {
+        "docs/operations/CURRENT_CORE_TEST_INVENTORY.json": {
+          "counts": {
+            "ERROR": 0,
+            "FAIL": 0,
+            "NOTRUN": 140,
+            "PASS": 1,
+            "SKIP": 0,
+            "TIMEOUT": 0,
+            "UNKNOWN": 0,
+            "UNSUPPORTED": 0
+          },
+          "original_denominator": 141,
+          "sha256": "4fd46de0d78ecc47a9d8db7c4c7f24fdccf0190c9c71d2e54a9fbf5c46fadaf9",
+          "status": "FAIL"
+        }
+      },
+      "log_sha256": "5a7317230161f2149b65f5222553133834926b81e2ca99bbc7da16644cf55bd7",
+      "product": "562ce357d9c7e893444de0bac896212b9f4b44ee",
+      "python": "3.11.10",
+      "selected": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 0,
+          "PASS": 1,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "original_denominator": 1,
+        "status": "PASS",
+        "tests": {
+          "test_personal_continuation.GrantTests.test_supersession_stale_approval_repeat_and_policy_amendment_do_not_renew": "PASS"
+        }
+      },
+      "source": "4b5ea667cd42f80ea259b2554804da795d10dc3b",
+      "suite_sha256": "8f29aea2e252f9eb6beb4dbca6f9347a5bec70480a14a489722722a6d216fb3c"
+    },
+    "9158577f885a5ca0b4625ed31468adb55b166d94e2d04e3353ff4a5f209054c5": {
+      "elapsed_seconds": 244.328,
+      "full_inventory": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 124,
+          "PASS": 17,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "denominator": 141,
+        "status": "FAIL"
+      },
+      "inventory_bindings": {
+        "docs/operations/CURRENT_CORE_TEST_INVENTORY.json": {
+          "counts": {
+            "ERROR": 0,
+            "FAIL": 0,
+            "NOTRUN": 124,
+            "PASS": 17,
+            "SKIP": 0,
+            "TIMEOUT": 0,
+            "UNKNOWN": 0,
+            "UNSUPPORTED": 0
+          },
+          "original_denominator": 141,
+          "sha256": "4fd46de0d78ecc47a9d8db7c4c7f24fdccf0190c9c71d2e54a9fbf5c46fadaf9",
+          "status": "FAIL"
+        }
+      },
+      "log_sha256": "93998626ee4d272552df9827750940dfc7450aa3072fb75de7e426ab4c653941",
+      "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+      "python": "3.12.16",
+      "selected": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 0,
+          "PASS": 17,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "original_denominator": 17,
+        "status": "PASS",
+        "tests": {
+          "test_github_ci_policy.MandatoryNativeTests.test_native_merge_readiness_matrix_keeps_required_and_unknown_states_closed": "PASS",
+          "test_github_ci_policy.MandatoryNativeTests.test_required_native_pass_fail_pending_unknown_and_identity_negatives": "PASS",
+          "test_github_ci_policy.PolicyChoiceTests.test_retained_legacy_prepared_plan_keeps_exact_policy_and_original_consent": "PASS",
+          "test_github_ci_policy.PolicyChoiceTests.test_true_preserves_discovery_exact_policy_and_approval_binding": "PASS",
+          "test_personal_continuation.GrantTests.test_changed_checkpoint_source_and_unsettled_execution_refuse_without_grant": "PASS",
+          "test_personal_continuation.GrantTests.test_expired_explicit_grant_preserves_admission_owner_accounting_and_limits": "PASS",
+          "test_personal_continuation.GrantTests.test_expiry_before_first_run_preserves_enrollment_and_can_initialize": "PASS",
+          "test_personal_continuation.GrantTests.test_genuine_unsafe_guard_refuses_without_counter_reset": "PASS",
+          "test_personal_continuation.GrantTests.test_interrupted_checkpoint_recovers_exact_candidate_without_second_grant": "PASS",
+          "test_personal_continuation.GrantTests.test_interruption_after_actual_cas_recovers_without_second_cas": "PASS",
+          "test_personal_continuation.GrantTests.test_live_continuation_needs_no_new_grant_or_checkpoint": "PASS",
+          "test_personal_continuation.GrantTests.test_real_cli_preview_apply_and_reconnect_protocol": "PASS",
+          "test_personal_continuation.GrantTests.test_supersession_stale_approval_repeat_and_policy_amendment_do_not_renew": "PASS",
+          "test_personal_continuation.GrantTests.test_unmapped_worker_and_unsubmitted_local_effect_refuse": "PASS",
+          "test_personal_continuation.GrantTests.test_wrong_ref_and_current_source_refuse_without_grant": "PASS",
+          "test_personal_continuation.RetainedPilotTests.test_expired_original_reviewer_before_packet_retains_actual_judgment": "PASS",
+          "test_personal_continuation.RetainedPilotTests.test_first_original_reviewer_after_expiry_uses_current_grant_and_original_admission": "PASS"
+        }
+      },
+      "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+      "suite_sha256": "9158577f885a5ca0b4625ed31468adb55b166d94e2d04e3353ff4a5f209054c5"
+    },
+    "b9065b88db1cd667f5966c34677751c5d4932636c14965f51a0021ed3319b33f": {
+      "elapsed_seconds": 661.043,
+      "full_inventory": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 140,
+          "PASS": 1,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "denominator": 141,
+        "status": "FAIL"
+      },
+      "inventory_bindings": {
+        "docs/operations/CURRENT_CORE_TEST_INVENTORY.json": {
+          "counts": {
+            "ERROR": 0,
+            "FAIL": 0,
+            "NOTRUN": 140,
+            "PASS": 1,
+            "SKIP": 0,
+            "TIMEOUT": 0,
+            "UNKNOWN": 0,
+            "UNSUPPORTED": 0
+          },
+          "original_denominator": 141,
+          "sha256": "4fd46de0d78ecc47a9d8db7c4c7f24fdccf0190c9c71d2e54a9fbf5c46fadaf9",
+          "status": "FAIL"
+        }
+      },
+      "log_sha256": "f74adc089f704d8e126f5f941cd2b70ac1587fa447aaa6ab0beaceea98e0164b",
+      "product": "9450356b67e1976cd000f3e46a7fd9e0d0c84f6c",
+      "python": "3.12.16",
+      "selected": {
+        "counts": {
+          "ERROR": 0,
+          "FAIL": 0,
+          "NOTRUN": 0,
+          "PASS": 1,
+          "SKIP": 0,
+          "TIMEOUT": 0,
+          "UNKNOWN": 0,
+          "UNSUPPORTED": 0
+        },
+        "original_denominator": 1,
+        "status": "PASS",
+        "tests": {
+          "test_personal_continuation.RetainedPilotTests.test_original_mandatory_unknown_expiry_new_optional_grant_review_merge_report_next": "PASS"
+        }
+      },
+      "source": "3d411771f5e28eefb91314e10c04fe00c731ebc4",
+      "suite_sha256": "b9065b88db1cd667f5966c34677751c5d4932636c14965f51a0021ed3319b33f"
+    }
+  },
+  "product": "562ce357d9c7e893444de0bac896212b9f4b44ee",
+  "product_effects": "SYNTHETIC_GITHUB_AND_WORKER_RESPONSES_REAL_LOCAL_GIT_M1_M2",
+  "review_basis": "Independent exact-source/dependency applicability; fresh is relative to implementation HEAD, not a subsequent documentation-only HEAD."
+}

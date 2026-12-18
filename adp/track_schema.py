@@ -93,15 +93,22 @@ def track_schema(execution, repository_id):
             string(life["failure"]["reference"], 512)
             fingerprint(life["failure"]["source"])
     effects = execution["ticket_effects"]
-    require(type(effects) is dict and len(effects) + len(execution["actions"]) <= 32,
+    require(type(effects) is dict,
             "Combined external-effect capacity exhausted")
     for effect_id, effect in effects.items():
         fingerprint(effect_id)
-        fields(effect, "task_id generation requirement permit request reference status observed_revision receipt assignment")
+        fields(effect, "task_id generation requirement request reference status observed_revision receipt assignment"
+            + (" effect" if "effect" in effect else " permit"))
         string(effect["task_id"])
         integer(effect["generation"], 1)
         fingerprint(effect["requirement"])
-        typed(Permit, effect["permit"])
+        if 'effect' in effect:
+            from .execution_schema import network_attempt
+            network_attempt(effect['effect'])
+            require(effect['effect']['seed']['requirement'] == effect['requirement']
+                and (effect['status'] == 'PREPARED' or effect['effect']['permit'] is not None and effect['effect']['clock'] is not None),
+                'Original ticket admission/clock differs')
+        else:typed(Permit, effect["permit"])
         request = typed(TicketEditRequest, effect["request"])
         require(request.operation == "TICKET_EDIT", "Foreign ticket operation")
         string(effect["reference"], 128)

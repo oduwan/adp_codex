@@ -151,7 +151,7 @@ class PersonalEnrollmentTests(PersonalFixture):
     def test_unknown_rules_are_not_absent_or_merge_authority(self):
         self.transport.api.responses[self.prefix + "/rules/branches/trunk"] = Response(403, None)
         plan, _, _ = self.plan()
-        self.assertEqual(plan["check_requirements"], "UNKNOWN")
+        self.assertEqual(plan["check_requirements"], "PRESENT")  # Explicit required CI remains unqualified without identities.
         self.assertTrue(any(row["rules"] == "UNKNOWN" for row in plan["branch_rules"]))
         self.assertEqual(plan["publication"], "NOT_DELEGATED")
         self.assertNotIn("MERGE", plan["operations"])

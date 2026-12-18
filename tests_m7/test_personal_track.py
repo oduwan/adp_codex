@@ -54,7 +54,9 @@ class PersonalTrackTests(TrackFixture):
         for authorized, reviewed in ((False, token), (True, "personal-track:" + "0" * 64)):
             with self.subTest(authorized=authorized), self.assertRaises(ADPError):
                 PersonalTrack.register(self.c, (1, 2, 3), reviewed=reviewed, authorized=authorized)
-        path = self.prefix + "/issues/2/dependencies/blocked_by?per_page=100&page=1"
+        # Registration requires the current task graph. Future relations are
+        # retained provenance, not consent operands until that work is selected.
+        path = self.prefix + "/issues/1/dependencies/blocked_by?per_page=100&page=1"
         self.transport.api.responses[path] = Response(403, {})
         with self.assertRaises(ADPError):
             PersonalTrack.register(self.c, (1, 2, 3), reviewed=token, authorized=True)

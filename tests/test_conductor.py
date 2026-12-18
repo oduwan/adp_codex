@@ -29,7 +29,7 @@ class ConductorTests(ExecutionFixture):
                 if rid in self.pending:
                     return RuntimeObservation(rid,underlying.host,RuntimeStatus.RUNNING,None,None,'fixture:pending',0,digest(self.pending[rid]))
                 return underlying.observe(rid)
-            def dispatch(self,request):
+            def dispatch(self,request, *, dispatch_clock=None):
                 self.pending[request.id]=request
                 return self.observe(request.id)
             def wait(self,rid):
@@ -46,9 +46,9 @@ class ConductorTests(ExecutionFixture):
         execution = self.memory.inspect()["state"]["execution"]
         self.assertEqual(len(execution["publications"]), 2)
         self.assertEqual(len(self.forge._read()["items"]), 4)
-        before=self.memory.inspect()['local_head']
+        before=self.memory.observation()['checkpoint']
         self.conductor.status()
-        self.assertEqual(self.memory.inspect()['local_head'],before)
+        self.assertEqual(self.memory.observation()['checkpoint'],before)
         # Current completion requires observation, even after accepted history.
         ledger=self.forge._read()
         pr=next(v for v in ledger['items'].values() if v['operation']==Operation.PR)
@@ -59,17 +59,23 @@ class ConductorTests(ExecutionFixture):
         with self.assertRaises(ADPError): self.conductor.resume(self.admissions,maximum_parallel=2,authorized=True)
         pr['revision']=saved
         atomic(self.forge.directory/'forge.json',encode(ledger,1048576))
-        # A clean cross-clone handoff preserves all accepted evidence/progress.
+        # Product clones use the released canonical namespace; it is not
+        # reconstructed from a product branch or an observational backup.
         from adp.config import Config
         from adp.memory import Memory
         from adp.guard import ProgressGuard
         from adp.conductor import Conductor
-        self.conductor.handoff(authorized=True)
+        handed=self.conductor.handoff(authorized=True)
+        with self.assertRaises(ADPError):
+            self.conductor.resume(self.admissions, maximum_parallel=2, authorized=True)
         clone=self.base/'new-control'
         run(self.base,'clone','--origin','team',str(self.remote),str(clone))
         run(clone,'config','user.name','Fixture');run(clone,'config','user.email','fixture@example.org')
-        config=Config.discover(clone,remote='team',branch='coordination/current',storage=self.base/'new-memory')
-        memory=Memory(config);memory.initialize(authorized=True);memory.claim('new-conductor')
+        config=Config.discover(clone,remote='team')
+        memory=Memory(self.memory.directory,config.identity,ref=self.memory.ref,author=self.memory.author)
+        self.assertEqual(memory.initialize(authorized=True)['checkpoint'],handed['checkpoint'])
+        self.assertEqual(memory.observation()['state']['execution'],handed['state']['execution'])
+        memory.claim('new-conductor')
         guard=ProgressGuard(memory,authority=self.authority,clock=lambda:self.now)
         projects={}
         from adp.execution_ports import GitExecutionPort
@@ -85,7 +91,7 @@ class ConductorTests(ExecutionFixture):
         contexts = [j["context"] for t in execution["tasks"].values() for j in t["jobs"].values() if j["context"]]
         self.assertEqual(len(contexts), len(set(contexts)))
         with self.assertRaises(ADPError):
-            self.conductor.resume(self.admissions, maximum_parallel=2, authorized=True)
+            self.conductor._ownership(report['generation'])
         again = resumed.resume(self.admissions, maximum_parallel=2, authorized=True)
         self.assertEqual(again["status"], "COMPLETE")
         self.assertEqual(self.runtime.dispatch_count, 4)

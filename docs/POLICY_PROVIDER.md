@@ -47,3 +47,31 @@ decisions. No provider may silently execute its own commands in the policy-read 
 ## Acceptance expectations
 
 Test providers against two synthetic repositories with conflicting branch/commit/review/merge policies. Prove that those constraints are respected independently, including an unknown-policy denial, a changed-HEAD rejection and a manually approved merge. No product repository is used for provider unit tests.
+
+
+The #118 prospective physical Forensic reservation uses the same shared Guard
+permit and current Worker/task clocks. ReservedSafety and M3 accept only INSPECT
+under that reservation; EDIT, validation and external effects cannot reuse it.
+Factual operational settlement is separate from acceptance of the original
+independent semantic report. An infrastructure retry keeps that request/round
+and spends the fixed physical allowance, not another semantic investigation.
+No automatic Personal Forensic backend or general all-role adapter is supplied
+by this shared-interface change.
+
+Issue #120 prospective network/effect adapters reuse these B/C/D owners. See
+[network effect recovery](operations/NETWORK_EFFECT_RECOVERY.md) for original
+native stop/claim facts, three-attempt successors, late settlement, provider
+guarantees and legacy boundaries. This engineering candidate grants no live
+execution, installation, acceptance or release authority.
+
+## Lifecycle evidence applicability (#121)
+
+A temporarily unavailable or pending CI observation retains independent review
+but grants no check qualification or effect authority. A fresh observation of
+the same native material may reuse that review; changed source, required check,
+provider/origin/result or explicit result-age policy requires current applicable
+evidence. Inflight receipts cannot qualify acceptance or external effects.
+Observation freshness remains separate from optional native result age. The
+personal default does not invent a result-age limit for unchanged successful
+SHA runs; explicit project result-age policy remains binding. See
+[lifecycle recovery](operations/LIFECYCLE_RECOVERY.md).

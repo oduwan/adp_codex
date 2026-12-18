@@ -79,15 +79,46 @@ class GitPolicyAdapter:
         return tuple(Ref(name, sha) for sha, name in (line.split() for line in
             value(config.root, "ls-remote", "--refs", config.remote, "refs/heads/*", "refs/tags/*").splitlines()))
 
+    def _documents(self, root, head):
+        selected = dict(self.paths)
+        documents = list(self.injected)
+        found = set()
+        # Read Git objects rather than following uncommitted paths/symlinks.
+        for entry in filter(None, git(root, "ls-tree", "-rz", head).split(b"\0")):
+            metadata, path_raw = entry.split(b"\t", 1)
+            path = path_raw.decode("utf-8", "surrogateescape")
+            if path not in selected:
+                continue
+            mode, kind, sha = metadata.decode().split()
+            require(mode == "100644" and kind == "blob", "Policy sources must be regular committed files")
+            require(int(value(root, "cat-file", "-s", sha)) <= 65536, "Oversized policy source")
+            raw = git(root, "cat-file", "blob", sha, limit=65536)
+            source_kind = selected[path]
+            found.add(path)
+            profile = parse_profile(raw) if source_kind == SourceKind.PROFILE else None
+            documents.append(Document(path, source_kind, hashlib.sha256(raw).hexdigest(), profile))
+        missing = [path for path, kind in self.paths if kind in (SourceKind.PROFILE, SourceKind.CONTRACT)
+                   and path not in found]
+        require(not missing, "Missing explicitly selected profile/contract sources: " + ", ".join(missing))
+        return documents
+
     def inspect(self) -> RepositorySnapshot:
         # Revalidate even a Config constructed directly instead of discovered.
         cfg = Config.discover(self.config.root, remote=self.config.remote,
                               repository_id=self.config.identity)
+        return self._inspect(cfg)
+
+    def _inspect(self, cfg, *, _source=None) -> RepositorySnapshot:
+        """One actual inspection body; entry operands carry no authority."""
         root = cfg.root
-        head = value(root, "rev-parse", "HEAD")
-        source_ref = value(root, "symbolic-ref", "--quiet", "HEAD")
-        endpoint = value(root, "remote", "get-url", cfg.remote)
-        fingerprint = hashlib.sha256(remote_identity(endpoint, root).encode()).hexdigest()
+        if _source is None:
+            head = value(root, "rev-parse", "HEAD")
+            source_ref = value(root, "symbolic-ref", "--quiet", "HEAD")
+            endpoint = value(root, "remote", "get-url", cfg.remote)
+            fingerprint = hashlib.sha256(remote_identity(endpoint, root).encode()).hexdigest()
+        else:
+            head, source_ref, fingerprint = _source
+            exact_sha(head)
         index = hashlib.sha256(git(root, "ls-files", "--stage", "-z")).hexdigest()
         unstaged = git(root, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z")
         untracked = git(root, "ls-files", "--others", "--exclude-standard", "-z")
@@ -113,26 +144,7 @@ class GitPolicyAdapter:
                 relation = "FAST_FORWARD" if common == old else "DIVERGED"
             except GitError:
                 pass  # No fetch: inaccessible ancestry remains UNKNOWN.
-        selected = dict(self.paths)
-        documents = list(self.injected)
-        found = set()
-        # Read Git objects rather than following uncommitted paths/symlinks.
-        for entry in filter(None, git(root, "ls-tree", "-rz", head).split(b"\0")):
-            metadata, path_raw = entry.split(b"\t", 1)
-            path = path_raw.decode("utf-8", "surrogateescape")
-            if path not in selected:
-                continue
-            mode, kind, sha = metadata.decode().split()
-            require(mode == "100644" and kind == "blob", "Policy sources must be regular committed files")
-            require(int(value(root, "cat-file", "-s", sha)) <= 65536, "Oversized policy source")
-            raw = git(root, "cat-file", "blob", sha, limit=65536)
-            source_kind = selected[path]
-            found.add(path)
-            profile = parse_profile(raw) if source_kind == SourceKind.PROFILE else None
-            documents.append(Document(path, source_kind, hashlib.sha256(raw).hexdigest(), profile))
-        missing = [path for path, kind in self.paths if kind in (SourceKind.PROFILE, SourceKind.CONTRACT)
-                   and path not in found]
-        require(not missing, "Missing explicitly selected profile/contract sources: " + ", ".join(missing))
+        documents = self._documents(root, head)
         result = RepositorySnapshot(cfg.identity, cfg.remote, fingerprint, source_ref, head,
             index, not unstaged and not untracked, tuple(sorted(local_refs, key=lambda r: r.name)),
             tuple(sorted(remote_refs, key=lambda r: r.name)), tuple(sorted(documents, key=lambda d: d.reference)),
@@ -153,7 +165,7 @@ class M2SafetyAdapter:
 
     def observe(self, task: Task) -> Safety:
         decision = self.guard.inspect(task.task_id, task.requirement_id)
-        memory = self.guard.memory.inspect()
+        memory = self.guard.memory.observation()
         require(memory["health"] == "SYNCED", "Memory checkpoint is not synchronized")
         item = memory["state"]["progress_guard"]["requirements"][task.requirement_id]
         # Detect a guard-state race between the two observational reads.
@@ -164,4 +176,4 @@ class M2SafetyAdapter:
         except (GuardRefusal, AuthorityError):
             approval = None
         require(self.guard.inspect(task.task_id, task.requirement_id) == current, "Guard changed during approval inspection")
-        return Safety(decision, memory["local_owner"], tuple(item["authors"]), memory["local_head"], approval)
+        return Safety(decision, memory["local_owner"], tuple(item["authors"]), memory["checkpoint"], approval)

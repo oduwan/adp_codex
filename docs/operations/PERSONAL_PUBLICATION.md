@@ -102,7 +102,8 @@ native rules. Check requirements remain UNKNOWN unless actually prescribed or
 selected; an unenforced workflow is not automatically required. Existing UNKNOWN
 enrollments/receipts are immutable and need explicit operator disposition if fresh
 facts differ; reads never migrate or reset them. Original M1/M2, independent
-exact-SHA review, 45-second/128-request dispatch and uncertainty recovery remain.
+exact-SHA review and uncertainty recovery remain. Network preferences are now
+centralized in the [runtime profile](RUNTIME_LIMITS.md); old grants do not grow.
 
 This compatibility repair is qualified with synthetic responses only. Genuine
 M8 remains NOTRUN; it authorizes no managed upgrade, pilot action or release.
@@ -136,11 +137,108 @@ adp personal publish --repo /owned/project --remote origin --directory PRIVATE_D
   --assume-administrative-quiescence --confirm-project-publication-rules
 ```
 
-The proposal lasts at most 300 seconds and never extends the original personal
-window. The original 45-second/128-request network dispatch, five-second request
-limit and bounded stop allowances remain. M1/M2 ownership, thresholds and all
+For prospective recoverable personal tasks, `publish3` binds the same material
+decision independently of machine timestamps, nonce and clock-only checkpoint,
+following pc2. Unchanged operator waiting does not expire that approval.
+`publication-preview` reports `MUTATING`: its actual bounded preparation uses the
+existing task clock and closes under the same lease before human waiting. A
+nested advance retains its outer interval and lease.
+
+Actual publication reconstructs the complete current material under the owning
+lease before any new admission. It supplies an invocation-local machine window
+of at most300 seconds, capped by current enclosing execution authority and the
+same runtime Budget/task/preparation remainder. Current M3 claims/protection,
+proofs and write callbacks use that window; original physical/native request
+clocks never renew. The lexical window is discarded on return or exception.
+Fresh proposals bind the three effective [runtime limits](RUNTIME_LIMITS.md).
+Legacy/nonprospective `publish1` and accounting `publish2` retain their original
+finite consent semantics and ceilings; all bounded stop allowances remain.
+One complete fresh proposal is checked inside the invocation lock against the
+operator's exact token before durable publication intent, including separate
+plan-disabled assent. No independent review or native CAS gate is removed.
+M1/M2 ownership, thresholds and all
 previous counters are preserved. This slice supports one publication intent;
 unknown or changed evidence cannot silently create another window or intent.
+
+### Existing settled PUSH after expiry (#152)
+
+Keep the original publication view/approval, proofs and canonical action. Its
+full original view remains the logical-step identity. An eligible current
+`publication-preview` offers the durable material decision only after current
+source/reviews, original Issue/dependencies, credentials/access/native policy
+and exact expected-old ref have been revalidated. The fresh view must match the
+original material; timestamps and clock checkpoints cannot manufacture a new
+logical step. The new approval appears in the existing immutable proof files,
+not in another consent ledger or a rewritten old approval.
+
+A positively settled PREPARED action may remain PREPARED. Do not reconcile it
+again merely to remove that label. Known stopped/nonexecution settlement permits
+only an explicitly authorized eligible successor through the existing C owner.
+Attempt one remains consumed; the successor names its original predecessor and
+is ordinal two of three. Original Workers, role charges, reviewed SHA/tree,
+native claims/receipts and all original facts remain intact. PRESENT/lost-response
+recovery adopts the original effect without another mutation; unknown stop/effect
+remains fenced. Reconciliation precedes any new machine admission and requires
+no renewed execution consent or remaining task allowance. Actual cleanup/readback
+stays chargeable under its original owner; known settled replay needs no HTTP.
+
+Enclosing execution authority is separate. A publication approval never renews
+an expired personal grant. Use the existing supported local sequence on the same
+Issue/directory; this is a candidate interface, not authorization for a live pilot:
+
+```sh
+adp codex status --personal --repo "$REPO" --remote "$REMOTE" --directory "$DIRECTORY" --for-operation resume
+adp codex resume --personal --repo "$REPO" --remote "$REMOTE" --directory "$DIRECTORY" --reviewed "$CONTINUATION_APPROVAL" --authorize-execution
+adp codex resume --personal --repo "$REPO" --remote "$REMOTE" --directory "$DIRECTORY" --reviewed "$EXECUTION_APPROVAL" --authorize-execution
+adp codex publication-preview --personal --repo "$REPO" --remote "$REMOTE" --directory "$DIRECTORY"
+adp codex publish --personal --repo "$REPO" --remote "$REMOTE" --directory "$DIRECTORY" --reviewed "$PUBLICATION_APPROVAL" --authorize-publication --assume-administrative-quiescence --confirm-project-publication-rules
+```
+
+If status returns `CONTINUATION_PROPOSED`, review that pc2 token and apply it;
+its `CONTINUATION_AUTHORIZED` result returns the distinct `execution_preview`
+approval. Consume that ordinary response before publication: the parked personal
+run decision cannot be skipped. At `LOCAL_DRAFT_CODE_REVIEWED` it reuses the actual
+completed applicable Workers, without repeating them. An existing durable pc2
+grant instead returns `PREVIEW`; consume only that ordinary execution approval.
+This current admission can refresh its finite machine grant under the unchanged
+pc2 decision. An unchanged publication answer remains usable after that refresh.
+An interruption after the existing successor selector is saved but before its
+canonical declaration is also nonexecution. Continuation authenticates that
+selector only through its original logical predecessor and positive retryable
+settlement, without declaring or admitting the successor. A missing arbitrary
+selector or unknown/unsettled parent cannot use this path.
+The original saved intent may also precede its first canonical declaration. Its
+exact protected record, original task/source/generation, absence of contradictory
+PUSH history, unstarted registered descriptor and native-claim fences authenticate
+that initial gap. It has no predecessor or settlement to invent. The same supported
+current-authority flow can continue it after expiry without admitting an attempt.
+
+A canonical PREPARED/no-permit declaration or exact OBSERVED/network:unadmitted
+admission refusal likewise retains its original seed. Only the matching current
+Guard context/sequence with no active reservation, clock, settlement or native
+claim is quiescent; the existing exact exhausted-refusal witness preserves the
+terminal three-attempt disposition. Preview and continuation use the same factual
+classification. Current material approval can then admit the original first
+physical attempt, not a successor or another logical root. Real preparation time
+still counts; explicit H2 reset, if needed, changes only task time. Native evidence,
+active/unknown work, changed material/history and genuine exhaustion remain fences.
+Original reconciliation applies that same predicate before returning
+NETWORK_UNADMITTED to direct publication. A claim or native owner introduced after
+approval refuses before physical admission; an authentic active-permit gap still
+reconnects its original reservation through the existing reconciliation path.
+Legacy/nonprospective admission ordering is unchanged. Read-only classification
+of unchanged unadmitted facts survives voluntary owner release; execution and
+clock mutation still require their existing actual owning authority.
+Use the existing explicit `--seconds` option only to select a continuation duration;
+it never replenishes cumulative task time.
+
+If task time is exhausted, first obtain and explicitly apply the named H2
+`task-time-preview` / `reset-task-time` request. It grants no execution or PUSH
+authority and refills no physical/role allowance. If original effect settlement
+is genuinely pending, first use `publish --reviewed "$ORIGINAL_APPROVAL"
+--reconcile-only --authorize-memory-write` with the same selectors. That is
+original accounting only. Never reset around unknown work or delete/re-enroll
+the existing task. Remaining PR/CI/Product/MERGE/REPORT/NEXT integration is #153.
 
 Full native discovery validates admission before dispatch. Transparent digests of
 the exact selected-ticket responses validated there are bound into consent.
@@ -197,6 +295,14 @@ header processing, including benign repeated/empty headers and strict control
 headers, is preserved. Credentials, raw errors and private configuration never
 enter worker prompts, portable memory, product source or GitHub comments.
 
+Dependent publication also uses this same owner and operation budget for current
+historical accepted-prerequisite Product reads (retired from ordinary execution by R11). Exact-head PR inventory selects the existing
+forge GET grammar, including canonical owner/branch encoding and bounded pages.
+It shares Product's page/Link checks before the forge consumer drops headers.
+Historical reads remain GET-only; repository/account binding, exact merged PR
+identity/source/base/actor and current acceptance checks still apply. This grants
+no PR, merge, report or issue mutation to the publication transport.
+
 ## Outcomes, restart and qualification
 
 The coordinator persists exact consent, a real canonical task/action, actual M2
@@ -233,3 +339,26 @@ The original focused and additional security inventories are separate; historica
 failures and independent findings remain retained. Exact final SHA, Python
 3.11/3.12 results, CI and independent review are reported in the Issue/Draft PR.
 Neither this document nor synthetic PASS is genuine M8 runtime qualification.
+
+
+## H11 task boundary and retained H10 consent (#170)
+
+Publication reads the selected Issue, its own direct blocker identities and
+current governing material. It does not discover or audit predecessor Issues,
+PRs, CI, merges or feature workspaces. Both dispatch callbacks retain current
+source/tree/ref, selected contract, membership, policy, credentials, consent,
+ownership, review and budget checks.
+
+An existing H10 `view.original_observation` contains predecessor entries in its
+approval and logical-step hash. The authenticated stored entries remain frozen
+provenance; only the selected Issue entry is replaced by a fresh observation
+for comparison. They are never represented as fresh predecessor checks. Current
+selected material changes still refuse. Original intent, approval, claim,
+attempt, charge, settlement and stable logical identity remain intact. Ordinary
+reconciliation precedes a separately authorized eligible same-step successor;
+unknown effects stay fenced and present effects cannot be duplicated.
+
+The retained H10 measurements show operation-watchdog exhaustion after object
+acknowledgements, before a final ref-CAS request. The successful Issue1 run and
+H10 differ in engine/task/object scope. Truncated diagnostics cannot establish
+exclusive predecessor cost or promise a live timing result. Limits are unchanged.

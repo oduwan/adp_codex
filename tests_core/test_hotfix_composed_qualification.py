@@ -1,0 +1,851 @@
+"""H6 composed production CLI qualification, controlled native participants only.
+
+No live model, target, pilot, installation or authority is exercised here.
+"""
+from collections import Counter
+from contextlib import contextmanager
+from copy import deepcopy
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import time
+import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qsl, urlsplit
+
+from adp.codex_runtime import CodexExecRuntime
+from adp.discovery_schema import digest
+from adp.errors import ADPError
+from adp.execution_memory import invocation_lock
+from adp.git import value
+from adp.personal_product import PersonalProduct
+from adp.personal_product_review import ProductCoordinator
+from adp.personal_publication import PersonalPublication
+from adp.personal_storage import PersonalBlocked, load_state
+from adp.personal_workers import PersonalWorkers
+from adp.runtime_limits import RuntimeLimits, RuntimeSettings, causal_details, current_budget
+from adp.schema import key
+from test_personal_hotfix_lifecycle import LifecycleCLI
+import test_personal_plan_material as private_plan
+
+
+CONTENT = 'qualified H6 product\n'
+TICKET = 'Write product exactly as ' + repr(CONTENT) + '; preserve every other file.'
+
+
+class ProductReadTrace:
+    """Count original transport entries before diagnostics can drop a scope."""
+    request_ms = 2600
+
+    def __init__(self, http):
+        self.http = http
+        self.at_ms = int(time.monotonic() * 1000)
+        self.calls = []
+        self.proposals = []
+        self.decision = None
+        self.proposal = None
+        self.mutations = 0
+        self.scope = 0
+        self.budget = None
+        self.inside_request = False
+        self.discovery_reads = 0
+        self.review_budget_ms = None
+        self.dispatch_clock = None
+        self.native_elapsed_ms = None
+
+    @contextmanager
+    def capture(self, runtime):
+        request = self.http.request
+        read_discovery = self.http.f.transport.get
+        dispatch = runtime.dispatch
+        wait = runtime.wait
+        create_name = '_create_pr' if hasattr(PersonalProduct, '_create_pr') else 'create_pr'
+        create = getattr(PersonalProduct, create_name)
+        pr = PersonalProduct._proposed
+        execution = PersonalProduct.execution_preview
+        # The real supervisor runs in a child. Give it the same clock origin
+        # as the harness so its genuine receipt can bind the physical attempt.
+        clock = runtime.directory / 'fixture-clock'
+        shim = runtime.directory / 'fixture-supervisor.py'
+        shim.write_text('import runpy, time\nfrom pathlib import Path\n'
+            f'origin = int(Path({str(clock)!r}).read_text()) / 1000\n'
+            'native = time.monotonic\nstarted = native()\n'
+            'time.monotonic = lambda: origin + native() - started\n'
+            f'runpy.run_path({str(runtime.supervisor)!r}, run_name="__main__")\n')
+
+        def launch(worker, **kwargs):
+            clock.write_text(str(self.at_ms))
+            self.dispatch_clock = kwargs.get('dispatch_clock')
+            with patch.object(runtime, 'supervisor', shim):
+                return dispatch(worker, **kwargs)
+
+        def finish(request_id):
+            result = wait(request_id)
+            receipt = runtime.directory / (request_id + '.stop.json')
+            if receipt.exists():
+                stopped = json.loads(receipt.read_bytes())['capture']['stopped_ms']
+                self.native_elapsed_ms = stopped - self.dispatch_clock['started_ms']
+                self.at_ms = max(self.at_ms, stopped)
+            return result
+
+        def record(kind, operand):
+            budget = current_budget()
+            if budget is not self.budget:
+                self.scope += 1
+                self.budget = budget
+            self.calls.append((self.decision, budget.name if budget else 'discovery', self.scope,
+                self.proposal, self.mutations, kind, repr(operand)))
+
+        def discovery(path):
+            if not self.inside_request:
+                route = urlsplit(path)
+                record('read', (route.path, sorted(parse_qsl(route.query))))
+                self.discovery_reads += 1
+            return read_discovery(path)
+
+        def count(method, path, body, **kwargs):
+            route = urlsplit(path)
+            if route.path == '/graphql':
+                operand = (' '.join(body['query'].split()), sorted(body['variables'].items()))
+                read = not body['query'].lstrip().startswith('mutation')
+            else:
+                operand = (route.path, sorted(parse_qsl(route.query)))
+                read = method == 'GET'
+            record('read' if read else 'write', operand)
+            self.inside_request = True
+            try:
+                return request(method, path, body, **kwargs)
+            finally:
+                self.inside_request = False
+                self.at_ms += self.request_ms
+                if not read:
+                    self.mutations += 1
+
+        def created(owner, *args, **kwargs):
+            result = create(owner, *args, **kwargs)
+            task = owner.c.memory.observation()['tasks'][key(owner.c.task_id)]
+            self.review_budget_ms = owner.guard._task_remaining(task, require_active=True)
+            return result
+
+        def proposal(function):
+            def observed(owner, operation, **kwargs):
+                earlier = self.proposal
+                self.proposal = (operation, 'reconstructed' if kwargs.get('approved') else 'initial')
+                start = len(self.calls)
+                try:
+                    return function(owner, operation, **kwargs)
+                finally:
+                    self.proposals.append((*self.proposal, len(self.calls) - start))
+                    self.proposal = earlier
+            return observed
+
+        with patch('time.monotonic', side_effect=lambda: self.at_ms / 1000), \
+                patch.object(self.http, 'request', count), \
+                patch.object(self.http.f.transport, 'get', discovery), \
+                patch.object(runtime, 'dispatch', launch), patch.object(runtime, 'wait', finish), \
+                patch.object(PersonalProduct, create_name, created), \
+                patch.object(PersonalProduct, '_proposed', proposal(pr)), \
+                patch.object(PersonalProduct, 'execution_preview', proposal(execution)):
+            yield
+
+    def evidence(self):
+        counts = Counter(self.calls)
+        return [{'decision': decision, 'operation': operation, 'scope': scope, 'proposal': proposal,
+            'preceding_mutations': mutations, 'kind': kind, 'operand': operand, 'count': count}
+            for (decision, operation, scope, proposal, mutations, kind, operand), count in counts.items()]
+
+
+class HotfixComposedQualification(LifecycleCLI, unittest.TestCase):
+    class Fixture(private_plan.PlanMaterialCLI.Fixture):
+        def setUp(self):
+            super().setUp()
+            self.transport.api.responses[self.prefix + '/issues/1'].body['body'] = TICKET
+
+        def local_and_publish(self):
+            super().local_and_publish()  # Existing port preparation only; no PUSH.
+            self.http.runtime_settings = self.http.server.runtime_settings = RuntimeSettings(RuntimeLimits(operation_timeout_seconds=300))
+            self.command.write_text('''#!/usr/bin/env python3
+import json,os,subprocess,sys
+from pathlib import Path
+if '--version' in sys.argv:print('controlled-H6-participant');sys.exit(0)
+if '--help' in sys.argv:print('--json --output-schema --ephemeral --ignore-user-config --sandbox');sys.exit(0)
+context=json.loads(sys.stdin.read().split('\\n',1)[1]);purpose=context['purpose']
+root=Path(sys.argv[sys.argv.index('-C')+1])
+assert context['original']['body']=='''+repr(TICKET)+'''
+assert context['paths']==['product'] and context['development_protocol']==2
+print(json.dumps({'type':'thread.started','thread_id':'controlled-H6:'+str(os.getpid())}),flush=True)
+def git(*args):return subprocess.check_output(['git','-C',str(root),*args],text=True).strip()
+if purpose=='original':assert (root/'product').read_text()=='unchanged\\n'
+else:
+ if purpose=='develop':(root/'product').write_text('''+repr(CONTENT)+''')
+ assert (root/'product').read_text()=='''+repr(CONTENT)+'''
+ if purpose=='candidate':assert git('diff','--cached','--name-only')=='product'
+ if purpose in ('code','product'):
+  assert git('rev-parse','HEAD')==context['revision']
+  assert git('diff-tree','--no-commit-id','--name-only','-r','HEAD')=='product'
+  assert subprocess.check_output(['git','-C',str(root),'show',context['revision']+':product'],text=True)=='''+repr(CONTENT)+'''
+summary='Controlled independent H6 '+purpose+' assertion of original, scope, staged/source bytes'
+if purpose=='develop':
+ subprocess.check_call([sys.executable,'-I','-c',"from pathlib import Path;assert Path('product').read_text()=="+repr('''+repr(CONTENT)+''')],cwd=root)
+ summary=json.dumps({'change':'Exact admitted product edit','checks':[{'command':'controlled native Python assertion of actual product bytes','outcome':'PASS','result':'Exact content matched'}],'limitations':'Controlled fixture participant; no live model qualification'})
+result={'outcome':'PASS','approved':purpose!='develop','criteria':[] if purpose=='develop' else [purpose],'summary':summary,'forensic':None}
+print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':json.dumps(result)}}),flush=True)
+print(json.dumps({'type':'turn.completed'}),flush=True)
+''')
+            self.command.chmod(0o700)
+    fixture_type = Fixture
+
+    def setUp(self):
+        # Explicit fixture profile matches the retained pilot; no production
+        # default, user configuration or watchdog is changed.
+        settings = RuntimeSettings(RuntimeLimits(operation_timeout_seconds=300))
+        self.enterContext(patch('adp.runtime_limits.load_runtime_limits', return_value=settings))
+        super().setUp()
+        self.proofs = []
+        self.original_diagnostics = {}
+        self.addCleanup(self.retain)
+
+    def reopen(self):
+        f = self.f
+        f.runtime = CodexExecRuntime(f.personal.state/'runtime', executable=str(f.command))
+        dispatch = f.runtime.dispatch
+        def launched(request, **kwargs):
+            f.requests.append(request)
+            return dispatch(request, **kwargs)
+        f.runtime.dispatch = launched
+        return super().reopen()
+
+    def retain(self):
+        destination = os.environ.get('ADP_HOTFIX_EVIDENCE_DIRECTORY')
+        if destination:
+            path = Path(destination) / self._testMethodName
+            path.mkdir(mode=0o700, parents=True)
+            (path / 'proof.json').write_text(json.dumps(self.proofs, indent=2) + '\n')
+            saved = path / 'original-diagnostics'; saved.mkdir(mode=0o700)
+            for sha, raw in self.original_diagnostics.items(): (saved/(sha+'.json')).write_bytes(raw)
+            shutil.copytree(self.f.base, path / 'fixture', symlinks=True)
+
+    def emit(self, phase, **facts):
+        row = dict(phase=phase, **facts); self.proofs.append(row)
+        print('H6_COMPOSED ' + json.dumps(row, sort_keys=True), flush=True)
+
+    def published(self):
+        p = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+        self.ok('run', '--reviewed', p['approval'], '--authorize-execution', status='LOCAL_DRAFT_CODE_REVIEWED')
+        p = self.ok('publication-preview', status='PUBLICATION_PROPOSED')
+        self.ok('publish', '--reviewed', p['approval'], '--authorize-publication', '--accept-plan-unavailable',
+            '--assume-administrative-quiescence', '--confirm-project-publication-rules', status='PUBLISHED_UNACCEPTED')
+        self.current_authority()
+
+    def published_pr(self):
+        self.published()
+        p = self.ok('pr-preview', '--title', self.title, '--body', self.body, status='PR_PROPOSED')
+        self.ok('pr-create', '--reviewed', p['approval'], '--title', self.title, '--body', self.body,
+            '--authorize-pr', '--accept-plan-unavailable', *self.effect, status='PR_PRESENT')
+        self.reopen()
+
+    def spend_until(self, trace, remaining_ms):
+        with invocation_lock(self.f.c.memory.control, memory=self.f.c.memory):
+            self.f.c.open_task_clock()
+            interval = self.clock()
+            trace.at_ms = interval['open']['started_ms'] + interval['allowance_ms'] - interval['charged_ms'] - remaining_ms
+            self.f.c.close_task_clock()
+
+    def test_composed_pr_review_read_counts(self):
+        self.published()
+        f = self.f
+        earlier = deepcopy(f.c.workers.records())
+        trace = ProductReadTrace(f.http)
+        options = ('--allow-operation', 'PR', '--allow-operation', 'REVIEW', '--stop-after', 'REVIEW',
+            '--title', self.title, '--body', self.body, '--accept-plan-unavailable', *self.effect)
+        with trace.capture(f.runtime):
+            # H12 uses 79 timed calls through PR accounting in this script.
+            # Leave the same 171.657 s as the pilot at the REVIEW boundary.
+            self.spend_until(trace, 79 * trace.request_ms + 171657)
+            before = self.clock()['charged_ms']
+            trace.decision = 'preview'
+            p = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
+            trace.decision = 'apply'
+            result, code = self.command('advance', *options, '--reviewed', p['approval'], '--authorize-execution')
+        self.reopen()
+        self.emit('PR_REVIEW_COUNTS', proposals=trace.proposals, transport=len(trace.calls),
+            instant_discovery_reads=trace.discovery_reads, review_budget_ms=trace.review_budget_ms,
+            charged_ms=self.clock()['charged_ms'] - before, groups=trace.evidence(), result=result['status'])
+        self.assertEqual((code, result['status']), (0, 'PRODUCT_REVIEWED'), (result, self.rejections[-3:]))
+        self.assertAlmostEqual(trace.review_budget_ms, 171657, delta=1)
+        self.assertEqual([p for p in trace.proposals if p[0] == 'REVIEW'], [('REVIEW', 'initial', 20)])
+        self.assertEqual([p for p in trace.proposals if p[0] == 'PR'], [('PR', 'initial', 18)])
+        self.assertEqual(len(trace.calls), 147)
+        self.assertTrue(any(row['operation'] == 'personal.worker_admission' for row in trace.evidence()))
+        self.assertEqual([stage['stage'] for stage in result['stages']], ['PR', 'REVIEW'])
+        records = f.c.workers.records()
+        self.assertEqual([w for w in records if w['purpose'] != 'product'], earlier)
+        product, = [w for w in records if w['purpose'] == 'product']
+        self.assertEqual((product['purpose'], product['phase']), ('product', 'ACCOUNTED'))
+        self.assertTrue(product['observation']['stopped'])
+        self.assertEqual(f.requests[-1].id, product['request']['id'])
+        self.assertEqual(len(f.all_pulls), 1)
+        self.assertIsNone(self.clock()['open'])
+
+    def test_separate_review_approval_cold_apply_reobserves_changed_operands(self):
+        self.published_pr()
+        f = self.f
+        preview = f.product.execution_preview('REVIEW')
+        self.reopen()
+        workers = deepcopy(f.c.workers.records())
+        apply = lambda **kwargs: f.product.execute('REVIEW', reviewed=preview['approval'], **kwargs)
+        with self.assertRaisesRegex(ADPError, 'Separately authorize'):
+            apply(authorized=False)
+        with patch.object(f, 'now', preview['result']['expires_at']), self.assertRaises(ADPError):
+            apply(authorized=True)
+        pull = f.all_pulls[0]
+        api = f.transport.api.responses
+        issue = api[f.prefix + '/issues/1'].body
+        repo = api[f.prefix].body
+        branch = api[f.prefix + '/branches/trunk'].body
+        for label, item, changes in (
+            ('contract', issue, {'body': issue['body'] + ' Changed acceptance.'}),
+            ('PR state', pull, {'state': 'closed'}),
+            ('PR identity', pull, {'node_id': 'PR-replacement'}),
+            ('policy', branch, {'fixture_policy_operand': True}),
+            ('permissions', repo['permissions'], {'push': False}),
+            ('owner', f.transport.account.body, {'id': 92}),
+        ):
+            preview = f.product.execution_preview('REVIEW')
+            with self.subTest(drift=label), patch.dict(item, changes), self.assertRaises(ADPError):
+                apply(authorized=True)
+            self.assertEqual(f.c.workers.records(), workers)
+        remote = f.product.target.ref
+        base = 'refs/heads/trunk'
+        for ref, replacement in ((remote, value(f.store, 'rev-parse', base)), (base, f.c.revision())):
+            preview = f.product.execution_preview('REVIEW')
+            original = value(f.store, 'rev-parse', ref)
+            value(f.store, 'update-ref', ref, replacement, original)
+            try:
+                with self.subTest(ref=ref), self.assertRaises(ADPError):
+                    apply(authorized=True)
+            finally:
+                value(f.store, 'update-ref', ref, original, replacement)
+            self.assertEqual(f.c.workers.records(), workers)
+        trace = ProductReadTrace(f.http)
+        # A separate legacy approval binds its checkpoint. The failed real
+        # invocations above closed their own accounting intervals.
+        preview = f.product.execution_preview('REVIEW')
+        self.reopen()
+        with trace.capture(f.runtime):
+            result = apply(authorized=True)
+        self.assertEqual(result['status'], 'PRODUCT_REVIEWED')
+        self.assertEqual([p[:2] for p in trace.proposals], [('REVIEW', 'reconstructed')])
+        self.assertEqual([w for w in f.c.workers.records() if w['purpose'] != 'product'], workers)
+
+    def test_composed_review_checks_late_conflicting_pr_and_direct_blocker(self):
+        self.published_pr()
+        f = self.f
+        admission = ProductCoordinator.observe_work_contract
+        observed = []
+        conflict_observations = []
+
+        def late_blocker(coordinator, worker):
+            from adp.discovery_github import Response
+            self.assertEqual(worker['purpose'], 'product')
+            responses = f.transport.api.responses
+            timeline = f.prefix + '/issues/1/timeline?per_page=100&page=1'
+            other = deepcopy(f.all_pulls[0])
+            other.update(id=2042, number=42, node_id='PR-conflicting',
+                url='https://api.github.com' + f.prefix + '/pulls/42',
+                html_url='https://github.com/' + f.name + '/pull/42')
+            event = {'event': 'cross-referenced', 'source': {'issue': {**other, 'pull_request': {}}}}
+            f.all_pulls.append(other)
+            try:
+                with patch.dict(responses, {timeline: Response(200, [event])}), self.assertRaises(PersonalBlocked) as conflict:
+                    admission(coordinator, worker)
+                conflict_observations.append(conflict.exception.reason)
+            finally:
+                f.all_pulls.pop()
+            route = f.prefix + '/issues/1/dependencies/blocked_by?per_page=100&page=1'
+            observed.append(worker['request']['id'])
+            with patch.dict(responses, {route: Response(200, [responses[f.prefix + '/issues/2'].body])}):
+                try:
+                    return admission(coordinator, worker)
+                except PersonalBlocked as blocked:
+                    conflict_observations.append(blocked.reason)
+                    raise
+
+        p = self.ok('product-preview', '--for-operation', 'review', status='ADVANCE_PROPOSED')
+        before = len(f.requests)
+        with patch.object(ProductCoordinator, 'observe_work_contract', late_blocker):
+            denied, code = self.command('product-resume', '--for-operation', 'review', '--reviewed', p['approval'],
+                '--authorize-execution')
+        self.assertEqual((code, denied['status']), (4, 'BLOCKED'), denied)
+        self.assertEqual(conflict_observations, ['ACTIVE_PR_RECONCILIATION_REQUIRED', 'WORK_CONTRACT_CHANGED'])
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(len(f.requests), before)
+
+    def test_composed_review_time_exhaustion_preserves_attempt_for_explicit_recovery(self):
+        self.recover_first_review(expire_recovery=False)
+
+    def test_first_review_recovery_fences_expiry_before_and_after_allocation(self):
+        self.recover_first_review(expire_recovery=True)
+
+    def recover_first_review(self, *, expire_recovery):
+        self.published_pr()
+        f = self.f
+        trace = ProductReadTrace(f.http)
+        workers = deepcopy(f.c.workers.records())
+        roles = f.c.workers.role_usage()
+        effects = deepcopy(f.http.effects)
+        mutations = deepcopy(f.http.server.mutations)
+        review_only = ('--allow-operation', 'REVIEW', '--stop-after', 'REVIEW')
+        admission = ProductCoordinator.observe_work_contract
+        refusals = []
+
+        def capture_refusal(coordinator, worker):
+            try:
+                return admission(coordinator, worker)
+            except ADPError as error:
+                refusals.append(causal_details(error))
+                raise
+
+        with trace.capture(f.runtime), patch.object(ProductCoordinator, 'observe_work_contract', capture_refusal):
+            self.spend_until(trace, 185000)
+            trace.decision = 'preview'
+            p = self.ok('advance-preview', *review_only, status='ADVANCE_PROPOSED')
+            trace.decision = 'apply'
+            denied, code = self.command('advance', *review_only, '--reviewed', p['approval'],
+                '--authorize-execution')
+        self.reopen()
+        self.emit('REVIEW_EXHAUSTION', proposals=trace.proposals, transport=len(trace.calls),
+            charged_ms=self.clock()['charged_ms'], refusals=refusals, blockers=denied['blockers'])
+        self.assertEqual((code, denied['status']), (4, 'BLOCKED'), denied)
+        self.assertEqual([r['reason'] for r in refusals], ['OPERATION_TIME_EXHAUSTED'])
+        self.assertEqual(denied['blockers'][0]['cause'], refusals[0])
+        records = f.c.workers.records()
+        failed, = [w for w in records if w['purpose'] == 'product']
+        self.assertEqual((failed['purpose'], failed['phase']), ('product', 'SETTLED'))
+        facts = failed['attempt']['facts']
+        self.assertEqual([facts[k] for k in ('dispatch', 'stop', 'effect', 'outcome', 'verdict')],
+            ['NOT_DISPATCHED', 'NOT_STARTED', 'NONE', 'NOTRUN', None])
+        published, = [w for w in denied['result']['workers'] if w['role'] == 'product']
+        self.assertEqual(published['settled_attempt'], {k: facts[k] for k in
+            ('dispatch', 'stop', 'effect', 'outcome', 'verdict')})
+        self.assertIsNone(f.product.record()['review'])
+        self.assertIsNone(f.product.record()['execution'][-1]['result'])
+        self.assertEqual([w for w in records if w['purpose'] != 'product'], workers)
+        self.assertEqual(len(f.requests), len(workers))
+        self.assertEqual(f.c.workers.role_usage(), roles)
+        task = f.c.memory.observation()['tasks'][key(f.c.task_id)]
+        assignment = task['assignments'][failed['assignment']['assignment_id']]
+        self.assertEqual((assignment['status'], assignment['result']), ('incomplete', None))
+        _, _, guard = f.c.guard._snapshot(f.c.task_id, failed['requirement'])
+        self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], 1)
+        old_clock = self.clock()
+        self.assertGreaterEqual(old_clock['charged_ms'], old_clock['allowance_ms'])
+        self.assertIsNone(old_clock['open'])
+        self.assertTrue(f.c.quiescent())
+
+        f.now += 10000  # Expire the original machine window and Product consent.
+        exhausted, code = self.command('product-preview', '--for-operation', 'review')
+        self.assertEqual((code, exhausted['blockers'][0]['code']), (4, 'TASK_TIME_EXHAUSTED'), exhausted)
+        p = self.ok('task-time-preview', status='TASK_TIME_RESET_PROPOSED')
+        renewed = self.ok('reset-task-time', '--reviewed', p['approval'], '--authorize-memory-write',
+            status='TASK_TIME_RESET')
+        self.assertEqual(renewed['result']['before'], old_clock)
+        self.assertEqual(self.clock()['charged_ms'], 0)
+        self.reopen()
+        recovery = self.ok('product-preview', '--for-operation', 'review', status='ADVANCE_PROPOSED')
+        self.assertEqual(recovery['result']['product_recovery']['request_id'], failed['request']['id'])
+        if expire_recovery:
+            self.reopen()
+            self.check_review_recovery_expiry(recovery, ('--for-operation', 'review'), failed)
+            return
+        # A second fixture-only reset deliberately invalidates this exact H12
+        # decision. Rejected replay must never recreate its pending response.
+        p = self.ok('task-time-preview', status='TASK_TIME_RESET_PROPOSED')
+        self.ok('reset-task-time', '--reviewed', p['approval'], '--authorize-memory-write', status='TASK_TIME_RESET')
+        before_replay = self.clock()
+        for _ in range(2):
+            replay, code = self.command('product-resume', '--for-operation', 'review', '--reviewed',
+                recovery['approval'], '--authorize-execution')
+            self.assertEqual((code, replay['status']), (4, 'BLOCKED'), replay)
+            self.assertEqual(self.clock(), before_replay)
+            self.assertEqual(len(f.requests), len(workers))
+        recovery = self.ok('product-preview', '--for-operation', 'review', status='ADVANCE_PROPOSED')
+        self.ok('product-resume', '--for-operation', 'review', '--reviewed', recovery['approval'],
+            '--authorize-execution', status='PRODUCT_REVIEWED')
+        self.reopen()
+        records = f.c.workers.records()
+        successor, = [w for w in records if w['purpose'] == 'product' and w != failed]
+        self.assertCountEqual([w for w in records if w != successor], [*workers, failed])
+        self.assertEqual((successor['purpose'], successor['phase']), ('product', 'ACCOUNTED'))
+        self.assertEqual(successor['attempt']['predecessor'], failed['request']['id'])
+        self.assertEqual(successor['attempt']['logical_step'], failed['attempt']['logical_step'])
+        self.assertEqual(successor['attempt']['facts']['stop'], 'STOPPED')
+        self.assertTrue((f.runtime.directory / (successor['request']['id'] + '.stop.json')).exists())
+        _, _, guard = f.c.guard._snapshot(f.c.task_id, successor['requirement'])
+        self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], 2)
+        self.assertEqual(f.c.workers.role_usage(), {**roles, 'code_reviewers': roles['code_reviewers'] + 1})
+        self.assertEqual(len(f.requests), len(workers) + 1)
+        self.assertEqual((f.http.effects, f.http.server.mutations), (effects, mutations))
+        self.assertEqual(len(f.all_pulls), 1)
+        self.assertEqual((self.clock()['open'], self.clock()['waiting']), (None, None))
+        self.assertTrue(f.c.quiescent())
+        self.emit('REVIEW_RECOVERED', original_attempt=1, successor_attempt=2, launches=1,
+            effects=len(effects), forge_mutations=len(mutations), reviewer_roles=f.c.workers.role_usage()['code_reviewers'],
+            charged_ms=self.clock()['charged_ms'])
+
+    def test_recover_reassessment_with_current_original_consent(self):
+        self.recover_reassessment(expire_original=False)
+
+    def test_recover_reassessment_after_original_consent_expires(self):
+        self.recover_reassessment(expire_original=True)
+
+    def test_reassessment_recovery_fences_expiry_before_and_after_allocation(self):
+        self.recover_reassessment(expire_original=True, expire_recovery=True)
+
+    def recover_reassessment(self, *, expire_original, expire_recovery=False):
+        f = self.f
+        script = f.command.read_text()
+        marker = "print(json.dumps({'type':'item.completed'"
+        self.assertEqual(script.count(marker), 1)
+        f.command.write_text(script.replace(marker,
+            "if purpose=='product' and 'reassessment' not in context:"
+            "result.update(approved=False,outcome='UNKNOWN',criteria=[])\n" + marker))
+        self.published_pr()
+        review = ('--for-operation', 'review')
+        proposal = self.ok('product-preview', *review, status='ADVANCE_PROPOSED')
+        initial, _ = self.command('product-resume', *review, '--reviewed', proposal['approval'], '--authorize-execution')
+        self.assertEqual(initial['status'], 'UNKNOWN', initial)
+        self.reopen()
+        prior = self.ok('product-status', status='PR_DRAFT')['result']['product_review']
+        self.assertEqual((prior['accounting'], prior['verdict']['outcome']), ('ACCOUNTED', 'UNKNOWN'))
+        options = (*review, '--reassess-review', prior['request_id'])
+        workers = deepcopy(f.c.workers.records())
+        roles = f.c.workers.role_usage()
+        launches = len(f.requests)
+        forge = deepcopy((f.http.effects, f.http.server.mutations))
+        trace = ProductReadTrace(f.http)
+        observe = ProductCoordinator.observe_work_contract
+
+        def delayed_admission(owner, worker):
+            clock = self.clock()
+            trace.at_ms = clock['open']['started_ms'] + clock['allowance_ms'] - clock['charged_ms'] - 1000
+            return observe(owner, worker)
+
+        with trace.capture(f.runtime), patch.object(ProductCoordinator, 'observe_work_contract', delayed_admission):
+            proposal = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+            refused, code = self.command('product-resume', *options, '--reviewed', proposal['approval'], '--authorize-execution')
+        self.assertEqual((code, refused['blockers'][0]['code']), (4, 'OPERATION_TIME_EXHAUSTED'), refused)
+        self.reopen()
+        first, = [w for w in f.c.workers.records() if w not in workers]
+        self.assert_review_nonlaunch(first, ordinal=1)
+        self.assertEqual((len(f.requests), f.c.workers.role_usage()), (launches, roles))
+        clock = self.clock()
+        self.assertGreaterEqual(clock['charged_ms'], clock['allowance_ms'])
+        execution = deepcopy(f.product.record()['execution'])
+        entry = execution[-1]
+        self.assertEqual(entry['view']['reassessment']['request_id'], prior['request_id'])
+        if expire_original:
+            f.now += 10000
+        self.assertEqual(f.now >= entry['view']['expires_at'], expire_original)
+        self.assertEqual(f.now >= f.personal.plan['window']['expires_at'], expire_original)
+        self.reopen()
+        reset = self.ok('task-time-preview', status='TASK_TIME_RESET_PROPOSED')
+        renewed = self.ok('reset-task-time', '--reviewed', reset['approval'], '--authorize-memory-write',
+            status='TASK_TIME_RESET')
+        self.assertEqual(renewed['result']['before']['charged_ms'], clock['charged_ms'])
+        self.assertEqual(self.clock()['charged_ms'], 0)
+        self.reopen()
+        approved = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+        recovery = approved['result']['product_recovery']
+        self.assertEqual((recovery['request_id'], recovery['attempt']), (first['request']['id'], 1))
+        self.reopen()
+        if expire_recovery:
+            self.check_review_recovery_expiry(approved, options, first)
+            return
+        if expire_original:
+            refused, code = self.command('product-resume', *options, '--reviewed', approved['approval'])
+            self.assertEqual((code, refused['status']), (4, 'BLOCKED'), refused)
+            self.reopen()
+            self.assertCountEqual(f.c.workers.records(), [*workers, first])
+            self.assertEqual(f.product.record()['execution'][-1], entry)
+            self.assertEqual(f.c.workers.role_usage(), roles)
+            for selection, stale in ((review, False), ((*review, '--reassess-review', first['request']['id']), False),
+                    (options, True)):
+                token = proposal['approval'] if stale else approved['approval']
+                start = len(self.rejections)
+                refused, code = self.command('product-resume', *selection, '--reviewed', token, '--authorize-execution')
+                self.assertEqual((code, refused['status']), (4, 'BLOCKED'), refused)
+                if not stale:
+                    self.assertIn('Select REVIEW alone for the original Product nonlaunch', [r[2] for r in self.rejections[start:]])
+                self.reopen()
+                self.assertCountEqual(f.c.workers.records(), [*workers, first])
+                self.assertEqual(f.product.record()['execution'][-1], entry)
+                self.assert_review_nonlaunch(first, ordinal=1)
+                approved = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+                self.assertEqual(approved['result']['product_recovery'], recovery)
+                self.reopen()
+        final, code = self.command('product-resume', *options, '--reviewed', approved['approval'], '--authorize-execution')
+        self.reopen()
+        records = f.c.workers.records()
+        successor, = [w for w in records if w.get('attempt', {}).get('predecessor') == first['request']['id']]
+        _, task, guard = f.c.guard._snapshot(f.c.task_id, successor['requirement'])
+        ordinal = guard['last']['settlement']['lineage']['ordinal']
+        self.emit('REASSESSMENT_RECOVERY', original_expired=expire_original,
+            response=final['status'], blockers=[b['code'] for b in final['blockers']],
+            reasons=sorted({r[2] for r in self.rejections if 'reassessment consent' in r[2]}),
+            ordinal=ordinal, launches=len(f.requests) - launches,
+            reviewer_charges=f.c.workers.role_usage()['code_reviewers'] - roles['code_reviewers'],
+            worker_phase=successor['phase'], dispatch=successor['attempt']['facts']['dispatch'])
+        self.assertEqual((code, final['status'], ordinal, successor['phase']), (0, 'PRODUCT_REVIEWED', 2, 'ACCOUNTED'))
+        self.assertEqual(final['result']['verdict']['outcome'], 'PASS')
+        self.assertCountEqual([w for w in records if w != successor], [*workers, first])
+        self.assertEqual(successor['attempt']['logical_step'], first['attempt']['logical_step'])
+        self.assertEqual(successor['context']['reassessment'], entry['view']['reassessment'])
+        retained = f.product.record()['execution']
+        self.assertEqual(retained[:-1], execution[:-1])
+        actual = retained[-1]
+        self.assertEqual(actual['phase'], 'COMPLETE')
+        self.assertEqual([actual[k] for k in ('view', 'approval', 'binding')], [entry[k] for k in ('view', 'approval', 'binding')])
+        self.assertEqual((len(f.requests), f.c.workers.role_usage()),
+            (launches + 1, {**roles, 'code_reviewers': roles['code_reviewers'] + 1}))
+        self.assertEqual(task['assignments'][successor['assignment']['assignment_id']]['status'], 'accepted')
+        facts = successor['attempt']['facts']
+        self.assertEqual(tuple(facts[k] for k in ('dispatch', 'stop', 'effect', 'outcome', 'verdict')),
+            ('DISPATCHED', 'STOPPED', 'NONE', 'PASS', 'PASS'))
+        self.assertTrue((f.runtime.directory / (successor['request']['id'] + '.stop.json')).exists())
+        self.assertEqual((f.http.effects, f.http.server.mutations), forge)
+        self.assertEqual((self.clock()['open'], self.clock()['waiting']), (None, None))
+        self.assertTrue(f.c.quiescent())
+        replay, code = self.command('product-resume', *options, '--reviewed', approved['approval'], '--authorize-execution')
+        self.assertEqual((code, replay['status']), (4, 'BLOCKED'), replay)
+        self.reopen()
+        self.assertEqual(f.c.workers.records(), records)
+        self.assertEqual(len(f.requests), launches + 1)
+        self.assertEqual((f.http.effects, f.http.server.mutations), forge)
+        self.assertEqual((self.clock()['open'], self.clock()['waiting']), (None, None))
+
+    def check_review_recovery_expiry(self, approved, options, first):
+        f = self.f
+        workers = f.c.workers.records()
+        roles = f.c.workers.role_usage()
+        launches = len(f.requests)
+        forge = deepcopy((f.http.effects, f.http.server.mutations))
+        execute = PersonalWorkers.execute
+        prepare = CodexExecRuntime.prepare_dispatch
+
+        def expire_inner_consent():
+            f.now += 300  # The renewed inner proposal expires before the machine grant.
+            self.assertLess(f.now, load_state(f.directory).plan['window']['expires_at'])
+
+        def expire_before_seed(owner, purpose, context, workspace, **kwargs):
+            self.assertEqual(purpose, 'product')
+            expire_inner_consent()
+            return execute(owner, purpose, context, workspace, **kwargs)
+
+        def expire_after_prepare(runtime, request, bound, **kwargs):
+            capability = prepare(runtime, request, bound, **kwargs)
+            self.assertIsNotNone(capability)
+            expire_inner_consent()
+            return capability
+
+        def refuse(proposal):
+            refused, code = self.command('product-resume', *options, '--reviewed', proposal['approval'], '--authorize-execution')
+            self.assertEqual((code, refused['blockers'][0]['code']), (4, 'CONSENT_EXPIRED'), refused)
+            self.assertEqual(refused['blockers'][0]['cause']['invariant'], 'CONSENT_VALIDITY')
+            self.reopen()
+
+        with patch.object(PersonalWorkers, 'execute', expire_before_seed):
+            refuse(approved)
+        self.assertEqual(f.c.workers.records(), workers)
+        self.assert_review_nonlaunch(first, ordinal=1)
+        approved = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+        self.assertEqual(approved['result']['product_recovery']['attempt'], 1)
+        self.reopen()
+        with patch.object(CodexExecRuntime, 'prepare_dispatch', expire_after_prepare):
+            refuse(approved)
+        records = f.c.workers.records()
+        successor, = [w for w in records if w.get('attempt', {}).get('predecessor') == first['request']['id']]
+        self.assertCountEqual([w for w in records if w != successor], workers)
+        self.assert_review_nonlaunch(successor, ordinal=2)
+        self.assertEqual(successor['attempt']['logical_step'], first['attempt']['logical_step'])
+        self.assertIsNotNone(successor['attempt']['dispatch_clock'])
+        self.assertEqual((len(f.requests), f.c.workers.role_usage()), (launches, roles))
+        self.assertEqual((f.http.effects, f.http.server.mutations), forge)
+        self.assertIsNone(self.clock()['open'])
+        self.assertTrue(f.c.quiescent())
+        phase = 'REASSESSMENT_EXPIRY_FENCES' if 'reassessment' in first['context'] else 'REVIEW_EXPIRY_FENCES'
+        self.emit(phase, before_allocation=1, settled_after_allocation=2, launches=0,
+            reviewer_charges=0, forge_mutations=0, active_reservations=0)
+
+    def assert_review_nonlaunch(self, worker, *, ordinal):
+        self.assertEqual((worker['purpose'], worker['phase']), ('product', 'SETTLED'))
+        facts = worker['attempt']['facts']
+        self.assertEqual(tuple(facts[k] for k in ('dispatch', 'stop', 'effect', 'outcome', 'verdict')),
+            ('NOT_DISPATCHED', 'NOT_STARTED', 'NONE', 'NOTRUN', None))
+        _, task, guard = self.f.c.guard._snapshot(self.f.c.task_id, worker['requirement'])
+        self.assertEqual(task['assignments'][worker['assignment']['assignment_id']]['status'], 'incomplete')
+        self.assertIsNone(guard['active'])
+        self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], ordinal)
+
+    def test_retained_pilot_recovery_private_plan_and_remaining_lifecycle(self):
+        f = self.f
+        p = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+        self.ok('run', '--reviewed', p['approval'], '--authorize-execution', status='LOCAL_DRAFT_CODE_REVIEWED')
+        self.reopen(); workers = deepcopy(f.c.workers.records()); source = f.c.revision()
+        tree = value(f.personal.feature, 'rev-parse', 'HEAD^{tree}')
+        self.assertEqual(len(workers), 4)
+        self.assertEqual(len(f.requests), 4)
+        self.assertEqual({w['purpose'] for w in workers}, {'original','develop','candidate','code'})
+        self.assertTrue(all(w['phase']=='ACCOUNTED' and w['observation']['stopped'] for w in workers))
+        self.assertEqual(len({w['observation']['context_id'] for w in workers}), 4)
+        self.assertEqual((f.personal.feature/'product').read_text(), CONTENT)
+        self.assertEqual(f.personal.plan['execution_semantics']['version'], 3)
+        self.assertEqual(f.personal.plan['execution_semantics']['task_ms'], 3600000)
+        self.assertEqual(f.personal.plan['execution_semantics']['runtime_limits'],
+            {'request_timeout_seconds':10,'operation_timeout_seconds':300,'request_limit':128})
+        self.emit('REVIEWED', revision=source, tree=tree, workers=[w['request']['id'] for w in workers])
+
+        (f.personal.feature/'product').write_text(CONTENT+'unreviewed drift\n')
+        denied,code=self.command('publication-preview')
+        self.assertEqual((code,denied['status']),(4,'BLOCKED'),denied)
+        self.assertFalse(f.c.memory.observation()['state']['execution']['actions'])
+        self.assertEqual(f.c.workers.records(),workers);self.assertFalse(f.http.server.mutations)
+        (f.personal.feature/'product').write_text(CONTENT)  # Only this disposable fixture's bytes.
+        p = self.ok('publication-preview', status='PUBLICATION_PROPOSED')
+        pub = PersonalPublication(f.c, transport=f.http)
+        view, _, binding = pub.proposed()
+        # Authentic supported legacy consent, derived from actual material view
+        # and private binding, emulates the retained pre-hotfix publish1 intent.
+        old_token = '.'.join(('publish1',str(view['issued_at']),str(view['expires_at']),view['nonce'],
+            digest({'view':view,'private_credential':binding})))
+        original = PersonalPublication.attempt_proof
+        def expire(owner, purpose, subject, payload):
+            if purpose=='dispatch-clock':
+                action=owner.journal.effect_row(owner.record()['action_id'])
+                self.assertIsNotNone(action['effect']['permit']);self.assertIsNone(action['effect']['clock'])
+                f.now=owner.window(owner.record())['expires_at']
+            return original(owner,purpose,subject,payload)
+        with patch.object(PersonalPublication,'attempt_proof',expire):
+            failed, code = self.command('publish','--reviewed',old_token,'--authorize-publication',
+                '--assume-administrative-quiescence','--confirm-project-publication-rules','--accept-plan-unavailable')
+        self.assertEqual((code,failed['status']),(4,'BLOCKED'),(failed,self.rejections[-3:]))
+        self.assertEqual(failed['blockers'][0]['cause']['reason'],'CONSENT_EXPIRED')
+        self.assertEqual(failed['runtime_diagnostics']['status'],'RETAINED')
+        failure_sha=failed['runtime_diagnostics']['sha256']
+        self.reopen()
+        with patch.object(f.http,'request',side_effect=AssertionError('Cold settled replay must use zero HTTP')), \
+                patch.object(f.runtime,'dispatch',side_effect=AssertionError('No completed Worker repeats')):
+            settled,code=self.command('publish','--reviewed',old_token,'--reconcile-only','--authorize-memory-write')
+        self.assertEqual((code,settled['status']),(4,'NETWORK_ATTEMPT_STOPPED'),settled)
+        self.assertEqual(tuple(settled['result']['facts'][n] for n in ('dispatch','stop','effect','outcome')),
+            ('NOT_DISPATCHED','NOT_STARTED','NONE','NOTRUN'))
+        self.assertEqual(settled['result']['factual_settlement'],'RECORDED')
+        self.assertIs(settled['result']['operation_succeeded'],False)
+        archive=f.personal.state/'runtime-diagnostics'
+        original_diagnostics={sha:(archive/(sha+'.json')).read_bytes() for sha in
+            (failure_sha,settled['runtime_diagnostics']['sha256'])}
+        self.original_diagnostics.update(original_diagnostics)
+        self.assertEqual(len(original_diagnostics),2)
+        for sha,raw in original_diagnostics.items():self.assertEqual(hashlib.sha256(raw).hexdigest(),sha)
+        latest=(f.personal.state/'runtime-diagnostics.json').read_bytes()
+        status,_=self.command('status')
+        self.assertEqual(status['runtime_diagnostics']['status'],'OBSERVED_NOT_PERSISTED')
+        self.assertEqual((f.personal.state/'runtime-diagnostics.json').read_bytes(),latest)
+        for sha,raw in original_diagnostics.items():self.assertEqual((archive/(sha+'.json')).read_bytes(),raw)
+        self.reopen();pub=PersonalPublication(f.c,transport=f.http)
+        old_row=deepcopy(pub.record());old_action=deepcopy(pub.journal.effect_row(old_row['action_id']))
+        guard=pub.guard._snapshot(f.c.task_id,old_row['requirement'])[2]
+        self.assertEqual(guard['last']['settlement']['lineage']['ordinal'],1)
+        self.assertEqual((guard['active'],guard['mode']),(None,'normal'))
+        proofs={p:p.read_bytes() for p in pub.evidence.glob('*.json')}
+        checkpoint=f.c.memory.observation()['checkpoint']; run=deepcopy(f.c.record())
+        parked=deepcopy(self.clock());self.assertIsNone(parked['open'])
+        f.now+=10000
+        with patch('time.monotonic',return_value=time.monotonic()+10000):self.assertEqual(self.clock(),parked)
+        self.reopen();self.assertEqual(self.clock(),parked)
+        self.assertGreater(f.now,old_row['view']['expires_at'])
+        self.assertGreater(f.now,f.personal.plan['window']['expires_at'])
+        self.emit('COLD_SETTLED', checkpoint=checkpoint, facts=settled['result']['facts'],
+            diagnostic_sha256=list(original_diagnostics), original_task_clock=parked)
+
+        with invocation_lock(f.c.memory.control,memory=f.c.memory):f.c.open_task_clock()
+        active=self.clock(); end=(active['open']['started_ms']+active['allowance_ms']-active['charged_ms']+1000)/1000
+        with patch('time.monotonic',return_value=end),invocation_lock(f.c.memory.control,memory=f.c.memory):f.c.close_task_clock()
+        self.assertGreater(self.clock()['charged_ms'],self.clock()['allowance_ms'])
+        with patch.object(f.http,'request',side_effect=AssertionError('Local reset needs no HTTP')):
+            p=self.ok('task-time-preview',status='TASK_TIME_RESET_PROPOSED')
+            reset=self.ok('reset-task-time','--reviewed',p['approval'],'--authorize-memory-write',status='TASK_TIME_RESET')
+        self.reopen();self.assertEqual(self.clock()['charged_ms'],0);self.assertIsNone(self.clock()['open'])
+        old_tasks=f.c.memory._read_ref(reset['result']['before_checkpoint'])[1]
+        self.assertGreater(old_tasks[key(f.c.task_id)]['execution_clock']['charged_ms'],3600000)
+        with patch.object(f.runtime,'dispatch',side_effect=AssertionError('Refresh only authority, retain reviewed Workers')):
+            p=self.ok('status','--for-operation','resume','--seconds','3600',status='CONTINUATION_PROPOSED')
+            self.assertTrue(p['approval'].startswith('pc2.'))
+            authorized=self.ok('resume','--reviewed',p['approval'],'--authorize-execution',status='CONTINUATION_AUTHORIZED')
+            ordinary=authorized['result']['execution_preview']['approval']
+            self.ok('resume','--reviewed',ordinary,'--authorize-execution',status='LOCAL_DRAFT_CODE_REVIEWED')
+            self.reopen();p=self.ok('publication-preview',status='PUBLICATION_PROPOSED')
+            idle=deepcopy(self.clock());f.now+=400  # Beyond the finite300s machine allowance.
+            self.assertEqual(self.clock(),idle)
+            self.assertLess(f.now,f.personal.plan['window']['expires_at'])
+            again=self.ok('publication-preview',status='PUBLICATION_PROPOSED');self.assertEqual(again['approval'],p['approval'])
+            self.ok('publish','--reviewed',p['approval'],'--authorize-publication','--accept-plan-unavailable',
+                '--assume-administrative-quiescence','--confirm-project-publication-rules',status='PUBLISHED_UNACCEPTED')
+        self.reopen();pub=PersonalPublication(f.c,transport=f.http);row=pub.record();action=pub.journal.effect_row(row['action_id'])
+        self.assertEqual(pub.journal.effect_row(old_row['action_id']),old_action)
+        self.assertEqual((row['view'],row['approval']),(old_row['view'],old_token))
+        self.assertEqual(action['effect']['logical_step'],old_action['effect']['logical_step'])
+        self.assertEqual(action['effect']['predecessor'],old_action['effect']['permit']['token'])
+        guard=pub.guard._snapshot(f.c.task_id,row['requirement'])[2]
+        self.assertEqual(guard['last']['settlement']['lineage']['ordinal'],2)
+        self.assertTrue(0<action['effect']['clock']['limit_ms']<=300000)
+        self.assertEqual(f.c.workers.records(),workers);self.assertEqual(f.c.record(),run)
+        self.assertEqual(len(f.requests),4)
+        self.assertEqual(f.c.revision(),source);self.assertEqual(value(f.personal.feature,'rev-parse','HEAD^{tree}'),tree)
+        self.assertTrue(all(path.read_bytes()==raw for path,raw in proofs.items()))
+        self.assertEqual(sum(kind=='ref' for kind,_ in f.http.server.mutations),1)
+        self.emit('ORDINAL_TWO_PUBLISHED', action=action, reviewed_source=source, reviewed_tree=tree)
+
+        p=self.ok('pr-preview','--title',self.title,'--body',self.body,status='PR_PROPOSED')
+        self.assertIn('plan_disabled_rules_assent',p['result'])
+        self.ok('pr-create','--reviewed',p['approval'],'--title',self.title,'--body',self.body,
+            '--authorize-pr','--accept-plan-unavailable',*self.effect,status='PR_PRESENT')
+        self.assertEqual(len(f.all_pulls),1);self.current_authority()
+        p=self.ok('ci-preview',status='ADVANCE_PROPOSED')
+        self.ok('check-ci','--reviewed',p['approval'],'--authorize-execution',status='NOT_REQUIRED')
+        p=self.ok('product-preview','--for-operation','review',status='ADVANCE_PROPOSED')
+        self.ok('product-resume','--for-operation','review','--reviewed',p['approval'],'--authorize-execution',status='PRODUCT_REVIEWED')
+        self.reopen();all_workers=deepcopy(f.c.workers.records());self.assertEqual(len(all_workers),5)
+        self.assertEqual(len(f.requests),5)
+        for before in workers:self.assertIn(before,all_workers)
+        policy=f.product.record()['intents'][0]['view']['facts']['policy']
+        self.assertEqual(policy['availability']['protection_absence'],'NOT_INDEPENDENTLY_OBSERVED')
+        self.assertEqual(policy['availability']['rules']['status'],'PLAN_UNAVAILABLE')
+        self.manual_merge();self.reopen();self.ok('product-status',status='MERGED_EXTERNALLY_VERIFIED')
+        p=self.ok('completion-preview',status='COMPLETION_PROPOSED')
+        self.ok('complete','--reviewed',p['approval'],'--authorize-memory-write','--confirm-project-acceptance',status='ACCEPTED_COMPLETION')
+        options=('--next-issue','2','--path','product','--feature-branch','work/issue-2','--no-github-ci','--seconds','3600')
+        denied,code=self.command('next-preview',*options)
+        self.assertEqual((code,denied['status']),(4,'BLOCKED'),denied)
+        self.assertFalse((f.personal.state/'next-intent.json').exists())
+        p=self.ok('report-preview',status='REPORT_PROPOSED')
+        self.ok('report','--reviewed',p['approval'],'--authorize-report',*self.effect,status='REPORTED')
+        self.assertEqual(len(f.all_comments),1)
+        self.reopen();f.synchronize(f.all_pulls[0]['merge_commit_sha'])
+        p=self.ok('next-preview',*options,status='NEXT_PROPOSED')
+        execute=(*options,'--reviewed',p['approval'],'--setup-approved',p['setup_approval'],'--authorize-memory-write')
+        with patch.object(f.runtime,'dispatch',side_effect=AssertionError('NEXT cannot launch a child Worker')):
+            result=self.ok('next',*execute,status='NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
+            child=load_state(Path(result['result']['directory']));before=child.memory().observation();intent=deepcopy(child.intent)
+            self.ok('next',*execute,status='NEXT_ALREADY_ENROLLED')
+        self.assertEqual(child.memory().observation(),before);self.assertEqual(child.intent,intent)
+        self.assertFalse(before['tasks']);self.assertEqual(child.admission_plan['execution_semantics']['task_ms'],3600000)
+        self.assertEqual(f.c.workers.records(),all_workers)
+        self.assertEqual(len(f.all_pulls),1);self.assertEqual(len(f.all_comments),1)
+        self.assertFalse(any(method=='PUT' for method,_,_ in f.http.effects))
+        self.assertEqual(f.c.memory._read_ref(checkpoint)[0]['execution']['actions'][old_row['action_id']],old_action)
+        self.emit('COMPLETE_REPORT_NEXT', child_directory=str(child.directory), child_admission=digest(child.admission_plan),
+            original_workers=len(workers), total_workers=len(all_workers), pr_count=len(f.all_pulls), report_count=len(f.all_comments),
+            ci='NOT_REQUIRED', policy=policy)

@@ -18,7 +18,11 @@ def add_commands(commands) -> None:
     enroll = commands.add_parser("enroll", help="Inspect and configure an explicitly selected GitHub project")
     stages = enroll.add_subparsers(dest="enroll_command", required=True)
     for name in ("inspect", "plan", "apply", "status", "doctor", "preview", "reconnect"):
-        selectors(stages.add_parser(name), name)
+        stage = stages.add_parser(name)
+        selectors(stage, name)
+        if name in ('plan', 'apply'):
+            stage.add_argument('--use-redundant-copy', action='store_true')
+            stage.add_argument('--backup-repository')
 
 
 def selectors(stage, name: str) -> None:
@@ -155,7 +159,9 @@ def _run(args, report: dict) -> None:
         raise Blocked("OPERATOR_APPROVAL_REQUIRED", "Approve the exact plan digest and explicitly authorize memory writes.")
     trust = selected_authority(args.operator_trust, checkout)
     socket = selected_authority(args.operator_socket, checkout) if args.operator_socket else None
-    plan = prepare(observation, directory, trust, args.issue, socket)
+    plan = prepare(observation, directory, trust, args.issue, socket,
+        use_redundant_copy=getattr(args, 'use_redundant_copy', False),
+        backup_repository=getattr(args, 'backup_repository', None))
     report.update(status="PROPOSED", plan=plan.summary, approval=plan.approval)
     if command == "apply":
         if args.approve != plan.approval:

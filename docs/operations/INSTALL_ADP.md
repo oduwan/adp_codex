@@ -70,6 +70,29 @@ generation contains its own Python environment and local plugin catalog.
 managed Codex namespace. The catalog uses the user's existing `CODEX_HOME`
 (default `$HOME/.codex`). Keep the managed root free of personal files.
 
+## Verification lifetime and caller ownership
+
+| Fact | Owner, lifetime and invalidation |
+| --- | --- |
+| Installed source/archive, files, interpreter and launcher | Installer receipt plus `verify`. Pin exact generation/content; upgrade, repair or file change invalidates prior verification. |
+| Enabled managed Skill discovery | Installer's bounded initialize → skills/list observation for the actual Codex home/cwd/configuration and exact generation/path. A prelaunch handoff may supply it to that same session; generation, Skill enablement, effective config/cwd or session change requires one new observation. |
+| ADP command surface | Managed launcher capabilities in the current session. It is separate from Skill discovery and project authority. |
+| Runtime support | Existing CodexExecRuntime capability probe, cached only in its foreground runtime instance; reconnect or runtime change needs a new instance/observation. It neither qualifies actual Worker quality nor grants project effects. |
+| Actual execution and acceptance | Existing runtime stop/result receipts, M1/M2, current native policy and operation-specific authorization. Installation or discovery supplies none of these. |
+
+The caller may consume a valid exact-generation prelaunch handoff rather than
+repeat installer verification inside every ADP action. The installer remains
+an explicit verification command and performs fresh discovery when invoked;
+there is no persistent discovery/authority cache or new handoff service.
+Keep the handoff's actual source/archive/file hashes, managed generation/Skill
+path, Codex home/cwd/configuration and result in existing operator evidence.
+Absent or invalidated facts get one bounded supported observation. Missing
+initialization and missing skills/list replies retain distinct observed phases;
+each existing exchange remains at most 25 seconds, with existing cleanup.
+Do not inflate the timeout or automatically repeat an unchanged failure. The
+reported historical nested timeout's cause remains UNKNOWN. Exit an old active
+session before changing its installation/runtime, then verify the new session.
+
 ## Troubleshooting
 
 - If Python or Codex preflight refuses, use a supported Python installation

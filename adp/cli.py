@@ -19,9 +19,10 @@ def parser() -> argparse.ArgumentParser:
     common.add_argument("--config", type=Path)
     common.add_argument("--remote")
     common.add_argument("--repository-id")
-    common.add_argument("--memory-branch", dest="branch")
+    common.add_argument("--memory-ref", help="Exact local canonical ref, e.g. refs/heads/adp/state")
     common.add_argument("--storage", type=Path)
     root = argparse.ArgumentParser(prog="adp", description="Portable memory, read-only planning and explicitly authorized finite execution")
+    root.add_argument("--pretty", action="store_true", help="Indent the full machine-readable result for operator proposal inspection")
     commands = root.add_subparsers(dest="command", required=True)
     init = commands.add_parser("init", parents=[common], help="Inspect or explicitly initialize memory")
     mode = init.add_mutually_exclusive_group(required=True)
@@ -39,8 +40,6 @@ def parser() -> argparse.ArgumentParser:
             subcommand.add_argument("--controller", type=Path)
             if command == "handoff":
                 subcommand.add_argument("--authorize-execution", action="store_true")
-    upgrade = commands.add_parser("guard-upgrade", parents=[common], help="Explicitly migrate owned memory to guard schema v2")
-    upgrade.add_argument("--authorize-memory-write", action="store_true")
     claim = commands.add_parser("claim", parents=[common])
     claim.add_argument("--owner", required=True)
     claim.add_argument("--takeover", action="store_true")
@@ -80,18 +79,32 @@ def parser() -> argparse.ArgumentParser:
     return root
 
 
-def emit(data: dict) -> None:
-    print(json.dumps(data, sort_keys=True, indent=2, ensure_ascii=True))
+def emit(data: dict, *, pretty=False) -> None:
+    print(json.dumps(data, sort_keys=True, indent=2 if pretty else None,
+        separators=None if pretty else (",", ":"), ensure_ascii=True))
 
 
 def check_product_worktrees(config: Config) -> None:
     for line in value(config.root, "worktree", "list", "--porcelain").splitlines():
         if line.startswith("worktree "):
             path = Path(line[9:])
-            if path == config.storage:
-                continue
             if value(path, "status", "--porcelain", "--untracked-files=all"):
                 raise Conflict("A product worktree has uncommitted changes; doctor requires clean worktrees")
+
+
+def local_memory(config, args):
+    """Bind explicit local M1 selectors independently from product Git Config."""
+    from .config import safe_path
+    from .schema import require
+    require(args.storage is not None and args.memory_ref is not None,
+            "Select --storage namespace and exact --memory-ref explicitly")
+    directory = safe_path(args.storage.absolute())
+    roots = [Path(line[9:]) for line in value(config.root, "worktree", "list", "--porcelain").splitlines()
+             if line.startswith("worktree ")]
+    roots.append(Path(value(config.root, "rev-parse", "--path-format=absolute", "--git-common-dir")))
+    require(all(not directory.is_relative_to(root) and not root.is_relative_to(directory) for root in roots),
+            "Canonical namespace must be outside product worktrees and Git administration")
+    return Memory(directory, config.identity, ref=args.memory_ref, author=author(config.root))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -100,54 +113,43 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "personal" or getattr(args, "personal", False):
             from .personal_cli import run as personal_run
             report, code = personal_run(args)
-            emit(report)
+            emit(report, pretty=args.pretty)
             return code
         if args.command == "codex":
             from .codex_cli import run as codex_run
             report, code = codex_run(args)
-            emit(report)
+            emit(report, pretty=args.pretty)
             return code
         if args.command == "enroll":
             from .enrollment_cli import run as enrollment_run
             report, code = enrollment_run(args)
-            emit(report)
+            emit(report, pretty=args.pretty)
             return code
         if args.command in ('setup','preview') or getattr(args,'operator_profile',None) is not None or getattr(args,'operator_trust',None) is not None:
             from .operator_cli import run as operator_run
             report,code=operator_run(args)
-            emit(report)
+            emit(report, pretty=args.pretty)
             return code
         if args.command in ("run", "resume") or args.command in ("status", "handoff") and args.controller is not None:
             from .execution_cli import run
             report, code = run(args)
-            emit(report)
+            emit(report, pretty=args.pretty)
             return code
         if args.command in ("discover", "plan", "refresh"):
             from .discovery_cli import run
             report, code = run(args)
-            emit(report)
+            emit(report, pretty=args.pretty)
             return code
         config = Config.discover(args.repo, remote=args.remote,
-            repository_id=args.repository_id, branch=args.branch,
-            storage=args.storage, config=args.config)
+            repository_id=args.repository_id, config=args.config)
+        memory = local_memory(config, args)
         if args.command == "init" and args.dry_run:
-            author(config.root)
             check_product_worktrees(config)
-            # Suggestions are output only; they never silently become configuration.
-            report = {"mode": "READ_ONLY", "repository_id": config.identity,
-                "remote": config.remote, "memory_branch": config.branch,
-                "storage": str(config.storage) if config.storage else None,
-                "suggested_branch": "adp/state", "prerequisites": "Git and explicit author available",
-                "missing_authority": "Initialization requires --apply --authorize-memory-write",
-                "product_actions": "DENIED; no policy/execution provider in M1",
-                "write_authentication": "UNKNOWN; read access does not prove push permission"}
-            if config.branch and config.storage:
-                report["memory"] = Memory(config).inspect()
-            else:
-                report["decision_required"] = "Select --memory-branch and --storage outside the product worktree"
-            emit(report)
+            emit({"mode": "READ_ONLY", "repository_id": memory.repository_id,
+                  "canonical_ref": memory.ref, "namespace": str(memory.directory),
+                  "memory": memory.inspect(), "missing_authority": "Initialization requires --apply --authorize-memory-write",
+                  "product_actions": "DENIED; local M1 grants no product authority"}, pretty=args.pretty)
             return 0
-        memory = Memory(config)
         command = args.command
         if command in ("status", "doctor"):
             if command == "doctor":
@@ -158,21 +160,12 @@ def main(argv: list[str] | None = None) -> int:
                 report["runtime_liveness"] = "UNKNOWN; checkpoint only, use explicit --controller for observed runtime status"
             report["product_actions"] = "DENIED; M1 only coordinates memory"
             if command == "doctor":
-                report["authentication"] = "Remote read checked; push permission UNKNOWN"
+                report["authentication"] = "Local owner credential observed; no product or GitHub authority granted"
                 report["permitted_actions"] = "Read-only inspection; explicit memory commands only"
-            emit(report)
+            emit(report, pretty=args.pretty)
             return 0 if report["health"] == "SYNCED" else 4
         if command == "init":
             result = memory.initialize(authorized=args.authorize_memory_write)
-        elif command == "guard-upgrade":
-            result = memory.upgrade_guard(authorized=args.authorize_memory_write)
-        elif command == "execution-upgrade":
-            from .execution_memory import ExecutionJournal
-            journal = ExecutionJournal(memory)
-            result = journal.upgrade(authorized=args.authorize_memory_write)
-            if args.track_lifecycle:
-                journal.upgrade_product_flow(authorized=args.authorize_memory_write)
-                result = journal.upgrade_track(authorized=args.authorize_memory_write)
         elif command == "claim":
             result = memory.claim(args.owner, takeover=args.takeover,
                                   confirmed_stopped_owner=args.confirm_stopped_owner)
@@ -199,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
                                    confirmed=args.confirm_disposition)
         else:
             raise AssertionError("Unhandled CLI command")
-        emit(result)
+        emit(result, pretty=args.pretty)
         return 0
     except ADPError as exc:
         print(f"REFUSED [{exc.code}]: {exc}", file=sys.stderr)

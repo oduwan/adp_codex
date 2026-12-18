@@ -32,7 +32,8 @@ The separate [personal publication](docs/operations/PERSONAL_PUBLICATION.md)
 approval can publish one exact independently reviewed nondefault feature SHA
 through the accepted GitHub CAS, under its explicit finite operator warrant.
 This branch's [personal product flow](docs/operations/PERSONAL_PRODUCT.md)
-adds separate Draft PR consent, actual current-SHA project CI, independent
+adds separate Draft PR consent, optional GitHub CI (explicit `github_ci=true` requires
+actual current-SHA native qualification), independent
 product review and a separate delegated merge decision or manual wait. The opt-in
 [native personal track](docs/operations/PERSONAL_TRACK.md) adds accepted completion,
 separate report/next-scope consent and retained per-Issue restart evidence.

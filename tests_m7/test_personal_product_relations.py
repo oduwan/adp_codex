@@ -5,7 +5,9 @@ import unittest
 from adp.discovery_types import Identity, Issue, Relation, Target
 from adp.errors import ADPError
 from adp.guard_types import data
-from adp.personal_product_review import original_with_own_relation
+from adp.discovery_schema import contract_digest
+from adp.discovery import DependencyPlanner, review_subject
+from discovery_fixtures import Authority, assessed, discover, issue, pull
 
 
 class PersonalProductRelationTests(unittest.TestCase):
@@ -17,23 +19,24 @@ class PersonalProductRelationTests(unittest.TestCase):
         self.edge = Relation("PULL_REQUEST", Target("owned/project", 10, "PR_actual"), "NATIVE",
             "https://api.github.com/repos/owned/project/issues/1/timeline#" + "b" * 64)
 
-    def test_only_new_exact_own_native_pr_link_is_reconciled(self):
-        current = replace(self.issue, relations=(self.edge,))
-        self.assertEqual(original_with_own_relation(data(self.issue), current, self.pull, "owned/project"), [data(self.edge)])
+    def test_native_pr_relation_payload_is_provenance_and_not_the_work_contract(self):
+        current = replace(self.issue, relations=(self.edge,), updated_at="later")
+        self.assertEqual(contract_digest(self.issue), contract_digest(current))
+        self.assertNotEqual(data(self.issue), data(current))
         self.assertEqual(self.issue.relations, ())
-        self.assertEqual(current.relations, (self.edge,))
+        for changed in (replace(current, title="Extra functionality"), replace(current, body="Changed acceptance"),
+                replace(current, relations=(replace(self.edge, kind="BLOCKED_BY"),))):
+            self.assertNotEqual(contract_digest(self.issue), contract_digest(changed))
 
-    def test_scope_version_foreign_links_and_lost_previous_evidence_refuse(self):
-        for edge in (replace(self.edge, confidence="INFERRED"), replace(self.edge, kind="BLOCKED_BY"),
-            replace(self.edge, target=Target("foreign/project", 10, "PR_actual")),
-            replace(self.edge, target=Target("owned/project", 11, "PR_actual")),
-            replace(self.edge, target=Target("owned/project", 10, "2010"))):
-            with self.subTest(edge=edge), self.assertRaises(ADPError):
-                original_with_own_relation(data(self.issue), replace(self.issue, relations=(edge,)), self.pull, "owned/project")
-        for changed in (replace(self.issue, title="Extra functionality"), replace(self.issue, updated_at="2026-11-10T08:00:00Z"),
-            replace(self.issue, revision="c" * 64)):
-            with self.subTest(issue=changed), self.assertRaises(ADPError):
-                original_with_own_relation(data(self.issue), replace(changed, relations=(self.edge,)), self.pull, "owned/project")
-        previous = replace(self.issue, relations=(replace(self.edge, target=Target("owned/project", 8, "PR_prior")),))
-        with self.assertRaises(ADPError):
-            original_with_own_relation(data(previous), replace(self.issue, relations=(self.edge,)), self.pull, "owned/project")
+    def test_active_pr_identity_is_a_separate_required_readiness_operand(self):
+        snapshot, _ = discover([issue()], [pull()])
+        native = snapshot.pulls[0]
+        linked = replace(snapshot.issues[0], relations=(Relation("PULL_REQUEST", Target(snapshot.repository.name,
+            native.number, native.identity.issue_id), "NATIVE", "fixture:native"),))
+        snapshot = replace(snapshot, issues=(linked,))
+        authority = Authority()
+        review = assessed(snapshot, authority)[0]
+        changed = replace(snapshot, pulls=(replace(native, identity=Identity(native.identity.repository_id, "PR_replaced")),))
+        self.assertNotEqual(review_subject((snapshot,), review), review_subject((changed,), review))
+        planned = DependencyPlanner(authority=authority, clock=lambda: 100).plan((changed,), reviews=(review,))
+        self.assertEqual(str(planned.candidates[0].status), "BLOCKED_DEPENDENCY")

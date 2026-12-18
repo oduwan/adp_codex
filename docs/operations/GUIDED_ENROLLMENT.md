@@ -11,7 +11,7 @@ its absolute launcher path. Enrollment supports explicitly selected GitHub.com
 projects with canonical HTTPS remotes. First-use setup selects one open issue
 and one existing feature checkout. The native discovery inventory may contain
 many issues and their dependency edges. Use the accepted operator interface
-for earlier M7 operator profiles, including multi-task profiles.
+for current signed multi-task profiles. Previous mirror-storage profile and intent formats are unsupported.
 
 ## Inspect and propose
 
@@ -40,8 +40,8 @@ the check contract and its evidence.
 The plan uses an explicitly selected operator service and independently
 provisioned trust root. The service chooses the bounded delegation, local
 coordination and evidence paths, and provider bindings for review. A proposal
-selects an existing owned local coordination checkout and its direct local
-bare Git remote with an explicit Git author. The operator selects the feature
+selects one owned local canonical namespace/ref and an explicit approved Git
+author. Setup initializes its one bare store directly. The operator selects the feature
 checkout, issue, service, trust root and destination, then approves or
 declines the proposed effects. Keep protected paths outside product, installer,
 coordination and evidence roots as required by the
@@ -52,12 +52,13 @@ coordination and evidence roots as required by the
 The service is installed and controlled by the operator. ADP connects using
 the existing owned mode-`0600` Unix socket protocol with same-user peer
 authentication, a bounded JSON exchange and the existing deadline. Its
-parent directory must be owned and mode `0700`. The v1 request contains
+parent directory must be owned and mode `0700`. The v2 request contains
 `schema_version`, `purpose` with value `enrollment/profile`,
 `required_kind` with value `profile`, `repository_id`, `trust_digest`,
 `context_digest`, and `context`. Context contains the selected repository
 identity, checkout path, branch and SHA, selected issue identifiers and native
-edges, complete discovery digest, and proposed local enrollment directory.
+edges, complete discovery digest, proposed local enrollment directory and nullable
+backup destination selection.
 It carries no issue bodies, credentials, verifier keys or execution requests.
 
 Return one standard signed `profile` envelope from the trusted operator
@@ -101,7 +102,7 @@ intent and the matching protected profile. The accepted setup writes local
 coordination memory, private enrollment and revocation records, and the existing
 M1–M7 checkpoints. It requires the same observed discovery and independent
 provider bindings before those writes. Apply checks the approved control paths
-and pins the Git transport to the selected local bare remote. Guided ownership
+and binds the one canonical bare-store/ref identity. Guided ownership
 claim is limited to a pristine unowned checkpoint under the M1 lock.
 
 Rerun with the original approved digest if enrollment was interrupted. The
@@ -119,12 +120,12 @@ guided profile with its retained record. Reconnect verifies retained enrollment 
 the canonical remote identity with the accepted scoped read credential. Guided
 reconnection also checks the original local coordination destination, including
 when selected through `--operator-profile`. The protected `enrollment.json`
-record binds guided setup to the original enrollment intent. Earlier M7
+record binds guided setup to the original enrollment intent. Current nonguided signed
 profiles use the [installed operator commands](OPERATOR_SETUP.md). Guided
 doctor and preview check current independent provider inputs, including
 signed check data within the configured freshness budget.
 
-All command results have version `schema_version: 1`, `command`, `mode`,
+All guided command results have version `schema_version: 2`, `command`, `mode`,
 `status`, optional structured `facts`, `plan`, `approval` and `result`
 values, and arrays of `questions` and `blockers`. A question has an ID, type,
 CLI argument and action. A blocker has a code and action. Successful
@@ -134,5 +135,24 @@ A missing, blocked, pending or unknown outcome returns 4. The
 The separate accepted execution entry point requires current explicit
 delegation and M1–M7 gates.
 
-Run focused checks with
-`python -m unittest discover -s tests_m9 -p test_enrollment.py -v`.
+The mirror-era `tests_m9/test_enrollment.py` setup representation is historical,
+not the current verification contract. Use an exact affected method from
+`CURRENT_CORE_TEST_INVENTORY.json`, for example:
+
+```sh
+python3.11 scripts/qualify_m7.py --inventory docs/operations/CURRENT_CORE_TEST_INVENTORY.json \
+  --evidence-dir /owned/private/current-check \
+  --test test_current_signed.CurrentSignedTests.test_signed_current_setup_status_and_repeat_preserve_authority
+```
+
+Unselected current methods remain NOTRUN in that fresh report. Separately
+retained evidence requires exact source/dependency attribution. This selection
+is not D4 final qualification.
+
+Current guided protocol/intent version is2. Plans expose actual namespace,
+store, control, inbox, private evidence and canonical ref. Codex's public
+protocol remains version1 and explicitly consumes enrollment version2.
+`--use-redundant-copy` requests export; optional `--backup-repository owner/repo`
+requires it and must match the independently signed profile. Interrupted apply
+retains the original signed selection when no new selector is supplied. See
+[current M1 integration](CURRENT_M1_INTEGRATION.md).

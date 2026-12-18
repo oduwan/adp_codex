@@ -19,13 +19,13 @@ from .errors import ADPError
 from .execution_privacy import credential_shaped
 from .guard_types import Attestation, data
 from .policy_schema import digest, fingerprint, fresh, ref, sha
-from .policy_types import Authorization, Effect, Operation, OutcomeCount, Request, CandidateSource, CandidateValidationRequest
+from .policy_types import Authorization, Effect, Operation, OutcomeCount, Plan, Request, CandidateSource, CandidateValidationRequest
 from .project_validation_types import (EvidenceGate, EvidencePolicy, EvidenceRequest,
     ObservationQuery, Phase, ProjectObservation, ProjectResult, RequiredCheck, ResultStatus,
     CandidateEvidenceRequest, CandidateObservationQuery, CandidateProjectResult,
     CandidateProjectObservation, CandidateEvidenceGate)
 from .schema import encode, fields, integer, require, string
-from .storage import atomic, locked
+from .storage import atomic, locked, mkdir_private
 
 COUNTS = {"PASS", "FAIL", "ERROR", "TIMEOUT", "SKIP", "NOTRUN", "UNKNOWN"}
 COVERAGE = {"COMPLETE", "PARTIAL", "UNKNOWN", "RATE_LIMITED", "FORBIDDEN", "CHANGED"}
@@ -116,39 +116,55 @@ def capture_candidate(root: Path) -> CandidateSource:
     import hashlib
     from .git import git
     from .policy_adapters import working_tree_digest
-    return CandidateSource(candidate_content_seal(root), hashlib.sha256(git(root, "ls-files", "--stage", "-z")).hexdigest(),
+    index = hashlib.sha256()
+    git(root, 'ls-files', '--stage', '-z', _stream=index.update)
+    return CandidateSource(candidate_content_seal(root), index.hexdigest(),
                            working_tree_digest(root))
 
 
 def candidate_content_seal(root: Path) -> str:
-    """Seal committable source, independent of staging and ignored check output.
-
-    This is distinct from the unchanged full-filesystem worker containment seal.
-    Tracked files stay included even when ignored; force-adding an ignored file
-    makes it newly visible and invalidates a previously checked candidate.
-    """
+    """Seal Git-visible content with the original v1 domain, order and modes."""
     import hashlib
     from .git import git
     from .policy_schema import product_path
-    names = sorted(set(filter(None, git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z").split(b"\0"))))
-    require(len(names) <= 4096, "Candidate source inventory exceeds bounds")
-    rows, total = [], 0
-    for name in names:
-        relative = os.fsdecode(name)
-        product_path(relative)
-        path = root / relative
+    from .runtime_limits import Watchdog, settings_for
+    watchdog = Watchdog('LOCAL', settings_for().limits.operation_timeout_seconds)
+    names, pending = set(), bytearray()
+    def collect(block):
+        watchdog.remaining();pending.extend(block)
+        while b'\0' in pending:
+            end = pending.index(0);name = bytes(pending[:end]);del pending[:end + 1]
+            if name:product_path(os.fsdecode(name));names.add(name)
+        require(len(pending) <= 4 * 240, 'Unsafe product path')  # Existing character bound, bounded UTF-8 fragments.
+    git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", _stream=collect)
+    require(not pending, 'Incomplete candidate source listing')
+    result, first = hashlib.sha256(), True
+    result.update(b'{"domain":"project-validation/git-visible-candidate-v1","files":[')
+    for name in sorted(names):  # Retain only names for the original sorted/deduplicated order.
+        watchdog.remaining()
+        relative = os.fsdecode(name);path = root / relative
         safe_path(path.parent)
         try:
             info = path.lstat()
         except FileNotFoundError:
             continue  # A checked deletion stays absent after staging.
         require(stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode), "Unsupported candidate source entry")
-        total += info.st_size
-        require(total <= 32 * 1024 * 1024, "Candidate source bytes exceed bounds")
-        content = os.fsencode(os.readlink(path)) if stat.S_ISLNK(info.st_mode) else path.read_bytes()
+        content = hashlib.sha256()
+        if stat.S_ISLNK(info.st_mode):content.update(os.fsencode(os.readlink(path)))
+        else:
+            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(descriptor, 'rb', buffering=0) as source:
+                opened = os.fstat(source.fileno())
+                require(stat.S_ISREG(opened.st_mode) and (opened.st_dev, opened.st_ino, opened.st_mode)
+                    == (info.st_dev, info.st_ino, info.st_mode), 'Candidate source entry changed during observation')
+                while block := source.read(65536):
+                    watchdog.remaining();content.update(block)
         mode = "120000" if stat.S_ISLNK(info.st_mode) else "100755" if info.st_mode & stat.S_IXUSR else "100644"
-        rows.append((relative, mode, hashlib.sha256(content).hexdigest()))
-    return digest({"domain": "project-validation/git-visible-candidate-v1", "files": rows})
+        if not first:result.update(b',')
+        result.update(encode((relative, mode, content.hexdigest()))[:-1]);first = False
+    result.update(b']}\n')
+    watchdog.remaining()
+    return result.hexdigest()
 
 
 class ReportedEvidence:
@@ -183,7 +199,7 @@ class ProjectValidation:
         self.directory = safe_path(directory)
         require(protected_roots and all(not self.directory.is_relative_to(safe_path(p))
                     for p in protected_roots), "Private evidence must be outside protected roots")
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        mkdir_private(self.directory, parents=True, exist_ok=True)
         info = self.directory.stat()
         require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077,
                 "Private evidence directory must be owned mode0700")
@@ -206,7 +222,7 @@ class ProjectValidation:
         require(self.provider.authority.verify(evidence, purpose="project-validation/" + purpose,
                     subject=subject) is True, "Unverified project evidence provenance")
 
-    def request(self, phase: Phase, *, authorization: Authorization, pull=None) -> EvidenceRequest:
+    def request(self, phase: Phase, *, authorization: Authorization, pull=None, _plan=None) -> EvidenceRequest:
         require(phase in set(Phase), "Unknown validation phase")
         if self.candidate is not None:
             from .git import value
@@ -215,8 +231,27 @@ class ProjectValidation:
                     and value(self.candidate_root, "symbolic-ref", "HEAD") == self.task.source_ref,
                     "Candidate source changed or phase is not precommit")
         request = CandidateValidationRequest(Operation.VALIDATE, candidate=self.candidate) if self.candidate else Request(Operation.VALIDATE)
-        plan = self.provider.plan(self.task, request)
-        require(self.provider.decide(plan, authorization).effect == Effect.ALLOW,
+        from .personal_product_review import ProductAuthority
+        from .personal_authority import PersonalAuthority
+        if _plan is not None:
+            from .runtime_limits import current_budget
+            require(self.candidate is None and type(self.provider.authority) is ProductAuthority
+                    and type(_plan) is tuple and len(_plan) == 3 and _plan[0] is not None
+                    and _plan[0] is current_budget() and _plan[1] is self.provider
+                    and type(_plan[2]) is Plan and _plan[2].task == self.task and _plan[2].request == request,
+                    "A borrowed personal plan requires its actual owning operation/provider/subject")
+            _plan[0].check()
+            plan = _plan[2]
+        else:
+            plan = self.provider.plan(self.task, request)
+        if self.candidate is None and type(self.provider.authority) in (ProductAuthority, PersonalAuthority):
+            # Personal request() already owns this actual full observation.
+            # A second independent request() still closes the native query;
+            # signed/candidate callers retain their original public decide.
+            decision = self.provider._decide(plan, replace(plan, safety=self.provider._safety(self.task)), authorization)
+        else:
+            decision = self.provider.decide(plan, authorization)
+        require(decision.effect == Effect.ALLOW,
                 "Current exact M3 validation authorization is required")
         subject = policy_subject(plan, self.policy)
         self._verify(self.policy.evidence, "candidate-policy" if self.candidate else "policy", subject)
@@ -315,14 +350,14 @@ class ProjectValidation:
                 found |= state["trigger"] in ("SUBMITTED", "RETURNED")
         return found
 
-    def retained_request(self, current):
+    def retained_request(self, current, *, observation=False):
         """Find one exact, retained unfinished intent; never infer a lost payload."""
         matches = []
         expected = data(current); expected.pop("policy_digest")
         self._unknown_action_exists()  # bounded whole-history schema validation
         for path in self.directory.glob("*.json"):
             state = load_json(safe_path(path))
-            if state["trigger"] not in ("SUBMITTED", "RETURNED"):
+            if state["trigger"] not in ("SUBMITTED", "RETURNED") and not (observation and state['observations'] > 0):
                 continue
             require(state["schema_version"] == 2, "Original action request is unavailable; external reconciliation required")
             original = typed(CandidateEvidenceRequest | EvidenceRequest, state["original_request"])
@@ -408,9 +443,10 @@ class ProjectValidation:
         return cls(request, status, tuple(results), tuple(missing), complete, reason,
                             "project-validation:" + subject)
 
-    def observe(self, phase: Phase, *, authorization: Authorization, pull=None, budget_ms=1000) -> EvidenceGate:
+    def observe(self, phase: Phase, *, authorization: Authorization, pull=None, budget_ms=1000, _plan=None) -> EvidenceGate:
         require(type(budget_ms) is int and 1 <= budget_ms <= 300000, "Invalid observation deadline")
-        request = self.request(phase, authorization=authorization, pull=pull)
+        self._native_observation_stop()
+        request = self.request(phase, authorization=authorization, pull=pull, _plan=_plan)
         return self._observe_request(request, authorization, budget_ms, current=request)
 
     def reobserve(self, original, *, authorization: Authorization, evidence: Attestation, budget_ms=1000):
@@ -421,6 +457,7 @@ class ProjectValidation:
         """
         require(type(original) in (EvidenceRequest, CandidateEvidenceRequest), "Actual retained check request required")
         require(type(budget_ms) is int and 1 <= budget_ms <= 300000, "Invalid observation deadline")
+        self._native_observation_stop()
         current = self.request(original.phase, authorization=authorization, pull=original.pull)
         old, new = data(original), data(current)
         old.pop("policy_digest"); new.pop("policy_digest")
@@ -430,7 +467,27 @@ class ProjectValidation:
         self._verify(evidence, "reobserve", reobservation_subject(original, current, state["action_key"]))
         return self._observe_request(original, authorization, budget_ms, current=current)
 
+    def _native_observation_stop(self):
+        from .project_validation_github import GitHubEvidenceSource,GitHubValidationHTTP
+        if type(self.source) is not GitHubEvidenceSource or type(self.source.transport) is not GitHubValidationHTTP:return
+        from .memory import Memory
+        from .execution_memory import QueuedMemory
+        from .network_http import require_native_read_stop
+        from .storage import atomic
+        memory=getattr(getattr(self.provider.safety,'guard',None),'memory',None)
+        owner=(memory.control/'network-reads'/digest({'validation':str(self.directory)})
+            if isinstance(memory,(Memory,QueuedMemory)) else self.directory)
+        self.source.transport.bind_control(owner)
+        with locked(self.directory):
+            for path in self.directory.glob('*.json'):
+                state=load_json(path);self._validate_state(state)
+                if state['inflight']:
+                    require_native_read_stop(self.source.transport.control,required=True)
+                    state['inflight']=False
+                    atomic(path,encode(state))  # Factual stop only, no cached result or observation refund.
+
     def _observe_request(self, request, authorization, budget_ms, *, current):
+        from .execution_ports import UnconfirmedValidation
         with locked(self.directory):
             state = self._state(request)
             if state["observations"] >= self.maximum_observations:
@@ -456,6 +513,8 @@ class ProjectValidation:
                     state["trigger"] = "RECONCILED"
                     state["reconciliation"] = {"request": state["request"], "action_key": state["action_key"],
                         "observation": state["last_digest"], "observed_at": observed.observed_at}
+            except UnconfirmedValidation:
+                raise  # Retain original inflight ownership; no follow-up observation.
             except (ADPError, OSError, ValueError, TypeError, KeyError, AttributeError):
                 gate = self._unknown(request, "UNVERIFIED_OR_UNAVAILABLE_PROJECT_EVIDENCE")
             state["inflight"] = False
@@ -500,7 +559,10 @@ class ProjectValidation:
                         "Source or authority changed before requesting project action")
                 self._reserved_action()
                 action.request(request, self.policy.action_id, key)
-            except (ADPError, OSError):
+            except (ADPError, OSError) as error:
+                from .execution_ports import UnconfirmedValidation
+                if isinstance(error, UnconfirmedValidation):
+                    raise
                 return "UNKNOWN_DELIVERY_REOBSERVE"
             state["trigger"] = "RETURNED"
             self._write(request, state)

@@ -103,3 +103,11 @@ It preserves per-Issue windows and requires an already local exact merged base.
 Its code and evidence need fresh independent review and operator integration.
 Genuine M8, managed upgrade,
 pilot mutation, release and deployment remain NOTRUN/unauthorized.
+
+Issue #121 integrates the accepted B/C/D/E engineering contracts in existing
+setup, CI, continuation, cancellation/handoff, acceptance/history/NEXT and status
+consumers. Its [consumer inventory](operations/LIFECYCLE_RECOVERY.md) describes the
+scoped implementation and evidence boundaries. REVIEW_READY is an operator
+review gate, not issue closure, main/release acceptance or authority to start
+#122. Final composed first-PR/package qualification remains assigned to #122;
+full #58 and all live pilot/installation/release actions remain deferred.

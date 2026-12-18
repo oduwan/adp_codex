@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from .errors import ADPError
-from .git import git, value
+from .git import git
 from .schema import require
 
 MAX_OBJECTS = 512
@@ -110,42 +110,104 @@ def tree_payload(raw: bytes) -> dict:
     return {"tree": entries}
 
 
-def closure(root: Path, revision: str, known_commit: Callable[[str], bool], *, git_reader=None) -> tuple[ObjectPayload, ...]:
-    """Preflight the entire missing closure before any object POST is possible."""
+def closure(root: Path, revision: str, known_commit: Callable[[str], bool], *, git_reader=None, check=None) -> tuple[ObjectPayload, ...]:
+    """Preflight first, then omit only complete, positively known snapshots.
+
+    All operands live in this call only. Optional snapshot proof shares the
+    original IO/object envelope; unsupported proof returns the preflighted full
+    upload, never partial presence. It does not traverse known parent history.
+    """
     oid(revision)
-    def text(*args):
-        return git_reader(*args).decode("utf-8", "strict").strip() if git_reader is not None else value(root, *args)
-    require(text("rev-parse", "--show-object-format") == "sha1", "UNSUPPORTED_ATOMIC_REF: SHA1 repository required")
-    result, visited, commits, total = [], set(), 0, 0
-    def visit(sha, kind, depth):
+    def read(*args, **kwargs):
+        if check is not None:
+            check()
+        return git_reader(*args, **kwargs) if git_reader is not None else git(root, *args, **kwargs)
+    require(read("rev-parse", "--show-object-format").strip() == b"sha1", "UNSUPPORTED_ATOMIC_REF: SHA1 repository required")
+    configuration = read("config", "--null", "--list", limit=65536)
+    require(not any(b"partialclone" in row.lower().partition(b"\n")[0]
+                    or row.lower().partition(b"\n")[0].endswith(b".promisor") for row in configuration.split(b"\0")),
+            "UNSUPPORTED_ATOMIC_REF: promisor object reads are not permitted")
+    result, kinds, loaded, known, commits, total = [], {}, {}, [], 0, 0
+
+    def load(sha, kind, depth, *, optional=False):
         nonlocal commits, total
+        if check is not None:
+            check()
         oid(sha)
-        if sha in visited:
-            return
-        require(depth <= MAX_DEPTH and len(visited) < MAX_OBJECTS, "UNSUPPORTED_ATOMIC_REF: object closure bounds")
-        visited.add(sha)
-        if kind == "commit" and known_commit(sha):
-            return
-        size = int(text("--no-replace-objects", "cat-file", "-s", sha))
-        require(size <= MAX_OBJECT_BYTES and total + size <= MAX_TOTAL_BYTES, "UNSUPPORTED_ATOMIC_REF: object byte bound")
-        raw = (git_reader("--no-replace-objects", "cat-file", kind, sha, limit=MAX_OBJECT_BYTES) if git_reader is not None
-               else git(root, "--no-replace-objects", "cat-file", kind, sha, limit=MAX_OBJECT_BYTES))
+        require(kind in ("commit", "tree", "blob") and kinds.get(sha, kind) == kind,
+                "UNSUPPORTED_ATOMIC_REF: conflicting object type")
+        fits = depth <= MAX_DEPTH and (sha in kinds or len(kinds) < MAX_OBJECTS)
+        if not fits and optional:
+            return None
+        require(fits, "UNSUPPORTED_ATOMIC_REF: object closure bounds")
+        kinds[sha] = kind
+        if sha in loaded:
+            return loaded[sha]
+        if kind == "commit" and commits >= MAX_COMMITS and optional:
+            return None
+        require(kind != "commit" or commits < MAX_COMMITS, "UNSUPPORTED_ATOMIC_REF: commit closure bound")
+        size = int(read("--no-replace-objects", "cat-file", "-s", sha))
+        fits = 0 <= size <= MAX_OBJECT_BYTES and total + size <= MAX_TOTAL_BYTES
+        if not fits and optional:
+            return None
+        require(fits, "UNSUPPORTED_ATOMIC_REF: object byte bound")
+        raw = read("--no-replace-objects", "cat-file", kind, sha, limit=MAX_OBJECT_BYTES)
+        require(len(raw) == size, "UNSUPPORTED_ATOMIC_REF: object size changed")
         require(object_oid(kind, raw) == sha, "UNSUPPORTED_ATOMIC_REF: object identity changed")
         total += len(raw)
+        commits += kind == "commit"
+        # Only pure representability failures are optional. Reader, identity,
+        # provenance, budget and cancellation failures above always escape.
+        try:
+            payload = (commit_payload(raw) if kind == "commit" else tree_payload(raw) if kind == "tree"
+                       else {"content": base64.b64encode(raw).decode("ascii"), "encoding": "base64"})
+        except ADPError:
+            if optional:
+                return None
+            raise
+        loaded[sha] = ObjectPayload(sha, kind, payload)
+        return loaded[sha]
+
+    def visit(sha, kind, depth):
+        oid(sha)
+        if sha in kinds:
+            require(kinds[sha] == kind, "UNSUPPORTED_ATOMIC_REF: conflicting object type")
+            return
+        require(depth <= MAX_DEPTH and len(kinds) < MAX_OBJECTS, "UNSUPPORTED_ATOMIC_REF: object closure bounds")
+        kinds[sha] = kind
         if kind == "commit":
-            commits += 1
-            require(commits <= MAX_COMMITS, "UNSUPPORTED_ATOMIC_REF: commit closure bound")
-            payload = commit_payload(raw)
-            for parent in payload["parents"]:
+            present = known_commit(sha)
+            require(type(present) is bool, "UNKNOWN: positive commit observation required")
+            if present:
+                known.append((sha, depth))
+                return
+        item = load(sha, kind, depth)
+        if kind == "commit":
+            for parent in item.payload["parents"]:
                 visit(parent, "commit", depth + 1)
-            visit(payload["tree"], "tree", depth + 1)
+            visit(item.payload["tree"], "tree", depth + 1)
         elif kind == "tree":
-            payload = tree_payload(raw)
-            for entry in payload["tree"]:
+            for entry in item.payload["tree"]:
                 visit(entry["sha"], entry["type"], depth + 1)
-        else:
-            require(kind == "blob", "UNSUPPORTED_ATOMIC_REF: unsupported object")
-            payload = {"content": base64.b64encode(raw).decode("ascii"), "encoding": "base64"}
-        result.append(ObjectPayload(sha, kind, payload))
+        result.append(item)
+
     visit(revision, "commit", 0)
-    return tuple(result)
+    if not result or not known or read("rev-parse", "--is-shallow-repository").strip() != b"false":
+        return tuple(result)
+
+    def prove(sha, kind, depth, reachable):
+        item = load(sha, kind, depth, optional=True)
+        if item is None:
+            return False
+        if sha in reachable:
+            return True
+        reachable.add(sha)
+        if kind == "commit":
+            return prove(item.payload["tree"], "tree", depth + 1, reachable)
+        return kind == "blob" or all(prove(e["sha"], e["type"], depth + 1, reachable) for e in item.payload["tree"])
+
+    reachable = set()
+    for sha, depth in known:
+        if not prove(sha, "commit", depth, reachable):
+            return tuple(result)  # No partial known graph can establish presence.
+    return tuple(item for item in result if item.oid not in reachable)

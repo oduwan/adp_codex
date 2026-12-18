@@ -13,7 +13,7 @@ from .memory import Memory
 from .operator_evidence import OperatorEvidence
 from .operator_profile import private_file
 from .schema import encode, fields, require, string
-from .storage import atomic, locked, temporary_slot
+from .storage import atomic, locked, mkdir_private, temporary_slot
 import os
 import stat
 
@@ -57,10 +57,16 @@ def verify_enrollment(profile):
 
 def status(profile, *, bound_memory: Memory | None = None, recovery=False):
     profile.live()
-    reader=bound_memory or Memory(profile.memory_config())
-    memory=reader.inspect(recovery=True) if recovery else reader.inspect()
+    reader=bound_memory or profile.memory()
+    memory=reader.inspect()
     state=memory.get('state',{})
     execution=state.get('execution',{})
+    from .guard import ProgressGuard
+    remaining = {t['id']:ProgressGuard.remaining(state,t) for t in memory.get('tasks',{}).values()}
+    blockers = [v['mode'] for t in remaining.values() for v in t['requirements'].values() if v['mode'] != 'normal']
+    unresolved = any(a['status'] != 'OBSERVED' and not ProgressGuard(reader).settled_action(a)
+        for a in execution.get('actions',{}).values())
+    if memory['health'] == 'SYNCED':reader._view_boundary(memory)
     # No runtime construction, recovery, lock, discovery, or migration.
     return {'mode':'READ_ONLY','repository_id':profile.repository_id,'delegation':profile.identifier,
         'memory_health':memory['health'],'local_owner':memory.get('local_owner',False),
@@ -68,7 +74,10 @@ def status(profile, *, bound_memory: Memory | None = None, recovery=False):
         'task_stages':{row['id'] if 'id' in row else name:row.get('stage','UNKNOWN') for name,row in execution.get('tasks',{}).items()},
         'enrollment':'MATCHED' if matches_manifest(profile,retained_manifest(profile)) else 'NOT_ENROLLED',
         'execution_liveness':'UNKNOWN','background_work':'UNKNOWN',
-        'next_action':'Use a bounded authorized run/resume; a checkpoint does not prove running workers'}
+        'remaining':remaining, 'retained_guard_dispositions':blockers,
+        'next_action':'RECONCILE_ORIGINAL_EFFECT' if unresolved else 'OPERATOR_DECISION_REQUIRED' if any(m in ('operator','unsafe') for m in blockers)
+            else 'RECONCILE_ORIGINAL_ATTEMPT' if any(m in ('forensic','running') for m in blockers)
+            else 'OBSERVE_CURRENT_ACTION_BOUNDARY; status grants no execution authority'}
 
 
 @dataclass(frozen=True)
@@ -152,16 +161,12 @@ def setup(profile, *, authorized=False, expected_preview: PreviewBinding | None 
     require(authorized and profile.delegation['allow_setup'],'Explicit memory-write authority and project setup delegation required')
     require(profile.trust.read(profile.path, 'profile', profile.repository_id).fingerprint == profile.fingerprint,
             'Setup requires the persisted, verified operator profile')
-    cfg=profile.memory_config()
-    if expected_preview is not None:
-        require(type(bound_memory) is Memory and bound_memory.config == cfg
-                and bound_memory.control == Memory(cfg).control and bound_memory.pinned_local_remote is not None,
-                'Guided setup requires the approved local memory destination')
+    memory=profile.memory()
+    if bound_memory is not None:
+        require(type(bound_memory) is Memory and
+                (bound_memory.directory, bound_memory.repository_id, bound_memory.ref, bound_memory.author) ==
+                (memory.directory, memory.repository_id, memory.ref, memory.author), 'Guided canonical destination changed')
         memory=bound_memory
-        memory.verify_pinned_remote()
-    else:
-        require(bound_memory is None, 'A pinned memory destination requires guided enrollment')
-        memory=Memory(cfg)
     directory = str(profile.path.parent) if expected_preview is not None else None
     existing = guided_binding(profile)
     require(existing is None or existing==directory,'Use the original guided enrollment and its approved intent')
@@ -205,7 +210,7 @@ def setup(profile, *, authorized=False, expected_preview: PreviewBinding | None 
         for task in profile.tasks:
             require(value(task.workspace,'rev-parse','HEAD')==task.expected_revision,
                 'Enrollment source changed from explicitly selected original revision')
-        profile.state.mkdir(mode=0o700,parents=True,exist_ok=True)
+        mkdir_private(profile.state, parents=True, exist_ok=True)
         with locked(profile.state):
             initial_layout()
             if not path.exists():
@@ -238,11 +243,6 @@ def setup(profile, *, authorized=False, expected_preview: PreviewBinding | None 
         else:
             require(observed['local_owner'],'BLOCKED_OPERATOR: foreign owner requires confirmed-stop handoff')
         profile.live()
-        if memory.inspect()['state']['schema_version']==1: memory.upgrade_guard(authorized=True)
-        journal=ExecutionJournal(memory)
-        journal.upgrade(authorized=True)
-        journal.upgrade_product_flow(authorized=True)
-        journal.upgrade_track(authorized=True)
         profile.live()
     return {'status':'SETUP_COMPLETE','repository_id':profile.repository_id,
         'generation':memory.inspect()['state']['generation'],'execution':'NOT_STARTED',

@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import time
 
-from .config import Config, load_json, remote_identity, safe_path
+from .config import Config, load_json, safe_path
 from .discovery_schema import digest, typed
 from .errors import AuthorityError
 from .execution_privacy import credential_shaped
@@ -143,18 +143,26 @@ class OperatorProfile:
     @property
     def delegation(self): return self.payload['delegation']
 
-    def _current_profile(self):
-        return self.trust.read(self.path, 'profile', self.repository_id)
+    def _current_profile(self, *, current=True):
+        return self.trust.read(self.path, 'profile', self.repository_id, current=current)
 
     def live(self, *, retain=False):
-        current = self._current_profile()
+        return self._validate(retain=retain)
+
+    def factual(self, *, retain=False):
+        """Authenticate the original owner after expiry, never new execution."""
+        return self._validate(retain=retain, factual=True)
+
+    def _validate(self, *, retain=False, factual=False):
+        current = self._current_profile(current=not factual)
         require(current.fingerprint == self.fingerprint, 'Installed delegation changed; re-enroll explicitly')
         revocation = self.trust.read(self.payload['providers']['revocations'], 'revocations', self.repository_id)
         body = revocation.payload
         fields(body, 'repository_id sequence revoked')
         require(type(body['sequence']) is int and body['sequence'] >= 0 and type(body['revoked']) is list
                 and all(type(x) is str for x in body['revoked']), 'Invalid current revocation inventory')
-        require(self.payload['window']['issued_at'] <= self.trust.clock() < self.payload['window']['expires_at'], 'Finite operator window expired')
+        if not factual:
+            require(self.payload['window']['issued_at'] <= self.trust.clock() < self.payload['window']['expires_at'], 'Finite operator window expired')
         watermark=self.state/'revocation.json'
         def compare():
             if watermark.exists():
@@ -173,17 +181,10 @@ class OperatorProfile:
         require(self.identifier not in body['revoked'], 'Project delegation is revoked')
         return revocation
 
-    def memory_config(self):
-        m = self.payload['memory']
-        cfg = Config.discover(Path(m['repo']), remote=m['remote'], repository_id=self.repository_id,
-            branch=m['branch'], storage=Path(m['storage']))
-        require(cfg.root==Path(m['repo']),'Select the actual coordination Git root')
-        endpoint = value(cfg.root, 'remote', 'get-url', cfg.remote)
-        require(remote_identity(endpoint, cfg.root).startswith('file:'),
-                'Accepted network CAS requires a separate local coordination remote')
-        require(value(Path(remote_identity(endpoint, cfg.root)[5:]), 'rev-parse', '--is-bare-repository') == 'true',
-                'Select an existing local bare coordination remote')
-        return cfg
+    def memory(self):
+        from .memory import Memory
+        m = self.payload["memory"]
+        return Memory(Path(m["directory"]), self.repository_id, ref=m["ref"], author=tuple(m["author"]))
 
     def project_config(self, task):
         cfg = Config.discover(task.workspace, remote=self.payload['repository']['remote'], repository_id=self.repository_id)
@@ -214,7 +215,7 @@ def _load_profile(path, trust_path, *, clock=None, retain_revocation=False,recov
         if (profile.state/'revocation.json').exists(): profile.live(retain=True)
         else:
             from .memory import Memory
-            require(recover_initial_setup and Memory(profile.memory_config()).inspect()['health']=='UNINITIALIZED',
+            require(recover_initial_setup and profile.memory().inspect()['health']=='UNINITIALIZED',
                 'Retained revocation history is missing')
             profile.live()
     else: profile.live()
@@ -231,14 +232,20 @@ def _validate_profile(path, trust, raw, *, profile_class=OperatorProfile):
     trust.key(p['authority'], 'automation', rid)
     require(p['authority']!=verified.principal,'Operator delegation cannot be automation self-approval')
     r, m, w, d, providers = (p[k] for k in ('repository', 'memory', 'window', 'delegation', 'providers'))
-    fields(r, 'name node_id database_id remote'); fields(m, 'repo remote branch storage private_state owner')
+    fields(r, 'name node_id database_id remote'); fields(m, 'directory ref author private_state owner backup_repository')
     fields(w, 'id issued_at expires_at maximum_rounds maximum_tasks maximum_parallel')
     fields(d, 'issues operations branches merge_mode merge_methods merge_envelope ticket_envelope allow_setup allow_claim reviews')
     fields(providers, 'policy assessment decisions decision_socket revocations validation credentials')
     from .network_git import GitHubTarget
     require(type(r['database_id']) is int and str(r['database_id']) == rid, 'M4/M1 canonical database identity must match')
     GitHubTarget(rid, r['node_id'], r['database_id'], *r['name'].split('/'), 'validation-only')
-    string(r['remote'], 128); branch(m['branch']); string(m['remote'],128); string(m['owner'],128)
+    string(r['remote'], 128); ref(m['ref']); string(m['owner'],128)
+    require(m['ref'].startswith('refs/heads/'), 'Select one canonical local heads ref')
+    from .git import validate_author
+    require(type(m['author']) is list and len(m['author']) == 2, 'Explicit approved canonical author required')
+    validate_author(*m['author'])
+    from .backup import validate_selection
+    validate_selection(m['backup_repository'])
     require(type(w['id']) is str and len(w['id']) == 64 and all(c in '0123456789abcdef' for c in w['id']), 'Exact finite window identity required')
     require(type(w['issued_at']) is int and type(w['expires_at']) is int and verified.issued_at <= w['issued_at'] < w['expires_at'] <= verified.expires_at,
             'Window cannot extend the signed project delegation')
@@ -285,7 +292,7 @@ def _validate_profile(path, trust, raw, *, profile_class=OperatorProfile):
         require(providers['validation']['mode']=='POST_PR' and all(c.phase==Phase.AFTER_PR for c in checks),
                 'Native GitHub evidence requires a published PR; pre-PR checks need the project evidence source')
     fields(providers['credentials'], 'read cas forge ticket')
-    for k in ('repo','storage','private_state'):
+    for k in ('directory','private_state'):
         string(m[k],4096)
         candidate=Path(m[k])
         require(candidate.is_absolute() and safe_path(candidate)==candidate,'Absolute normalized memory paths required')
@@ -294,8 +301,8 @@ def _validate_profile(path, trust, raw, *, profile_class=OperatorProfile):
     if providers['decision_socket'] is not None: files_to_protect.append(Path(providers['decision_socket']))
     if providers['validation']['path'] is not None: files_to_protect.append(Path(providers['validation']['path']))
     for row,_ in trust._root().values(): files_to_protect.append(Path(row['key_file']))
-    roots = [t.workspace for t in tasks] + [Path(m['repo']),Path(m['storage'])]
-    for configured in [t.workspace for t in tasks]+[Path(m['repo'])]:
+    roots = [t.workspace for t in tasks] + [Path(m['directory'])]
+    for configured in [t.workspace for t in tasks]:
         for entry in git(configured,'-c','core.quotePath=false','worktree','list','--porcelain',limit=65536).splitlines():
             if entry.startswith(b'worktree '):
                 raw=os.fsdecode(entry[9:])
@@ -307,14 +314,13 @@ def _validate_profile(path, trust, raw, *, profile_class=OperatorProfile):
         require(candidate.is_absolute() and safe_path(candidate)==candidate, 'Absolute protected operator paths required')
         require(all(not candidate.is_relative_to(root) and not root.is_relative_to(candidate) for root in roots),
                 'Operator configuration/secrets must be outside product and memory roots')
+    require(all(not Path(m['directory']).is_relative_to(t.workspace) and not t.workspace.is_relative_to(Path(m['directory'])) for t in tasks), 'Keep the canonical namespace outside product worktrees')
     profile=profile_class(path,verified,trust,rid,tuple(tasks),checks)
-    cfg=profile.memory_config()
-    commons=[Path(value(cfg.root,'rev-parse','--path-format=absolute','--git-common-dir')),
-        Path(remote_identity(value(cfg.root,'remote','get-url',cfg.remote),cfg.root)[5:])]
-    commons.extend(Path(value(t.workspace,'rev-parse','--path-format=absolute','--git-common-dir')) for t in tasks)
+    commons=[Path(value(t.workspace,'rev-parse','--path-format=absolute','--git-common-dir')) for t in tasks]
+    require(all(not Path(m['directory']).is_relative_to(common) and not common.is_relative_to(Path(m['directory'])) for common in commons), 'Keep canonical state outside product Git administration')
     require(all(not candidate.is_relative_to(common) and not common.is_relative_to(candidate)
         for candidate in [path,trust.path,*files_to_protect,profile.state] for common in commons),
-        'Keep operator authority outside all Git administration and coordination remotes')
+        'Keep operator authority outside product Git administration')
     require(all(not profile.state.is_relative_to(candidate.parent) and not candidate.is_relative_to(profile.state)
         for candidate in [path,trust.path,*files_to_protect]), 'Keep authentication/provider roots separate from private execution evidence')
     for task in tasks: profile.project_config(task)

@@ -12,7 +12,7 @@ from .discovery_schema import digest
 from .guard_types import Attestation
 from .operator_profile import private_file, Verified
 from .schema import encode, fields, require
-from .storage import locked, sync_directory
+from .storage import locked, mkdir_private, sync_directory
 
 PREFIX = 'operator-proof:'
 SOURCE = 'operator-source:'
@@ -29,7 +29,7 @@ class OperatorEvidence:
         self.directory = safe_path(profile.state / 'authority')
 
     def prepare(self):
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        mkdir_private(self.directory, parents=True, exist_ok=True)
         self._check()
 
     def _check(self):
@@ -104,7 +104,9 @@ class OperatorEvidence:
 
     def verify(self, evidence, *, purpose, subject):
         try:
-            self.profile.live()
+            if purpose == 'settlement' or purpose in ('task-clock/charge','task-clock/recover','task-clock/wait'):
+                self.profile.factual()
+            else:self.profile.live()
             require(type(evidence) is Attestation and evidence.subject==subject,'Operator proof subject differs')
             body=self.read(evidence.reference)
             fields(body,'schema_version repository_id profile_id profile_digest issuer principal purpose subject provenance binding signature')

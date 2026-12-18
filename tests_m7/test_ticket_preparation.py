@@ -33,9 +33,13 @@ class TicketPreparationTests(unittest.TestCase):
         self.assertEqual(p.archive.original(p.reference).issue, p.snapshot.issues[0])
         self.assertEqual(p.archive.freeze(p.snapshot, p.original.issue.identity), p.reference)
         updated = replace(p.snapshot, issues=(replace(p.original.issue, body="Rewritten acceptance", revision="a" * 64),))
-        with self.assertRaisesRegex(ADPError, "already frozen"):
-            p.archive.freeze(updated, p.original.issue.identity)
+        version = p.archive.freeze(updated, p.original.issue.identity)
+        self.assertNotEqual(version, p.reference)
+        self.assertEqual(p.archive.original(version).issue, updated.issues[0])
+        self.assertEqual(p.archive.frozen_reference(p.original.issue.identity), p.reference)
         self.assertEqual(p.archive.original(p.reference), p.original)
+        p.adapter.snapshot = updated
+        self.assertNotEqual(p.prepare().status, Status.READY)
 
     def test_distinct_project_profiles_preserved_without_adp_conventions(self):
         second = self.root / "other"
@@ -65,6 +69,30 @@ class TicketPreparationTests(unittest.TestCase):
             review = replace(review, evidence=p.authority.receipt(
                 preparation_subject(p.original, p.scope, p.proposal, review, track), "ticket/preparation", actor))
             self.assertEqual(p.prepare(review=review).status, Status.BLOCKED_OPERATOR)
+
+    def test_referenced_decision_author_cannot_approve_scope_or_preparation(self):
+        from adp.discovery_schema import contract_digest
+        from adp.discovery_types import Text
+        p, actor = self.project, "governing-decision-author"
+        reference = p.original.issue.url + "#issuecomment-9"
+        issue = replace(p.original.issue, body="Acceptance follows " + reference,
+            comments=(Text("9", "Actual bounded requirement", actor, "now", reference),))
+        issue = replace(issue, revision=contract_digest(issue))
+        p.adapter.snapshot = replace(p.snapshot, issues=(issue,))
+        original_reference = p.archive.freeze(p.adapter.snapshot, issue.identity)
+        p.original = p.archive.original(original_reference)
+        scope = replace(p.scope, original_reference=original_reference, evidence=None)
+        proposal = replace(p.proposal, original_reference=original_reference, expected_issue_revision=issue.revision)
+        own = replace(scope, evidence=p.authority.receipt(original_scope_subject(scope), "ticket/original-scope", actor))
+        self.assertEqual(p.prepare(scope=own, proposal=proposal).status, Status.BLOCKED_OPERATOR)
+        independent = replace(scope, evidence=p.authority.receipt(original_scope_subject(scope), "ticket/original-scope"))
+        reviews = p.ready_reviews(scope=independent)
+        track = p.preparer.observe(reviews=reviews)
+        review = PreparationReview("ticket-preparer", 90, 200)
+        review = replace(review, evidence=p.authority.receipt(
+            preparation_subject(p.original, independent, proposal, review, track), "ticket/preparation", actor))
+        self.assertEqual(p.prepare(scope=independent, proposal=proposal, review=review, readiness_reviews=reviews).status,
+            Status.BLOCKED_OPERATOR)
 
     def test_extra_product_feature_needs_specific_external_approval(self):
         p = self.project

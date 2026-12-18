@@ -24,6 +24,11 @@ class PersonalCLITests(PersonalFixture):
         args.authorize_memory_write = True
         applied, status = run(args, transport=self.transport, clock=lambda: self.now)
         self.assertEqual((applied["status"], status), ("ENROLLED", 0))
+        from adp.personal_storage import read_private
+        self.assertIsNone(applied["plan"])
+        self.assertEqual(applied["approval"], direct["approval"])
+        self.assertEqual(read_private(self.directory / "personal.json")["plan"], direct["plan"])
+        self.assertEqual(applied["result"]["source"], direct["plan"]["checkout"]["head"])
         status_args = self.arguments(("codex",), "status", ("--personal", "--directory", str(self.directory)))
         before = snapshot(self.base)
         result, status = run(status_args, clock=lambda: self.now)

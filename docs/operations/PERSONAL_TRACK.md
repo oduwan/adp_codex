@@ -1,5 +1,67 @@
 # Personal native Issue track — M10-C
 
+## Task and track lifecycles (#170, contract #149 R11)
+
+INIT and NEXT assess current eligibility, direct dependency identities, existing
+immutable COMPLETE facts, current base, settlement and the required REPORT.
+Accepted work is authoritative history. Missing or conflicting required facts
+stop this planning boundary; forge closure alone is insufficient. External or
+unresolved prerequisites retain independent readiness assessment at admission.
+Track status and NEXT never reopen accepted feature worktrees or requalify their
+Workers, reviews, CI, PRs or merges. Explicit `audit_accepted()` retains the old
+investigation path without making it an execution gate.
+
+The selected task receives its scope, baseline and dependency context through
+existing admission/NEXT records. Scope, development, validation, review,
+publication, Product, merge, COMPLETE and REPORT operate on that task, including
+previews, dispatch, recovery, nested advance and cold restart. Discovery reads
+its own direct edges without hydrating their targets. Worker prompts consume
+admitted context; they do not refresh dependencies. A changed direct blocker
+returns the existing WORK_CONTRACT_CHANGED boundary without following it.
+Current task source/ref, contract, policy, authority, ownership, conflicts,
+consent, effect settlement and budget checks remain live.
+
+Missing independent Scope preparation permits the selected Scope role. A current
+verified adverse selected disposition instead returns
+`CURRENT_READINESS_REASSESSMENT_REQUIRED` before new Workers or effects, at INIT,
+NEXT and task dispatch. Provider inputs during a task contain only that task;
+unrelated or unverified rows are not supplied as authenticated Worker facts.
+Inferred BLOCKED_BY, DUPLICATE_OF and SUPERSEDED_BY remain unresolved until the
+existing exact inference dismissal or applicable confirmation resolves them.
+Generic Scope PASS cannot resolve an inference, including after a permitted
+pre-Scope contract edit. Confirmation outside the admitted dependency context
+returns `WORK_CONTRACT_CHANGED` for a new track decision without target reads.
+Confirmed dependencies may use the same immutable COMPLETE identities as native
+edges, even when the predecessor is absent from current discovery. NEXT retains
+the signed confirmation; Scope obtains any missing direct context from the
+existing admission completion's packet and exact original, without predecessor
+reads or requalification. Missing facts and conflicting identities still stop.
+
+Existing admission records and Scope bundles mark the verified readiness rows
+with `readiness_review_version: 1`; cold task execution reuses those facts.
+Unmarked legacy rows require local authentication at the original observation
+time before presentation. No predecessor qualification or validity extension is
+implied, and an unverifiable presentation row cannot resolve an inference.
+A retained pre-correction READY packet also stops if its selected relationships
+remain unresolved; an authoritative COMPLETE fact remains terminal.
+
+COMPLETE qualifies the current result once and writes the existing immutable
+receipt. Re-entry consumes it. REPORT keeps R10's informational receipt path;
+NEXT still requires its settled original report and safe ownership transfer.
+The existing receipt, child admission and NEXT completion digests are reused.
+No second ledger, automatic invalidation, retry policy or increased limit is
+introduced. These rules supersede historical dependency requalification below.
+
+
+[#101 current-work semantics](CURRENT_WORK_CONTRACT.md) replace frozen-Issue equality. Exact original witnesses, results, effects and costs remain immutable.
+
+GitHub CI is optional for new personal enrollments unless `github_ci=true` was
+approved. See the [CI selection contract](PERSONAL_ENROLLMENT.md): omitted/false
+uses NOT_REQUIRED without observation or charges, never PASS. Native restrictions,
+local tests and independent acceptance remain binding. The CI steps below apply
+only when required; historical results retain their original approved policy.
+
+
 Issue #42 adds an explicitly selected finite composition of M4 discovery,
 TicketPreparer, personal publication/product flow and unchanged per-Issue
 M1/M2 histories. This candidate needs independent exact-revision review and
@@ -8,17 +70,20 @@ operator integration. Genuine M8 qualification remains **NOTRUN**.
 ## Supported envelope
 
 Use one owned GitHub.com repository, a clean default-branch source and isolated
-feature worktrees. Select at most eight existing original Issues before the
-first original Reviewer. Native dependencies must stay in that complete observed
-inventory. Freeze every original identity/version/body before development.
+feature worktrees. Approve a bounded current repository selector before the first Scope Reviewer: optional
+native milestone, all configured membership labels, and NUMBER order or an
+explicit ordered priority-label mapping. Issue number and stable identity break
+ties; an unlabelled member follows configured priorities. At most eight distinct
+Issues may be admitted (`--maximum-tasks`, 1..8); discovery does not grant their
+execution. Initial `--track-issue` numbers retain witnesses, not future membership.
+New/removed members and priority edits refresh the ready set. Out-of-selector
+native prerequisites are observed and assessed but never silently executed. Retain the exact version actually supplied to each judgment or action; current work follows GitHub relevance.
 Issue text, credentials, closure, a local draft or green CI alone grants neither
 completion nor permission to admit a successor. UNKNOWN/403 is not absence.
 
 Each Issue retains its original one-task/one-round/one-context-at-a-time window,
 role limits, M1 owner and M2 counters. This is an evidence index over canonical
-histories, not another authoritative READY/DONE database. Old personal v1
-enrollment/run and signed-provider behavior remain available without selecting a
-track. No portable-memory or Progress Guard schema migration is introduced.
+histories, not another authoritative READY/DONE database. Old personal enrollments remain readable history; prospective work uses enrollment/run format 3. Signed-provider behavior remains separately selected. Track index format 2 and prospective registration view 3 record the selector; old frozen tracks remain historical evidence and need fresh isolated enrollment for this route. No portable-memory or Progress Guard schema migration is introduced.
 
 The exact currently observed native merged base **must already be present in
 the selected owned local source**. ADP does not fetch/import objects. A missing
@@ -38,7 +103,13 @@ No installation or runtime execution follows from discovering a capability.
 1. Perform the existing personal `plan`/`apply`. Before its first `run`, use
    `track-preview --track-issue 1 --track-issue 2 --track-issue 3`, then separately
    confirm `track-enroll` with those same choices, the returned `--reviewed`
-   token and `--authorize-memory-write`. This freezes originals only.
+   token and `--authorize-memory-write`. Supply identical selector options, e.g.
+   `--milestone 1 --label implementation --priority-label priority:high
+   --priority-label priority:low --maximum-tasks 3`. Use `--context-id NODE_ID`
+   for an explicitly contextual umbrella. Hierarchy never invents dependency
+   edges; a parent with independently assessed distinct own work can execute.
+   Unsupported Projects/prose order is a configuration limitation. This records
+   policy and initial witnesses only, with no Worker.
 2. Use the accepted separate `preview`/`run`, publication, PR/check/product-review
    and merge approvals from [the one-Issue protocol](PERSONAL_PRODUCT.md).
    The actual original Reviewer additionally assesses the complete frozen
@@ -54,8 +125,8 @@ No installation or runtime execution follows from discovering a capability.
    fabricate an independent review/check. A waiting/manual/unqualified merge
    cannot complete a dependency.
 4. Inspect `track-status`. It shows actual M4 readiness separately from native
-   blockers, historical accepted completion with current merge verification,
-   the unique next original needing scope/window approval, or honest blockers.
+   blockers, recorded accepted completion facts,
+   the first eligible current Issue in configured order, or its concrete blocker.
    Unreviewed work remains NEEDS_SPEC; no fresh READY judgment is invented.
 5. When reporting is explicitly permitted, use `report-preview`, inspect its
    exact factual product body and obtain separate consent for `report --reviewed
@@ -66,12 +137,24 @@ No installation or runtime execution follows from discovering a capability.
    `next-preview --next-issue 2 --path ORIGINAL_REQUIRED_PATH` with the actual
    project branch/message/check choices and `--seconds` window. Separately
    confirm `next` with identical choices, `--reviewed TOKEN --setup-approved
-   SETUP_TOKEN --authorize-memory-write`. It releases the reconciled completed
+   SETUP_TOKEN --authorize-memory-write`. It releases the reconciled settled
    previous owner and enrolls exactly this distinct original scope/window.
    It starts no worker. Use the returned private directory for a newly approved
    `preview`/`run`; its original Reviewer must still obtain READY admission.
-   Repeat only after the next actual accepted completion. The track is COMPLETE
-   only when every selected original has the complete accepted conjunction.
+   An explicitly approved `preview --for-operation cancel` / `cancel` (or
+   `supersede`) can settle the owning attempt without acceptance. Original
+   Workers must be stopped/accounted, effects and local transitions settled,
+   and actual Guard conditions satisfied. A dependent stays blocked; unrelated
+   current work can receive NEXT. No terminal Guard or uncertain effect is bypassed.
+   NEXT retains exact setup/owner transfer and starts no successor Worker.
+   The current selected executable work is COMPLETE only with actual acceptance.
+
+The ordinary next-preview and next CLI paths construct the existing bounded
+native and check readers explicitly. NEXT does not need Product construction:
+a legitimately cancelled/superseded predecessor can have no Product record.
+Required CI uses its current reader; CI-off does not observe native check
+identity. Current eligibility/base, exact separate setup/operation consent and
+owner transfer remain mandatory; no successor Worker is launched by enrollment.
 
 The project owns checks, languages, toolchains, CI and execution security.
 ADP observes its actual prescribed evidence through #21, never creates a runner,
@@ -79,14 +162,10 @@ dispatches a workflow or substitutes a synthetic result. NOT_REQUIRED records
 verified absence/interpretation, never a zero-test PASS. Ordinary failures and
 review rejection remain same-ticket feedback within the original finite bounds.
 Separate next-window approval cannot renew the previous Issue's budget.
-Publication preflight still runs complete current M4 discovery and actual
-accepted prerequisite verification. Its exact raw observations for every selected
-original (including native dependency pages) are bound into publication consent.
-Both existing pre-upload/pre-CAS callbacks reobserve those complete targeted maps
-and actual accepted prerequisite receipts. This avoids repeating whole-repository
-inventories inside the unchanged 45-second/128-request batch; the raw-map limit
-also stays81. No stale snapshot is called current and no cached READY grants a
-push. Standalone enrollment keeps its single-original map and prerequisite refusal.
+Publication preflight, pre-upload and pre-CAS callbacks observe the selected
+task only. Accepted dependency context stays in its original admission records.
+Exact effect identity, source/CAS, current policy, owner and limits remain
+binding. Standalone enrollment still requires actual prerequisite acceptance.
 Each object authorization obtains a fresh actual M1 observation. Its generation
 and review seals use that same checkpoint within the call, rather than repeat
 the same inspection. It is never retained for another object or callback; the
@@ -127,14 +206,42 @@ track binding and its immutable snapshot are retained while setup is PREPARED,
 before the successor can become ENROLLED. Even an independent successor without
 native prerequisites cannot fall back to standalone execution after a crash.
 
-Reporting reuses the actual M7 forge, M3 REPORT decision, original M2 guard,
-durable canonical intent and exclusive one-use dispatch. One stable per-product
-iteration key admits at most one comment. Missing acknowledgement reconciles to
-the exact target/account/comment ID/body/marker only. Absent-after-attempt,
-duplicates, partial inventory, foreign authors or changed bodies remain UNKNOWN;
-never POST again blindly. `report-status` observes; it does not manufacture guard
-accounting. The exact own comment's additive metadata is reconciled privately;
-unrelated source/version/native-edge/comment changes still stop admission.
+REPORT is deterministic informational publication of the stored accepted COMPLETE
+receipt (#167). It reads that receipt and the selected task identity directly;
+its source, merge, checks and review claims describe the accepted historical
+result. It does not replay `accepted()`, Workers/runtime, Product/CI, original
+discovery, checkout/feature availability, governance or developer M3 policy.
+The preview, direct CLI, accepted-result advance, final callback and reconciliation
+share this path. COMPLETE and ordinary NEXT keep their existing qualifications.
+
+Reporting retains explicit operator REPORT/material consent, the actual M7 forge,
+original M2 guard, durable canonical intent and exclusive one-use dispatch. The
+transport callback checks its own in-flight marker and exact late Memory, permit,
+credential and finite budget. The successful path reads repository identity,
+posts once, reads the acknowledged comment ID directly, then retains the selected
+Issue identity witness. These four calls are informational-write provenance.
+A cold native REPORT command first uses one bounded `/user` GET to initialize
+the existing supervised credential binding and verify the selected account;
+a warm preview performs no HTTP. Separate preview/apply commands each have a
+cold transport, so each adds that one GET. Cold uncertainty can use the existing
+bounded exact marker inventory. Partial/duplicate/foreign or unknown-after-attempt observations
+remain UNKNOWN, never evidence for a blind retry.
+
+Ordinary composed advance consumes this accepted-result REPORT view without
+development-policy `facts`. Fresh nonrecoverable/accounting-episode REPORT
+advance carries the existing timed REPORT consent in its composed approval so
+apply reconstructs the approved issued time, expiry and nonce. The outer digest
+still binds the exact selection and inner approval; changed target, body,
+completion or credential refuses. Retained REPORT attempts keep their existing
+material and composed approval format. No new consent ledger is involved.
+
+Legacy `report.json` material/approval and canonical attempts remain unchanged.
+An authenticated confirmed-stopped known-absent predecessor may admit one eligible
+physical successor of the same stable logical step under current authority and
+remaining limits. An already authenticated existing comment is adopted without
+another POST. Factual settlement neither accepts a product nor replenishes time,
+attempts or roles; an exhausted allowance continues to block dispatch. No new
+ledger, schema migration, approval mechanism or timeout policy is introduced.
 
 Native merge remains HEAD_ATOMIC_BASE_OBSERVED, not atomic-base merge. Draft
 readiness remains a separately authorized external action. Automatic merge
@@ -156,3 +263,84 @@ from all 577 accepted tests and the existing installation denominator. API and
 worker fixtures are synthetic. Exact source, observed failures, both Python
 versions, CI and actual independent review evidence belong to Issue #42/its Draft
 PR; historical #41 initial-publication ERROR remains UNKNOWN and unchanged.
+
+## Current storage cutover
+
+Current personal plans use version2 and actual single-store namespace selectors.
+Completion, REPORT and NEXT retain their semantic receipt/authority boundaries
+while sharing the current canonical reader. No old storage/plan import or owner
+renewal is supported. The inventories above remain historical source evidence;
+current focused controls use `CURRENT_CORE_TEST_INVENTORY.json`. Optional export
+is limited to the actual new PR/completion hooks described in
+[the current M1 integration contract](CURRENT_M1_INTEGRATION.md). D4 is NOT_RELEASED.
+
+## External completion and observation ownership
+
+A historical closed unmerged PR remains evidence and does not ban admission.
+A retained owned operation reuses its exact PR identity. Active conflicting or
+unverified linked work requires `ACTIVE_PR_RECONCILIATION_REQUIRED`; a merged
+link does not independently prove acceptance.
+
+For externally/manual completed dependencies, pass the existing authenticated
+M4 provider as `PersonalCoordinator(..., readiness=providers,
+readiness_authority=authority)` (also accepted by ProductCoordinator). Its
+`reviews((snapshot,))` supplies typed current ReadinessReview claims; the existing
+ReadinessAuthority verifies native product evidence and documented project
+acceptance semantics. No ADP enrollment, REPORT or ADP completion receipt is
+required. A missing provider/review yields
+`EXTERNAL_PREREQUISITE_ASSESSMENT_REQUIRED`; closure alone cannot satisfy it.
+The personal CLI does not offer a self-asserted JSON approval. The existing
+signed-provider API remains the independent assessment route.
+
+Discovery keeps inventory identity and required native selector/order fields;
+task execution hydrates only the selected task. Track planning stops hydration at accepted completion identities. Denied unrelated
+comment/timeline endpoints are not requested. Missing required identity,
+membership/order or dependency observations remain blockers under unchanged
+10s/request, 150s/operation and 128-request limits. Overlarge required scopes
+must be narrowed; no silent truncation or larger budget is supplied.
+
+NEXT consent binds selector, current membership/order, chosen semantic contract,
+necessary dependency/native context, existing semantic setup approval, settled
+predecessor proof and owner/source checkpoint. Raw snapshots and original bytes
+remain provenance. Incidental metadata does not change consent; a changed next
+eligible Issue, current requirements or required completion digest invalidates the exact intent. Later changes to accepted product evidence do not revoke its fact.
+Fresh review evidence is reverified at apply and dispatch; frozen proof is never
+an authority cache. Reconnection rebuilds the current view from GitHub and
+retains all admitted identities, original witnesses, results and charges.
+
+Registration consent (prospective view version 3) uses the same selector/current
+work projection as NEXT. It binds the explicit initial witnessed identities and
+open states, selector membership/order and finite task cap, the current task and
+necessary observed contract context, plus the original setup/source/owner/window
+approval and M1 checkpoint. A future task timestamp, unrelated discussion or
+future body that is not governing current work does not require fresh consent.
+Current governing requirements, identity/scope, policy, source, authority or
+checkpoint changes still refuse the old operation.
+
+The full raw snapshot remains immutable provenance. After an interrupted
+registration, a current equivalent decision can finish the same attachment using
+that retained raw snapshot and approval, without duplicate enrollment or Worker
+execution. A replay of an already attached registration checks its exact stored
+approval, selector and original witnessed numbers; subsequently admitted tasks
+do not replace that original selection record. The replay grants no new work or
+freshness authority. Historical version 1/2 evidence keeps its original verifier;
+an interrupted older-format registration needs a fresh isolated enrollment,
+without rewriting retained pilot evidence or resetting accounting.
+
+NEXT uses existing planner eligibility and selector ordering. A complete native
+cycle blocks that component and its dependants; it does not veto an independent
+scope proposal. An unresolved earlier competing task can change which task
+comes first, so its required graph/current evidence must be resolved. Existing
+positive dependency/cycle facts can prove an earlier task ineligible without
+requiring its unrelated context. Later unrelated context is outside this
+choice. Native authentication/rate stops remain global; no incomplete read is
+converted to acceptance. Cancellation stays NOT_ACCEPTED, Scope preparation
+stays NEEDS_SPEC until independent review, and NEXT never starts a Worker.
+
+
+Prospective H4 COMPLETE uses a durable current material acceptance decision.
+Clock-only accounting and authentic explicit H2 reset ancestry preserve the exact
+accepted receipt and all nonclock work evidence. Ordinary NEXT requires settled
+REPORT as well as acceptance; delayed approval preserves the original selected
+child/setup, and repeated NEXT observes that child without execution or refill.
+See the [H4 consumer protocol](LIFECYCLE_RECOVERY.md#h4-personal-lifecycle-consumer-integration).

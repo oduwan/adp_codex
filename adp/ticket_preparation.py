@@ -14,14 +14,14 @@ from pathlib import Path
 from .config import safe_path
 from .discovery import DependencyPlanner
 from .discovery_schema import (compact, digest, exact, json_value, key, text, typed,
-    validate_identity, validate_issue, validate_repository, validate_snapshot)
+    validate_identity, validate_issue, validate_repository, validate_snapshot, contract_authors)
 from .discovery_types import Identity, Status
 from .execution_privacy import credential_shaped
 from .guard_types import Attestation, data
 from .policy import PolicyProvider
 from .policy_schema import product_path
 from .schema import KEY, encode, integer, require, string
-from .storage import atomic, locked
+from .storage import atomic, locked, mkdir_private
 from .ticket_types import (ChangeKind, Clause, CodexPacket, OriginalScope, OriginalTicket,
     PreparationResult, PreparationReview, Proposal, ScopeAdditionApproval)
 
@@ -115,7 +115,7 @@ class TicketArchive:
             root = safe_path(root)
             require(not self.directory.is_relative_to(root) and not root.is_relative_to(self.directory),
                     "Ticket evidence must be outside product and memory roots")
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        mkdir_private(self.directory, parents=True, exist_ok=True)
         self._directory()
 
     def _directory(self):
@@ -129,7 +129,17 @@ class TicketArchive:
         require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid()
                 and stat.S_IMODE(info.st_mode) == 0o600 and info.st_size <= MAX_ARTIFACT,
                 "Unsafe private ticket artifact")
-        return path.read_bytes()
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            actual = os.fstat(fd)
+            require(stat.S_ISREG(actual.st_mode) and actual.st_nlink == 1 and actual.st_uid == os.geteuid()
+                    and stat.S_IMODE(actual.st_mode) == 0o600 and actual.st_size <= MAX_ARTIFACT,
+                    "Unsafe opened private ticket artifact")
+            raw = os.read(fd, MAX_ARTIFACT + 1)
+            require(len(raw) == actual.st_size <= MAX_ARTIFACT, "Truncated or oversized private ticket artifact")
+            return raw
+        finally:
+            os.close(fd)
 
     def _put(self, prefix, value):
         raw = encode(value, MAX_ARTIFACT)
@@ -162,7 +172,7 @@ class TicketArchive:
             baseline = self.directory / ("baseline-" + key(identity) + ".json")
             if baseline.exists():
                 saved = json_value(self._read(baseline), MAX_ARTIFACT)
-                require(saved == value, "Original ticket already frozen; edited scope cannot replace it")
+                require(saved["issue"]["identity"] == value["issue"]["identity"], "Witness identity changed")
             raw = encode(value, MAX_ARTIFACT)
             fingerprint = _hash(value)
             content = self.directory / ("original-" + fingerprint + ".json")
@@ -186,8 +196,15 @@ class TicketArchive:
         validate_issue(original.issue, original.repository)
         integer(original.observed_at)
         baseline = json_value(self._read(self.directory / ("baseline-" + key(original.issue.identity) + ".json")), MAX_ARTIFACT)
-        require(baseline == value, "Original identity baseline differs")
+        require(baseline["issue"]["identity"] == value["issue"]["identity"]
+                and baseline["repository"]["id"] == value["repository"]["id"], "Original identity baseline differs")
         return original
+
+    def reference(self, original):
+        """An exact immutable version, distinct from the first identity witness."""
+        reference = ORIGINAL + _hash(data(original))
+        require(self.original(reference) == original, "Exact task-version witness is unavailable")
+        return reference
 
     def frozen_reference(self, identity: Identity):
         """Read the first observation without replacing it on refresh."""
@@ -321,7 +338,7 @@ class TicketPreparer:
         snapshots = tuple(adapter.discover() for adapter in self.adapters)
         return self.planner.plan(snapshots, reviews=reviews, previous=previous)
 
-    def prepare(self, scope, proposal, review, *, readiness_reviews=(), additions=(), previous=None):
+    def prepare(self, scope, proposal, review, *, readiness_reviews=(), additions=(), previous=None, _admitted=None):
         require(type(scope) is OriginalScope and type(proposal) is Proposal, "Expected typed preparation inputs")
         original = self.archive.original(scope.original_reference)
         clauses, paths, checks, dependencies = validate_proposal(original, scope, proposal)
@@ -330,7 +347,7 @@ class TicketPreparer:
         require(type(review) is PreparationReview, "Independent preparation review required")
         typed(PreparationReview, data(review))
         string(review.preparer, 128)
-        excluded = (*original.issue.authors, review.preparer)
+        excluded = (*contract_authors(original.issue), review.preparer)
         if not _receipt(scope.evidence, self.authority, "ticket/original-scope", original_scope_subject(scope), excluded):
             return PreparationResult(Status.BLOCKED_OPERATOR, ("Original scope interpretation is not independently authenticated",))
         if any(c.kind == ChangeKind.UNKNOWN for c in proposal.changes):
@@ -349,7 +366,10 @@ class TicketPreparer:
                     or not _fresh(approval.observed_at, approval.expires_at, now)
                     or not _receipt(approval.evidence, self.authority, "ticket/scope-addition", addition_subject(approval))):
                 return PreparationResult(Status.BLOCKED_OPERATOR, ("Specific external operator approval of added scope is missing",))
-        track = self.observe(reviews=readiness_reviews, previous=previous)
+        if _admitted is not None:
+            from .discovery_schema import validate_track
+            validate_track(_admitted)
+        track = _admitted if _admitted is not None else self.observe(reviews=readiness_reviews, previous=previous)
         candidates = tuple(c for c in track.candidates if c.identity == original.issue.identity)
         if len(candidates) != 1:
             return PreparationResult(Status.UNKNOWN, ("Original task is absent or ambiguous in refreshed track",))
@@ -385,7 +405,7 @@ class TicketPreparer:
             if self.planner._verified(track.snapshots, candidate.issue, r, now))
         # Keep the authenticated disposition evidence for the entire prerequisite
         # closure, not only the selected task's own readiness receipt.
-        prerequisite_reviews, visited, pending = [], set(), list(candidate.prerequisites)
+        prerequisite_reviews, visited, pending = [], set(), list(candidate.prerequisites) if _admitted is None else []
         candidates_by_id = {c.identity: c for c in track.candidates}
         while pending:
             identity = pending.pop()
@@ -408,7 +428,7 @@ class TicketPreparer:
             return PreparationResult(Status.UNKNOWN, ("Clock or discovery freshness changed during preparation",))
         # Reapply accepted M4 semantics to the same frozen observations. This is
         # no new discovery request and cannot silently change the reviewed DAG.
-        reassessed = DependencyPlanner(authority=self.planner.authority, clock=lambda: finished).plan(
+        reassessed = track if _admitted is not None else DependencyPlanner(authority=self.planner.authority, clock=lambda: finished).plan(
             track.snapshots, reviews=readiness_reviews, previous=previous)
         if reassessed != track:
             latest = next(c for c in reassessed.candidates if c.identity == candidate.identity)

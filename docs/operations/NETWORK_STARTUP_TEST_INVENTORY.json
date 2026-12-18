@@ -1,0 +1,8 @@
+[
+  "test_network_startup.NetworkStartupTests.test_sixty_seconds_is_explicit_and_old_consent_still_tightens",
+  "test_network_startup.NetworkStartupTests.test_cancel_during_supervisor_startup_has_bound_stop_and_no_child",
+  "test_network_startup.NetworkStartupTests.test_parent_signal_mask_is_restored_when_launch_fails",
+  "test_network_startup.NetworkStartupTests.test_unknown_stop_marker_is_immutable_and_blocks_another_transport",
+  "test_network_startup.NetworkStartupTests.test_local_durability_time_is_measured_without_renewing_the_request",
+  "test_network_startup.NetworkStartupTests.test_expired_post_launch_deadline_cannot_claim_an_unconfirmed_stop"
+]

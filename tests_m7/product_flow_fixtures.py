@@ -61,14 +61,15 @@ class ProductServer:
         if method == "POST" and path == base + "/pulls":
             repository = {"id": 17, "node_id": "R_product", "full_name": "demo/project"}
             number = len(self.pulls) + 1
-            item = {"number": number, "id": 100 + number, "html_url": f"https://github.com/demo/project/pull/{number}",
+            item = {"number": number, "id": 100 + number, "node_id": "PR-controlled-"+str(number), "user":{"id":91}, "html_url": f"https://github.com/demo/project/pull/{number}",
                 "title": body["title"], "body": body["body"], "draft": body["draft"], "state": "open", "merged": False,
                 "head": {"ref": body["head"], "sha": run(self.f.root, "rev-parse", "HEAD"), "repo": repository},
                 "base": {"ref": body["base"], "sha": run(self.f.remote, "rev-parse", "refs/heads/trunk"), "repo": repository}}
             self.pulls.append(item)
             result = item
         elif method == "POST" and path.endswith("/comments"):
-            result = {"body": body["body"], "html_url": "https://github.com/demo/project/issues/1#issuecomment-7"}
+            result = {"id":7,"user":{"id":91},"issue_url":"https://api.github.com/repos/demo/project/issues/1",
+                "body": body["body"], "html_url": "https://github.com/demo/project/issues/1#issuecomment-7"}
             self.comments.append(result)
         elif method == "PUT":
             item = self.pulls[0]
@@ -138,18 +139,19 @@ class ProductFixture(ExecutionFixture):
             provider.protections = tuple(protections)
             return provider
         self.projects["one"] = replace(self.projects["one"], policy_factory=factory)
-        self.conductor.journal.upgrade_product_flow(authorized=True)
+        self.assertEqual(self.conductor.journal.inspect()["state"]["execution"]["schema_version"], 3)
         self.target = GitHubTarget(self.config.identity, "R_product", 17, "demo", "project", "work/one")
         self.server = ProductServer(self)
         self.service = GitHubCAS(self.target, self.server)
         self.forge = GitHubProductForge(self.service, self.conductor.journal, self.authority)
+        self.forge.actor_id = 91  # Explicit controlled provider actor, not an inferred installation user.
         self.admission = self.admissions[0]
         # Freeze/prepare the actual fixture issue at the initial code SHA.
         snapshot, _ = discover_fixture([issue(1, name="demo/project"), issue(2, name="demo/project")], name="demo/project")
         self.discovery.snapshot = replace(snapshot, repository=replace(snapshot.repository, memory_id=self.config.identity,
             checkout_ref="refs/heads/work/one", checkout_sha=self.initial))
         provider = factory(self.admission, None)
-        archive = TicketArchive(self.base / "scope", protected_roots=(self.root, self.memory.path))
+        archive = TicketArchive(self.base / "scope", protected_roots=(self.root, self.memory.directory))
         original_ref = archive.freeze(self.discovery.snapshot, self.admission.identity)
         original = archive.original(original_ref)
         scope = OriginalScope(original_ref, self.admission.product_goal,
@@ -193,7 +195,7 @@ class ProductFixture(ExecutionFixture):
             return replace(observation, evidence=self.authority.grant(purpose="project-validation/observation",
                 subject=observation_subject(query, observation)))
         return ProjectValidation(provider, task, policy, ReportedEvidence(observer), directory=self.validation_dir,
-            protected_roots=(self.root, self.memory.path), maximum_observations=32, clock=lambda: self.now)
+            protected_roots=(self.root, self.memory.directory), maximum_observations=32, clock=lambda: self.now)
 
     def delegation(self, admission, plan, scope):
         profile = DelegationProfile(admission.identity.repository_id, admission.identity.issue_id, admission.task_id,

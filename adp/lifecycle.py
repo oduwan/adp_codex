@@ -19,7 +19,7 @@ from .execution_types import Role, WorkerResult
 from .git import git, value
 from .guard_types import Action, ActionKind, Observation, Outcome, Permit, Progress, ProgressKind, data
 from .policy_types import CandidateSource, CandidateValidationRequest, Operation, Request
-from .project_validation import ProjectValidation, action_subject, capture_candidate, candidate_content_seal, reobservation_subject
+from .project_validation import ProjectValidation, action_subject, capture_candidate, candidate_content_seal, policy_subject, reobservation_subject
 from .project_validation_types import CandidateEvidenceGate, EvidenceGate, Phase, ResultStatus
 from .schema import key, require
 from .storage import _MUTEX
@@ -84,7 +84,7 @@ class TaskLifecycle:
     def prompt(self, admission, role, revision, forensic=None):
         packet, row = self.packet(), self.record(admission)
         rejected = [j for j in self.c._task(admission)["jobs"].values() if j["role"] == Role.REVIEWER
-                    and j["result"] is not None and not j["result"]["approved"] and j["revision"] == revision]
+                    and self.c.semantic_failure(admission, j) and not j["result"]["approved"] and j["revision"] == revision]
         feedback = row["feedback"]
         if rejected:
             feedback += "\nIndependent review: " + rejected[-1]["result"]["summary"]
@@ -141,8 +141,10 @@ class TaskLifecycle:
                 and c.readiness.planner._verified(track.snapshots, candidate.issue, r, c.clock())), None)
             require(review is not None, "Current independent prerequisite evidence required")
             if item["active"] is None:
-                permit = c.guard.begin(admission.task_id, c._requirement(admission), Action("conductor:dependency-observation",
-                    ActionKind.CHECK, dependency, "Fresh independently verified prerequisite disposition", seconds=self.seconds_left()))
+                action = Action("conductor:dependency-observation", ActionKind.CHECK, dependency,
+                    "Fresh independently verified prerequisite disposition", seconds=admission.seconds)
+                permit = c._begin_stage(admission, digest({"task": admission.task_id,
+                    "dependency": dependency, "receipt": review.evidence.reference}), action)
             else:
                 require(item["active"]["action"]["actor"] == "conductor:dependency-observation"
                         and item["active"]["action"]["hypothesis"] == dependency, "Conflicting prerequisite reservation")
@@ -160,10 +162,10 @@ class TaskLifecycle:
             "checks": [data(check) for check in validation.policy.checks], "maximum_age": validation.policy.maximum_age,
             "result_maximum_age": validation.policy.result_maximum_age, "action": validation.policy.action_id})
 
-    def _validator(self, admission, job, candidate=None):
+    def _validator(self, admission, job, candidate=None, *, permit=None):
         c, root = self.c, self.c._project(admission).root
         request = CandidateValidationRequest(Operation.VALIDATE, candidate=candidate) if candidate else Request(Operation.VALIDATE)
-        provider, plan, authorization = c._authorize_policy(admission, typed(Permit, job["permit"]), request)
+        provider, plan, authorization = c._authorize_policy(admission, permit or typed(Permit, job["permit"]), request)
         validation = (self.validation_factory(provider, plan.task, candidate=candidate, candidate_root=root)
                       if candidate else self.validation_factory(provider, plan.task))
         require(type(validation) is ProjectValidation and validation.provider is provider and validation.task == plan.task
@@ -176,9 +178,20 @@ class TaskLifecycle:
     def _check(self, admission, assignment, job, candidate=None, *, trigger=True):
         c = self.c
         previous = self.record(admission)
+        state, task, item = c.guard._snapshot(admission.task_id, c._requirement(admission))
+        if item["active"] is not None and job["role"] == Role.COORDINATION:
+            permit = typed(Permit, job["permit"])
+            c.guard._active(state, task, item, permit.token)
+        else:
+            logical = digest({"task": admission.task_id, "job": job["request_id"],
+                "candidate": data(candidate) if candidate else None,
+                "previous": previous["gate"]["evidence"] if not trigger and previous["gate"] else None})
+            permit = c._begin_stage(admission, logical, Action("conductor:project-observation", ActionKind.CHECK,
+                "project-check:" + job["request_id"] + ":" + logical,
+                "One bounded prescribed project observation", seconds=admission.seconds))
         self._save(admission, phase="CHECKING", job=assignment, candidate=data(candidate) if candidate else None,
                    gate=previous["gate"] if not trigger else None, expires=0, workspace=None)
-        provider, plan, authorization, validation = self._validator(admission, job, candidate)
+        provider, plan, authorization, validation = self._validator(admission, job, candidate, permit=permit)
         before = tuple(check for check in validation.policy.checks if check.phase == Phase.BEFORE_PR)
         require(before, "UNSUPPORTED_CHECK_SEQUENCE: project supplies no prescribed pre-PR checks")
         current_request = validation.request(Phase.BEFORE_PR, authorization=authorization)
@@ -193,8 +206,10 @@ class TaskLifecycle:
             receipt = c._grant(purpose, action_subject(validation.request(Phase.BEFORE_PR, authorization=authorization),
                 validation.policy.action_id, action_key), context={"packet": data(self.packet()), "action": validation.policy.action_id})
             validation.request_action(Phase.BEFORE_PR, authorization=authorization, evidence=receipt, action=self.action)
-        _, _, reserved = c.guard._snapshot(admission.task_id, c._requirement(admission))
-        remaining = reserved["active"]["deadline"] - c.clock()
+        _, memory_task, reserved = c.guard._snapshot(admission.task_id, c._requirement(admission))
+        active = reserved["active"]
+        remaining = min(c.guard._attempt_remaining(active["preparation_clock"]) / 1000 if "lineage" in active
+            else active["deadline"] - c.clock(), c.guard._task_remaining(memory_task, require_active=True) / 1000)
         require(remaining > 0, "Project check exceeded its actual guard reservation")
         if original is not None:
             old = original
@@ -203,9 +218,9 @@ class TaskLifecycle:
             receipt = c._grant("project-validation/reobserve", reobservation_subject(old, current, retained["action_key"]),
                 context={"original": data(old), "current": data(current), "policy": data(validation.policy)})
             gate = validation.reobserve(old, authorization=authorization, evidence=receipt,
-                                        budget_ms=min(300000, remaining * 1000))
+                                        budget_ms=min(300000, int(remaining * 1000)))
         else:
-            gate = validation.observe(Phase.BEFORE_PR, authorization=authorization, budget_ms=min(300000, remaining * 1000))
+            gate = validation.observe(Phase.BEFORE_PR, authorization=authorization, budget_ms=min(300000, int(remaining * 1000)))
         if validation._unknown_action_exists():
             gate = replace(gate, status=ResultStatus.UNKNOWN, complete=False, reason="UNRECONCILED_PROJECT_ACTION")
         phase = "CHECKED" if gate.qualified else "REQUIRES_CORRECTION" if gate.reason == "ACTIONABLE_PROJECT_FAILURE" else "PENDING_VALIDATION"
@@ -217,7 +232,55 @@ class TaskLifecycle:
         self._save(admission, phase=phase, gate=data(gate), expires=state["last_observed"] + validation.policy.maximum_age,
             policy=self._policy_identity(provider, validation), feedback=feedback[:1024], failure=failure,
             journal=digest({"directory": str(validation.directory)}), workspace=source_seal(c._project(admission).root))
+        self._observe(admission, job, self._outcome(gate), gate)
         return gate
+
+    def qualify_stage(self, state, task, identifier, permit, measured):
+        """Authenticate a completed synchronous observation, never a CI PASS."""
+        c, admission = self.c, self._admission
+        require(identifier == c._requirement(admission) and task["key"] == key(admission.task_id),
+                "Project observation requirement differs")
+        row = state["execution"]["lifecycles"][task["key"]]
+        job = state["execution"]["tasks"][task["key"]]["jobs"][row["job"]]
+        gate = typed(CandidateEvidenceGate | EvidenceGate, row["gate"])
+        active = c.guard._active(state, task, c.guard._get(state, task, identifier), permit.token)
+        require((active["action"]["actor"] == "conductor:project-observation"
+            and active["action"]["hypothesis"].startswith("project-check:" + job["request_id"] + ":"))
+            or (job["role"] == Role.COORDINATION and job["permit"]["token"] == permit.token
+                and active["action"] == job["seed"]["action"]), "Unrelated project observation stage")
+        require(row["phase"] in ("CHECKED", "PENDING_VALIDATION")
+            and gate.request.revision == job["revision"] == task["source_revision"]
+            and gate.request.generation == state["generation"]
+            and measured.evidence == (gate.evidence,), "Project observation source or result differs")
+        candidate = typed(CandidateSource, row["candidate"]) if row["candidate"] else None
+        from .policy_adapters import M2SafetyAdapter
+        provider, context = c._policy(admission, permit)
+        provider.safety = M2SafetyAdapter(c.guard)  # Factual inspection grants no dispatch ALLOW.
+        request = CandidateValidationRequest(Operation.VALIDATE, candidate=candidate) if candidate else Request(Operation.VALIDATE)
+        plan = provider.plan(context, request)
+        validation = (self.validation_factory(provider, context, candidate=candidate, candidate_root=c._project(admission).root)
+            if candidate else self.validation_factory(provider, context))
+        require(type(validation) is ProjectValidation and validation.provider is provider and validation.task == context
+            and validation.candidate == candidate and set(plan.required_checks) == set(self.packet().checks),
+            "Actual original project observation owner required")
+        validation.retain_requests = True
+        validation._verify(validation.policy.evidence, "candidate-policy" if candidate else "policy", policy_subject(plan, validation.policy))
+        retained = validation._state(gate.request)
+        require(digest({"directory": str(validation.directory)}) == row["journal"]
+            and self._policy_identity(provider, validation) == row["policy"]
+            and source_seal(c._project(admission).root) == row["workspace"],
+            "Original project observation journal or source is unavailable")
+        if gate.reason in ("UNVERIFIED_OR_UNAVAILABLE_PROJECT_EVIDENCE", "OBSERVATION_BUDGET_EXHAUSTED"):
+            require(data(gate) == data(validation._unknown(gate.request, gate.reason))
+                and retained["observations"] > 0 and not retained["inflight"]
+                and not c._quiesce(None, cancel=False), "Project observation transport remains unconfirmed")
+            return True  # Authentic unavailability bookkeeping, no project judgment.
+        require(retained["last_digest"] == gate.evidence.split(":", 1)[1],
+                "Original project observation receipt is unavailable")
+        validate = getattr(c.authority, "validate_gates", None)
+        require(callable(validate), "Actual project observation provenance is unavailable")
+        validate({"gate": data(gate), "policy": data(validation.policy)})
+        return True
 
     def checked_worker_workspace(self, admission, assignment, job):
         """Recognize only the exact full workspace retained after parent checks.
@@ -245,14 +308,21 @@ class TaskLifecycle:
 
     def _observe(self, admission, job, outcome, gate=None):
         c = self.c
-        permit = typed(Permit, job["permit"])
         state, task, item = c.guard._snapshot(admission.task_id, c._requirement(admission))
         if item["active"] is None:
-            return c._measured(admission, job, outcome)
-        refs = (job["receipt"], *((gate.evidence,) if gate is not None else ()))
-        measured = Observation(outcome, refs, tuple(item["unresolved"]),
+            return c.guard.inspect(admission.task_id, c._requirement(admission))
+        require(gate is not None and self.record(admission)["gate"] == data(gate),
+                "Original project observation is missing")
+        active = item["active"]
+        require((active["action"]["actor"] == "conductor:project-observation"
+            and active["action"]["hypothesis"].startswith("project-check:" + job["request_id"] + ":"))
+            or (job["role"] == Role.COORDINATION and active["id"] == job["permit"]["token"]),
+            "Another reservation cannot account this project observation")
+        permit = Permit(active["id"], c.guard._decision(c._requirement(admission), state, task, item))
+        actionable = gate.reason == "ACTIONABLE_PROJECT_FAILURE"
+        measured = Observation(outcome if actionable else Outcome.PASS, (gate.evidence,), tuple(item["unresolved"]),
             finding="project-check-failure:" + digest(gate) if outcome in (Outcome.FAIL, Outcome.ERROR, Outcome.TIMEOUT) and gate is not None else None,
-            elapsed_seconds=job["elapsed"], samples=job["used_samples"], payload_bytes=job["used_bytes"])
+            elapsed_seconds=0)
         failure = self.record(admission)["failure"]
         source = source_seal(c._project(admission).root)
         evidence = None
@@ -269,7 +339,9 @@ class TaskLifecycle:
             if evidence is not None:
                 require(c.authority.verify(evidence, purpose="progress", subject=subject) is True, "Invalid independent correction assessment")
                 measured = proposed
-        return c.guard.observe(admission.task_id, c._requirement(admission), permit, measured, evidence=evidence)
+        if actionable or evidence is not None:
+            return c.guard.observe(admission.task_id, c._requirement(admission), permit, measured, evidence=evidence)
+        return c.guard.observe_stage(admission.task_id, c._requirement(admission), permit, measured)
 
     def _finish(self, admission, assignment, job, outcome, revision, stage, *, gate=None, phase=None):
         c = self.c
@@ -277,8 +349,9 @@ class TaskLifecycle:
             job = dict(job, receipt="project-check:" + digest(gate), result=data(WorkerResult(outcome, False, (), "Observed prescribed project checks")))
             c.journal.change(lambda execution, state, tasks: execution["tasks"][key(admission.task_id)]["jobs"][assignment].update(
                 status="OBSERVED", receipt=job["receipt"], result=job["result"]))
-        c._deliver(admission, assignment, job, outcome, evidence=(gate.evidence,) if gate else (),
-                   summary="Observed development and project-check outcome at its bound source")
+        if job.get("facts_checkpoint") is None:
+            c._deliver(admission, assignment, job, outcome, evidence=(gate.evidence,) if gate else (),
+                       summary="Observed development and project-check outcome at its bound source")
         self._observe(admission, job, outcome, gate)
         if revision != c.memory.inspect()["tasks"][key(admission.task_id)]["source_revision"]:
             c.memory.set_revision(admission.task_id, revision)
@@ -297,7 +370,8 @@ class TaskLifecycle:
         c, project = self.c, self.c._project(admission)
         row = self.record(admission)
         old_job = c._task(admission)["jobs"].get(row["job"])
-        unfinished = old_job is not None and old_job["status"] not in ("COMPLETE", "CANCELLED")
+        unfinished = old_job is not None and (old_job["status"] not in ("COMPLETE", "CANCELLED")
+            or row["phase"] in ("CHECKING", "CHECKED", "COMMITTING"))
         pending = row["phase"] == "PENDING_VALIDATION" and self.mode == "CANDIDATE" and not unfinished
         role = Role(old_job["role"]) if unfinished else Role.COORDINATION if pending else Role.DEVELOPER
         if role == Role.DEVELOPER and not unfinished:
@@ -309,10 +383,10 @@ class TaskLifecycle:
                     self._save(admission, feedback="; ".join(result.name + "=" + str(result.status)
                         for gate in failed for result in gate.results)[:1024],
                         failure={"reference": failed[-1].evidence, "source": source_seal(project.root)})
-        assignment, job = c._job(admission, role, generation)
+        assignment, job = (row["job"], old_job) if unfinished and old_job["status"] == "COMPLETE" else c._job(admission, role, generation)
         if role == Role.DEVELOPER:
             rejected = [j for j in c._task(admission)["jobs"].values() if j["role"] == Role.REVIEWER
-                and j["result"] is not None and not j["result"]["approved"] and j["revision"] == job["revision"]]
+                and c.semantic_failure(admission, j) and not j["result"]["approved"] and j["revision"] == job["revision"]]
             if rejected and not unfinished:
                 self._save(admission, failure={"reference": rejected[-1]["receipt"], "source": source_seal(project.root)})
             result, job = c._worker(admission, assignment, job, generation)
@@ -324,6 +398,7 @@ class TaskLifecycle:
         if self.mode == "CANDIDATE":
             if row["job"] == assignment and row["gate"] is not None and row["phase"] != "CHECKING":
                 gate = typed(CandidateEvidenceGate, row["gate"])
+                self._observe(admission, job, self._outcome(gate), gate)
             else:
                 candidate = typed(CandidateSource, row["candidate"]) if role == Role.COORDINATION else capture_candidate(project.root)
                 gate = self._check(admission, assignment, job, candidate, trigger=role == Role.DEVELOPER and row["phase"] != "CHECKING")
@@ -339,9 +414,7 @@ class TaskLifecycle:
                 "Development changed non-admitted paths")
         self._save(admission, phase="COMMITTING", job=assignment)
         revision = job["revision"]
-        commit_id = digest({"repository": c.memory.config.identity, "task": admission.task_id,
-            "iteration": c._task(admission)["product_iteration"], "attempt": job["request_id"], "operation": Operation.COMMIT})
-        if commit_id in c.journal.inspect()["state"]["execution"]["actions"]:
+        if c._job_action(admission, job, Operation.COMMIT) is not None:
             revision = c._action(admission, job, Request(Operation.COMMIT, summary=admission.summary), generation).revision
         elif paths:
             c._action(admission, job, Request(Operation.STAGE, paths=paths), generation)
@@ -369,7 +442,8 @@ class TaskLifecycle:
                     and row.get("workspace") is not None and source_seal(root) == row["workspace"]
                     and c.clock() <= row["expires"], "Checked candidate changed or expired before commit")
             current = capture_candidate(root)
-            provider, plan, authorization, validation = self._validator(admission, job, current)
+            provider, plan, authorization, validation = self._validator(admission, job, current,
+                permit=typed(Permit, job["permit"]))
             validation.request(Phase.BEFORE_PR, authorization=authorization)
             require(self._policy_identity(provider, validation) == row["policy"], "Project check rules changed after candidate qualification")
             retained = validation._state(gate.request)

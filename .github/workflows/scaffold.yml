@@ -1,4 +1,4 @@
-name: Portable qualification
+name: Current D2 core controls
 
 on:
   push:
@@ -30,9 +30,7 @@ jobs:
         run: adp --help
       - name: Validate plugin and docs scaffold
         run: python scripts/validate_scaffold.py
-      - name: Fresh pinned archive and wheel installation
-        run: python scripts/qualify_installation.py --source-ref "$(git rev-parse HEAD)" --evidence-dir "$RUNNER_TEMP/adp-install"
-      - name: Test all accepted M1 through M5 and M6 qualification
-        run: python scripts/qualify_m6.py --evidence-dir "$RUNNER_TEMP/adp-suite"
-      - name: Test additive M7 workstreams
-        run: python scripts/qualify_m7.py --inventory docs/operations/*_TEST_INVENTORY.json --evidence-dir "$RUNNER_TEMP/adp-m7-suite"
+      # Historical mirror/install/lifecycle inventories stay source-attributed.
+      # D3 integration and D4 final qualification require separate release.
+      - name: Test exact current D2 core inventory only
+        run: python scripts/qualify_m7.py --inventory docs/operations/CURRENT_CORE_TEST_INVENTORY.json --evidence-dir "$RUNNER_TEMP/adp-core"

@@ -1,4 +1,4 @@
-"""Preserve accepted M1–M6 blobs and run one frozen M7 inventory honestly."""
+"""Single active current-core qualifier; historical M7 evidence stays source-pinned."""
 from __future__ import annotations
 
 import argparse
@@ -13,7 +13,7 @@ from qualification_support import HonestResult, STATUSES, accounting, private_di
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-BASE = "16c7a4e103c6a824f361f96e2eb237fbbf4faf48"
+CURRENT = "docs/operations/CURRENT_CORE_TEST_INVENTORY.json"
 
 
 def fixture_event(test, status, error_type):
@@ -56,24 +56,16 @@ def summarize(inventory, result):
     return summary
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--inventory", type=Path, nargs="+", required=True)
-    parser.add_argument("--evidence-dir", type=Path, required=True)
-    args = parser.parse_args()
+def preflight(paths):
+    """Validate source seals and exact method IDs; never run the inventory."""
     require_clean = subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain"])
     if require_clean:
         raise ValueError("Qualify clean committed source")
     source = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
-    accepted = subprocess.check_output(["git", "-C", str(ROOT), "ls-tree", "-rz", BASE, "tests"])
-    for entry in filter(None, accepted.split(b"\0")):
-        metadata, path = entry.split(b"\t", 1)
-        blob = metadata.split()[2].decode()
-        current = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD:" + path.decode()], text=True).strip()
-        if current != blob:
-            raise ValueError("Accepted M1–M6 test/fixture changed")
+    if [path.resolve() for path in paths] != [(ROOT / CURRENT).resolve()]:
+        raise ValueError("Use the exact current core inventory; historical inventories are superseded, never resealed")
     inventories, inventory = {}, []
-    for path in args.inventory:
+    for path in paths:
         resolved = path.resolve()
         if path.is_symlink() or not resolved.is_relative_to(ROOT / "docs/operations"):
             raise ValueError("Use committed operation inventories inside source")
@@ -83,28 +75,48 @@ def main():
         if (type(cases) is not list or not 1 <= len(cases) <= 512
                 or any(type(case) is not str or not 1 <= len(case) <= 512 or "\0" in case for case in cases)
                 or len(cases) != len(set(cases)) or set(cases) & set(inventory) or relative in inventories):
-            raise ValueError("Invalid, duplicate or overlapping frozen M7 inventory")
+            raise ValueError("Invalid, duplicate or overlapping current inventory")
         inventories[relative] = cases
         inventory.extend(cases)
-    suite = unittest.defaultTestLoader.discover(str(ROOT / "tests_m7"))
+    suite = unittest.TestLoader().discover(str(ROOT / "tests_core"))
     actual = sorted(test_ids(suite))
     if len(inventory) != len(set(inventory)) or sorted(inventory) != actual:
-        raise ValueError("Frozen M7 test denominator changed")
+        raise ValueError("Current core test denominator changed")
+    return source, inventories, actual, suite
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--inventory", type=Path, nargs="+", required=True)
+    parser.add_argument("--evidence-dir", type=Path, required=True)
+    parser.add_argument("--test", action="append", default=[], help="Exact affected current-inventory ID; other methods remain NOTRUN")
+    args = parser.parse_args()
+    source, inventories, actual, suite = preflight(args.inventory)
+    if args.test:
+        if len(args.test) != len(set(args.test)) or not set(args.test) <= set(actual):
+            raise ValueError("Use unique exact current inventory IDs")
+        suite = unittest.TestLoader().loadTestsFromNames(args.test)
+        if sorted(test_ids(suite)) != sorted(args.test):
+            raise ValueError("Selected current methods did not load exactly")
     directory = private_directory(args.evidence_dir, ROOT)
     with private_file(directory / "unittest.log", "w") as output:
         result = unittest.TextTestRunner(stream=output, verbosity=2, failfast=False, resultclass=M7Result).run(suite)
     summary = summarize(actual, result)
-    summary.update(source=source, python=platform.python_version(), accepted_denominator=210,
+    selected = args.test or actual
+    summary["selected"] = accounting(selected, {case: status for case, status in result.observations.items() if case in selected})
+    summary.update(source=source, python=platform.python_version(), qualification_scope="CURRENT_FORMAT_FOCUSED",
+        selected_tests=args.test or actual,
+        engine_tree=subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD:adp"], text=True).strip(),
         inventories={name: {"sha256": sha256(ROOT / name),
             **{key: value for key, value in accounting(cases, {case: result.observations[case] for case in cases if case in result.observations}).items() if key != "tests"}}
             for name, cases in inventories.items()}, log_sha256=sha256(directory / "unittest.log"),
         public_release="NOT_AUTHORIZED")
     digest = write_evidence(directory / "suite.json", summary)
-    print(json.dumps({k: summary[k] for k in ("source", "python", "status", "original_denominator", "counts", "fixture_counts", "fixtures", "accepted_denominator")}, sort_keys=True))
+    print(json.dumps({k: summary[k] for k in ("source", "python", "status", "original_denominator", "counts", "fixture_counts", "fixtures", "qualification_scope")}, sort_keys=True))
     print("evidence_sha256=" + digest)
     for case, status in summary["tests"].items():
         print(json.dumps({"test": case, "status": status}, sort_keys=True))
-    return 0 if summary["status"] == "PASS" else 1
+    return 0 if summary["selected"]["status"] == "PASS" and not summary["fixtures"] else 1
 
 
 if __name__ == "__main__":

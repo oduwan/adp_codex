@@ -435,7 +435,7 @@ class Codex:
                 buffer = bytearray()
                 total = 0
 
-                def exchange(requests, response_id):
+                def exchange(requests, response_id, phase):
                     nonlocal total
                     for request in requests:
                         process.stdin.write(json.dumps(request).encode() + b"\n")
@@ -445,27 +445,33 @@ class Codex:
                         while b"\n" in buffer:
                             line, _, rest = buffer.partition(b"\n")
                             buffer[:] = rest
-                            response = json.loads(line)
+                            try:
+                                response = json.loads(line)
+                            except (ValueError, UnicodeError):
+                                raise Refusal("Malformed Codex discovery response during " + phase + ".") from None
+                            require(type(response) is dict, "Malformed Codex discovery object during " + phase + ".")
                             if response.get("id") == response_id:
-                                require("result" in response, "Codex refused fresh skills/list discovery.")
+                                require("result" in response, "Codex refused fresh " + phase + " discovery.")
                                 return response["result"]
                         if readable.select(remaining):
                             chunk = os.read(process.stdout.fileno(), 65536)
                             total += len(chunk)
                             require(chunk and total <= MAX_RESPONSE,
-                                    "Codex discovery exited or exceeded the response bound.")
+                                    "Codex discovery exited or exceeded the response bound during " + phase + ".")
                             buffer.extend(chunk)
-                    raise Refusal("Fresh Codex skill discovery timed out.")
+                    raise Refusal("Fresh Codex skill discovery timed out during " + phase + ".")
 
                 try:
                     exchange([{"id": 1, "method": "initialize", "params": {
-                        "clientInfo": {"name": "adp-installer", "version": "1"}}}], 1)
+                        "clientInfo": {"name": "adp-installer", "version": "1"}}}], 1, "initialize")
                     result = exchange([{"method": "initialized"},
                                        {"id": 2, "method": "skills/list", "params": {
-                                           "cwds": [str(self.cwd)], "forceReload": True}}], 2)
-                    entries = result["data"]
-                    require(len(entries) == 1 and entries[0]["cwd"] == str(self.cwd),
-                            "Unsupported Codex skill listing shape.")
+                                           "cwds": [str(self.cwd)], "forceReload": True}}], 2, "skills/list")
+                    entries = result.get("data") if type(result) is dict else None
+                    require(type(entries) is list and len(entries) == 1 and type(entries[0]) is dict
+                            and entries[0].get("cwd") == str(self.cwd) and type(entries[0].get("skills")) is list
+                            and all(type(skill) is dict for skill in entries[0]["skills"]),
+                            "Unsupported Codex discovery result during skills/list.")
                     return entries[0]["skills"]
                 finally:
                     process.stdin.close()
