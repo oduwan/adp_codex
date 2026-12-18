@@ -12,16 +12,16 @@ from adp.discovery_schema import typed
 from adp.discovery_types import Issue
 from adp.personal_product import PersonalProduct
 from adp.personal_report import PersonalReport
-from test_final_product_coverage import ResidualProductCoverageTests
-from test_late_continuation import LateContinuationTests
+import test_final_product_coverage
+import test_late_continuation
 from test_personal_advance import AdvanceFixture
 
 
-class CurrentLateCoverageTests(ResidualProductCoverageTests):
-    usage = LateContinuationTests.usage
-    renew = LateContinuationTests.renew
-    reconnect = LateContinuationTests.reconnect
-    closed_stage_refusals = LateContinuationTests.closed_stage_refusals
+class CurrentLateCoverageTests(test_final_product_coverage.ResidualProductCoverageTests):
+    usage = test_late_continuation.LateContinuationTests.usage
+    renew = test_late_continuation.LateContinuationTests.renew
+    reconnect = test_late_continuation.LateContinuationTests.reconnect
+    closed_stage_refusals = test_late_continuation.LateContinuationTests.closed_stage_refusals
 
     def accepted_report(self):
         required = 'lost_after_delivery' in self._testMethodName

@@ -14,7 +14,7 @@ from adp.personal_storage import approval, load_state
 from adp.schema import key
 import personal_fixtures
 from personal_track_fixtures import TrackFixture
-from test_personal_product_attempts import PersonalProductAttemptTests
+import test_personal_product_attempts
 
 
 class SetupConsumers(unittest.TestCase):
@@ -160,7 +160,7 @@ class LocalHistoryConsumers(unittest.TestCase):
 
 
 class TrackHistoryConsumers(TrackFixture):
-    enroll = PersonalProductAttemptTests.enroll
+    enroll = test_personal_product_attempts.PersonalProductAttemptTests.enroll
 
     def native_track(self):
         native_observe = CodexExecRuntime.observe
@@ -403,7 +403,8 @@ class CIConsumers(TrackFixture):
         def required(*a, **kw):
             self.choices = replace(self.choices,github_ci=True,checks=('unit',),accept_native_job_records=True)
             return plan(*a, **kw)
-        with patch.object(self,'plan',side_effect=required):PersonalProductAttemptTests.enroll(self,ci_transport)
+        with patch.object(self,'plan',side_effect=required):
+            test_personal_product_attempts.PersonalProductAttemptTests.enroll(self,ci_transport)
 
     def reviewed(self):
         self.native_track();self.local_and_publish();self.create_pr()

@@ -74,6 +74,29 @@ No full M6/M7 suite, macro RUN/publication campaign, genuine Worker/pilot or liv
 GitHub product mutation is included. Synthetic Worker envelopes and independent
 fixture attestations are explicitly synthetic.
 
+### Refreshing the current inventory in an issue PR
+
+After the test changes are in place, run this discovery-only command from the
+repository root on both Python 3.11 and 3.12. Capture each lane's output in a
+separate temporary file outside the checkout.
+
+```bash
+PYTHONPATH=scripts python -c 'import json; from qualify_m7 import discover_current; print(json.dumps(discover_current()[0], indent=2))'
+```
+
+Discovery refuses load errors, an empty suite and repeated IDs. Compare the lane
+outputs byte for byte and investigate any difference at the loader or test
+source. Compare the agreed sorted IDs with the tracked inventory and review every
+addition and removal alongside the test diff. Replace the manifest with the
+reviewed output in the same issue PR. The list limit is 1,024 entries, the next
+doubling of the former 512-entry limit and enough for current discovery plus
+growth. Each ID still has its own 512-character limit.
+
+From the clean committed candidate, run the workflow's full qualifier in each
+lane with fresh private evidence directories. CI reads the committed list and
+requires exact discovery before executing any method. Review the manifest diff
+and actual execution outcomes on the same revision.
+
 ## Independent development findings preserved
 
 The first dirty development selection recorded 16 PASS / 2 ERROR; the errors were

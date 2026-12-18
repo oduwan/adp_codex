@@ -14,6 +14,8 @@ from qualification_support import HonestResult, STATUSES, accounting, private_di
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 CURRENT = "docs/operations/CURRENT_CORE_TEST_INVENTORY.json"
+MAX_CURRENT_CASES = 1024
+MAX_TEST_ID_LENGTH = 512
 
 
 def fixture_event(test, status, error_type):
@@ -56,6 +58,19 @@ def summarize(inventory, result):
     return summary
 
 
+def discover_current() -> tuple[list[str], unittest.TestSuite]:
+    loader = unittest.TestLoader()
+    suite = loader.discover(str(ROOT / "tests_core"))
+    if loader.errors:
+        raise ValueError("Current core discovery failed:\n" + "\n".join(loader.errors))
+    actual = sorted(test_ids(suite))
+    if not actual:
+        raise ValueError("Current core discovery is empty")
+    if len(actual) != len(set(actual)):
+        raise ValueError("Current core discovery contains duplicate test IDs")
+    return actual, suite
+
+
 def preflight(paths):
     """Validate source seals and exact method IDs; never run the inventory."""
     require_clean = subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain"])
@@ -72,14 +87,13 @@ def preflight(paths):
         relative = resolved.relative_to(ROOT).as_posix()
         subprocess.check_output(["git", "-C", str(ROOT), "ls-files", "--error-unmatch", relative], stderr=subprocess.DEVNULL)
         cases = json.loads(resolved.read_text())
-        if (type(cases) is not list or not 1 <= len(cases) <= 512
-                or any(type(case) is not str or not 1 <= len(case) <= 512 or "\0" in case for case in cases)
+        if (type(cases) is not list or not 1 <= len(cases) <= MAX_CURRENT_CASES
+                or any(type(case) is not str or not 1 <= len(case) <= MAX_TEST_ID_LENGTH or "\0" in case for case in cases)
                 or len(cases) != len(set(cases)) or set(cases) & set(inventory) or relative in inventories):
             raise ValueError("Invalid, duplicate or overlapping current inventory")
         inventories[relative] = cases
         inventory.extend(cases)
-    suite = unittest.TestLoader().discover(str(ROOT / "tests_core"))
-    actual = sorted(test_ids(suite))
+    actual, suite = discover_current()
     if len(inventory) != len(set(inventory)) or sorted(inventory) != actual:
         raise ValueError("Current core test denominator changed")
     return source, inventories, actual, suite
