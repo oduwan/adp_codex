@@ -878,16 +878,19 @@ class ProductCoordinator(PersonalCoordinator):
         return self.workers.execute("product", context, self.personal.feature,
             **({"execution": entry["approval"]} if not self.episode else {}))
 
-    def authorize_worker(self, row):
+    def authorize_worker(self, row, *, _dispatch_fence=None):
         if row["purpose"] == "product":
             require(row["context"] == self.product.review_context(_worker=row), "Product review context/CI changed before dispatch")
             if "reassessment" in row["context"]:
-                require(any(e["phase"] != "COMPLETE" and e["view"]["operation"] == "REVIEW"
-                    and e["view"].get("reassessment") == row["context"]["reassessment"]
-                    and e["view"]["revision"] == row["request"]["revision"]
-                    and e["view"]["validation"] == row["context"]["validation_binding"]
-                    and e["view"]["issued_at"] <= self.clock() < e["view"]["expires_at"]
-                    for e in self.product.record()["execution"]), "Original explicit reassessment consent missing")
+                if _dispatch_fence is not None:
+                    _dispatch_fence(row)
+                else:
+                    require(any(e["phase"] != "COMPLETE" and e["view"]["operation"] == "REVIEW"
+                        and e["view"].get("reassessment") == row["context"]["reassessment"]
+                        and e["view"]["revision"] == row["request"]["revision"]
+                        and e["view"]["validation"] == row["context"]["validation_binding"]
+                        and e["view"]["issued_at"] <= self.clock() < e["view"]["expires_at"]
+                        for e in self.product.record()["execution"]), "Original explicit reassessment consent missing")
         super().authorize_worker(row)
 
     def check_stage(self):

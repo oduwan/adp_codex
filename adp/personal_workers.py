@@ -1049,6 +1049,8 @@ class PersonalWorkers:
         try:
             self.c.live()
             require(purpose in ROLES and type(self.c.runtime) is CodexExecRuntime, "Unsupported personal worker/runtime")
+            require(_dispatch_fence is None or purpose == 'product' and execution is not None and self.c.recoverable(),
+                    'Product recovery dispatch needs its original attempt')
             message = prompt(purpose, context)
             if len(message.encode()) > 32768:
                 raise PersonalBlocked("REQUIRED_CONTEXT_EXCEEDS_WORKER_BOUND", "Narrow the actual task or explicitly required references within the original context allowance; do not truncate requirements or raise the bound.")
@@ -1122,6 +1124,8 @@ class PersonalWorkers:
                 if recoverable:
                     row["attempt"] = {"logical_step": digest({"task": self.c.task_id, "purpose": purpose, "context": context, "workspace": str(workspace)}),
                         "predecessor": predecessor["request"]["id"] if predecessor else None, "dispatch_clock": None, "facts": None, "checkpoint": None}
+                if _dispatch_fence is not None and 'reassessment' in context:
+                    _dispatch_fence(row)
                 self.save(row)  # Count the request before M1/M2 allocation or launch.
                 if execution is not None:
                     self.c.product.bind_review_execution(execution, row)
@@ -1186,7 +1190,10 @@ class PersonalWorkers:
                         and source_seal(workspace) == row["source"] and admin_seal(workspace) == row["admin"],
                         "Source or containment changed before worker dispatch")
                 try:
-                    self.c.authorize_worker(row)
+                    if _dispatch_fence is None:
+                        self.c.authorize_worker(row)
+                    else:
+                        self.c.authorize_worker(row, _dispatch_fence=_dispatch_fence)
                 except ADPError:
                     if "attempt" in row:self.settle_failure(row)
                     else:self.retire(row)
@@ -1205,10 +1212,8 @@ class PersonalWorkers:
                     prepared = self.c.runtime.prepare_dispatch(request, bound, owned_paths=owned_paths)
                     require(prepared is not None, "Original native preparation needs factual settlement")
                 if _dispatch_fence is not None:
-                    require(purpose == 'product' and 'attempt' in row and execution is not None,
-                            'Product recovery dispatch needs its original attempt')
                     try:
-                        _dispatch_fence()
+                        _dispatch_fence(row)
                     except ADPError:
                         self.settle_failure(row)
                         raise

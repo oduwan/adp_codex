@@ -24,6 +24,7 @@ from adp.personal_product import PersonalProduct
 from adp.personal_product_review import ProductCoordinator
 from adp.personal_publication import PersonalPublication
 from adp.personal_storage import PersonalBlocked, load_state
+from adp.personal_workers import PersonalWorkers
 from adp.runtime_limits import RuntimeLimits, RuntimeSettings, causal_details, current_budget
 from adp.schema import key
 from test_personal_hotfix_lifecycle import LifecycleCLI
@@ -274,8 +275,9 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             charged_ms=self.clock()['charged_ms'] - before, groups=trace.evidence(), result=result['status'])
         self.assertEqual((code, result['status']), (0, 'PRODUCT_REVIEWED'), (result, self.rejections[-3:]))
         self.assertAlmostEqual(trace.review_budget_ms, 171657, delta=1)
-        self.assertEqual([p[:2] for p in trace.proposals if p[0] == 'REVIEW'], [('REVIEW', 'initial')])
+        self.assertEqual([p for p in trace.proposals if p[0] == 'REVIEW'], [('REVIEW', 'initial', 20)])
         self.assertEqual([p for p in trace.proposals if p[0] == 'PR'], [('PR', 'initial', 18)])
+        self.assertEqual(len(trace.calls), 147)
         self.assertTrue(any(row['operation'] == 'personal.worker_admission' for row in trace.evidence()))
         self.assertEqual([stage['stage'] for stage in result['stages']], ['PR', 'REVIEW'])
         records = f.c.workers.records()
@@ -482,6 +484,199 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.emit('REVIEW_RECOVERED', original_attempt=1, successor_attempt=2, launches=1,
             effects=len(effects), forge_mutations=len(mutations), reviewer_roles=f.c.workers.role_usage()['code_reviewers'],
             charged_ms=self.clock()['charged_ms'])
+
+    def test_recover_reassessment_with_current_original_consent(self):
+        self.recover_reassessment(expire_original=False)
+
+    def test_recover_reassessment_after_original_consent_expires(self):
+        self.recover_reassessment(expire_original=True)
+
+    def test_reassessment_recovery_fences_expiry_before_and_after_allocation(self):
+        self.recover_reassessment(expire_original=True, expire_recovery=True)
+
+    def recover_reassessment(self, *, expire_original, expire_recovery=False):
+        f = self.f
+        script = f.command.read_text()
+        marker = "print(json.dumps({'type':'item.completed'"
+        self.assertEqual(script.count(marker), 1)
+        f.command.write_text(script.replace(marker,
+            "if purpose=='product' and 'reassessment' not in context:"
+            "result.update(approved=False,outcome='UNKNOWN',criteria=[])\n" + marker))
+        self.published_pr()
+        review = ('--for-operation', 'review')
+        proposal = self.ok('product-preview', *review, status='ADVANCE_PROPOSED')
+        initial, _ = self.command('product-resume', *review, '--reviewed', proposal['approval'], '--authorize-execution')
+        self.assertEqual(initial['status'], 'UNKNOWN', initial)
+        self.reopen()
+        prior = self.ok('product-status', status='PR_DRAFT')['result']['product_review']
+        self.assertEqual((prior['accounting'], prior['verdict']['outcome']), ('ACCOUNTED', 'UNKNOWN'))
+        options = (*review, '--reassess-review', prior['request_id'])
+        workers = deepcopy(f.c.workers.records())
+        roles = f.c.workers.role_usage()
+        launches = len(f.requests)
+        forge = deepcopy((f.http.effects, f.http.server.mutations))
+        trace = ProductReadTrace(f.http)
+        observe = ProductCoordinator.observe_work_contract
+
+        def delayed_admission(owner, worker):
+            clock = self.clock()
+            trace.at_ms = clock['open']['started_ms'] + clock['allowance_ms'] - clock['charged_ms'] - 1000
+            return observe(owner, worker)
+
+        with trace.capture(f.runtime), patch.object(ProductCoordinator, 'observe_work_contract', delayed_admission):
+            proposal = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+            refused, code = self.command('product-resume', *options, '--reviewed', proposal['approval'], '--authorize-execution')
+        self.assertEqual((code, refused['blockers'][0]['code']), (4, 'OPERATION_TIME_EXHAUSTED'), refused)
+        self.reopen()
+        first, = [w for w in f.c.workers.records() if w not in workers]
+        self.assert_reassessment_nonlaunch(first, ordinal=1)
+        self.assertEqual((len(f.requests), f.c.workers.role_usage()), (launches, roles))
+        clock = self.clock()
+        self.assertGreaterEqual(clock['charged_ms'], clock['allowance_ms'])
+        execution = deepcopy(f.product.record()['execution'])
+        entry = execution[-1]
+        self.assertEqual(entry['view']['reassessment']['request_id'], prior['request_id'])
+        if expire_original:
+            f.now += 10000
+        self.assertEqual(f.now >= entry['view']['expires_at'], expire_original)
+        self.assertEqual(f.now >= f.personal.plan['window']['expires_at'], expire_original)
+        self.reopen()
+        reset = self.ok('task-time-preview', status='TASK_TIME_RESET_PROPOSED')
+        renewed = self.ok('reset-task-time', '--reviewed', reset['approval'], '--authorize-memory-write',
+            status='TASK_TIME_RESET')
+        self.assertEqual(renewed['result']['before']['charged_ms'], clock['charged_ms'])
+        self.assertEqual(self.clock()['charged_ms'], 0)
+        self.reopen()
+        approved = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+        recovery = approved['result']['product_recovery']
+        self.assertEqual((recovery['request_id'], recovery['attempt']), (first['request']['id'], 1))
+        self.reopen()
+        if expire_recovery:
+            self.check_reassessment_expiry(approved, options, first)
+            return
+        if expire_original:
+            refused, code = self.command('product-resume', *options, '--reviewed', approved['approval'])
+            self.assertEqual((code, refused['status']), (4, 'BLOCKED'), refused)
+            self.reopen()
+            self.assertCountEqual(f.c.workers.records(), [*workers, first])
+            self.assertEqual(f.product.record()['execution'][-1], entry)
+            self.assertEqual(f.c.workers.role_usage(), roles)
+            for selection, stale in ((review, False), ((*review, '--reassess-review', first['request']['id']), False),
+                    (options, True)):
+                token = proposal['approval'] if stale else approved['approval']
+                start = len(self.rejections)
+                refused, code = self.command('product-resume', *selection, '--reviewed', token, '--authorize-execution')
+                self.assertEqual((code, refused['status']), (4, 'BLOCKED'), refused)
+                if not stale:
+                    self.assertIn('Select REVIEW alone for the original Product nonlaunch', [r[2] for r in self.rejections[start:]])
+                self.reopen()
+                self.assertCountEqual(f.c.workers.records(), [*workers, first])
+                self.assertEqual(f.product.record()['execution'][-1], entry)
+                self.assert_reassessment_nonlaunch(first, ordinal=1)
+                approved = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+                self.assertEqual(approved['result']['product_recovery'], recovery)
+                self.reopen()
+        final, code = self.command('product-resume', *options, '--reviewed', approved['approval'], '--authorize-execution')
+        self.reopen()
+        records = f.c.workers.records()
+        successor, = [w for w in records if w.get('attempt', {}).get('predecessor') == first['request']['id']]
+        _, task, guard = f.c.guard._snapshot(f.c.task_id, successor['requirement'])
+        ordinal = guard['last']['settlement']['lineage']['ordinal']
+        self.emit('REASSESSMENT_RECOVERY', original_expired=expire_original,
+            response=final['status'], blockers=[b['code'] for b in final['blockers']],
+            reasons=sorted({r[2] for r in self.rejections if 'reassessment consent' in r[2]}),
+            ordinal=ordinal, launches=len(f.requests) - launches,
+            reviewer_charges=f.c.workers.role_usage()['code_reviewers'] - roles['code_reviewers'],
+            worker_phase=successor['phase'], dispatch=successor['attempt']['facts']['dispatch'])
+        self.assertEqual((code, final['status'], ordinal, successor['phase']), (0, 'PRODUCT_REVIEWED', 2, 'ACCOUNTED'))
+        self.assertEqual(final['result']['verdict']['outcome'], 'PASS')
+        self.assertCountEqual([w for w in records if w != successor], [*workers, first])
+        self.assertEqual(successor['attempt']['logical_step'], first['attempt']['logical_step'])
+        self.assertEqual(successor['context']['reassessment'], entry['view']['reassessment'])
+        retained = f.product.record()['execution']
+        self.assertEqual(retained[:-1], execution[:-1])
+        actual = retained[-1]
+        self.assertEqual(actual['phase'], 'COMPLETE')
+        self.assertEqual([actual[k] for k in ('view', 'approval', 'binding')], [entry[k] for k in ('view', 'approval', 'binding')])
+        self.assertEqual((len(f.requests), f.c.workers.role_usage()),
+            (launches + 1, {**roles, 'code_reviewers': roles['code_reviewers'] + 1}))
+        self.assertEqual(task['assignments'][successor['assignment']['assignment_id']]['status'], 'accepted')
+        facts = successor['attempt']['facts']
+        self.assertEqual(tuple(facts[k] for k in ('dispatch', 'stop', 'effect', 'outcome', 'verdict')),
+            ('DISPATCHED', 'STOPPED', 'NONE', 'PASS', 'PASS'))
+        self.assertTrue((f.runtime.directory / (successor['request']['id'] + '.stop.json')).exists())
+        self.assertEqual((f.http.effects, f.http.server.mutations), forge)
+        self.assertEqual((self.clock()['open'], self.clock()['waiting']), (None, None))
+        self.assertTrue(f.c.quiescent())
+        replay, code = self.command('product-resume', *options, '--reviewed', approved['approval'], '--authorize-execution')
+        self.assertEqual((code, replay['status']), (4, 'BLOCKED'), replay)
+        self.reopen()
+        self.assertEqual(f.c.workers.records(), records)
+        self.assertEqual(len(f.requests), launches + 1)
+        self.assertEqual((f.http.effects, f.http.server.mutations), forge)
+        self.assertEqual((self.clock()['open'], self.clock()['waiting']), (None, None))
+
+    def check_reassessment_expiry(self, approved, options, first):
+        f = self.f
+        workers = f.c.workers.records()
+        roles = f.c.workers.role_usage()
+        launches = len(f.requests)
+        forge = deepcopy((f.http.effects, f.http.server.mutations))
+        execute = PersonalWorkers.execute
+        prepare = CodexExecRuntime.prepare_dispatch
+
+        def expire_inner_consent():
+            f.now += 300  # The renewed inner proposal expires before the machine grant.
+            self.assertLess(f.now, load_state(f.directory).plan['window']['expires_at'])
+
+        def expire_before_seed(owner, purpose, context, workspace, **kwargs):
+            self.assertEqual(purpose, 'product')
+            expire_inner_consent()
+            return execute(owner, purpose, context, workspace, **kwargs)
+
+        def expire_after_prepare(runtime, request, bound, **kwargs):
+            capability = prepare(runtime, request, bound, **kwargs)
+            self.assertIsNotNone(capability)
+            expire_inner_consent()
+            return capability
+
+        def refuse(proposal):
+            refused, code = self.command('product-resume', *options, '--reviewed', proposal['approval'], '--authorize-execution')
+            self.assertEqual((code, refused['blockers'][0]['code']), (4, 'CONSENT_EXPIRED'), refused)
+            self.assertEqual(refused['blockers'][0]['cause']['invariant'], 'CONSENT_VALIDITY')
+            self.reopen()
+
+        with patch.object(PersonalWorkers, 'execute', expire_before_seed):
+            refuse(approved)
+        self.assertEqual(f.c.workers.records(), workers)
+        self.assert_reassessment_nonlaunch(first, ordinal=1)
+        approved = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+        self.assertEqual(approved['result']['product_recovery']['attempt'], 1)
+        self.reopen()
+        with patch.object(CodexExecRuntime, 'prepare_dispatch', expire_after_prepare):
+            refuse(approved)
+        records = f.c.workers.records()
+        successor, = [w for w in records if w.get('attempt', {}).get('predecessor') == first['request']['id']]
+        self.assertCountEqual([w for w in records if w != successor], workers)
+        self.assert_reassessment_nonlaunch(successor, ordinal=2)
+        self.assertEqual(successor['attempt']['logical_step'], first['attempt']['logical_step'])
+        self.assertIsNotNone(successor['attempt']['dispatch_clock'])
+        self.assertEqual((len(f.requests), f.c.workers.role_usage()), (launches, roles))
+        self.assertEqual((f.http.effects, f.http.server.mutations), forge)
+        self.assertIsNone(self.clock()['open'])
+        self.assertTrue(f.c.quiescent())
+        self.emit('REASSESSMENT_EXPIRY_FENCES', before_allocation=1, settled_after_allocation=2, launches=0,
+            reviewer_charges=0, forge_mutations=0, active_reservations=0)
+
+    def assert_reassessment_nonlaunch(self, worker, *, ordinal):
+        self.assertEqual((worker['purpose'], worker['phase']), ('product', 'SETTLED'))
+        facts = worker['attempt']['facts']
+        self.assertEqual(tuple(facts[k] for k in ('dispatch', 'stop', 'effect', 'outcome', 'verdict')),
+            ('NOT_DISPATCHED', 'NOT_STARTED', 'NONE', 'NOTRUN', None))
+        _, task, guard = self.f.c.guard._snapshot(self.f.c.task_id, worker['requirement'])
+        self.assertEqual(task['assignments'][worker['assignment']['assignment_id']]['status'], 'incomplete')
+        self.assertIsNone(guard['active'])
+        self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], ordinal)
 
     def test_retained_pilot_recovery_private_plan_and_remaining_lifecycle(self):
         f = self.f

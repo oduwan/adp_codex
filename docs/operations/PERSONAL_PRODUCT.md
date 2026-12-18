@@ -111,7 +111,11 @@ first follow the `CONTINUATION_PROPOSED` and ordinary `resume` decisions. The ne
 REVIEW decision revalidates the original source, scope, PR, policy and actual
 nonlaunch under a current machine grant. It preserves the original consent as
 evidence, the physical lineage, and the original allowances. Use the same
-explicit reassessment selector if the stopped operation had one.
+explicit reassessment selector if the stopped operation had one. The fresh
+decision authorizes that exact successor even after the original consent
+expires. ADP checks it before allocation and again at Worker admission and
+dispatch. If authority expires after allocation, ADP settles the attempt
+with its factual nonlaunch and preserves the prior verdict.
 
 If the cumulative task allowance is exhausted, a separately approved
 `task-time-preview` and `reset-task-time --reviewed TOKEN --authorize-memory-write`

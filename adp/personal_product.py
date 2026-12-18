@@ -234,13 +234,41 @@ class PersonalProduct:
                     and view['workers'] == digest(self.c.workers.records())
                     and view['issued_at'] <= self.clock() < view['expires_at'], 'Product recovery proposal changed or expired')
 
-            def dispatch_fence():
+            reassessment = view.get('reassessment')
+            predecessor = self.c.worker(subject['request_id']) if reassessment is not None else None
+
+            def dispatch_fence(worker):
                 from .runtime_limits import causal_require
-                self.c.live()
+                observed = self.c.live()
                 now = self.clock()
                 causal_require(view['issued_at'] <= now < view['expires_at'], 'Current Product recovery consent expired',
                     reason='CONSENT_EXPIRED', phase='ADMISSION', clock='CONSENT_UTC', invariant='CONSENT_VALIDITY')
                 require(proposal['binding'] == self.transport.credential_binding, 'Current Product recovery credential changed')
+                if predecessor is None:
+                    return
+                attempt = worker['attempt']
+                require(worker['purpose'] == 'product' and worker['phase'] in ('SEED', 'PREPARED')
+                        and worker['requirement'] == predecessor['requirement']
+                        and worker['context'] == predecessor['context']
+                        and worker['request']['revision'] == view['revision']
+                        and worker['request']['generation'] == view['generation']
+                        and attempt['predecessor'] == subject['request_id']
+                        and attempt['logical_step'] == subject['logical_step'],
+                        'Current approval requires the exact Product reassessment successor')
+                reservation = entry['reservation']
+                if worker['phase'] == 'PREPARED':
+                    state, task = observed['state'], observed['tasks'][key(self.c.task_id)]
+                    item = self.guard._get(state, task, worker['requirement'])
+                    active = self.guard._active(state, task, item, worker['permit']['token'])
+                    require(active['action']['hypothesis'] == 'worker:' + worker['request']['id']
+                            and active['lineage'] == {'logical_step': subject['logical_step'],
+                                'predecessor': predecessor['permit']['token'], 'ordinal': subject['attempt'] + 1},
+                            'Current Product reassessment reservation changed')
+                    reservation = self.review_binding(worker)
+                retained = self.record(_observed=observed)
+                require(retained['execution'][-1] == {**entry, 'reservation': reservation}
+                        and retained['review'] == reassessment['request_id'],
+                        'Original Product reassessment approval or prior verdict changed')
 
             with consent_scope(view):
                 return self._execute_selected('REVIEW', entry, entry['approval'], _dispatch_fence=dispatch_fence)
