@@ -1018,8 +1018,13 @@ class PersonalPublication:
             refusal, facts = None, None
             def remember(error):
                 nonlocal refusal
+                if refusal is not None:
+                    return
                 cause = causal_details(error)
-                if refusal is None and cause is not None and cause["reason"] != "UNKNOWN":
+                if isinstance(error, PersonalBlocked) and error.reason == "REQUIRED_ISSUE_OBSERVATION_INCOMPLETE":
+                    # Incomplete coverage can have factual effect evidence even with no typed cause.
+                    refusal = cause or {}
+                elif cause is not None and cause["reason"] != "UNKNOWN":
                     refusal = cause
             self._dispatching = True
             try:
@@ -1054,7 +1059,8 @@ class PersonalPublication:
             except (ADPError, OSError) as error:
                 if refusal is not None:
                     cause = retain_transport_hazard(refusal, error, fenced=bool(self.service.unconfirmed_contexts()))
-                    error.causal = tuple(cause.items())
+                    if cause:
+                        error.causal = tuple(cause.items())
                     error.known_result = {"effect_evidence": self.refusal_evidence(row, facts)}
                 raise
 

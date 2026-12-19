@@ -43,7 +43,8 @@ is no per-GET canonical transaction or new history ledger.
 
 A required Issue page that leaves coverage incomplete retains its own cause.
 The cause stays visible if the closing Issue reread also refuses, alongside
-any later stop uncertainty. Optional discovery continues to record
+any later stop uncertainty. Settled publication effect facts remain visible
+when the page has no typed cause. Optional discovery continues to record
 partial coverage. When a live credential child reaches its request or
 operation deadline and its stop is confirmed before HTTP supervision, the
 diagnostic records the expired bound and `http_client: NOT_STARTED`. A

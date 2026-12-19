@@ -373,11 +373,12 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
             '--assume-administrative-quiescence', '--confirm-project-publication-rules')
 
     def issue_deadline(self, *, launched, composed=False, timeline=False, credential_timeout=False,
-                       reread_stop=None, operation_timeout=False):
+                       reread_stop=None, operation_timeout=False, untyped_timeline=False):
         from adp.execution_ports import UnconfirmedValidation
         from adp.network_git import GitHubCAS
-        from adp.network_http import native_request_facts, validation_stopped
+        from adp.network_http import Response, native_request_facts, validation_stopped
         from adp.personal_product_http import PersonalProductTransport
+        from adp.personal_product_review import ProductCoordinator
         approval = self.prepare()
         f = self.f
         issue_path = f.prefix + '/issues/1'
@@ -407,8 +408,16 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
             owner = next((o for o in self.owners if getattr(o, '_dispatching', False)), None)
             if owner is None:
                 return original(method, route, body, **kwargs)
-            closing = reread_stop is not None and (method, route) == ('GET', issue_path) and bool(hits)
-            if (method, route) != ('GET', path) and not closing:
+            closing = (reread_stop is not None and (method, route) == ('GET', issue_path)
+                and any(call[1] == path for call in dispatch_calls))
+            if untyped_timeline and (method, route) == ('GET', path):
+                reply = original(method, route, body, **kwargs)
+                self.assertEqual(reply.status, 200)
+                malformed = Response(200, b'{}')
+                f.http.last_response = (malformed.status, malformed.body, f.http.last_response[2])
+                dispatch_calls.append((method, route, malformed.status))
+                return malformed
+            if not closing and (method, route) != ('GET', path):
                 reply = original(method, route, body, **kwargs)
                 dispatch_calls.append((method, route, reply.status))
                 return reply
@@ -438,17 +447,21 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
 
         workers = deepcopy(f.c.workers.records())
         with (patch.object(f.http, 'request', request), patch.object(GitHubCAS, 'request', admit),
+              patch.object(ProductCoordinator, 'status', autospec=True, side_effect=ProductCoordinator.status) as status,
               patch('adp.network_http.validation_stopped', verify_stop)):
             result, code = self.push(approval, composed=composed)
-        self.assertEqual(len(hits), 2 if reread_stop is not None else 1, (result, self.rejections[-3:]))
+        self.assertEqual(len(hits), 2 if reread_stop is not None and not untyped_timeline else 1,
+            (result, self.rejections[-3:]))
         owner, request_row, credential_stop, (http, stop) = hits[0]
         diagnostic = result['runtime_diagnostics']['last_operation']
         row = owner.record()
         facts = owner.journal.effect_prior(row['action_id'], owner.guard)
         print('PUSH_DEADLINE', json.dumps({'timeline': timeline, 'credential_timeout': credential_timeout,
-            'reread_stop': reread_stop, 'later_request': hits[1][1] if reread_stop is not None else None,
+            'reread_stop': reread_stop, 'later_request': hits[-1][1] if reread_stop is not None else None,
+            'untyped_timeline': untyped_timeline,
             'operation_timeout': operation_timeout,
-            'calls': dispatch_calls, 'request': request_row, 'terminal': diagnostic['terminal_cause'],
+            'calls': dispatch_calls, 'request': None if untyped_timeline else request_row,
+            'terminal': diagnostic['terminal_cause'],
             'request_attempts': diagnostic['request_attempts'], 'stops': diagnostic['stop_observations'],
             'blocker': result['blockers'][0], 'evidence': (result['result'] or {}).get('effect_evidence'),
             'attempt_stop': facts['stop'], 'ref_effect': facts['effect'],
@@ -459,43 +472,51 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(result['blockers'][0]['code'], expected)
         if timeline:
             self.assertIn(':timeline is UNKNOWN', result['blockers'][0]['action'])
-        cause = result['blockers'][0]['cause']
-        self.assertEqual(cause, diagnostic['terminal_cause'])
-        self.assertEqual((cause['reason'], cause['request_ordinal'], cause['method'], cause['route_category']),
-            (reason, request_row['ordinal'], 'GET', 'ISSUE'))
-        credential_stage = 'credential.supervisor_launched' if credential_timeout else 'credential.response_validated'
-        self.assertEqual((cause['registration'], cause['credential_stage'], cause['stop_disposition'], cause['response']),
-            ('REGISTERED', credential_stage, 'CONFIRMED', 'UNKNOWN'))
-        self.assertLessEqual(cause['request_remaining_seconds'], 0)
-        if operation_timeout:
-            self.assertLessEqual(cause['operation_remaining_seconds'], 0)
+        public_cause = result['blockers'][0].get('cause')
+        self.assertEqual(public_cause, diagnostic['terminal_cause'])
+        cause = public_cause or {}
+        if untyped_timeline:
+            self.assertEqual(cause.get('reason'), 'UNKNOWN' if reread_stop == 'unconfirmed' else None)
+            self.assertIsNone(cause.get('request_ordinal'))
+            self.assertNotIn('deadline_seconds', cause)
+            status.assert_not_called()
         else:
-            self.assertGreater(cause['operation_remaining_seconds'], 0)
+            self.assertEqual((cause['reason'], cause['request_ordinal'], cause['method'], cause['route_category']),
+                (reason, request_row['ordinal'], 'GET', 'ISSUE'))
+            credential_stage = 'credential.supervisor_launched' if credential_timeout else 'credential.response_validated'
+            self.assertEqual((cause['registration'], cause['credential_stage'], cause['stop_disposition'], cause['response']),
+                ('REGISTERED', credential_stage, 'CONFIRMED', 'UNKNOWN'))
+            self.assertLessEqual(cause['request_remaining_seconds'], 0)
+            if operation_timeout:
+                self.assertLessEqual(cause['operation_remaining_seconds'], 0)
+            else:
+                self.assertGreater(cause['operation_remaining_seconds'], 0)
+            self.assertEqual(cause['http_client'], 'STARTED' if launched else 'NOT_STARTED')
         self.assertNotIn('PRIVATE_FIXTURE_CREDENTIAL', json.dumps(result))
         self.assertIsNotNone(credential_stop)
-        self.assertEqual(launched_file.exists(), launched)
+        self.assertEqual(launched_file.exists(), launched and not untyped_timeline)
         self.assertEqual(launched_file.with_suffix('.credential').exists(), credential_timeout)
-        self.assertEqual(cause['http_client'], 'STARTED' if launched else 'NOT_STARTED')
         if launched:
-            self.assertEqual(cause['http_stage'], 'http.supervisor_launched')
+            self.assertEqual(request_row['http_stage'], 'http.supervisor_launched')
             self.assertIs(stop['capture']['cli_started'], True)
             self.assertGreater(http['pid'], 0)
         else:
             self.assertEqual((http, stop), (None, None))
             self.assertEqual(cause['http_stage'], 'UNKNOWN')
         if reread_stop is not None:
-            _, last, last_credential_stop, (last_http, last_stop) = hits[1]
+            _, last, last_credential_stop, (last_http, last_stop) = hits[-1]
             self.assertTrue((f.base / 'offline-reread-started').exists())
             self.assertIsNotNone(last_credential_stop)
             self.assertGreater(last_http['pid'], 0)
             self.assertIs(last_stop['capture']['cli_started'], True)
-            self.assertGreater(last['ordinal'], request_row['ordinal'])
             self.assertEqual(last['stop_disposition'], reread_stop.upper())
             self.assertEqual(dispatch_calls, [
-                ('GET', issue_path, 200), ('GET', path, None),
+                ('GET', issue_path, 200), ('GET', path, 200 if untyped_timeline else None),
                 ('GET', issue_path + '/dependencies/blocked_by?per_page=100&page=1', 200),
                 ('GET', issue_path + '/sub_issues?per_page=100&page=1', 200), ('GET', issue_path, None)])
-            self.assertAlmostEqual(cause['deadline_seconds'], request_row['deadline_seconds'], places=3)
+            if not untyped_timeline:
+                self.assertGreater(last['ordinal'], request_row['ordinal'])
+                self.assertAlmostEqual(cause['deadline_seconds'], request_row['deadline_seconds'], places=3)
         fenced = reread_stop == 'unconfirmed'
         self.assertEqual(cause.get('additional_stop'), 'UNCONFIRMED' if fenced else None)
         self.assertEqual(bool(owner.service.unconfirmed_contexts()), fenced)
@@ -532,6 +553,12 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
 
     def test_advance_push_keeps_timeline_deadline_and_later_unconfirmed_issue_stop(self):
         self.issue_deadline(launched=True, composed=True, timeline=True, reread_stop='unconfirmed')
+
+    def test_advance_push_keeps_untyped_timeline_effect_after_final_issue_deadline(self):
+        self.issue_deadline(launched=True, composed=True, timeline=True, reread_stop='confirmed', untyped_timeline=True)
+
+    def test_advance_push_keeps_untyped_timeline_effect_with_later_unconfirmed_stop(self):
+        self.issue_deadline(launched=True, composed=True, timeline=True, reread_stop='unconfirmed', untyped_timeline=True)
 
     def test_push_credential_deadline_before_http_supervision(self):
         self.issue_deadline(launched=False, credential_timeout=True)
