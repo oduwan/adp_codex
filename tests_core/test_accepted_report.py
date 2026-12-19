@@ -13,14 +13,18 @@ sys.path.extend((str(Path(__file__).resolve().parents[1] / 'tests'),
 
 from adp.codex_runtime import CodexExecRuntime
 from adp.discovery_schema import digest
+from adp.errors import ADPError
+from adp.network_http import native_request_facts
 from adp.personal_product import PersonalProduct
-from adp.personal_report import PersonalReport
+from adp.personal_report import PersonalReport, PersonalReportTransport
 from adp.personal_runner import PersonalCoordinator
 from adp.personal_track import PersonalTrack
 from adp.personal_workers import PersonalWorkers
+from adp.runtime_limits import current_budget, current_request
 from adp.schema import key
 from network_fixtures import gv
 from test_general_effect_corrections import nonlaunch
+from test_personal_hotfix_diagnostics import controlled_request_deadline
 from test_personal_hotfix_lifecycle import LifecycleCLI
 
 
@@ -39,6 +43,99 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
     def receipt(self):
         identity = next(i for i, original in self.f.c.track.originals.items() if original.issue.number == 1)
         return self.f.c.track.completion_path(identity)
+
+    def test_expired_short_window_refuses_both_cli_routes_without_report_action(self):
+        """Exact expiry and a 902 s delayed answer both keep the accepted task untouched."""
+        self.enterContext(patch.object(self, 'current_authority',
+            lambda: LifecycleCLI.current_authority(self, seconds=600)))
+        self.accepted()
+        f = self.f
+        window = f.personal.plan['window']
+        self.assertEqual(window['expires_at'] - window['issued_at'], 600)
+        accepted = self.receipt().read_bytes()
+        workers = deepcopy(f.c.workers.records())
+        actions = deepcopy(f.c.memory.observation()['state']['execution']['actions'])
+        options = ('--allow-operation', 'REPORT', '--stop-after', 'REPORT', *self.effect)
+        direct = self.ok('report-preview', status='REPORT_PROPOSED')
+        composed = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
+        with self.forbid_requalification(), patch.object(f.http, 'request', wraps=f.http.request) as calls:
+            f.now = window['expires_at']
+            recoverable = PersonalCoordinator.recoverable
+            for mode in (False, True):
+                with patch.object(PersonalCoordinator, 'recoverable', recoverable if mode else lambda _: False):
+                    for verb, extra in (('report-preview', ()), ('advance-preview', options)):
+                        with self.subTest(mode=mode, command=verb):
+                            self.assert_window_refusal(window, verb, *extra)
+            f.now = window['issued_at'] + 902
+            self.assert_window_refusal(window, 'report', '--reviewed', direct['approval'],
+                '--authorize-report', *self.effect)
+            self.assert_window_refusal(window, 'advance', *options, '--reviewed', composed['approval'],
+                '--authorize-execution')
+            calls.assert_not_called()
+        self.assertEqual(self.receipt().read_bytes(), accepted)
+        self.assertEqual(f.c.workers.records(), workers)
+        self.assertEqual(f.c.memory.observation()['state']['execution']['actions'], actions)
+        self.assertFalse((f.personal.state / 'report.json').exists())
+        self.assertEqual(f.all_comments, [])
+
+    def assert_window_refusal(self, window, verb, *extra):
+        report, code = self.command(verb, *extra)
+        self.assertEqual((code, report['status']), (4, 'BLOCKED'), report)
+        self.assertIn('cause', report['blockers'][0], (report, self.rejections[-3:]))
+        cause = report['blockers'][0]['cause']
+        self.assertEqual((cause['reason'], cause['phase'], cause['causal_clock'], cause['expires_at_utc']),
+            ('CONSENT_EXPIRED', 'ADMISSION', 'CONSENT_UTC', window['expires_at']))
+        self.assertIsNone(cause['request_ordinal'])
+        self.assertEqual(report['runtime_diagnostics']['last_operation']['terminal_cause'], cause)
+
+    def test_report_expiry_does_not_explain_changed_authority_or_unknown_error(self):
+        """Malformed or future approvals, foreign owner/receipt and unknown failures stay distinct."""
+        self.accepted()
+        f = self.f
+        receipt = self.receipt()
+        accepted = receipt.read_bytes()
+        workers = deepcopy(f.c.workers.records())
+        window = f.personal.plan['window']
+        with (patch.object(PersonalCoordinator, 'recoverable', return_value=False),
+              patch.object(f.http, 'request', wraps=f.http.request) as calls):
+            def validate(approval):
+                report, code = self.command('report', '--reviewed', approval, '--authorize-report', *self.effect)
+                self.assertEqual(code, 4)
+                cause = report['blockers'][0]['cause']
+                self.assertEqual((cause['reason'], cause['invariant']),
+                    ('AUTHORIZATION_UNVERIFIED', 'CONSENT_VALIDITY'))
+                self.assertNotIn('expires_at_utc', cause)
+            validate('private-malformed-approval')
+            for issued, expires in ((f.now + 1, f.now + 60), (f.now - 301, f.now + 1),
+                                    (f.now, f.now), (f.now - 60, f.now - 1)):
+                validate(f'product1.{issued}.{expires}.' + 'a' * 32 + '.' + 'b' * 64)
+            f.now = window['expires_at']
+            changed = json.loads(accepted)
+            changed['setup'] = 'private-other-setup'
+            try:
+                receipt.write_text(json.dumps(changed))
+                report, code = self.command('report-preview')
+                self.assertEqual(code, 4)
+                self.assertEqual(report['blockers'][0]['cause']['invariant'], 'HISTORY_IDENTITY')
+                self.assertNotIn('private-other-setup', json.dumps(report))
+            finally:
+                receipt.write_bytes(accepted)
+            owner = f.c.memory.control / 'owner.json'
+            owner.rename(owner.with_suffix('.held'))
+            try:
+                report, code = self.command('report-preview')
+                self.assertEqual(code, 4)
+                self.assertEqual(report['blockers'][0]['cause']['invariant'], 'CANONICAL_OWNER')
+            finally:
+                owner.with_suffix('.held').rename(owner)
+            with patch.object(PersonalReport, 'accepted_result',
+                    side_effect=ADPError('CONSENT_EXPIRED private-unclassified-failure')):
+                report, code = self.command('report-preview')
+            self.assertEqual((code, report['blockers'][0]['subreason']), (4, 'UNKNOWN'))
+            self.assertNotIn('private-unclassified-failure', json.dumps(report))
+            calls.assert_not_called()
+        self.assertFalse((f.personal.state / 'report.json').exists())
+        self.assertEqual(f.c.workers.records(), workers)
 
     def test_terminal_result_cli_and_advance_ignore_deleted_feature_and_governance(self):
         self.accepted(); f = self.f
@@ -83,6 +180,9 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                     f.http.credential_binding = binding
                 calls.clear(); started = time.monotonic()
                 advance = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
+                window = f.personal.plan['window']
+                self.assertEqual(window['expires_at'] - window['issued_at'], 3600)
+                f.now = window['issued_at'] + 902  # Same delay as the expired 600 s control.
                 close = PersonalCoordinator.close_task_clock; closure_losses = []
                 def interrupted_close(coordinator):
                     owner = getattr(coordinator, 'product', None)
@@ -196,9 +296,21 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         workers = deepcopy(f.c.workers.records()); before = deepcopy(self.clock())
         proposal = self.ok('report-preview', status='REPORT_PROPOSED')
         f.http.report_loss = 'before'
-        with self.forbid_requalification():
+        from adp.network_http import NetworkTransportError
+        request = f.http.request
+        def lose_response(method, path, body, **kwargs):
+            try:
+                return request(method, path, body, **kwargs)
+            except NetworkTransportError as error:
+                self.assertEqual((method, path), ('POST', f.prefix + '/issues/1/comments'))
+                error.reason = 'RESPONSE_UNVERIFIED'
+                raise
+        with self.forbid_requalification(), patch.object(f.http, 'request', lose_response):
             result, code = self.command('report', '--reviewed', proposal['approval'], '--authorize-report', *self.effect)
             self.assertNotEqual(code, 0, result)
+            cause = result['blockers'][0]['cause']
+            self.assertEqual((cause['reason'], cause['method'], cause['route_category'], cause['stop_disposition']),
+                ('RESPONSE_UNVERIFIED', 'POST', 'COMMENT', 'CONFIRMED'))
             report = PersonalReport(f.c, transport=f.http); row = report.report_record()
             action = deepcopy(report.journal.effect_row(row['action']))
             self.assertEqual(action['status'], 'SUBMITTED')
@@ -217,9 +329,125 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
             '--feature-branch', 'work/issue-2', '--no-github-ci', '--seconds', '1800')
         self.assertNotEqual(code, 0, result)
         self.assertEqual(report.journal.effect_row(row['action']), action)
+        f.now = f.personal.plan['window']['expires_at']
+        with patch.object(f.http, 'request', wraps=f.http.request) as calls:
+            result, code = self.command('report-preview')
+            self.assertEqual((code, result['blockers'][0]['code']), (4, 'EFFECT_UNRECONCILED'))
+            self.assertEqual(result['result']['effect_evidence']['delivery'], 'UNKNOWN')
+            self.assertEqual(result['result']['effect_evidence']['attempt_stop'], 'STOPPED')
+            self.assertIsNone(result['approval'])
+            calls.assert_not_called()
         after = self.clock()
         self.assertEqual((after['allowance_ms'], after.get('reset')), (before['allowance_ms'], before.get('reset')))
         self.assertGreaterEqual(after['charged_ms'], before['charged_ms'])
+
+    def test_report_keeps_first_timed_out_native_comment_readback(self):
+        self.report_readback_deadlines(later_stop_unconfirmed=False)
+
+    def test_report_keeps_delivery_and_first_readback_when_later_stop_is_unconfirmed(self):
+        self.report_readback_deadlines(later_stop_unconfirmed=True)
+
+    def report_readback_deadlines(self, *, later_stop_unconfirmed):
+        from adp.execution_ports import UnconfirmedValidation
+        from adp.network_http import validation_stopped
+        self.accepted(); f = self.f
+        receipt = self.receipt(); accepted_bytes = receipt.read_bytes()
+        workers = deepcopy(f.c.workers.records())
+        proposal = self.ok('report-preview', status='REPORT_PROPOSED')
+        original = f.http.request
+        calls, reads, markers, native_receipts = [], [], [], []
+
+        def verify_stop(path, subject, pid):
+            receipt = validation_stopped(path, subject, pid)
+            if later_stop_unconfirmed and len(reads) == 2 and path.name == 'http-stop.json':
+                # The fixture contains the child and withholds confirmation from this caller.
+                raise UnconfirmedValidation('validation:' + subject, str(path.parent))
+            return receipt
+
+        def request(method, path, body, **kwargs):
+            budget, row = current_budget(), current_request()
+            calls.append((method, path, row['ordinal']))
+            if method == 'GET' and path.startswith(f.prefix + '/issues/comments/'):
+                comment, = f.all_comments
+                self.assertEqual(path, f.prefix + '/issues/comments/' + str(comment['id']))
+                self.assertLess(budget.started + row['deadline_seconds'], budget.end)
+                marker = f.base / ('offline-comment-read-' + str(row['ordinal']))
+                reads.append(row); markers.append(marker)
+                native = PersonalReportTransport(f.product.target, runtime_settings=f.http.runtime_settings)
+                owner = next(o for o in reversed(self.owners) if isinstance(o, PersonalReport))
+                directory = owner.service._request_directory
+                try:
+                    with patch('adp.network_http.validation_stopped', verify_stop):
+                        return controlled_request_deadline(native, method, path, body, marker=marker, timeout='http', **kwargs)
+                finally:
+                    native_receipts.append(native_request_facts(directory))
+            return original(method, path, body, **kwargs)
+
+        with self.forbid_requalification(), patch.object(f.http, 'request', request):
+            result, code = self.command('report', '--reviewed', proposal['approval'], '--authorize-report', *self.effect)
+        report = PersonalReport(f.c, transport=f.http)
+        row = report.report_record()
+        action = report.journal.effect_row(row['action'])
+        facts = report.journal.effect_prior(row['action'], report.guard)
+        diagnostic = result['runtime_diagnostics']['last_operation']
+        terminal = diagnostic['terminal_cause']
+        print('REPORT_READBACK_DEADLINE', json.dumps({'calls': calls, 'readbacks': reads, 'terminal': terminal,
+            'blocker': result['blockers'][0], 'stops': diagnostic['stop_observations'],
+            'settlement': (result['result'] or {}).get('status'), 'later_stop_unconfirmed': later_stop_unconfirmed,
+            'accounting': (result['result'] or {}).get('task_accounting'), 'comments': len(f.all_comments),
+            'attempt_stop': facts['stop'], 'delivery': facts['effect']}), flush=True)
+
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+        self.assertEqual([m for m, _, _ in calls], ['GET', 'POST', 'GET', 'GET'])
+        self.assertEqual(len(f.all_comments), 1)
+        first, second = reads
+        self.assertLess(calls[1][2], first['ordinal'])
+        self.assertLess(first['ordinal'], second['ordinal'])
+        self.assertTrue(all(marker.is_file() for marker in markers))
+        self.assertEqual(len(native_receipts), 2)
+        for intent, stop in native_receipts:
+            self.assertGreater(intent['pid'], 0)
+            self.assertIs(stop['capture']['cli_started'], True)
+        for read in reads:
+            self.assertEqual((read['method'], read['route_category'], read['http_stage']),
+                ('GET', 'COMMENT', 'http.supervisor_launched'))
+        confirmed_reads = [first] if later_stop_unconfirmed else reads
+        for read in confirmed_reads:
+            self.assertEqual((read['http_client'], read['stop_disposition']), ('STARTED', 'CONFIRMED'))
+            self.assertIn('http.stop_confirmed', [event['stage'] for event in read['events']])
+            self.assertIn('REQUEST_DEADLINE_EXHAUSTED', [event.get('reason') for event in read['events']])
+        cause = result['blockers'][0]['cause']
+        self.assertEqual(cause, terminal)
+        self.assertEqual((cause['reason'], cause['request_ordinal'], cause['method'], cause['route_category'],
+            cause['http_client'], cause['stop_disposition']),
+            ('REQUEST_DEADLINE_EXHAUSTED', first['ordinal'], 'GET', 'COMMENT', 'STARTED', 'CONFIRMED'))
+        self.assertGreater(cause['operation_remaining_seconds'], 0)
+        self.assertLessEqual(cause['request_remaining_seconds'], 0)
+        self.assertAlmostEqual(cause['deadline_seconds'], first['deadline_seconds'], places=3)
+        self.assertEqual(result['result']['task_accounting'], 'UNCONFIRMED')
+        if later_stop_unconfirmed:
+            self.assertEqual(second['stop_disposition'], 'UNCONFIRMED')
+            self.assertEqual(cause['additional_stop'], 'UNCONFIRMED')
+            self.assertTrue(report.service.unconfirmed_contexts())
+            self.assertEqual(result['result']['effect_evidence'],
+                {'delivery': 'UNKNOWN', 'attempt_stop': 'STOPPED', 'next_decision': 'RECONCILE_ORIGINAL_REPORT'})
+        else:
+            self.assertEqual((result['result']['status'], result['result']['product_acceptance']),
+                ('NETWORK_UNRESOLVED', 'NOT_ACCEPTED'))
+            self.assertEqual(result['result']['facts'], facts)
+        self.assertEqual((facts['stop'], facts['effect']), ('STOPPED', 'UNKNOWN'))
+        self.assertEqual(action['status'], 'SUBMITTED')
+        self.assertIsNone(action['observation'])
+        self.assertEqual((row['observation'], row['comment'], row['after']), (None, None, None))
+        self.assertEqual(receipt.read_bytes(), accepted_bytes)
+        self.assertEqual(f.c.workers.records(), workers)
+        self.assertNotIn('PRIVATE_FIXTURE_CREDENTIAL', json.dumps(result))
+        f.synchronize(f.all_pulls[0]['merge_commit_sha'])
+        blocked, code = self.command('next-preview', '--next-issue', '2', '--path', 'product',
+            '--feature-branch', 'work/issue-2', '--no-github-ci', '--seconds', '1800')
+        self.assertEqual((code, blocked['approval']), (4, None))
+        self.assertEqual(report.journal.effect_row(row['action']), action)
+        self.assertEqual(len(f.all_comments), 1)
 
     def test_exhausted_allowance_retains_factual_failure_without_new_admission(self):
         from adp.execution_memory import invocation_lock

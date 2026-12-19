@@ -434,14 +434,17 @@ BUDGET_REFUSALS = frozenset({"OPERATION_AND_REQUEST_COUNT_EXHAUSTED", "OPERATION
 DIAGNOSTIC_REASONS = BUDGET_REFUSALS | {"REQUEST_INVALID", "RECIPIENT_UNVERIFIED", "AUTHORIZATION_UNVERIFIED",
     "CREDENTIAL_UNAVAILABLE", "TRANSPORT_UNSUPPORTED", "TRANSPORT_LAUNCH_FAILED", "TRANSPORT_STOP_UNCONFIRMED",
     "RESPONSE_UNVERIFIED", "GITHUB_RESPONSE_REFUSED", "GITHUB_CONTROL_UNVERIFIED",
-    "PROGRESS_GUARD_STOPPED", "PERSONAL_FORENSIC_RECOVERY_UNSUPPORTED"}
-REQUEST_STAGES = frozenset({"request.admitted", "request.refused", "transport.entered", "response.validated",
-    "http.authorization_checked", "supervisor.probe_requested", "supervisor.probe_returned",
+    "PROGRESS_GUARD_STOPPED", "PERSONAL_FORENSIC_RECOVERY_UNSUPPORTED", "EFFECT_UNRECONCILED"}
+REQUEST_STAGES = frozenset({"request.admitted", "request.registered", "request.refused", "transport.entered",
+    "response.received", "response.validated", "http.authorization_checked", "http.supervision_returned",
+    "supervisor.probe_requested", "supervisor.probe_returned",
     "transport.stop_confirmed", "transport.stop_unconfirmed",
     *(role + "." + stage for role in ("http", "credential") for stage in
         ("supervision_requested", "supervisor_launched", "child_exit_observed", "stop_confirmed", "stop_unconfirmed", "response_validated")),
     "effect.dispatch_requested", "effect.acknowledged", "effect.response_retained", "effect.observed", "effect.accounted"})
 ROUTE_CATEGORIES = frozenset({"GRAPHQL", "ACCOUNT", "GIT_OBJECT", "COMMENT", "PULL", "ISSUE", "RULE", "REF", "CHECK", "REPOSITORY", "UNKNOWN"})
+CREDENTIAL_STAGES = frozenset(s for s in REQUEST_STAGES if s.startswith("credential.")) | {"UNKNOWN"}
+HTTP_STAGES = frozenset(s for s in REQUEST_STAGES if s.startswith("http.")) | {"UNKNOWN"}
 AUTHORIZATION_INVARIANTS = frozenset({"INVOCATION", "HISTORY_IDENTITY", "PRIVATE_INTENT", "CANONICAL_OWNER", "CANONICAL_SUBJECT",
     "SUBMITTED_CLAIM", "REQUEST_BOUNDARY", "RESOURCE_BINDING", "CREDENTIAL_BINDING", "CONSENT_VALIDITY", "CALLBACK_DENIED"})
 CAUSAL_PHASES = frozenset({"WRITE_AUTHORIZATION", "CREDENTIAL", "HTTP_LAUNCH", "REF_DISPATCH", "ACCOUNTING", "PROOF", "ADMISSION", "BUDGET"})
@@ -459,7 +462,8 @@ class AuthorizationPredicate(ADPError):
         self.causal = (("reason", self.reason), ("invariant", invariant), ("phase", phase), ("causal_clock", clock))
 
 
-def causal_require(condition, message, *, reason="AUTHORIZATION_UNVERIFIED", phase="PROOF", clock="NONE", invariant="CANONICAL_SUBJECT"):
+def causal_require(condition, message, *, reason="AUTHORIZATION_UNVERIFIED", phase="PROOF", clock="NONE",
+                   invariant="CANONICAL_SUBJECT", expires_at_utc=None):
     """Label an explicit rejection without changing ordinary ADPError semantics.
 
     Reporting metadata is never the transport's typed nonlaunch proof. Unknown
@@ -469,7 +473,8 @@ def causal_require(condition, message, *, reason="AUTHORIZATION_UNVERIFIED", pha
         if reason not in DIAGNOSTIC_REASONS or phase not in CAUSAL_PHASES or clock not in CAUSAL_CLOCKS or invariant not in AUTHORIZATION_INVARIANTS:
             raise ValueError("Unsupported diagnostic classification")
         error = ADPError(message)
-        error.causal = (("reason", reason), ("phase", phase), ("causal_clock", clock), ("invariant", invariant))
+        error.causal = (("reason", reason), ("phase", phase), ("causal_clock", clock),
+                        ("invariant", invariant), ("expires_at_utc", expires_at_utc))
         observe_refusal(error)
         raise error
 
@@ -502,6 +507,16 @@ def uncertain_request():
     for boundary in _REQUEST_BOUNDARIES.get():boundary["uncertain"] = True
 
 
+def stale_request_refusal(error):
+    budget = current_budget()
+    bound = getattr(error, "_diagnostic_budget", None)
+    if bound is not None and budget is not None and bound is not budget:
+        return True
+    boundary = request_boundary()
+    ancestry = getattr(error, "_diagnostic_requests", ())
+    return boundary is not None and bool(ancestry) and not any(item is boundary for item in ancestry)
+
+
 def causal_details(value):
     """Closed observational metadata from this value, never a last-error lookup.
 
@@ -510,12 +525,16 @@ def causal_details(value):
     Stop metadata here is not the live transport_stopped control flag.
     """
     for _ in range(4):
+        if stale_request_refusal(value):
+            return {"reason": "UNKNOWN", "request_ordinal": None, "last_reached_stage": None, "http_status": None}
         raw = value if type(value) is tuple else getattr(value, "causal", None)
         if raw is None:
             raw = tuple((name, getattr(value, name, None)) for name in
-                ("reason", "request_ordinal", "last_reached_stage", "http_status", "phase", "causal_clock"))
+                ("reason", "request_ordinal", "last_reached_stage", "http_status", "phase", "causal_clock", "expires_at_utc"))
         keys = {"reason", "request_ordinal", "last_reached_stage", "http_status", "stop_disposition", "method", "route_category", "clock",
-            "deadline_seconds", "elapsed_seconds", "request_remaining_seconds", "operation_remaining_seconds", "invariant", "phase", "causal_clock"}
+            "deadline_seconds", "elapsed_seconds", "request_remaining_seconds", "operation_remaining_seconds",
+            "invariant", "phase", "causal_clock", "expires_at_utc", "registration", "credential_stage",
+            "http_stage", "http_client", "response", "enclosing_stop", "additional_stop"}
         if (type(raw) is not tuple or len(raw) > len(keys) or any(type(p) is not tuple or len(p) != 2 or type(p[0]) is not str for p in raw)
                 or len({p[0] for p in raw}) != len(raw) or any(p[0] not in keys for p in raw)):
             return None
@@ -528,7 +547,12 @@ def causal_details(value):
             http_status=status if type(status) is int and 100 <= status <= 599 else None)
         for name, allowed in (("stop_disposition", ("CONFIRMED", "UNCONFIRMED")), ("method", ("GET", "POST", "PUT")),
                 ("route_category", ROUTE_CATEGORIES), ("clock", CAUSAL_CLOCKS),
-                ("invariant", AUTHORIZATION_INVARIANTS), ("phase", CAUSAL_PHASES), ("causal_clock", CAUSAL_CLOCKS)):
+                ("invariant", AUTHORIZATION_INVARIANTS), ("phase", CAUSAL_PHASES), ("causal_clock", CAUSAL_CLOCKS),
+                ("registration", ("REGISTERED", "UNKNOWN")),
+                ("credential_stage", CREDENTIAL_STAGES), ("http_stage", HTTP_STAGES),
+                ("http_client", ("STARTED", "NOT_STARTED", "UNKNOWN")),
+                ("response", ("RECEIVED", "VALIDATED", "UNKNOWN")), ("enclosing_stop", ("UNCONFIRMED",)),
+                ("additional_stop", ("UNCONFIRMED",))):
             if type(raw.get(name)) is str and raw[name] in allowed:
                 result[name] = raw[name]
         if result.get("clock") == "OPERATION_MONOTONIC":
@@ -536,12 +560,25 @@ def causal_details(value):
                 n = raw.get(name)
                 if type(n) in (int, float) and abs(n) < 10**18 and math.isfinite(n):
                     result[name] = n
+        expires = raw.get("expires_at_utc")
+        if result["reason"] == "CONSENT_EXPIRED" and result.get("causal_clock") == "CONSENT_UTC" and type(expires) is int and 0 <= expires < 10**12:
+            result["expires_at_utc"] = expires
         if result["reason"] != "UNKNOWN" or any(v is not None for k, v in result.items() if k != "reason"):
             return result
         value = getattr(value, "__cause__", None)
         if value is None:
             return None
     return None
+
+
+def retain_transport_hazard(cause, later, *, fenced):
+    """Keep the original request evidence and any separately binding stop hazard."""
+    details = causal_details(later) or {}
+    if cause.get("stop_disposition") != "UNCONFIRMED" and (
+            fenced or details.get("reason") == "TRANSPORT_STOP_UNCONFIRMED"
+            or details.get("stop_disposition") == "UNCONFIRMED" or details.get("enclosing_stop") == "UNCONFIRMED"):
+        return {**cause, "additional_stop": "UNCONFIRMED"}
+    return cause
 
 
 class BudgetRefusal(ADPError):
@@ -558,10 +595,14 @@ class BudgetRefusal(ADPError):
             "OPERATION_MONOTONIC" if self.reason in ("OPERATION_TIME_EXHAUSTED", "REQUEST_DEADLINE_EXHAUSTED", "OPERATION_AND_REQUEST_COUNT_EXHAUSTED") else "NONE")
 
 
-def _refuse(budget, code, message, *, transport_stopped=None):
+def _refuse(budget, code, message, *, transport_stopped=None, expires_at_utc=None, now=None, deadline=None):
     error = BudgetRefusal(code, message)
+    if expires_at_utc is not None:
+        error.expires_at_utc = expires_at_utc
     if transport_stopped is not None:
         error.transport_stopped = transport_stopped
+    if now is not None:
+        stamp_request_time(error, now, deadline)
     observe_refusal(error, budget=budget)
     raise error
 
@@ -621,7 +662,8 @@ class Budget:
         now = time.monotonic() if now is None else now
         if now >= deadline:
             code = "OPERATION_TIME_EXHAUSTED" if now >= self.end else "REQUEST_DEADLINE_EXHAUSTED"
-            _refuse(self, code, "Network request exhausted its fixed budget", transport_stopped=transport_stopped)
+            _refuse(self, code, "Network request exhausted its fixed budget",
+                transport_stopped=transport_stopped, now=now, deadline=deadline)
 
     def request_deadline(self, seconds=None):
         self.calls += 1
@@ -683,6 +725,20 @@ def current_request():
     return value[1] if value is not None and value[0] is current_budget() else None
 
 
+def stamp_request_time(error, now, deadline):
+    """Sample the refusing monotonic predicate before cleanup or translation."""
+    budget, row = current_budget(), current_request()
+    if budget is None or row is None:
+        return
+    details = causal_details(error) or {}
+    details.update(clock="OPERATION_MONOTONIC", elapsed_seconds=now - budget.started,
+        operation_remaining_seconds=budget.end - now)
+    if deadline is not None:
+        details.update(deadline_seconds=deadline - budget.started,
+            request_remaining_seconds=deadline - now)
+    error.causal = tuple(details.items())
+
+
 def observe_refusal(error, *, budget=None):
     """An observed typed cause is not necessarily the terminal operation cause."""
     budget = current_budget() if budget is None else budget
@@ -714,25 +770,43 @@ def request_observation(method, path):
     try:
         yield
     except (ADPError, OSError) as error:
-        details = causal_details(error) or {}
-        ordinal = details.get("request_ordinal", getattr(error, "request_ordinal", row["ordinal"]))
+        stale = stale_request_refusal(error)
+        details = {"reason": "UNKNOWN"} if stale else causal_details(error) or {}
+        ordinal = row["ordinal"] if stale else details.get("request_ordinal", getattr(error, "request_ordinal", row["ordinal"]))
         row["cause_ordinal"] = ordinal
         if (details.get("last_reached_stage") is None and getattr(error, "last_reached_stage", None) is None
                 and ordinal == row["ordinal"]):
             error.last_reached_stage = row["events"][-1]["stage"] if row["events"] else None
             details["last_reached_stage"] = error.last_reached_stage
-        if ordinal == row["ordinal"]:
+        # A previously projected request keeps its original stage and clock.
+        # An enclosing uncertain request still retains its own stop fence.
+        if ordinal == row["ordinal"] and "route_category" not in details:
             details.setdefault("reason", "UNKNOWN")
             now = time.monotonic()
-            details.update(request_ordinal=row["ordinal"], method=row["method"], route_category=row["route_category"],
-                clock="OPERATION_MONOTONIC", elapsed_seconds=now - budget.started,
-                operation_remaining_seconds=budget.end - now)
+            details.update(request_ordinal=row["ordinal"], method=row["method"], route_category=row["route_category"])
+            details.setdefault("clock", "OPERATION_MONOTONIC")
+            details.setdefault("elapsed_seconds", now - budget.started)
+            details.setdefault("operation_remaining_seconds", budget.end - now)
             if row["deadline_seconds"] is not None:
-                details.update(deadline_seconds=row["deadline_seconds"], request_remaining_seconds=budget.started + row["deadline_seconds"] - now)
+                details.setdefault("deadline_seconds", row["deadline_seconds"])
+                details.setdefault("request_remaining_seconds", budget.started + row["deadline_seconds"] - now)
             if "stop_disposition" in row:
                 details["stop_disposition"] = row["stop_disposition"]
+            details.update(registration=row.get("registration", "UNKNOWN"),
+                http_client=row.get("http_client", "UNKNOWN"), response=row.get("response", "UNKNOWN"))
+            for name in ("credential_stage", "http_stage"):
+                details[name] = row.get(name, "UNKNOWN")
             error.causal = tuple(details.items())
+            if stale:
+                error._diagnostic_budget = budget
+                error._diagnostic_requests = _REQUEST_BOUNDARIES.get()
+        elif request_boundary()["uncertain"] and details:
+            error.causal = tuple({**details, "enclosing_stop": "UNCONFIRMED"}.items())
         observe_refusal(error)
+        if ordinal == row["ordinal"] or "route_category" in details:
+            error._diagnostic_budget = budget
+            if stale or not getattr(error, "_diagnostic_requests", ()):
+                error._diagnostic_requests = _REQUEST_BOUNDARIES.get()
         raise
     finally:
         _REQUEST_BOUNDARIES.reset(boundary_token)
@@ -797,6 +871,15 @@ def reached(name, *, deadline=None, reason=None):
                 row["stop_disposition"] = "CONFIRMED" if name.endswith("stop_confirmed") else "UNCONFIRMED"
             if deadline is not None:
                 row["deadline_seconds"] = deadline - current.started
+            if name == "request.registered":
+                row["registration"] = "REGISTERED"
+            if name == "http.response_validated" or name == "response.validated":
+                row["response"] = "VALIDATED"
+            elif name == "response.received":
+                row.setdefault("response", "RECEIVED")
+            # Keep the last actual execution boundary independently of stop.
+            if name.startswith(("http.", "credential.")) and ".stop_" not in name:
+                row[name.partition(".")[0] + "_stage"] = name
             now = time.monotonic()
             event = {"stage": name, "elapsed_seconds": now - current.started,
                 "operation_remaining_seconds": current.end - now,
@@ -828,6 +911,9 @@ def operation_scope(settings, *, name="network", seconds=None, budget=None, meas
         outcome = "RETURNED"
     except (ADPError, OSError) as error:
         details = causal_details(error) or {}
+        if root and (bound := getattr(error, "_diagnostic_budget", None)) is not None and bound is not current:
+            error.causal = tuple(details.items())
+            error._diagnostic_budget = current
         if root and details.get("reason") in DIAGNOSTIC_REASONS:
             current.final_refusal = details["reason"]
         if root:
@@ -919,7 +1005,7 @@ def bind_consent(view, now=None):
     current = current_budget()
     if current is not None:
         if now is not None and view["expires_at"] <= now:
-            _refuse(current, "CONSENT_EXPIRED", "Original runtime allowance is expired")
+            _refuse(current, "CONSENT_EXPIRED", "Original runtime allowance is expired", expires_at_utc=view["expires_at"])
         current.tighten(profile, view["expires_at"] - now if now is not None else None)
     return profile
 

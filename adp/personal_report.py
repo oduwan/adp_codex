@@ -22,7 +22,8 @@ from .personal_track import immutable
 from .network_git import GitHubTarget
 from .schema import encode, fields, key, require
 from .storage import atomic
-from .runtime_limits import BudgetRefusal, bind_consent, network_operation, reached
+from .runtime_limits import (BudgetRefusal, bind_consent, causal_details, causal_require, network_operation,
+    reached, retain_transport_hazard)
 
 
 class PersonalReportTransport(PersonalProductTransport):
@@ -78,20 +79,20 @@ class PersonalReport(PersonalProduct):
     @staticmethod
     def completion_path(personal):
         link = read_private(personal.state / 'track-link.json')
-        require(link['identity'] == personal.intent['original']['identity']
+        causal_require(link['identity'] == personal.intent['original']['identity']
             and link['setup'] == personal.intent['approval'] and link['directory'] == str(personal.directory),
-            'Original REPORT task identity changed')
+            'Original REPORT task identity changed', invariant="HISTORY_IDENTITY")
         return Path(link['root']) / 'accepted' / (digest(typed(Identity, link['identity'])) + '.json')
 
     def accepted_result(self):
         """COMPLETE is terminal authority; reporting reads, never requalifies it."""
         identity = typed(Identity, self.personal.intent['original']['identity'])
         result = read_private(self.completion_path(self.personal), optional=True)
-        require(result is not None and result['identity'] == data(identity)
+        causal_require(result is not None and result['identity'] == data(identity)
             and result['setup'] == self.personal.intent['approval']
             and result['directory'] == str(self.personal.directory)
             and result['acceptance'] == 'OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE',
-            "Only actual accepted completion can produce a product report")
+            "Only actual accepted completion can produce a product report", invariant="HISTORY_IDENTITY")
         return result
 
     def accepted_state(self):
@@ -122,14 +123,15 @@ class PersonalReport(PersonalProduct):
         view = self.window()
         accepted = self.accepted_result()
         bind_consent(view, self.clock())
-        require(view['operation'] == 'REPORT' and view['completion'] == digest(accepted)
+        causal_require(view['operation'] == 'REPORT' and view['completion'] == digest(accepted)
             and view['setup'] == self.personal.intent['approval']
             and view['repository'] == self.personal.plan['repository']
             and view['target'] == self.personal.intent['original']['url']
             and view['revision'] == accepted['source'] and view['source_tree'] == accepted['tree']
-            and view['generation'] == observed['state']['generation']
-            and self.credential_binding() == self.active['binding'],
-            'Exact accepted REPORT material, owner or credential changed')
+            and view['generation'] == observed['state']['generation'],
+            'Exact accepted REPORT material or owner changed')
+        causal_require(self.credential_binding() == self.active['binding'],
+            'Exact REPORT credential changed', invariant="CREDENTIAL_BINDING")
         return view
 
     def credential_binding(self):
@@ -151,10 +153,11 @@ class PersonalReport(PersonalProduct):
         row = read_private(self.report_path, optional=True)
         if row is not None:
             fields(row, "view approval binding action requirement reservation observation before after comment")
-            require(row["view"]["operation"] == "REPORT" and row["approval"] == self.token(row["view"], row["binding"],
+            causal_require(row["view"]["operation"] == "REPORT" and row["approval"] == self.token(row["view"], row["binding"],
                         durable=self.c.recoverable() and DECISION.fullmatch(row['approval']) is not None)
                     and self.journal.effect_identity((self.c.memory.observation() if _observed is None else _observed)['state']['execution']['actions'],
-                        row['action'],self.report_key(_observed=_observed)), "Original report identity/consent changed")
+                        row['action'],self.report_key(_observed=_observed)), "Original report identity/consent changed",
+                    invariant="HISTORY_IDENTITY")
             require(row["reservation"] is None and row["requirement"] is None
                     or row["reservation"] is not None
                     and row["requirement"] == typed(Permit, row["reservation"]).decision.baseline.requirement_id,
@@ -174,27 +177,69 @@ class PersonalReport(PersonalProduct):
     def report_preview(self, *, approved=None, _observation=None, _lease=None):
         with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory) as lease, \
                 self.c.task_clock_boundary(lease,nested=_lease is not None):
-            if self.c.recoverable():self.c.quiescent()
+            if self.c.recoverable():
+                try:
+                    self.c.quiescent()
+                except (ADPError, OSError) as error:
+                    self.retain_delivery_refusal(error)
+                    raise
             self.c.prepare_task_clock()
             return self._report_preview(approved=approved,_observation=_observation)
+
+    def retain_delivery_refusal(self, error, *, accounting_unconfirmed=False):
+        """Describe the original canonical delivery using local evidence."""
+        try:
+            row = self.report_record()
+            action = self.journal.effect_row(row["action"]) if row is not None else None
+            facts = self.journal.effect_prior(row["action"], self.guard) if action is not None else None
+        except (ADPError, OSError, KeyError, TypeError, ValueError):
+            return
+        if facts is None or facts["effect"] not in ("UNKNOWN", "CONFLICTING") and facts["stop"] != "UNKNOWN":
+            return
+        if (causal_details(error) or {}).get("reason", "UNKNOWN") == "UNKNOWN":
+            error.causal = (("reason", "EFFECT_UNRECONCILED"), ("phase", "ACCOUNTING"), ("causal_clock", "NONE"))
+        if getattr(error, "known_result", None) is None:
+            result = {"effect_evidence": {"delivery": facts["effect"], "attempt_stop": facts["stop"],
+                "next_decision": "RECONCILE_ORIGINAL_REPORT"}}
+            if accounting_unconfirmed:
+                result["task_accounting"] = "UNCONFIRMED"
+            error.known_result = result
 
     def _report_preview(self, *, approved=None, _observation=None):
         retained = self.report_record()
         if retained is not None:
-            require(retained['view']['completion'] == digest(self.accepted_result())
-                and retained['binding'] == self.credential_binding(), 'Retained REPORT material changed')
+            causal_require(retained['view']['completion'] == digest(self.accepted_result()),
+                'Retained REPORT material changed', invariant="HISTORY_IDENTITY")
+            causal_require(retained['binding'] == self.credential_binding(),
+                'Retained REPORT credential changed', invariant="CREDENTIAL_BINDING")
             return {'status': 'REPORT_PROPOSED', 'result': retained['view'],
                 'approval': retained['approval'], 'binding': retained['binding']}
         now = self.clock()
+        plan = self.personal.plan["window"]
         durable = self.c.recoverable() and (approved is None or DECISION.fullmatch(approved or '') is not None)
         if approved is None or durable:
-            issued, expires, nonce = now, min(now + 300, self.personal.plan["window"]["expires_at"]), secrets.token_hex(16)
+            issued, expires, nonce = now, min(now + 300, plan["expires_at"]), secrets.token_hex(16)
         else:
             match = TOKEN.fullmatch(approved or "")
-            require(match is not None, "Exact separate report consent required")
+            causal_require(match is not None, "Exact separate report consent required",
+                phase="ADMISSION", invariant="CONSENT_VALIDITY")
             issued, expires, nonce = int(match[1]), int(match[2]), match[3]
-        require(issued <= now < expires <= self.personal.plan["window"]["expires_at"] and expires - issued <= 300,
-                "Original report window expired")
+            causal_require(0 < expires - issued <= 300 and expires <= plan["expires_at"],
+                "REPORT approval has an invalid or superseded window", phase="ADMISSION",
+                clock="CONSENT_UTC", invariant="CONSENT_VALIDITY")
+        causal_require(plan["issued_at"] <= now and issued <= now, "REPORT approval is not yet valid",
+            phase="ADMISSION", clock="CONSENT_UTC", invariant="CONSENT_VALIDITY")
+        if now >= plan["expires_at"]:
+            # Authenticate the local receipt/owner even when the time boundary
+            # refuses. No native observation is needed to prove UTC expiry.
+            self.accepted_result()
+            if not self.c.episode:
+                self.c.factual()
+            causal_require(False, "Original report window expired", reason="CONSENT_EXPIRED",
+                phase="ADMISSION", clock="CONSENT_UTC", invariant="CONSENT_VALIDITY",
+                expires_at_utc=plan["expires_at"])
+        causal_require(now < expires, "Presented REPORT approval cannot be verified in its stated window",
+            phase="ADMISSION", clock="CONSENT_UTC", invariant="CONSENT_VALIDITY")
         bind_consent({"runtime_limits": self.service.limits.values(), "expires_at": expires}, now)
         with self.service.bounded():
             accepted = self.accepted_result()
@@ -235,8 +280,10 @@ class PersonalReport(PersonalProduct):
         captured = []
         observed = self.forge.observe(row["action"], Operation.REPORT, action["payload"], attempted=True,
             on_observation=lambda observation, comment: captured.append(comment))
-        require(observed.status == "PRESENT" and len(captured) == 1 and not self.service.unconfirmed_contexts(),
-            "UNKNOWN report; observe only, never POST again")
+        causal_require(not self.service.unconfirmed_contexts(),
+            "Unconfirmed REPORT transport stop", reason="TRANSPORT_STOP_UNCONFIRMED")
+        causal_require(observed.status == "PRESENT" and len(captured) == 1,
+            "UNKNOWN report; observe only, never POST again", reason="EFFECT_UNRECONCILED")
         comment = captured[0]
         self.validate_comment(row, observed, comment)
         if on_observation is not None:
@@ -284,8 +331,16 @@ class PersonalReport(PersonalProduct):
         require(reconcile_only is True and authorize_memory is True
                 or not reconcile_only and authorized is True and authorize_memory is True and assume_quiescence is True and confirm_rules is True,
                 "Separate exact REPORT, memory, rules and administrative-quiescence approvals required")
+        returned_refusal = {}
+        refusal = None
+        def remember(error):
+            nonlocal refusal
+            cause = causal_details(error)
+            if refusal is None and cause is not None and cause["reason"] != "UNKNOWN":
+                refusal = cause
+
         with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory) as lease, \
-                self.c.task_clock_boundary(lease,nested=_lease is not None), self.current_admission():
+                self.c.task_clock_boundary(lease,nested=_lease is not None, refusal=returned_refusal), self.current_admission():
             self.accepted_result()  # Refuse before opening active work when COMPLETE is absent.
             row = self.report_record()
             durable = self.c.recoverable() and DECISION.fullmatch(reviewed or '') is not None
@@ -294,13 +349,18 @@ class PersonalReport(PersonalProduct):
                     'expires_at': min(self.clock() + 300, self.personal.plan['window']['expires_at'])}
             if row is not None and (row["action"] in self.journal.inspect()["state"]["execution"]["actions"]
                     or self.c.recoverable() and reconcile_only):
-                require(row["approval"] == reviewed or durable and reviewed == self.token(row['view'],row['binding'],durable=True),
-                    "Only the exact original report may reconcile")
-                require(reconcile_only or durable or self.clock() < row["view"]["expires_at"], "Expired REPORT needs explicit local accounting authorization")
+                causal_require(row["approval"] == reviewed or durable and reviewed == self.token(row['view'],row['binding'],durable=True),
+                    "Only the exact original report may reconcile", phase="ADMISSION", invariant="CONSENT_VALIDITY")
+                causal_require(reconcile_only or durable or self.clock() < row["view"]["expires_at"],
+                    "Expired REPORT needs explicit local accounting authorization", reason="CONSENT_EXPIRED",
+                    phase="ADMISSION", clock="CONSENT_UTC", invariant="CONSENT_VALIDITY",
+                    expires_at_utc=row["view"]["expires_at"])
                 self.active = row
                 bind_consent(row["view"])
                 result = self.reconcile_report(row)
-                if reconcile_only or result['status'] not in ('NETWORK_ATTEMPT_STOPPED','NETWORK_UNADMITTED'):return result
+                if reconcile_only or result['status'] not in ('NETWORK_ATTEMPT_STOPPED','NETWORK_UNADMITTED'):
+                    returned_refusal.update(result)
+                    return result
                 if result['status'] == 'NETWORK_ATTEMPT_STOPPED':
                     self.c.prepare_task_clock()  # Eligibility precedes changing the retained successor selector.
                     original = self.journal.inspect()['state']['execution']['actions'][row['action']]
@@ -313,7 +373,8 @@ class PersonalReport(PersonalProduct):
             if row is None:
                 observation = []
                 proposal = self.report_preview(approved=reviewed, _observation=observation,_lease=lease)
-                require(proposal["approval"] == reviewed, "Exact report proposal changed")
+                causal_require(proposal["approval"] == reviewed, "Exact report proposal changed",
+                    phase="ADMISSION", invariant="CONSENT_VALIDITY")
                 if durable:
                     require(row is None or reviewed == self.token(row['view'],row['binding'],durable=True),
                         'Current REPORT material differs from its original intent')
@@ -357,15 +418,28 @@ class PersonalReport(PersonalProduct):
                 try:
                     self.forge.submit(row["action"], Operation.REPORT, payload, authorization=effect,
                         plan_digest=action["plan_digest"], dispatch=dispatch, validate=self.final_boundary,
-                        on_observation=self.retain_report,
+                        on_observation=self.retain_report, on_refusal=remember,
                         baseline=typed(Permit, row["reservation"]).decision.baseline)
                 except (BudgetRefusal, EffectReceiptError):
                     raise
-                except (ADPError, OSError):
-                    pass
+                except (ADPError, OSError) as error:
+                    remember(error)
                 finally:
                     self._writing = None
-            return self.reconcile_report(self.report_record())
+            try:
+                result = self.reconcile_report(self.report_record())
+            except (ADPError, OSError) as error:
+                if refusal is not None:
+                    fenced = bool(self.service.unconfirmed_contexts())
+                    cause = retain_transport_hazard(refusal, error, fenced=fenced)
+                    error.causal = tuple(cause.items())
+                    self.retain_delivery_refusal(error, accounting_unconfirmed=fenced)
+                raise
+            if refusal is not None and result['status'] in ('NETWORK_ATTEMPT_STOPPED', 'NETWORK_UNRESOLVED'):
+                result['cause'] = retain_transport_hazard(refusal, tuple(result.get('cause', {}).items()),
+                    fenced=bool(self.service.unconfirmed_contexts()))
+            returned_refusal.update(result)
+            return result
 
     def reconcile_report(self, row):
         """Exact comment observation/accounting is not new REPORT permission."""
@@ -391,8 +465,20 @@ class PersonalReport(PersonalProduct):
                 readback_clock()
                 try:
                     observed, comment = self.observed_report(row, on_observation=self.retain_report)
-                except ADPError:
-                    if 'effect' in action:return self.stopped_network(row)
+                except ADPError as error:
+                    if 'effect' in action:
+                        cause = causal_details(error)
+                        try:
+                            result = self.stopped_network(row)
+                        except (ADPError, OSError) as settlement_error:
+                            if cause is not None and cause["reason"] != "UNKNOWN":
+                                details = retain_transport_hazard(cause, settlement_error,
+                                    fenced=bool(self.service.unconfirmed_contexts()))
+                                settlement_error.causal = tuple(details.items())
+                            raise
+                        if cause is not None:
+                            result['cause'] = cause
+                        return result
                     raise
             row = self.report_record()
             action = self.journal.inspect()["state"]["execution"]["actions"][row["action"]]

@@ -3,7 +3,9 @@ from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -14,14 +16,226 @@ from adp.personal_cli import DIAGNOSTIC_RECORD_LIMIT, _retain_measurements
 from adp.personal_publication import PersonalPublication
 from adp.discovery_types import Identity
 from adp.runtime_limits import (RuntimeSettings, causal_details, causal_require, capture_measurements,
-    operation_scope)
+    current_budget, current_request, operation_scope)
 from adp.discovery_schema import typed
 from personal_track_fixtures import TrackTransport
 from test_personal_hotfix_lifecycle import LifecycleCLI
 import test_lifecycle_consumers as consumers
 
 
+def controlled_request_deadline(native, method, route, body, *, seconds, marker, timeout):
+    """Run the actual native supervisor with a finite, local credential/HTTP fixture."""
+    budget, row = current_budget(), current_request()
+    deadline = budget.started + row['deadline_seconds']
+    native.bind_repository(native.target.node_id, native.target.database_id)
+    actor = {'fixture': 'controlled actor'}
+    reply = json.dumps(dict(context=actor, token='PRIVATE_FIXTURE_CREDENTIAL', version='2.0.0')).encode()
+    credential_script = 'import sys;sys.stdin.buffer.read();sys.stdout.buffer.write(' + repr(reply) + ')'
+    stalled = ('import sys,time;from pathlib import Path;sys.stdin.buffer.read();'
+               'Path(sys.argv[1]).touch();time.sleep(20)')
+    credential = native._credential
+    actual_clock = time.monotonic
+    offset = 0
+
+    def authorize(seconds):
+        nonlocal offset
+        token = credential(seconds)
+        if timeout == 'after_credential':
+            offset = deadline - actual_clock() + .001
+        return token
+
+    def child(filename):
+        if filename == 'personal_network_child.py':
+            args = (stalled, str(marker.with_suffix('.credential'))) if timeout == 'credential' else (credential_script,)
+        else:
+            args = (stalled, str(marker))
+        return (sys.executable, '-I', '-B', '-c', *args)
+
+    with (patch.object(native, '_actor', return_value=actor),
+          patch.object(native, '_credential', authorize),
+          patch('adp.personal_network._supported', return_value=True),
+          patch('adp.network_http._child_argv', side_effect=child),
+          patch('time.monotonic', side_effect=lambda: actual_clock() + offset)):
+        return native.request(method, route, body, seconds=seconds)
+
+
 class DiagnosticRetentionTests(unittest.TestCase):
+    def test_operation_deadline_stops_live_credential_before_http(self):
+        from adp.network_git import GitHubCAS, NetworkUncertain
+        from adp.network_http import native_request_facts
+        from adp.personal_product_http import PersonalProductTransport
+
+        with TemporaryDirectory() as name:
+            root = Path(name)
+            target = GitHubTarget('17', 'R1', 17, 'personal', 'project', 'work/issue-1')
+            service = GitHubCAS(target, PersonalProductTransport(target), personal=True)
+            service.bind_control(root)
+            observed = []
+            marker = root / 'http-started'
+
+            def request(method, route, body, **kwargs):
+                native = PersonalProductTransport(target)
+                try:
+                    return controlled_request_deadline(native, method, route, body, marker=marker, timeout='credential', **kwargs)
+                finally:
+                    directory = service._request_directory
+                    observed.append((current_request(), native_request_facts(directory, 'credential')[1],
+                        native_request_facts(directory)))
+
+            with patch.object(service.transport, 'request', request), capture_measurements() as measured:
+                with self.assertRaises(NetworkUncertain) as caught, service.bounded(seconds=1):
+                    service.request('GET', target.api + '/issues/1', seconds=10)
+            cause = causal_details(caught.exception)
+            request_row, credential_stop, http = observed[0]
+            print('BOUND_CREDENTIAL_OPERATION', json.dumps({'cause': cause, 'request': request_row,
+                'terminal': measured['rows'][-1]['terminal_cause'], 'http': http,
+                'credential_stopped': credential_stop is not None, 'fenced': bool(service.unconfirmed_contexts())}), flush=True)
+            self.assertEqual(len(observed), 1)
+            self.assertEqual((cause['reason'], cause['request_ordinal'], cause['method'], cause['route_category']),
+                ('OPERATION_TIME_EXHAUSTED', request_row['ordinal'], 'GET', 'ISSUE'))
+            self.assertEqual(cause, measured['rows'][-1]['terminal_cause'])
+            self.assertLessEqual(cause['operation_remaining_seconds'], 0)
+            self.assertTrue(marker.with_suffix('.credential').exists())
+            self.assertFalse(marker.exists())
+            self.assertIsNotNone(credential_stop)
+            self.assertEqual(http, (None, None))
+            self.assertFalse(service.unconfirmed_contexts())
+            self.assertEqual((cause['credential_stage'], cause['http_stage'], cause['http_client'], cause['stop_disposition']),
+                ('credential.supervisor_launched', 'UNKNOWN', 'NOT_STARTED', 'CONFIRMED'))
+
+    def test_required_issue_page_refusal_uses_its_own_coverage(self):
+        from discovery_fixtures import issue, responses
+        from adp.discovery_github import FixtureTransport, Response
+        from adp.personal_publication import read_originals
+        from adp.personal_storage import PersonalBlocked
+        from adp.runtime_limits import BudgetRefusal
+        route = '/repos/alpha/product/issues/1'
+        page = route + '/comments?per_page=100&page=1'
+        cause = (('reason', 'REQUEST_DEADLINE_EXHAUSTED'), ('request_ordinal', 2),
+            ('method', 'GET'), ('route_category', 'COMMENT'), ('http_client', 'STARTED'), ('stop_disposition', 'CONFIRMED'))
+        entries = responses([issue(body='Decision: https://github.com/alpha/product/issues/1#issuecomment-99')])
+        entries[page] = Response(0, None, causal=cause)
+        reader = FixtureTransport(entries)
+        with self.assertRaises(PersonalBlocked) as caught:
+            read_originals(reader, 'repo-opaque-A', 'alpha/product', (route,), clock=lambda: 100, request_limit=20)
+        self.assertEqual(caught.exception.reason, 'REQUIRED_ISSUE_OBSERVATION_UNVERIFIED')
+        self.assertEqual(causal_details(caught.exception), causal_details(cause))
+        self.assertEqual(reader.calls, [route, page])
+
+        entries = responses()
+        entries[route + '/timeline?per_page=100&page=1'] = Response(0, None)
+        sub_issues = route + '/sub_issues?per_page=100&page=1'
+        entries[sub_issues] = Response(0, None, causal=(
+            ('reason', 'REQUEST_DEADLINE_EXHAUSTED'), ('request_ordinal', 4), ('route_category', 'ISSUE')))
+        reader = FixtureTransport(entries)
+        with self.assertRaises(PersonalBlocked) as caught:
+            read_originals(reader, 'repo-opaque-A', 'alpha/product', (route,), clock=lambda: 100, request_limit=20)
+        self.assertEqual(caught.exception.reason, 'REQUIRED_ISSUE_OBSERVATION_INCOMPLETE')
+        self.assertIn(':timeline is UNKNOWN', str(caught.exception))
+        self.assertIsNone(caught.exception.causal)
+        self.assertEqual(reader.calls[-2:], [sub_issues, route])
+
+        for later_stop in ('CONFIRMED', 'UNCONFIRMED'):
+            with self.subTest(later_stop=later_stop):
+                entries = responses()
+                timeline = route + '/timeline?per_page=100&page=1'
+                entries[timeline] = Response(0, None)
+                closing = (('reason', 'REQUEST_DEADLINE_EXHAUSTED'), ('request_ordinal', 5),
+                    ('method', 'GET'), ('route_category', 'ISSUE'), ('stop_disposition', later_stop))
+                entries[route] = (entries[route], Response(0, None, causal=closing))
+                reader = FixtureTransport(entries)
+                with self.assertRaises(PersonalBlocked) as caught:
+                    read_originals(reader, 'repo-opaque-A', 'alpha/product', (route,), clock=lambda: 100, request_limit=20)
+                self.assertEqual(caught.exception.reason, 'REQUIRED_ISSUE_OBSERVATION_INCOMPLETE')
+                self.assertIn(':timeline is UNKNOWN', str(caught.exception))
+                self.assertEqual(len(reader.calls), 5)
+                self.assertEqual((reader.calls[0], reader.calls[1], reader.calls[-1]), (route, timeline, route))
+                if later_stop == 'UNCONFIRMED':
+                    cause = causal_details(caught.exception)
+                    self.assertEqual((cause['reason'], cause['request_ordinal'], cause['additional_stop']),
+                        ('UNKNOWN', None, 'UNCONFIRMED'))
+                else:
+                    self.assertIsNone(caught.exception.causal)
+
+        for typed_page in (True, False):
+            with self.subTest(typed_page=typed_page):
+                entries = responses()
+                timeline = route + '/timeline?per_page=100&page=1'
+                dependencies = route + '/dependencies/blocked_by?per_page=100&page=1'
+                page_cause = (('reason', 'OPERATION_TIME_EXHAUSTED'), ('request_ordinal', 2),
+                    ('method', 'GET'), ('route_category', 'ISSUE'), ('stop_disposition', 'CONFIRMED')) if typed_page else None
+                entries[timeline] = Response(0, None, causal=page_cause)
+                reader = FixtureTransport(entries)
+                get = reader.get
+                attempts = []
+
+                def read(path):
+                    attempts.append(path)
+                    if path == dependencies:
+                        later = BudgetRefusal('OPERATION_TIME_EXHAUSTED', 'Fixture pre-transport refusal')
+                        later.request_ordinal = 3
+                        raise later
+                    return get(path)
+
+                with patch.object(reader, 'get', read), self.assertRaises(PersonalBlocked) as caught:
+                    read_originals(reader, 'repo-opaque-A', 'alpha/product', (route,), clock=lambda: 100, request_limit=20)
+                self.assertEqual(caught.exception.reason, 'REQUIRED_ISSUE_OBSERVATION_INCOMPLETE')
+                self.assertIn(':timeline is UNKNOWN', str(caught.exception))
+                self.assertEqual(causal_details(caught.exception), causal_details(page_cause))
+                self.assertEqual(attempts, [route, timeline, dependencies])
+                self.assertEqual(reader.calls, [route, timeline])
+
+    def test_earlier_required_page_remains_visible_when_governing_operand_is_missing(self):
+        from discovery_fixtures import issue, responses
+        from adp.discovery_github import API, FixtureTransport, Response
+        from adp.personal_publication import read_originals
+        from adp.personal_storage import PersonalBlocked
+
+        name = 'alpha/product'
+        route = f'/repos/{name}/issues/1'
+        other = f'/repos/{name}/issues/2'
+        comment_page = route + '/comments?per_page=100&page='
+        own_comment = f'https://github.com/{name}/issues/1#issuecomment-99'
+        governing_issue = f'https://github.com/{name}/issues/2'
+        later_comment = governing_issue + '#issuecomment-88'
+        first = dict(reason='REQUEST_DEADLINE_EXHAUSTED', request_ordinal=3, method='GET',
+            route_category='COMMENT', http_client='STARTED', stop_disposition='CONFIRMED')
+        later = {**first, 'request_ordinal': 4, 'stop_disposition': 'UNCONFIRMED'}
+
+        for reference, path, reply in (
+                (later_comment, other + '/comments?per_page=100&page=1', Response(0, None, causal=tuple(later.items()))),
+                (later_comment, other + '/comments?per_page=100&page=1', Response(200, [])),
+                (governing_issue, other, Response(404, None))):
+            with self.subTest(reference=reference):
+                entries = responses([issue(body=f'Decision: {own_comment}\nDecision: {reference}')])
+                entries[comment_page + '1'] = Response(200, [dict(id=99, body='Required governing comment',
+                    user=dict(id=71), updated_at='then', html_url=own_comment)],
+                    (('link', f'<{API}{comment_page}2>; rel="next"'),))
+                entries[comment_page + '2'] = Response(0, None, causal=tuple(first.items()))
+                entries[path] = reply
+                reader = FixtureTransport(entries)
+                with self.assertRaises(PersonalBlocked) as caught:
+                    read_originals(reader, 'repo-opaque-A', name, (route,), clock=lambda: 100, request_limit=20)
+                self.assertEqual(caught.exception.reason, 'REQUIRED_ISSUE_OBSERVATION_INCOMPLETE')
+                self.assertIn(':comments is PARTIAL', str(caught.exception))
+                expected = {**first, 'additional_stop': 'UNCONFIRMED'} if reply.causal else first
+                self.assertEqual(causal_details(caught.exception), causal_details(tuple(expected.items())))
+                self.assertEqual(reader.calls, [route, comment_page + '1', comment_page + '2', path])
+
+        entries = responses()
+        timeline = route + '/timeline?per_page=100&page=1'
+        first = {**first, 'request_ordinal': 2, 'route_category': 'ISSUE'}
+        entries[timeline] = Response(0, None, causal=tuple(first.items()))
+        entries[other] = Response(404, None)
+        reader = FixtureTransport(entries)
+        with self.assertRaises(PersonalBlocked) as caught:
+            read_originals(reader, 'repo-opaque-A', name, (route, other), clock=lambda: 100, request_limit=20)
+        self.assertEqual(caught.exception.reason, 'REQUIRED_ISSUE_OBSERVATION_INCOMPLETE')
+        self.assertIn(':timeline is UNKNOWN', str(caught.exception))
+        self.assertEqual(causal_details(caught.exception), causal_details(tuple(first.items())))
+        self.assertEqual(reader.calls, [route, timeline, route + '/dependencies/blocked_by?per_page=100&page=1',
+            route + '/sub_issues?per_page=100&page=1', route, other])
+
     def test_product_stop_uncertainty_keeps_the_original_causal_refusal(self):
         from adp.personal_product import PersonalProduct
         from adp.personal_storage import PersonalBlocked
@@ -37,6 +251,16 @@ class DiagnosticRetentionTests(unittest.TestCase):
         self.assertEqual(caught.exception.reason, 'WORKER_STOP_UNCONFIRMED')
         self.assertIs(caught.exception.__cause__, cause)
         self.assertEqual(causal_details(caught.exception)['reason'], 'OPERATION_TIME_EXHAUSTED')
+
+        # A later readback can fence the task after the original request stopped.
+        from adp.runtime_limits import retain_transport_hazard
+        first = {"reason": "REQUEST_DEADLINE_EXHAUSTED", "stop_disposition": "CONFIRMED", "request_ordinal": 2}
+        later = (("reason", "TRANSPORT_STOP_UNCONFIRMED"), ("request_ordinal", 3))
+        combined = retain_transport_hazard(first, later, fenced=False)
+        actual = causal_details(tuple(combined.items()))
+        self.assertEqual((actual['reason'], actual['request_ordinal'], actual['stop_disposition'], actual['additional_stop']),
+            ('REQUEST_DEADLINE_EXHAUSTED', 2, 'CONFIRMED', 'UNCONFIRMED'))
+        self.assertNotIn('additional_stop', first)
 
     @staticmethod
     def raise_error(error):
@@ -83,6 +307,28 @@ class DiagnosticRetentionTests(unittest.TestCase):
         self.assertEqual(causal_details(error)['phase'], 'ADMISSION')
         self.assertEqual(causal_details(error)['reason'], 'PROGRESS_GUARD_STOPPED')
         self.assertNotIn('PRIVATE_SECRET', json.dumps(causal_details(error)))
+
+    def test_shorter_request_deadline_and_stale_refusal_are_bound_to_actual_request(self):
+        """A shorter effective bound expires first, and its error cannot report a later request."""
+        from adp.runtime_limits import BudgetRefusal, request_observation, request_remaining
+        at = 100
+        with patch('time.monotonic', side_effect=lambda: at):
+            with self.assertRaises(BudgetRefusal) as expired, operation_scope(RuntimeSettings()) as budget:
+                with request_observation('GET', '/repos/fixture/project/issues/1'):
+                    self.assertEqual(budget.request_deadline(), 110)
+                    at = 103
+                    request_remaining(102, no_transport=True)
+            details = causal_details(expired.exception)
+            self.assertEqual((details['reason'], details['deadline_seconds'], details['request_remaining_seconds']),
+                ('REQUEST_DEADLINE_EXHAUSTED', 2, -1))
+            with self.assertRaises(BudgetRefusal) as refused, operation_scope(RuntimeSettings()) as budget:
+                with request_observation('POST', '/graphql'):
+                    budget.request_deadline()
+                    raise expired.exception
+            details = causal_details(refused.exception)
+            self.assertEqual((details['reason'], details['route_category'], details['request_remaining_seconds']),
+                ('UNKNOWN', 'GRAPHQL', 10))
+            self.assertNotIn('stop_disposition', details)
 
     def test_guard_accounting_refusals_keep_their_own_phase_and_original_decision(self):
         from adp.guard import GuardRefusal, ProgressGuard
@@ -173,7 +419,23 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
                 *self.name.split('/'), p['feature']['branch'])
             self.http = TrackTransport(self, self.store, target)
             self.http_by_identity[typed(Identity, self.personal.intent['original']['identity'])] = self.http
+
+    class GoverningIssueFixture(Fixture):
+        def native_track(self):
+            route = self.prefix + '/issues/1'
+            original = self.transport.api.responses[route].body
+            original['body'] += '\nDecision: https://github.com/' + self.name + '/issues/2\n'
+            super().native_track()
+
     fixture_type = Fixture
+
+    def setUp(self):
+        if self._testMethodName in (
+            'test_advance_push_keeps_governing_issue_request_deadline',
+            'test_advance_push_missing_governing_issue_preserves_effect_evidence',
+        ):
+            self.fixture_type = self.GoverningIssueFixture
+        super().setUp()
 
     def prepare(self):
         p = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
@@ -197,6 +459,337 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual((code, report['status']), (4, 'BLOCKED'), (report, self.rejections[-3:]))
         self.assertNotIn('PRIVATE_SECRET', json.dumps(report))
         return report
+
+    def push(self, approval, *, composed=False):
+        if composed:
+            options = ('--allow-operation', 'PUSH', '--stop-after', 'PUSH', *self.effect)
+            proposal = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
+            return self.command('advance', *options, '--reviewed', proposal['approval'], '--authorize-execution')
+        return self.command('publish', '--reviewed', approval, '--authorize-publication',
+            '--assume-administrative-quiescence', '--confirm-project-publication-rules')
+
+    def issue_deadline(self, *, launched, composed=False, timeline=False, credential_timeout=False,
+                       reread_stop=None, operation_timeout=False, untyped_timeline=False, governing_issue=False):
+        from adp.execution_ports import UnconfirmedValidation
+        from adp.network_git import GitHubCAS
+        from adp.network_http import Response, native_request_facts, validation_stopped
+        from adp.personal_product_http import PersonalProductTransport
+        from adp.personal_product_review import ProductCoordinator
+        from adp.runtime_limits import BudgetRefusal
+        approval = self.prepare()
+        f = self.f
+        issue_path = f.prefix + '/issues/1'
+        path = issue_path
+        if timeline:
+            path += '/timeline?per_page=100&page=1'
+        if governing_issue:
+            path = f.prefix + '/issues/2'
+        dependencies = issue_path + '/dependencies/blocked_by?per_page=100&page=1'
+        page_operation_timeout = timeline and operation_timeout
+        original = f.http.request
+        launched_file = f.base / 'offline-http-started'
+        hits, dispatch_calls, later_admission = [], [], []
+        withheld_directory = None
+
+        def verify_stop(stop_path, subject, pid):
+            receipt = validation_stopped(stop_path, subject, pid)
+            if stop_path.name == 'http-stop.json' and stop_path.parent == withheld_directory:
+                # The fixture contains the child but withholds this exact receipt from ADP.
+                raise UnconfirmedValidation('validation:' + subject, str(stop_path.parent))
+            return receipt
+
+        original_request = GitHubCAS.request
+
+        def admit(service, method, route, body=None, **kwargs):
+            dispatching = any(o.service is service and getattr(o, '_dispatching', False) for o in self.owners)
+            if dispatching and operation_timeout and (method, route) == ('GET', path):
+                current_budget().tighten(seconds=1)
+            try:
+                return original_request(service, method, route, body, **kwargs)
+            except BudgetRefusal as error:
+                if dispatching and page_operation_timeout and (method, route) == ('GET', dependencies):
+                    later_admission.append(causal_details(error))
+                raise
+
+        def request(method, route, body, **kwargs):
+            nonlocal withheld_directory
+            owner = next((o for o in self.owners if getattr(o, '_dispatching', False)), None)
+            if owner is None:
+                return original(method, route, body, **kwargs)
+            closing = (reread_stop is not None and (method, route) == ('GET', issue_path)
+                and any(call[1] == path for call in dispatch_calls))
+            if untyped_timeline and (method, route) == ('GET', path):
+                reply = original(method, route, body, **kwargs)
+                self.assertEqual(reply.status, 200)
+                malformed = Response(200, b'{}')
+                f.http.last_response = (malformed.status, malformed.body, f.http.last_response[2])
+                dispatch_calls.append((method, route, malformed.status))
+                return malformed
+            if not closing and (method, route) != ('GET', path):
+                reply = original(method, route, body, **kwargs)
+                dispatch_calls.append((method, route, reply.status))
+                return reply
+            budget, row = current_budget(), current_request()
+            deadline = budget.started + row['deadline_seconds']
+            if operation_timeout:
+                self.assertEqual(deadline, budget.end)
+                self.assertLess(deadline - time.monotonic(), budget.request_seconds)
+            else:
+                self.assertLess(deadline, budget.end)
+            self.assertEqual(f.http.server.mutations, [])
+            if timeline or governing_issue:
+                self.assertIn(('GET', issue_path, 200), dispatch_calls)
+            dispatch_calls.append((method, route, None))
+            directory = owner.service._request_directory
+            if closing and reread_stop == 'unconfirmed':
+                withheld_directory = directory
+            marker = f.base / 'offline-reread-started' if closing else launched_file
+            native = PersonalProductTransport(owner.target, runtime_settings=f.http.runtime_settings)
+            timeout = 'credential' if credential_timeout else 'http' if launched else 'after_credential'
+            try:
+                return controlled_request_deadline(native, method, route, body, marker=marker, timeout=timeout, **kwargs)
+            finally:
+                # The next successful Issue read may replace this nonfinal native slot.
+                with patch('adp.network_http.validation_stopped', validation_stopped):
+                    hits.append((owner, row, native_request_facts(directory, 'credential')[1], native_request_facts(directory)))
+
+        workers = deepcopy(f.c.workers.records())
+        with (patch.object(f.http, 'request', request), patch.object(GitHubCAS, 'request', admit),
+              patch.object(ProductCoordinator, 'status', autospec=True, side_effect=ProductCoordinator.status) as status,
+              patch('adp.network_http.validation_stopped', verify_stop)):
+            result, code = self.push(approval, composed=composed)
+        self.assertEqual(len(hits), 2 if reread_stop is not None and not untyped_timeline else 1,
+            (result, self.rejections[-3:]))
+        owner, request_row, credential_stop, (http, stop) = hits[0]
+        diagnostic = result['runtime_diagnostics']['last_operation']
+        row = owner.record()
+        facts = owner.journal.effect_prior(row['action_id'], owner.guard)
+        print('PUSH_DEADLINE', json.dumps({'timeline': timeline, 'credential_timeout': credential_timeout,
+            'reread_stop': reread_stop, 'later_request': hits[-1][1] if reread_stop is not None else None,
+            'untyped_timeline': untyped_timeline,
+            'operation_timeout': operation_timeout, 'governing_issue': governing_issue, 'later_admission': later_admission,
+            'calls': dispatch_calls, 'request': None if untyped_timeline else request_row,
+            'terminal': diagnostic['terminal_cause'],
+            'request_attempts': diagnostic['request_attempts'], 'stops': diagnostic['stop_observations'],
+            'blocker': result['blockers'][0], 'evidence': (result['result'] or {}).get('effect_evidence'),
+            'attempt_stop': facts['stop'], 'ref_effect': facts['effect'],
+            'task_clock_open': self.clock()['open'] is not None}), flush=True)
+        self.assertEqual(code, 4)
+        reason = 'OPERATION_TIME_EXHAUSTED' if operation_timeout else 'REQUEST_DEADLINE_EXHAUSTED'
+        expected = 'REQUIRED_ISSUE_OBSERVATION_INCOMPLETE' if timeline else reason
+        self.assertEqual(result['blockers'][0]['code'], expected)
+        if timeline:
+            self.assertIn(':timeline is UNKNOWN', result['blockers'][0]['action'])
+        if page_operation_timeout or governing_issue:
+            self.assertEqual(dispatch_calls, [('GET', issue_path, 200), ('GET', path, None)])
+            status.assert_not_called()
+        if page_operation_timeout:
+            later, = later_admission
+            self.assertEqual(later['reason'], 'OPERATION_TIME_EXHAUSTED')
+            self.assertEqual((later['request_ordinal'], later['registration'], later['http_client']),
+                (None, 'UNKNOWN', 'UNKNOWN'))
+        public_cause = result['blockers'][0].get('cause')
+        self.assertEqual(public_cause, diagnostic['terminal_cause'])
+        cause = public_cause or {}
+        if untyped_timeline:
+            if reread_stop == 'unconfirmed':
+                self.assertEqual(public_cause, {'reason': 'UNKNOWN', 'request_ordinal': None,
+                    'last_reached_stage': None, 'http_status': None, 'additional_stop': 'UNCONFIRMED'})
+            else:
+                self.assertIsNone(public_cause)
+            status.assert_not_called()
+        else:
+            self.assertEqual((cause['reason'], cause['request_ordinal'], cause['method'], cause['route_category']),
+                (reason, request_row['ordinal'], 'GET', 'ISSUE'))
+            credential_stage = 'credential.supervisor_launched' if credential_timeout else 'credential.response_validated'
+            self.assertEqual((cause['registration'], cause['credential_stage'], cause['stop_disposition'], cause['response']),
+                ('REGISTERED', credential_stage, 'CONFIRMED', 'UNKNOWN'))
+            self.assertLessEqual(cause['request_remaining_seconds'], 0)
+            if operation_timeout:
+                self.assertLessEqual(cause['operation_remaining_seconds'], 0)
+                self.assertAlmostEqual(cause['deadline_seconds'], request_row['deadline_seconds'], places=3)
+            else:
+                self.assertGreater(cause['operation_remaining_seconds'], 0)
+            self.assertEqual(cause['http_client'], 'STARTED' if launched else 'NOT_STARTED')
+        self.assertNotIn('PRIVATE_FIXTURE_CREDENTIAL', json.dumps(result))
+        self.assertIsNotNone(credential_stop)
+        self.assertEqual(launched_file.exists(), launched and not untyped_timeline)
+        self.assertEqual(launched_file.with_suffix('.credential').exists(), credential_timeout)
+        if launched:
+            self.assertEqual(request_row['http_stage'], 'http.supervisor_launched')
+            if not untyped_timeline:
+                self.assertEqual(cause['http_stage'], 'http.supervisor_launched')
+            self.assertIs(stop['capture']['cli_started'], True)
+            self.assertGreater(http['pid'], 0)
+        else:
+            self.assertEqual((http, stop), (None, None))
+            self.assertEqual(cause['http_stage'], 'UNKNOWN')
+        if reread_stop is not None:
+            _, last, last_credential_stop, (last_http, last_stop) = hits[-1]
+            self.assertTrue((f.base / 'offline-reread-started').exists())
+            self.assertIsNotNone(last_credential_stop)
+            self.assertGreater(last_http['pid'], 0)
+            self.assertIs(last_stop['capture']['cli_started'], True)
+            self.assertEqual(last['stop_disposition'], reread_stop.upper())
+            self.assertEqual(dispatch_calls, [
+                ('GET', issue_path, 200), ('GET', path, 200 if untyped_timeline else None),
+                ('GET', issue_path + '/dependencies/blocked_by?per_page=100&page=1', 200),
+                ('GET', issue_path + '/sub_issues?per_page=100&page=1', 200), ('GET', issue_path, None)])
+            if not untyped_timeline:
+                self.assertGreater(last['ordinal'], request_row['ordinal'])
+                self.assertAlmostEqual(cause['deadline_seconds'], request_row['deadline_seconds'], places=3)
+        fenced = reread_stop == 'unconfirmed'
+        self.assertEqual(cause.get('additional_stop'), 'UNCONFIRMED' if fenced else None)
+        self.assertEqual(bool(owner.service.unconfirmed_contexts()), fenced)
+        if fenced:
+            self.assertIsNotNone(self.clock()['open'])
+        stop_and_effect = ('UNKNOWN', 'UNKNOWN') if fenced else ('STOPPED', 'ABSENT')
+        self.assertEqual((facts['stop'], facts['effect']), stop_and_effect)
+        evidence = result['result']['effect_evidence']
+        self.assertEqual((evidence['acknowledged_objects'], evidence['attempt_stop'], evidence['ref_effect']),
+            (0, *stop_and_effect))
+        self.assertEqual((evidence['accounting'], evidence['next_decision']),
+            ('FACTS_RECORDED', 'RECONCILE_ORIGINAL_PUBLICATION'))
+        native_effect = owner.service._effect_record(row['action_id'])
+        self.assertEqual(native_effect['objects'], [])
+        if credential_timeout:
+            self.assertEqual((native_effect['request']['status'], native_effect['request']['stop_clock']), ('STOPPED', None))
+        self.assertNotIn(owner.target.ref, f.http.server.refs())
+        self.assertEqual(f.http.server.mutations, [])
+        self.assertEqual(f.c.workers.records(), workers)
+
+    def test_push_issue_request_deadline_before_native_http_start(self):
+        """The credential stops, the Issue GET never launches, and the original attempt settles."""
+        self.issue_deadline(launched=False)
+
+    def test_advance_push_issue_request_deadline_after_native_http_start(self):
+        """The same Issue GET launches under composed PUSH, times out, and supplies a stopped receipt."""
+        self.issue_deadline(launched=True, composed=True)
+
+    def test_advance_push_required_issue_timeline_deadline_keeps_page_cause(self):
+        self.issue_deadline(launched=True, composed=True, timeline=True)
+
+    def test_advance_push_keeps_timeline_deadline_after_final_issue_deadline(self):
+        self.issue_deadline(launched=True, composed=True, timeline=True, reread_stop='confirmed')
+
+    def test_advance_push_keeps_timeline_deadline_and_later_unconfirmed_issue_stop(self):
+        self.issue_deadline(launched=True, composed=True, timeline=True, reread_stop='unconfirmed')
+
+    def test_advance_push_keeps_untyped_timeline_effect_after_final_issue_deadline(self):
+        self.issue_deadline(launched=True, composed=True, timeline=True, reread_stop='confirmed', untyped_timeline=True)
+
+    def test_advance_push_keeps_untyped_timeline_effect_with_later_unconfirmed_stop(self):
+        self.issue_deadline(launched=True, composed=True, timeline=True, reread_stop='unconfirmed', untyped_timeline=True)
+
+    def test_push_credential_deadline_before_http_supervision(self):
+        self.issue_deadline(launched=False, credential_timeout=True)
+
+    def test_advance_push_operation_deadline_during_credential_before_http(self):
+        self.issue_deadline(launched=False, composed=True, credential_timeout=True, operation_timeout=True)
+
+    def test_advance_push_keeps_timeline_operation_deadline_during_credential(self):
+        self.issue_deadline(launched=False, composed=True, timeline=True, credential_timeout=True, operation_timeout=True)
+
+    def test_advance_push_keeps_timeline_operation_deadline_during_http(self):
+        self.issue_deadline(launched=True, composed=True, timeline=True, operation_timeout=True)
+
+    def test_advance_push_keeps_governing_issue_request_deadline(self):
+        self.issue_deadline(launched=True, composed=True, governing_issue=True)
+
+    def test_advance_push_missing_governing_issue_preserves_effect_evidence(self):
+        """A dispatch-only Decision Issue 404 blocks PUSH and keeps the original settlement."""
+        from adp.discovery_github import Response
+        from adp.personal_product_review import ProductCoordinator
+        approval = self.prepare()
+        f = self.f
+        original = f.http.request
+        issue, decision = f.prefix + '/issues/1', f.prefix + '/issues/2'
+        calls, owners = [], []
+
+        def request(method, route, body, **kwargs):
+            owner = next((o for o in self.owners if getattr(o, '_dispatching', False)), None)
+            if owner is not None and (method, route) == ('GET', decision):
+                owners.append(owner)
+                with patch.dict(f.transport.api.responses, {decision: Response(404, None)}):
+                    response = original(method, route, body, **kwargs)
+            else:
+                response = original(method, route, body, **kwargs)
+            if owner is not None:
+                calls.append((method, route, response.status))
+            return response
+
+        with (patch.object(f.http, 'request', request),
+              patch.object(ProductCoordinator, 'status', autospec=True, side_effect=ProductCoordinator.status) as status):
+            result, code = self.push(approval, composed=True)
+        self.assertEqual((code, result['status'], result['blockers'][0]['code']),
+            (4, 'BLOCKED', 'REQUIRED_ISSUE_OBSERVATION_UNVERIFIED'))
+        self.assertIsNone(result['blockers'][0].get('cause'))
+        self.assertEqual(calls, [('GET', issue, 200), ('GET', decision, 404)])
+        owner, = owners
+        action_id = owner.record()['action_id']
+        facts = owner.journal.effect_prior(action_id, owner.guard)
+        self.assertEqual((facts['stop'], facts['effect']), ('STOPPED', 'ABSENT'))
+        self.assertIsNotNone(owner.journal.effect_row(action_id)['effect']['facts_checkpoint'])
+        objects = owner.service._effect_record(action_id)['objects']
+        self.assertEqual(objects, [])
+        self.assertEqual(f.http.server.mutations, [])
+        self.assertNotIn(owner.target.ref, f.http.server.refs())
+        evidence = (result.get('result') or {}).get('effect_evidence')
+        self.assertIsNotNone(evidence, f'Original PUSH evidence missing after {status.call_count} product status replays')
+        self.assertEqual(evidence, {
+            'acknowledged_objects': len(objects),
+            'attempt_stop': facts['stop'],
+            'ref_effect': facts['effect'],
+            'accounting': 'FACTS_RECORDED',
+            'elapsed_ms': facts['elapsed_ms'],
+            'next_decision': 'RECONCILE_ORIGINAL_PUBLICATION',
+        })
+        status.assert_not_called()
+
+    def test_push_write_deadline_keeps_unconfirmed_stop_and_ref_effect_unknown(self):
+        """Lose the exact final CAS response after a real fixture ref mutation."""
+        from adp.execution_ports import UnconfirmedValidation
+        from adp.network_http import UPDATE_REFS_MUTATION
+        from adp.runtime_limits import BudgetRefusal
+        approval = self.prepare()
+        f = self.f
+        original = f.http.request
+        writes = []
+
+        def request(method, path, body, **kwargs):
+            response = original(method, path, body, **kwargs)
+            if (method, path) == ('POST', '/graphql') and body['query'] == UPDATE_REFS_MUTATION:
+                budget, row = current_budget(), current_request()
+                deadline = budget.started + row['deadline_seconds']
+                self.assertLess(deadline, budget.end)
+                writes.append(row['ordinal'])
+                try:
+                    budget.check_request(deadline, now=deadline)
+                except BudgetRefusal as error:
+                    raise UnconfirmedValidation('private-fixture-context', '/private-fixture-stop') from error
+            return response
+
+        workers = deepcopy(f.c.workers.records())
+        with patch.object(f.http, 'request', request):
+            report, code = self.push(approval, composed=True)
+        self.assertEqual(len(writes), 1, (report, self.rejections[-3:]))
+        self.assertEqual(code, 4)
+        cause = report['blockers'][0]['cause']
+        self.assertEqual((cause['reason'], cause['request_ordinal'], cause['stop_disposition']),
+            ('REQUEST_DEADLINE_EXHAUSTED', writes[0], 'UNCONFIRMED'))
+        self.assertNotIn('private-fixture', json.dumps(report))
+        pub = PersonalPublication(f.c, transport=f.http)
+        row = pub.record()
+        native = pub.service._effect_record(row['action_id'])
+        self.assertEqual(native['final_request']['status'], 'STARTING')
+        self.assertTrue(pub.service.unconfirmed_contexts())
+        self.assertEqual(f.http.server.refs()[pub.target.ref], row['view']['revision'])
+        self.assertEqual(sum(kind == 'ref' for kind, _ in f.http.server.mutations), 1)
+        self.assertGreater(len(native['objects']), 0)
+        evidence = report['result']['effect_evidence']
+        self.assertEqual((evidence['acknowledged_objects'], evidence['attempt_stop'], evidence['ref_effect']),
+            (len(native['objects']), 'UNKNOWN', 'UNKNOWN'))
+        self.assertEqual(f.c.workers.records(), workers)
 
     def settle(self, approval):
         f = self.f

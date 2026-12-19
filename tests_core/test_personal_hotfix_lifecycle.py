@@ -72,10 +72,10 @@ class LifecycleCLI:
     def clock(self):
         return self.f.personal.memory().observation()['tasks'][key(self.f.c.task_id)]['execution_clock']
 
-    def current_authority(self):
+    def current_authority(self, *, seconds=3600):
         f=self.f;workers=deepcopy(f.c.workers.records())
         with patch.object(f.runtime,'dispatch',side_effect=AssertionError('Retain completed applicable Workers')):
-            proposed,code=self.command('status','--for-operation','resume','--seconds','3600')
+            proposed,code=self.command('status','--for-operation','resume','--seconds',str(seconds))
             self.assertEqual(code,0,proposed)
             if proposed['status']=='CONTINUATION_PROPOSED':
                 consent=self.ok('resume','--reviewed',proposed['approval'],'--authorize-execution',status='CONTINUATION_AUTHORIZED')

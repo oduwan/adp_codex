@@ -20,13 +20,16 @@ import test_network_http as native
 
 class NativeRequestRecoveryTests(unittest.TestCase):
     def setUp(self):
+        self.native_fixture()
+
+    def native_fixture(self, *, limit_ms=30000):
         temporary=tempfile.TemporaryDirectory();self.addCleanup(temporary.cleanup)
         self.control=Path(temporary.name)
         self.target=GitHubTarget('opaque-id','opaque-id',123,'fixture','repo','work/result')
         self.service=GitHubCAS(self.target,native.make_transport());self.service.bind_control(self.control)
         self.identifier='a'*64;self.claim={'intent':self.identifier,'original':'unchanged'}
         atomic(self.control/('network-cas-'+self.identifier+'.json'),encode(self.claim),replace=False)
-        self.bound=dict(kind='REQUEST',domain=clock_domain(),started_ms=int(time.monotonic()*1000),limit_ms=5000,limit_source='ATTEMPT')
+        self.bound=dict(kind='REQUEST',domain=clock_domain(),started_ms=int(time.monotonic()*1000),limit_ms=limit_ms,limit_source='ATTEMPT')
         self.service.declare_effect(self.identifier,self.claim,bound=self.bound)
 
     def request(self,service=None):
@@ -55,6 +58,8 @@ class NativeRequestRecoveryTests(unittest.TestCase):
     def test_supervisor_started_but_http_did_not_launch_in_live_and_cold_projection(self):
         for cold in (False, True):
             with self.subTest(cold=cold):
+                if cold:
+                    self.native_fixture()
                 with patch('adp.network_http._supported',return_value=True), \
                         patch('adp.network_http._child_argv',return_value=('/nonexistent/controlled-http-child',)):
                     if cold:
@@ -132,18 +137,25 @@ class NativeRequestRecoveryTests(unittest.TestCase):
         self.assertFalse(confirmed);self.assertEqual(row,original);self.assertTrue(restarted.unconfirmed_contexts())
 
     def test_completed_credential_then_original_deadline_refusal_has_no_http_stop_clock(self):
-        from adp.runtime_limits import BudgetRefusal
-        clock=time.monotonic;offset=[0]
+        """Scoped verification reaches the operation bound without starting an HTTP client."""
+        from adp.runtime_limits import BudgetRefusal, causal_details
+        self.native_fixture(limit_ms=5000)
+        now = [self.bound['started_ms'] / 1000 + .001]
         verify=self.service.transport._authority.verify
         def verified(*a,**k):
-            result=verify(*a,**k);offset[0]=6
+            result = verify(*a, **k)
+            now[0] += 6
             return result
         with patch('adp.network_http._supported',return_value=True), \
                 patch.object(self.service.transport._authority,'verify',side_effect=verified), \
-                patch('time.monotonic',side_effect=lambda:clock()+offset[0]), \
+                patch('time.monotonic',side_effect=lambda:now[0]), \
                 patch('adp.network_http.subprocess.Popen',side_effect=AssertionError('Zero HTTP launches')):
             with self.assertRaises(BudgetRefusal) as refused:self.request()
         self.assertEqual(refused.exception.reason,'OPERATION_TIME_EXHAUSTED')
+        cause = causal_details(refused.exception)
+        self.assertEqual((cause['registration'], cause['http_client'], cause['stop_disposition']),
+            ('REGISTERED', 'NOT_STARTED', 'CONFIRMED'))
+        self.assertLessEqual(cause['operation_remaining_seconds'], 0)
         row=self.service._effect_record(self.identifier)
         self.assertEqual(row['final_request']['status'],'NOT_LAUNCHED')
         self.assertIsNone(row['final_request']['stop_clock'])
@@ -234,10 +246,12 @@ class NativeRequestRecoveryTests(unittest.TestCase):
         route='/repos/fixture/repo/pulls'
         # Use the existing PR validator; the original native response is the proof.
         from adp.personal_product_child import validate_product as validate_request
-        self.service.transport.validator=validate_request
         body={'title':'Controlled draft','body':'Controlled scope','head':'work/result','base':'main','draft':True}
         for status,expected in ((422,True),(500,False)):
             with self.subTest(status=status):
+                if status == 500:
+                    self.native_fixture()
+                self.service.transport.validator=validate_request
                 output=json.dumps({'status':status,'body_base64':base64.b64encode(b'{}').decode()}).encode()
                 argv=(sys.executable,'-I','-B','-c','import sys;sys.stdin.buffer.read();sys.stdout.buffer.write('+repr(output)+')')
                 with patch('adp.network_http._supported',return_value=True),patch('adp.network_http._child_argv',return_value=argv):
@@ -249,11 +263,13 @@ class NativeRequestRecoveryTests(unittest.TestCase):
         import base64
         from adp.github_product import GitHubProductForge
         from adp.personal_product_child import validate_product
-        self.service.transport.validator=validate_product
         body={'title':'Controlled draft','body':'Controlled scope','head':'work/result','base':'main','draft':True}
         item={'id':41,'user':{'id':91},'html_url':'https://github.com/fixture/repo/pull/1','body':'Controlled scope'}
         for status in (200,422):
             with self.subTest(status=status):
+                if status == 422:
+                    self.native_fixture()
+                self.service.transport.validator=validate_product
                 raw=json.dumps(dict(status=status,body_base64=base64.b64encode(json.dumps(item).encode()).decode())).encode()
                 argv=(sys.executable,'-I','-B','-c','import sys;sys.stdin.buffer.read();sys.stdout.buffer.write('+repr(raw)+')')
                 with patch('adp.network_http._supported',return_value=True),patch('adp.network_http._child_argv',return_value=argv):

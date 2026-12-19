@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from copy import deepcopy
+import re
 
 from .discovery_schema import digest, typed
 from .errors import ADPError
@@ -21,7 +22,7 @@ from .policy_types import (Operation, Plan, ProjectCheck, ProjectQualifications,
 from .project_validation import observation_subject, policy_subject
 from .project_validation_types import EvidencePolicy, ObservationQuery, Phase, ProjectObservation, RequiredCheck
 from .schema import require, fields, key
-from .runtime_limits import current_budget
+from .runtime_limits import causal_details, causal_require, current_budget
 
 
 class ProductCoordinator(PersonalCoordinator):
@@ -362,6 +363,7 @@ class ProductCoordinator(PersonalCoordinator):
                         "Advance merge method changed")
 
     def advance(self, choices, *, reviewed, authorized, transport=None):
+        result = None
         try:
             from .execution_memory import invocation_lock
             require(authorized is True, "Separately approve the exact conditional foreground invocation")
@@ -369,14 +371,14 @@ class ProductCoordinator(PersonalCoordinator):
             if accepted is not None:return accepted
             report = self._accepted_report(choices, transport)
             if report is not None:
-                require(type(reviewed) is str and reviewed.startswith('personal-advance:'),
-                    'Exact accepted REPORT advance consent required')
+                causal_require(type(reviewed) is str and re.fullmatch(r'personal-advance:[0-9a-f]{64}(?::[^:]{1,144})?', reviewed),
+                    'Exact accepted REPORT advance consent required', phase="ADMISSION", invariant="CONSENT_VALIDITY")
                 _, carried, inner = reviewed.removeprefix('personal-advance:').partition(':')
                 proposal = report.report_preview(approved=inner if carried else None)
                 expected = 'personal-advance:' + digest({'selection': choices.values(), 'report': proposal['approval']})
                 if carried:expected += ':' + proposal['approval']
-                require(reviewed == expected,
-                    'Accepted REPORT advance material changed')
+                causal_require(reviewed == expected, 'Accepted REPORT advance material changed',
+                    phase="ADMISSION", invariant="CONSENT_VALIDITY")
                 return report.report(reviewed=proposal['approval'], authorized=True,
                     authorize_memory=choices.authorize_memory, assume_quiescence=choices.assume_quiescence,
                     confirm_rules=choices.confirm_rules)
@@ -435,13 +437,23 @@ class ProductCoordinator(PersonalCoordinator):
                     failure = error
                     if bound is not None:
                         from .personal_continuation import _park_refusal
-                        _park_refusal(self, decision, choice, _lease=lease)
+                        try:
+                            _park_refusal(self, decision, choice, _lease=lease)
+                        except (ADPError, OSError) as accounting_error:
+                            cause = causal_details(error)
+                            if cause is not None:
+                                accounting_error.causal = tuple(cause.items())
+                                accounting_error.known_result = {
+                                    **(getattr(error, "known_result", None) or {}), "task_accounting": "UNCONFIRMED"}
+                            raise accounting_error from error
                     raise
                 finally:
                     try:
                         self.stop_workers()
                     except (ADPError, OSError) as stop_error:
                         if failure is not None:
+                            if isinstance(known := getattr(failure, "known_result", None), dict):
+                                stop_error.known_result = known
                             raise stop_error from failure
                         raise
             # NEXT owns its existing separate track/old-owner/child namespace path.
@@ -462,8 +474,12 @@ class ProductCoordinator(PersonalCoordinator):
             return result
 
         except (ADPError, OSError, ValueError, TypeError, KeyError) as error:
+            if isinstance(result, dict):
+                self.retain_effect_refusal(error, result.get("result"))
             if callable(getattr(getattr(self, 'product', None), 'accepted_result', None)):
                 raise  # REPORT failure is not a request to replay product/Worker status.
+            if getattr(error, "known_result", None) is not None or causal_details(error) is not None:
+                raise  # The current refusal already has evidence. Status is a separate observation.
             try:
                 error.known_result = self.status()
             except (ADPError, OSError, ValueError, TypeError, KeyError):

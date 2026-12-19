@@ -195,6 +195,7 @@ def main():
     parser.add_argument('--seconds', type=int)
     parser.add_argument('--deadline', type=float)
     parser.add_argument('--monotonic-deadline', type=float)
+    parser.add_argument('--http-deadline-evidence', action='store_true')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--output-bytes', type=int)
     parser.add_argument('--output-samples', type=int)
@@ -229,6 +230,16 @@ def main():
     process, code, status = None, None, 'UNSUPPORTED_RUNTIME'
     output, selector = bytearray(), None
     started_ms = int(time.monotonic() * 1000)
+    deadline_observed = None
+    def expired():
+        nonlocal deadline_observed
+        now = time.monotonic()
+        if now < end:
+            return False
+        if args.http_deadline_evidence and end == args.monotonic_deadline:
+            deadline_observed = now
+        return True
+
     def collect():
         if selector is None:
             return True
@@ -246,7 +257,7 @@ def main():
         if stopping:
             status = 'CANCELLED'
         elif supported:
-            if end <= time.monotonic():
+            if expired():
                 status = 'TIMEOUT'
             else:
                 command = args.command[1:] if args.command[:1] == ['--'] else args.command
@@ -266,10 +277,10 @@ def main():
                         status = 'EXITED'
                         break
                     if stopping:
-                        status = 'TIMEOUT' if time.monotonic() >= end else 'CANCELLED'
+                        status = 'TIMEOUT' if expired() else 'CANCELLED'
                         break
                     operation = 'descendant_observation'
-                    if time.monotonic() >= end or len(descendants()) > 128:
+                    if expired() or len(descendants()) > 128:
                         status = 'TIMEOUT'
                         break
                     operation = 'monitor_wait'
@@ -290,6 +301,8 @@ def main():
         try:
             payload = {'request_digest':args.request_digest, 'pid':os.getpid(),
                 'status':status if stopped else 'UNKNOWN', 'stopped':stopped, 'cli_exit':code}
+            if stopped and deadline_observed is not None:
+                payload['monotonic_deadline_observed'] = deadline_observed
             if args.output is not None:
                 # The adopted forest is stopped before draining the finite pipe.
                 # No reader or child can keep this bounded collection alive.

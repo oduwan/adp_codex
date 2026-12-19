@@ -124,7 +124,10 @@ class GitHubForgeBackend:
         native = self._native_created.get(key) if operation == Operation.REPORT and getattr(self, '_direct_report_readback', False) else None
         if native is not None and type(native.get('id')) is int and native['id'] > 0:
             reply = self.transport.request('GET', '/repos/' + self.repository + '/issues/comments/' + str(native['id']))
-            rows = [reply.body] if reply.status == 200 and type(reply.body) is dict else None
+            if reply.status != 200 or type(reply.body) is not dict:
+                reply.raise_cause()
+                return ExternalObservation("UNKNOWN")
+            rows = [reply.body]
         else:
             rows = self.inventory(operation, payload)
         if rows is None:
@@ -171,7 +174,7 @@ class GitHubForgeBackend:
 
     @read_operation("forge.submit")
     def submit(self, key, operation, payload, *, authorization=None, plan_digest=None, before_mutation=None,
-               response_handoff=None, on_observation=None):
+               response_handoff=None, on_observation=None, on_refusal=None):
         subject = digest({"id": key, "plan": plan_digest, "payload": payload})
         require(authorization is not None and self.authority is not None
                 and self.authority.verify(authorization, purpose="execution/effect", subject=subject) is True,
@@ -194,6 +197,8 @@ class GitHubForgeBackend:
             native = response.body
             self._native_created[key] = dict(id=native.get('id'), url=native.get('html_url'),
                 actor=(native.get('user') or {}).get('id') if type(native.get('user')) is dict else None,body_digest=digest(native.get('body')))
+        elif on_refusal is not None and response.causal is not None:
+            on_refusal(response.causal)
         if response_handoff is None and response.status in (200, 201):
             reached("effect.acknowledged")
         # A response alone is not sufficient: observe actual source/body/HEAD.

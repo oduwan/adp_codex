@@ -250,7 +250,7 @@ class GitHubProductForge(GitHubForgeBackend):
 
     @network_operation("product_forge.submit")
     def submit(self, key, operation, payload, *, authorization=None, plan_digest=None, dispatch=None, validate=None,
-               on_observation=None, baseline=None):
+               on_observation=None, baseline=None, on_refusal=None):
         require(callable(validate), "Fresh final M1/M2/M3 validation callback required")
         require(dispatch in self._dispatches, "Fresh one-use forge dispatch required")
         canonical_key, claim = self._dispatches.pop(dispatch)
@@ -288,7 +288,8 @@ class GitHubProductForge(GitHubForgeBackend):
         with self.service.effect(key, claim, bound=row.get('effect',{}).get('clock')), self.service.bounded():
             if operation != Operation.MERGE:
                 return super().submit(key, operation, payload, authorization=authorization, plan_digest=plan_digest,
-                    before_mutation=validate, response_handoff=response_handoff, on_observation=on_observation)
+                    before_mutation=validate, response_handoff=response_handoff, on_observation=on_observation,
+                    on_refusal=on_refusal)
             require(payload["method"] in ("merge", "squash") and payload["envelope"] == "HEAD_ATOMIC_BASE_OBSERVED",
                     "UNSUPPORTED: provider merge method/base envelope")
             item = self.pull(payload["pull"], revision=payload["revision"], source_ref=payload["head_ref"],

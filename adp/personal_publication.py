@@ -18,6 +18,7 @@ from .discovery_schema import digest, typed
 from .errors import ADPError
 from .enrollment import local_checkout
 from .execution_memory import ExecutionJournal, invocation_lock
+from .execution_ports import UnconfirmedValidation
 from .execution_types import ExternalObservation
 from .execution_policy import ReservedSafety
 from .guard import ProgressGuard
@@ -32,8 +33,8 @@ from .policy import PolicyProvider
 from .policy_types import Authorization, Effect, Operation, Permission, Plan, Protection, Qualifications, RepositorySnapshot, Request, Rules, SourceClaim, SourceKind, Task
 from .schema import encode, fields, key, require
 from .storage import atomic
-from .runtime_limits import (BudgetRefusal, bind_consent, consent_limits, measured, network_operation, reached,
-    authorization_require, authorization_phase)
+from .runtime_limits import (BudgetRefusal, bind_consent, causal_details, consent_limits, measured, network_operation, reached,
+    authorization_require, authorization_phase, retain_transport_hazard)
 from .github_rules import PLAN_ASSENT
 from .personal_rules import enrollment_rules
 
@@ -58,15 +59,47 @@ def read_originals(read, repository_id, name, bases, *, clock, request_limit, _i
     from .discovery_types import Repository
     repo = Repository(repository_id, observer.name, "https://github.com/" + observer.name, None, None, None)
     contracts, primary_prefix, unneeded_comments = {}, None, set()
+    page_causes = {}
+    required_metadata = ({"labels"} if (contract_policy or {}).get("governing_labels") else set()) | (
+        {"assignees"} if (contract_policy or {}).get("governing_assignees") else set())
+
+    def incomplete_coverage(skipped_comments=None):
+        return next((item for item in observer._coverage_items if item.status != "COMPLETE"
+            and not (item.status == "NOTRUN" and (item.name == skipped_comments or item.name in unneeded_comments))
+            and (":metadata:" not in item.name or item.name.rsplit(":", 1)[1] in required_metadata
+                or primary_prefix is not None and item.name.startswith(primary_prefix)
+                and item.name.rsplit(":", 1)[1] in required_fields)), None)
+
+    def coverage_refusal(item, later=None):
+        cause = page_causes.get(item)
+        if later is not None:
+            details = retain_transport_hazard(dict(cause or ()), later, fenced=isinstance(later, UnconfirmedValidation))
+            cause = tuple(details.items()) if details else None
+        return PersonalBlocked("REQUIRED_ISSUE_OBSERVATION_INCOMPLETE", "Required native observation " + item.name +
+            " is " + item.status + "; resolve pagination, access or relevant drift before dispatch.", cause=cause)
+
+    @contextmanager
+    def required_read(skipped_comments=None):
+        # A later read or admission refusal cannot displace the earlier incomplete coverage.
+        incomplete = incomplete_coverage(skipped_comments)
+        try:
+            yield
+        except ADPError as error:
+            if isinstance(error, (BudgetRefusal, UnconfirmedValidation)) or getattr(error, "required_observation", False) is True:
+                if incomplete is not None:
+                    raise coverage_refusal(incomplete, error) from None
+            raise
+
     for index, base in enumerate(bases):
         try:
-            row = observer._one(base, "original-before:" + str(index))
-            issue = observer._issue(row, repo)
+            with required_read():
+                row = observer._one(base, "original-before:" + str(index), required_cause=True, require_body=True)
+            issue = observer._issue(row, repo, required_cause=True, page_causes=page_causes, required_read=required_read)
         except ADPError as error:
             if getattr(error, "reason", None) is not None:
                 raise  # Keep actual budget, attributed transport or domain refusal.
             raise PersonalBlocked("REQUIRED_ISSUE_OBSERVATION_UNVERIFIED",
-                "Required Issue/native-context read is unavailable or inconsistent at " + base + ". Resolve this observation before dispatch.") from error
+                "Resolve the required original Issue observation before dispatch.", cause=error) from None
         require(issue.number == int(base.rsplit("/", 1)[1]), "Original Issue identity differs from its route")
         if index == 0:
             from .discovery_schema import key as issue_key
@@ -77,13 +110,9 @@ def read_originals(read, repository_id, name, bases, *, clock, request_limit, _i
         if not any(r[0].startswith(issue.url + "#issuecomment-") for r in referenced_decisions(issue)):
             unneeded_comments.add("issue:" + issue_key(issue.identity) + ":comments")
         contracts[issue.url] = {"identity": data(issue.identity), "contract": contract_digest(issue, **(contract_policy or {})), "state": issue.state}
-    required_metadata = ({"labels"} if (contract_policy or {}).get("governing_labels") else set()) | ({"assignees"} if (contract_policy or {}).get("governing_assignees") else set())
-    incomplete = next((item for item in observer._coverage_items if item.status != "COMPLETE"
-        and not (item.status == "NOTRUN" and item.name in unneeded_comments)
-        and (":metadata:" not in item.name or item.name.rsplit(":", 1)[1] in required_metadata or item.name.startswith(primary_prefix) and item.name.rsplit(":", 1)[1] in required_fields)), None)
+    incomplete = incomplete_coverage()
     if incomplete is not None:
-        raise PersonalBlocked("REQUIRED_ISSUE_OBSERVATION_INCOMPLETE", "Required native observation " + incomplete.name +
-            " is " + incomplete.status + "; resolve pagination, access or relevant drift before dispatch.")
+        raise coverage_refusal(incomplete)
     if _snapshots is not None:
         from .discovery_types import Snapshot
         _snapshots.append(Snapshot(repo, tuple(_issues), (), tuple(observer._coverage_items), observer._now))
@@ -811,6 +840,20 @@ class PersonalPublication:
             factual_settlement='RECORDED',
             operation_succeeded=False if facts['effect'] in ('NONE', 'ABSENT', 'REJECTED') else None)
 
+    def refusal_evidence(self, row, facts):
+        """Bounded projection of this attempt's existing facts and acknowledgements."""
+        acknowledged = None
+        try:
+            acknowledged = len(self.service._effect_record(row["action_id"])["objects"])
+        except (ADPError, OSError, KeyError, TypeError):
+            pass
+        return {"acknowledged_objects": acknowledged,
+            "attempt_stop": facts["stop"] if facts is not None else "UNKNOWN",
+            "ref_effect": facts["effect"] if facts is not None else "UNKNOWN",
+            "accounting": "FACTS_RECORDED" if facts is not None else "UNKNOWN",
+            "elapsed_ms": facts["elapsed_ms"] if facts is not None else None,
+            "next_decision": "RECONCILE_ORIGINAL_PUBLICATION"}
+
     def retain_observation(self, observation):
         row = self.record()
         action = self.journal.inspect()["state"]["execution"]["actions"][row["action_id"]]
@@ -875,8 +918,9 @@ class PersonalPublication:
         require(reconcile_only is True and authorize_memory is True
                 or not reconcile_only and authorized is True and assume_quiescence is True and confirm_project_rules is True,
                 "Separately confirm the exact publication, project rules and finite quiescence warrant")
+        returned_refusal = {}
         with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory) as lease, \
-                self.c.task_clock_boundary(lease, nested=_lease is not None), self.current_admission():
+                self.c.task_clock_boundary(lease, nested=_lease is not None, refusal=returned_refusal), self.current_admission():
             qualification = {}
             existing = self.record()
             durable = self.c.recoverable() and DECISION.fullmatch(reviewed or '') is not None
@@ -974,25 +1018,55 @@ class PersonalPublication:
                 plan, authorization = self.reauthorize(provider, plan)
             # The native port shares this outer operation's remaining budget.
             # Internal phases cannot renew it or the original M2 permit.
+            refusal, facts = None, None
+            def remember(error):
+                nonlocal refusal
+                if refusal is not None:
+                    return
+                cause = causal_details(error)
+                if isinstance(error, PersonalBlocked) and error.reason in (
+                        "REQUIRED_ISSUE_OBSERVATION_INCOMPLETE", "REQUIRED_ISSUE_OBSERVATION_UNVERIFIED"):
+                    # A required read can fail without a typed cause even when the attempt has settled.
+                    refusal = cause or {}
+                elif cause is not None and cause["reason"] != "UNKNOWN":
+                    refusal = cause
             self._dispatching = True
             try:
-                admission = self.admit_objects
-                entry = (self.service._budget.get(), self.c.runtime, self.c.task_id, row["approval"],
-                    row["view"]["revision"], row["view"]["canonical_review_binding"], qualification)
-                result = self.port.submit(action, provider, plan, authorization, dispatch=dispatch,
-                    validate=lambda: self.validate_dispatch(_entry=entry),
-                    admit_objects=admission, on_observation=self.retain_observation)
-            except OSError:
-                result = None  # Observe only after clearing mutation authority.
-            finally:
-                self._dispatching = False
-                self._write_basis = None
-                if prospective:self.journal.settle_effect(row['action_id'],self.guard,self.service,self.attempt_proof)
-            with self.service.bounded():
-                if result is None:
-                    result = self.port.observe(action)
-                if prospective and result.status != 'PRESENT':return self.stopped(row)
-                return self.settle(result)
+                try:
+                    entry = (self.service._budget.get(), self.c.runtime, self.c.task_id, row["approval"],
+                        row["view"]["revision"], row["view"]["canonical_review_binding"], qualification)
+                    result = self.port.submit(action, provider, plan, authorization, dispatch=dispatch,
+                        validate=lambda: self.validate_dispatch(_entry=entry),
+                        admit_objects=self.admit_objects, on_observation=self.retain_observation, on_refusal=remember)
+                except OSError as error:
+                    remember(error)
+                    result = None  # Observe only after clearing mutation authority.
+                except ADPError as error:
+                    remember(error)
+                    raise
+                finally:
+                    self._dispatching = False
+                    self._write_basis = None
+                    if prospective:
+                        facts = self.journal.settle_effect(row['action_id'],self.guard,self.service,self.attempt_proof)
+                with self.service.bounded():
+                    if result is None:
+                        result = self.port.observe(action)
+                    if prospective and result.status != 'PRESENT':
+                        stopped = self.stopped(row)
+                        if refusal is not None:
+                            cause = retain_transport_hazard(refusal, None, fenced=bool(self.service.unconfirmed_contexts()))
+                            stopped.update(cause=cause, effect_evidence=self.refusal_evidence(row, stopped["facts"]))
+                            returned_refusal.update(stopped)
+                        return stopped
+                    return self.settle(result)
+            except (ADPError, OSError) as error:
+                if refusal is not None:
+                    cause = retain_transport_hazard(refusal, error, fenced=bool(self.service.unconfirmed_contexts()))
+                    if cause:
+                        error.causal = tuple(cause.items())
+                    error.known_result = {"effect_evidence": self.refusal_evidence(row, facts)}
+                raise
 
     @network_operation("publication.status")
     @historical_operation

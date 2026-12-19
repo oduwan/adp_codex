@@ -32,7 +32,8 @@ from .policy_types import Effect, Operation, Ref
 from .schema import decode, encode, require, string
 from .runtime_limits import (Budget as _Budget, BudgetRefusal, current_budget, operation_scope,
                             measurements_for, network_operation, settings_for, work_span, reached,
-                            DIAGNOSTIC_REASONS, causal_details, current_request, request_observation, uncertain_request)
+                            DIAGNOSTIC_REASONS, causal_details, current_request, request_observation,
+                            stale_request_refusal, uncertain_request)
 
 ZERO = "0" * 40
 REF_QUERY = """query ADPRef($id: ID!, $ref: String!) {
@@ -392,6 +393,8 @@ class GitHubCAS:
             uncertain_request()
             raise ADPError("UNKNOWN: cannot confirm durable transport stop boundary") from None
         self._live_unknown = False
+        if nonlaunch and (request := current_request()) is not None:
+            request["http_client"] = "NOT_STARTED"
         if not retained_effect and self._request_directory is not None:
             directory=self._request_directory
             for name in ('credential.json','credential-stop.json','http.json','http-stop.json','http-output.bin'):
@@ -400,6 +403,18 @@ class GitHubCAS:
             try:directory.rmdir()
             except OSError:pass  # Harmless supervisor diagnostics remain private; no active request is invented.
         reached("transport.stop_confirmed")
+
+    def _confirm_refused_stop(self, refusal, *, nonlaunch=False):
+        try:
+            self._confirmed_stop(nonlaunch=nonlaunch)
+        except (ADPError, OSError) as error:
+            if self.unconfirmed_contexts():
+                uncertain_request()
+                reached("transport.stop_unconfirmed")
+            cause = causal_details(refusal)
+            if cause is not None:
+                error.causal = tuple(cause.items())
+            raise error from refusal
 
     @contextmanager
     def bounded(self, *, name="network", seconds=None):
@@ -458,6 +473,7 @@ class GitHubCAS:
         left = budget.end - time.monotonic()
         with work_span("network.stop_boundary"):
             self._start_request(method, path, payload, final=final or receipt is not None)
+            reached("request.registered")
         transports = budget.transport_calls
         try:
             now = time.monotonic()
@@ -469,6 +485,7 @@ class GitHubCAS:
                 from .network_http import native_request_owner
                 with native_request_owner(self._request_directory):
                     response = self.transport.request(method, path, payload, seconds=remaining)
+                reached("response.received")
         except BudgetRefusal as error:
             from .runtime_limits import AuthorizationPredicate, request_boundary
             nonlaunch = budget.transport_calls == transports
@@ -477,9 +494,12 @@ class GitHubCAS:
                 try:nonlaunch = RequestNotLaunched(error.__cause__).current()
                 except ADPError:pass
             boundary = request_boundary()
+            stopped_here = (getattr(error, "transport_stopped", False) is True
+                and not stale_request_refusal(error)
+                and error.request_ordinal == (current_request() or {}).get("ordinal"))
             if (boundary is None or not boundary['uncertain']) and (nonlaunch
-                    or not typed_preflight and getattr(error, "transport_stopped", False) is True):
-                self._confirmed_stop(nonlaunch=nonlaunch)  # Exact current request only.
+                    or not typed_preflight and stopped_here):
+                self._confirm_refused_stop(error, nonlaunch=nonlaunch)  # Exact current request only.
             else:
                 uncertain_request()
                 reached("transport.stop_unconfirmed")
@@ -489,22 +509,34 @@ class GitHubCAS:
             reached("transport.stop_unconfirmed")
             error = ADPError("UNKNOWN: unconfirmed network transport stop requires operator reconciliation")
             error.reason, error.request_ordinal = "TRANSPORT_STOP_UNCONFIRMED", (current_request() or {}).get("ordinal")
+            cause = causal_details(exc)
+            if cause is not None:
+                error.causal = tuple(cause.items())
             raise error from None
         except RequestNotLaunched as error:
             if error.current():
-                self._confirmed_stop(nonlaunch=True)  # This exact current HTTP only; enclosing effects remain unaccounted.
+                self._confirm_refused_stop(error, nonlaunch=True)  # This exact current HTTP only.
             else:
                 uncertain_request()
             raise NetworkUncertain("Current HTTP authorization refused before launch", cause=error) from None
         except NetworkTransportError as error:
             # The qualified transport raises this only after confirmed stop or
             # before launch. UnconfirmedValidation has a separate durable path.
-            self._confirmed_stop()
-            retain(None, True)  # Qualified stopped delivery uncertainty, not ACK.
+            if stale_request_refusal(error):
+                uncertain_request()
+                reached("transport.stop_unconfirmed")
+                raise
+            self._confirm_refused_stop(error)
+            try:
+                retain(None, True)  # Qualified stopped delivery uncertainty, not ACK.
+            except (ADPError, OSError) as receipt_error:
+                if (cause := causal_details(error)) is not None:
+                    receipt_error.causal = tuple(cause.items())
+                raise receipt_error from error
             raise NetworkUncertain("UNKNOWN: stopped trusted transport did not confirm delivery", reason=error.reason, cause=error) from None
         except ADPError as error:
             if getattr(error, "transport_stopped", False) is True:
-                self._confirmed_stop()
+                self._confirm_refused_stop(error)
                 raise
             reached("transport.stop_unconfirmed")
             uncertain_request()
@@ -857,7 +889,8 @@ class GitHubGitExecutionPort(GitExecutionPort):
             on_observation(result)
         return result
 
-    def submit(self, action, provider, plan, authorization, *, dispatch=None, validate=None, admit_objects=None, on_observation=None):
+    def submit(self, action, provider, plan, authorization, *, dispatch=None, validate=None, admit_objects=None,
+               on_observation=None, on_refusal=None):
         if action["operation"] != Operation.PUSH:
             return super().submit(action, provider, plan, authorization)
         require(dispatch in self._dispatches, "Fresh one-use network dispatch capability required")
@@ -900,6 +933,8 @@ class GitHubGitExecutionPort(GitExecutionPort):
                         self._claim_path(action_id), claim, summary, stop, plan.safety.guard.baseline, target=self.service.target))
             except (BudgetRefusal, EffectReceiptError):
                 raise
-            except (ADPError, OSError):
+            except (ADPError, OSError) as error:
+                if on_refusal is not None:
+                    on_refusal(error)
                 return self.observe(action, on_observation=on_observation)
             return self.observe(action, on_observation=on_observation)

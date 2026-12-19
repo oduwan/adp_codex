@@ -41,6 +41,18 @@ a count or promote a cached result. Native read uncertainty also participates
 in existing quiescence/task-clock and personal lost-check-delivery gates. There
 is no per-GET canonical transaction or new history ledger.
 
+A required Issue page that leaves coverage incomplete retains its own cause.
+The cause stays visible if a later required read or its admission refuses,
+alongside any later stop uncertainty. A governing Issue read preserves its
+own attributed refusal when it is the first failure. Settled publication
+effect facts remain visible when the page has no typed cause. Optional
+discovery continues to record partial coverage. When a live credential child
+reaches its request or operation deadline and its stop is confirmed before
+HTTP supervision, the diagnostic records the expired bound and
+`http_client: NOT_STARTED`. A
+credential receipt alone after restart still leaves HTTP launch uncertain.
+The diagnostic field grants no authority to clear a stop fence or retry.
+
 Their absolute complete-response deadline includes startup/body collection;
 termination/reaping uses the existing finite cleanup boundary. Typed unknown stop
 propagates through discovery hydration and CI observation without a follow-up read
@@ -192,6 +204,24 @@ projection. A completed current pre-HTTP deadline refusal retains its BudgetRefu
 and uses the existing typed request-boundary proof. A stale proof, nested uncertainty,
 missing HTTP evidence after parent loss, or arbitrary verifier error supplies no
 nonlaunch authority. No parent-now stop timestamp is substituted for native timing.
+
+PUSH refusal output distinguishes the request deadline from the enclosing
+operation deadline and UTC consent. The request ordinal and safe route category
+identify the failing request. The monotonic remaining time is sampled at the
+deadline predicate, before cleanup. Registration, credential activity, HTTP
+supervisor activity, confirmed client start, response validation and stop
+certainty describe separate boundaries. A missing native fact stays unknown.
+In particular, a current Issue GET may spend its deadline on credential or
+startup work before a native client starts.
+
+The attempt's `effect_evidence` reports its recorded acknowledgement count,
+ref effect, stop and accounting separately. The count covers authenticated
+immutable acknowledgements, including any inherited by the current attempt.
+An absent ref cannot establish zero uploads. An unresolved stop or delivery
+still binds even when the first refusal has a precise cause. An independent
+stop hazard discovered during readback is exposed in `cause.additional_stop`
+while the original request's stop disposition remains available. The supported next
+decision comes from the existing reconciliation and admission gates.
 
 Object admission and transfer share one tuple of authenticated remaining OIDs.
 The seven-object control retains two acknowledgements and transfers the five missing
