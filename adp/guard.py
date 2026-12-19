@@ -181,6 +181,7 @@ class ProgressGuard:
         return stopped_jobs
 
     def _clock_quiescent(self, state, task):
+        from .runtime_limits import causal_require
         current = state['execution']['tasks'].get(task['key'])
         stopped_jobs = self.stopped_jobs(state, task)
         require(all(a["status"] in ("accepted", "incomplete") or identifier in stopped_jobs
@@ -190,15 +191,17 @@ class ProgressGuard:
                     if task["key"] in r["tasks"]), "Active Guard work cannot be paused")
         require(not self.memory._inbox(), "Unaccounted delivery cannot be paused")
         execution = state["execution"]
-        require(all(self.settled_action(a) for a in execution["actions"].values()
-                    if a["task_key"] == task["key"]), "Unsettled external effect cannot be paused")
+        causal_require(all(self.settled_action(a) for a in execution["actions"].values()
+                    if a["task_key"] == task["key"]), "Unsettled external effect cannot be paused",
+                    reason="EFFECT_UNRECONCILED", phase="ACCOUNTING")
         require(current is None or all((j["status"] == "COMPLETE" or identifier in stopped_jobs)
                     and j["validation_stop"] in ("CONFIRMED", "NOT_STARTED")
                     for identifier,j in current["jobs"].items()), "Unsettled execution/validation cannot be paused")
-        require(not any(self.memory.control.glob("network-stop-*.json")),
-                "Unconfirmed network context cannot be paused")
+        causal_require(not any(self.memory.control.glob("network-stop-*.json")),
+                "Unconfirmed network context cannot be paused", reason="TRANSPORT_STOP_UNCONFIRMED", phase="ACCOUNTING")
         from .network_http import native_read_contexts
-        require(not native_read_contexts(self.memory.control),'Unconfirmed native HTTP stop cannot be paused')
+        causal_require(not native_read_contexts(self.memory.control),'Unconfirmed native HTTP stop cannot be paused',
+                reason="TRANSPORT_STOP_UNCONFIRMED", phase="ACCOUNTING")
 
     def settled_action(self, action):
         """Read original canonical stop/effect facts, without projecting success."""

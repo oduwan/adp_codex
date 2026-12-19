@@ -22,7 +22,7 @@ from .personal_track import immutable
 from .network_git import GitHubTarget
 from .schema import encode, fields, key, require
 from .storage import atomic
-from .runtime_limits import BudgetRefusal, bind_consent, network_operation, reached
+from .runtime_limits import BudgetRefusal, bind_consent, causal_details, causal_require, network_operation, reached
 
 
 class PersonalReportTransport(PersonalProductTransport):
@@ -78,20 +78,20 @@ class PersonalReport(PersonalProduct):
     @staticmethod
     def completion_path(personal):
         link = read_private(personal.state / 'track-link.json')
-        require(link['identity'] == personal.intent['original']['identity']
+        causal_require(link['identity'] == personal.intent['original']['identity']
             and link['setup'] == personal.intent['approval'] and link['directory'] == str(personal.directory),
-            'Original REPORT task identity changed')
+            'Original REPORT task identity changed', invariant="HISTORY_IDENTITY")
         return Path(link['root']) / 'accepted' / (digest(typed(Identity, link['identity'])) + '.json')
 
     def accepted_result(self):
         """COMPLETE is terminal authority; reporting reads, never requalifies it."""
         identity = typed(Identity, self.personal.intent['original']['identity'])
         result = read_private(self.completion_path(self.personal), optional=True)
-        require(result is not None and result['identity'] == data(identity)
+        causal_require(result is not None and result['identity'] == data(identity)
             and result['setup'] == self.personal.intent['approval']
             and result['directory'] == str(self.personal.directory)
             and result['acceptance'] == 'OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE',
-            "Only actual accepted completion can produce a product report")
+            "Only actual accepted completion can produce a product report", invariant="HISTORY_IDENTITY")
         return result
 
     def accepted_state(self):
@@ -122,14 +122,15 @@ class PersonalReport(PersonalProduct):
         view = self.window()
         accepted = self.accepted_result()
         bind_consent(view, self.clock())
-        require(view['operation'] == 'REPORT' and view['completion'] == digest(accepted)
+        causal_require(view['operation'] == 'REPORT' and view['completion'] == digest(accepted)
             and view['setup'] == self.personal.intent['approval']
             and view['repository'] == self.personal.plan['repository']
             and view['target'] == self.personal.intent['original']['url']
             and view['revision'] == accepted['source'] and view['source_tree'] == accepted['tree']
-            and view['generation'] == observed['state']['generation']
-            and self.credential_binding() == self.active['binding'],
-            'Exact accepted REPORT material, owner or credential changed')
+            and view['generation'] == observed['state']['generation'],
+            'Exact accepted REPORT material or owner changed')
+        causal_require(self.credential_binding() == self.active['binding'],
+            'Exact REPORT credential changed', invariant="CREDENTIAL_BINDING")
         return view
 
     def credential_binding(self):
@@ -151,10 +152,11 @@ class PersonalReport(PersonalProduct):
         row = read_private(self.report_path, optional=True)
         if row is not None:
             fields(row, "view approval binding action requirement reservation observation before after comment")
-            require(row["view"]["operation"] == "REPORT" and row["approval"] == self.token(row["view"], row["binding"],
+            causal_require(row["view"]["operation"] == "REPORT" and row["approval"] == self.token(row["view"], row["binding"],
                         durable=self.c.recoverable() and DECISION.fullmatch(row['approval']) is not None)
                     and self.journal.effect_identity((self.c.memory.observation() if _observed is None else _observed)['state']['execution']['actions'],
-                        row['action'],self.report_key(_observed=_observed)), "Original report identity/consent changed")
+                        row['action'],self.report_key(_observed=_observed)), "Original report identity/consent changed",
+                    invariant="HISTORY_IDENTITY")
             require(row["reservation"] is None and row["requirement"] is None
                     or row["reservation"] is not None
                     and row["requirement"] == typed(Permit, row["reservation"]).decision.baseline.requirement_id,
@@ -181,20 +183,35 @@ class PersonalReport(PersonalProduct):
     def _report_preview(self, *, approved=None, _observation=None):
         retained = self.report_record()
         if retained is not None:
-            require(retained['view']['completion'] == digest(self.accepted_result())
-                and retained['binding'] == self.credential_binding(), 'Retained REPORT material changed')
+            causal_require(retained['view']['completion'] == digest(self.accepted_result()),
+                'Retained REPORT material changed', invariant="HISTORY_IDENTITY")
+            causal_require(retained['binding'] == self.credential_binding(),
+                'Retained REPORT credential changed', invariant="CREDENTIAL_BINDING")
             return {'status': 'REPORT_PROPOSED', 'result': retained['view'],
                 'approval': retained['approval'], 'binding': retained['binding']}
         now = self.clock()
+        plan = self.personal.plan["window"]
         durable = self.c.recoverable() and (approved is None or DECISION.fullmatch(approved or '') is not None)
         if approved is None or durable:
-            issued, expires, nonce = now, min(now + 300, self.personal.plan["window"]["expires_at"]), secrets.token_hex(16)
+            issued, expires, nonce = now, min(now + 300, plan["expires_at"]), secrets.token_hex(16)
         else:
             match = TOKEN.fullmatch(approved or "")
-            require(match is not None, "Exact separate report consent required")
+            causal_require(match is not None, "Exact separate report consent required",
+                phase="ADMISSION", invariant="CONSENT_VALIDITY")
             issued, expires, nonce = int(match[1]), int(match[2]), match[3]
-        require(issued <= now < expires <= self.personal.plan["window"]["expires_at"] and expires - issued <= 300,
-                "Original report window expired")
+            causal_require(0 < expires - issued <= 300 and expires <= plan["expires_at"],
+                "REPORT approval has an invalid or superseded window", phase="ADMISSION",
+                clock="CONSENT_UTC", invariant="CONSENT_VALIDITY")
+        causal_require(plan["issued_at"] <= now and issued <= now, "REPORT approval is not yet valid",
+            phase="ADMISSION", clock="CONSENT_UTC", invariant="CONSENT_VALIDITY")
+        if now >= expires:
+            # Authenticate the local receipt/owner even when the time boundary
+            # refuses. No native observation is needed to prove UTC expiry.
+            self.accepted_result()
+            if not self.c.episode:
+                self.c.factual()
+            causal_require(False, "Original report window expired", reason="CONSENT_EXPIRED",
+                phase="ADMISSION", clock="CONSENT_UTC", invariant="CONSENT_VALIDITY", expires_at_utc=expires)
         bind_consent({"runtime_limits": self.service.limits.values(), "expires_at": expires}, now)
         with self.service.bounded():
             accepted = self.accepted_result()
@@ -235,8 +252,10 @@ class PersonalReport(PersonalProduct):
         captured = []
         observed = self.forge.observe(row["action"], Operation.REPORT, action["payload"], attempted=True,
             on_observation=lambda observation, comment: captured.append(comment))
-        require(observed.status == "PRESENT" and len(captured) == 1 and not self.service.unconfirmed_contexts(),
-            "UNKNOWN report; observe only, never POST again")
+        causal_require(not self.service.unconfirmed_contexts(),
+            "Unconfirmed REPORT transport stop", reason="TRANSPORT_STOP_UNCONFIRMED")
+        causal_require(observed.status == "PRESENT" and len(captured) == 1,
+            "UNKNOWN report; observe only, never POST again", reason="EFFECT_UNRECONCILED")
         comment = captured[0]
         self.validate_comment(row, observed, comment)
         if on_observation is not None:
@@ -294,9 +313,12 @@ class PersonalReport(PersonalProduct):
                     'expires_at': min(self.clock() + 300, self.personal.plan['window']['expires_at'])}
             if row is not None and (row["action"] in self.journal.inspect()["state"]["execution"]["actions"]
                     or self.c.recoverable() and reconcile_only):
-                require(row["approval"] == reviewed or durable and reviewed == self.token(row['view'],row['binding'],durable=True),
-                    "Only the exact original report may reconcile")
-                require(reconcile_only or durable or self.clock() < row["view"]["expires_at"], "Expired REPORT needs explicit local accounting authorization")
+                causal_require(row["approval"] == reviewed or durable and reviewed == self.token(row['view'],row['binding'],durable=True),
+                    "Only the exact original report may reconcile", phase="ADMISSION", invariant="CONSENT_VALIDITY")
+                causal_require(reconcile_only or durable or self.clock() < row["view"]["expires_at"],
+                    "Expired REPORT needs explicit local accounting authorization", reason="CONSENT_EXPIRED",
+                    phase="ADMISSION", clock="CONSENT_UTC", invariant="CONSENT_VALIDITY",
+                    expires_at_utc=row["view"]["expires_at"])
                 self.active = row
                 bind_consent(row["view"])
                 result = self.reconcile_report(row)
@@ -313,7 +335,8 @@ class PersonalReport(PersonalProduct):
             if row is None:
                 observation = []
                 proposal = self.report_preview(approved=reviewed, _observation=observation,_lease=lease)
-                require(proposal["approval"] == reviewed, "Exact report proposal changed")
+                causal_require(proposal["approval"] == reviewed, "Exact report proposal changed",
+                    phase="ADMISSION", invariant="CONSENT_VALIDITY")
                 if durable:
                     require(row is None or reviewed == self.token(row['view'],row['binding'],durable=True),
                         'Current REPORT material differs from its original intent')
@@ -391,8 +414,13 @@ class PersonalReport(PersonalProduct):
                 readback_clock()
                 try:
                     observed, comment = self.observed_report(row, on_observation=self.retain_report)
-                except ADPError:
-                    if 'effect' in action:return self.stopped_network(row)
+                except ADPError as error:
+                    if 'effect' in action:
+                        result = self.stopped_network(row)
+                        cause = causal_details(error)
+                        if cause is not None:
+                            result['cause'] = cause
+                        return result
                     raise
             row = self.report_record()
             action = self.journal.inspect()["state"]["execution"]["actions"][row["action"]]

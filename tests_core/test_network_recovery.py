@@ -97,7 +97,7 @@ class NetworkRecoveryTests(ProductFixture):
         self.assertEqual(set(item['counters'].values()),{0})
 
     def test_current_pre_http_deadline_preserves_transfers_and_allows_one_successor(self):
-        import time
+        """The operation fuse expires before final ref launch after seven acknowledgements."""
         from adp.runtime_limits import BudgetRefusal, current_budget, request_remaining
         pub,objects=self.seven_object_ready();approval=pub.preview()['approval']
         workers=deepcopy(self.c.workers.records());sha=self.c.revision();request=self.http.request
@@ -113,6 +113,11 @@ class NetworkRecoveryTests(ProductFixture):
         with patch.object(self.http,'request',side_effect=deadline),self.assertRaises(BudgetRefusal) as refused:
             self.publish(approval)
         self.assertEqual(refused.exception.reason,'OPERATION_TIME_EXHAUSTED')
+        from adp.runtime_limits import causal_details
+        cause = causal_details(refused.exception)
+        self.assertEqual((cause['causal_clock'], cause['stop_disposition'], cause['http_client']),
+            ('OPERATION_MONOTONIC', 'CONFIRMED', 'NOT_STARTED'))
+        self.assertLessEqual(cause['operation_remaining_seconds'], 0)
         first=pub.record()['action_id'];native=pub.service._effect_record(first)
         self.assertEqual(len(native['objects']),7);self.assertEqual(len(final),1)
         self.assertEqual(native['final_request']['status'],'NOT_LAUNCHED')

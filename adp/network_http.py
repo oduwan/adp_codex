@@ -214,7 +214,7 @@ class RequestNotLaunched(NetworkTransportError):
                 "Nested uncertainty or another request prevents current-request nonlaunch settlement")
         super().__init__("Current HTTP request was not launched", reason="AUTHORIZATION_UNVERIFIED")
         self.boundary = boundary
-        self.causal = tuple(causal_details(predicate).items())
+        self.causal = tuple({**causal_details(predicate), "request_ordinal": self.request_ordinal}.items())
 
     def current(self):
         from .runtime_limits import request_boundary
@@ -467,7 +467,7 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
     request_allowance(seconds)
     require(role in ("http", "credential"), "Unsupported supervised request role")
     deadline = time.monotonic() + seconds
-    from .runtime_limits import current_budget, current_request
+    from .runtime_limits import current_budget, current_request, stamp_request_time
     budget, request = current_budget(), current_request()
     if budget is not None:deadline = min(deadline, budget.end)
     if budget is not None and request is not None and request.get('deadline_seconds') is not None:
@@ -476,10 +476,18 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
         require(type(environment) is dict and set(environment) <= {"LANG", "LC_ALL", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"}
                 and all(type(v) is str and len(v) <= 4096 and "\0" not in v for v in environment.values()),
                 "Unsupported private credential environment")
+    timeout_reason = ("OPERATION_TIME_EXHAUSTED" if budget is not None and deadline >= budget.end
+                      else "REQUEST_DEADLINE_EXHAUSTED")
+    def timeout_refusal():
+        refusal = NetworkTransportError("UNKNOWN_NETWORK_OUTCOME: whole-request deadline reached", reason=timeout_reason)
+        refusal.phase, refusal.causal_clock = "BUDGET", "OPERATION_MONOTONIC"
+        stamp_request_time(refusal, time.monotonic())
+        return refusal
     child_argv = _child_argv() if child == "network_http_child.py" else _child_argv(child)
     with _http_supervision(child_argv, seconds, deadline, payload, role) as (argv, stop_path, subject, native):
         reached(role + ".supervision_requested")
         process = None
+        deadline_refusal = None
         try:
             remaining = request_remaining(deadline, no_transport=True)
             # The supervisor must survive cancellation during interpreter
@@ -510,11 +518,19 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
                 remaining = request_remaining(deadline)
                 output, _ = process.communicate(input=payload, timeout=remaining)
             except subprocess.TimeoutExpired:
-                _stop(process, stop_path, subject)
-                reached(role + ".stop_confirmed")
-                raise NetworkTransportError("UNKNOWN_NETWORK_OUTCOME: whole-request deadline reached", reason="REQUEST_DEADLINE_EXHAUSTED") from None
+                # The limiting bound at I/O admission owns the timeout.
+                # Cleanup elapsed time cannot turn it into another timeout.
+                deadline_refusal = timeout_refusal()
+                try:
+                    stopped = _stop(process, stop_path, subject)
+                except UnconfirmedValidation as error:
+                    raise error from deadline_refusal
+                _observe_supervised_stop(role, stopped)
+                raise deadline_refusal from None
             observed = validation_stopped(stop_path, subject, process.pid)
-            reached(role + ".stop_confirmed")
+            _observe_supervised_stop(role, observed)
+            if observed["status"] == "TIMEOUT":
+                raise timeout_refusal() from None
             if type(observed.get("cli_exit")) is int:
                 reached(role + ".child_exit_observed")  # No launch-time/on-wire inference.
             require(observed["status"] == "EXITED" and observed["cli_exit"] == 0
@@ -524,6 +540,7 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
             require(len(output) <= MAX_OUTPUT_BYTES, "Trusted HTTP output exceeds bound")
             return output
         except BudgetRefusal as error:
+            deadline_refusal = error
             if process is None and native is not None:
                 from .schema import encode
                 from .storage import atomic
@@ -531,12 +548,12 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
                 atomic(_native_owner.get() / (role + '.json'), encode(native))
             if process is not None:
                 try:
-                    _stop(process, stop_path, subject)
-                except UnconfirmedValidation:
+                    stopped = _stop(process, stop_path, subject)
+                except UnconfirmedValidation as stop_error:
                     reached(role + ".stop_unconfirmed", reason="TRANSPORT_STOP_UNCONFIRMED")
-                    raise
+                    raise stop_error from error
 
-                reached(role + ".stop_confirmed")
+                _observe_supervised_stop(role, stopped)
                 error.transport_stopped = True  # This exact supervisor's authenticated stop only.
             raise
         except UnconfirmedValidation:
@@ -548,17 +565,28 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
             if process is not None:
                 # Even a failed parent mask restoration cannot claim that a
                 # successfully launched supervisor never existed or stopped.
-                _stop(process, stop_path, subject)
+                _observe_supervised_stop(role, _stop(process, stop_path, subject))
             raise NetworkTransportError("UNKNOWN_NETWORK_OUTCOME: trusted HTTP response unavailable",
                 reason="TRANSPORT_LAUNCH_FAILED" if process is None else "RESPONSE_UNVERIFIED") from None
         finally:
             if process is not None and process.poll() is None:
                 try:
-                    _stop(process, stop_path, subject)
-                    reached(role + ".stop_confirmed")
-                except UnconfirmedValidation:
+                    _observe_supervised_stop(role, _stop(process, stop_path, subject))
+                except UnconfirmedValidation as error:
                     reached(role + ".stop_unconfirmed", reason="TRANSPORT_STOP_UNCONFIRMED")
+                    if deadline_refusal is not None:
+                        raise error from deadline_refusal
                     raise
+
+
+def _observe_supervised_stop(role, stopped):
+    from .runtime_limits import current_request
+    reached(role + ".stop_confirmed")
+    row = current_request()
+    if role == "http" and row is not None and isinstance(stopped, dict):
+        started = stopped.get("capture", {}).get("cli_started")
+        if type(started) is bool:
+            row["http_client"] = "STARTED" if started else "NOT_STARTED"
 
 
 def bounded_http(profile, token, method, path, body, seconds, *, control=None):

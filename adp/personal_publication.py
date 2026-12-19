@@ -32,7 +32,7 @@ from .policy import PolicyProvider
 from .policy_types import Authorization, Effect, Operation, Permission, Plan, Protection, Qualifications, RepositorySnapshot, Request, Rules, SourceClaim, SourceKind, Task
 from .schema import encode, fields, key, require
 from .storage import atomic
-from .runtime_limits import (BudgetRefusal, bind_consent, consent_limits, measured, network_operation, reached,
+from .runtime_limits import (BudgetRefusal, bind_consent, causal_details, consent_limits, measured, network_operation, reached,
     authorization_require, authorization_phase)
 from .github_rules import PLAN_ASSENT
 from .personal_rules import enrollment_rules
@@ -60,13 +60,13 @@ def read_originals(read, repository_id, name, bases, *, clock, request_limit, _i
     contracts, primary_prefix, unneeded_comments = {}, None, set()
     for index, base in enumerate(bases):
         try:
-            row = observer._one(base, "original-before:" + str(index))
-            issue = observer._issue(row, repo)
+            row = observer._one(base, "original-before:" + str(index), required_cause=True)
+            issue = observer._issue(row, repo, required_cause=True)
         except ADPError as error:
             if getattr(error, "reason", None) is not None:
                 raise  # Keep actual budget, attributed transport or domain refusal.
             raise PersonalBlocked("REQUIRED_ISSUE_OBSERVATION_UNVERIFIED",
-                "Required Issue/native-context read is unavailable or inconsistent at " + base + ". Resolve this observation before dispatch.") from error
+                "Resolve the required original Issue observation before dispatch.", cause=error) from None
         require(issue.number == int(base.rsplit("/", 1)[1]), "Original Issue identity differs from its route")
         if index == 0:
             from .discovery_schema import key as issue_key
@@ -811,6 +811,20 @@ class PersonalPublication:
             factual_settlement='RECORDED',
             operation_succeeded=False if facts['effect'] in ('NONE', 'ABSENT', 'REJECTED') else None)
 
+    def refusal_evidence(self, row, facts):
+        """Bounded projection of this attempt's existing facts and acknowledgements."""
+        acknowledged = None
+        try:
+            acknowledged = len(self.service._effect_record(row["action_id"])["objects"])
+        except (ADPError, OSError, KeyError, TypeError):
+            pass
+        return {"acknowledged_objects": acknowledged,
+            "attempt_stop": facts["stop"] if facts is not None else "UNKNOWN",
+            "ref_effect": facts["effect"] if facts is not None else "UNKNOWN",
+            "accounting": "FACTS_RECORDED" if facts is not None else "UNKNOWN",
+            "elapsed_ms": facts["elapsed_ms"] if facts is not None else None,
+            "next_decision": "RECONCILE_ORIGINAL_PUBLICATION"}
+
     def retain_observation(self, observation):
         row = self.record()
         action = self.journal.inspect()["state"]["execution"]["actions"][row["action_id"]]
@@ -974,25 +988,45 @@ class PersonalPublication:
                 plan, authorization = self.reauthorize(provider, plan)
             # The native port shares this outer operation's remaining budget.
             # Internal phases cannot renew it or the original M2 permit.
+            refusal, facts = None, None
+            def remember(error):
+                nonlocal refusal
+                cause = causal_details(error)
+                if refusal is None and cause is not None and cause["reason"] != "UNKNOWN":
+                    refusal = cause
             self._dispatching = True
             try:
-                admission = self.admit_objects
-                entry = (self.service._budget.get(), self.c.runtime, self.c.task_id, row["approval"],
-                    row["view"]["revision"], row["view"]["canonical_review_binding"], qualification)
-                result = self.port.submit(action, provider, plan, authorization, dispatch=dispatch,
-                    validate=lambda: self.validate_dispatch(_entry=entry),
-                    admit_objects=admission, on_observation=self.retain_observation)
-            except OSError:
-                result = None  # Observe only after clearing mutation authority.
-            finally:
-                self._dispatching = False
-                self._write_basis = None
-                if prospective:self.journal.settle_effect(row['action_id'],self.guard,self.service,self.attempt_proof)
-            with self.service.bounded():
-                if result is None:
-                    result = self.port.observe(action)
-                if prospective and result.status != 'PRESENT':return self.stopped(row)
-                return self.settle(result)
+                try:
+                    entry = (self.service._budget.get(), self.c.runtime, self.c.task_id, row["approval"],
+                        row["view"]["revision"], row["view"]["canonical_review_binding"], qualification)
+                    result = self.port.submit(action, provider, plan, authorization, dispatch=dispatch,
+                        validate=lambda: self.validate_dispatch(_entry=entry),
+                        admit_objects=self.admit_objects, on_observation=self.retain_observation, on_refusal=remember)
+                except OSError as error:
+                    remember(error)
+                    result = None  # Observe only after clearing mutation authority.
+                except ADPError as error:
+                    remember(error)
+                    raise
+                finally:
+                    self._dispatching = False
+                    self._write_basis = None
+                    if prospective:
+                        facts = self.journal.settle_effect(row['action_id'],self.guard,self.service,self.attempt_proof)
+                with self.service.bounded():
+                    if result is None:
+                        result = self.port.observe(action)
+                    if prospective and result.status != 'PRESENT':
+                        stopped = self.stopped(row)
+                        if refusal is not None:
+                            stopped.update(cause=refusal, effect_evidence=self.refusal_evidence(row, stopped["facts"]))
+                        return stopped
+                    return self.settle(result)
+            except (ADPError, OSError) as error:
+                if refusal is not None:
+                    error.causal = tuple(refusal.items())
+                    error.known_result = {"effect_evidence": self.refusal_evidence(row, facts)}
+                raise
 
     @network_operation("publication.status")
     @historical_operation

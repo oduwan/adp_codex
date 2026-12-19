@@ -193,6 +193,22 @@ and uses the existing typed request-boundary proof. A stale proof, nested uncert
 missing HTTP evidence after parent loss, or arbitrary verifier error supplies no
 nonlaunch authority. No parent-now stop timestamp is substituted for native timing.
 
+PUSH refusal output distinguishes the request deadline from the enclosing
+operation deadline and UTC consent. The request ordinal and safe route category
+identify the failing request. The monotonic remaining time is sampled at the
+deadline predicate, before cleanup. Registration, credential activity, HTTP
+supervisor activity, confirmed client start, response validation and stop
+certainty describe separate boundaries. A missing native fact stays unknown.
+In particular, a current Issue GET may spend its deadline on credential or
+startup work before a native client starts.
+
+The attempt's `effect_evidence` reports its recorded acknowledgement count,
+ref effect, stop and accounting separately. The count covers authenticated
+immutable acknowledgements, including any inherited by the current attempt.
+An absent ref cannot establish zero uploads. An unresolved stop or delivery
+still binds even when the first refusal has a precise cause. The supported next
+decision comes from the existing reconciliation and admission gates.
+
 Object admission and transfer share one tuple of authenticated remaining OIDs.
 The seven-object control retains two acknowledgements and transfers the five missing
 objects. Its separate negative-only decision control fits five POSTs plus CAS in

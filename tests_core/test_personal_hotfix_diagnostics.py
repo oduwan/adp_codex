@@ -3,7 +3,9 @@ from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -14,7 +16,7 @@ from adp.personal_cli import DIAGNOSTIC_RECORD_LIMIT, _retain_measurements
 from adp.personal_publication import PersonalPublication
 from adp.discovery_types import Identity
 from adp.runtime_limits import (RuntimeSettings, causal_details, causal_require, capture_measurements,
-    operation_scope)
+    current_budget, current_request, operation_scope)
 from adp.discovery_schema import typed
 from personal_track_fixtures import TrackTransport
 from test_personal_hotfix_lifecycle import LifecycleCLI
@@ -197,6 +199,149 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual((code, report['status']), (4, 'BLOCKED'), (report, self.rejections[-3:]))
         self.assertNotIn('PRIVATE_SECRET', json.dumps(report))
         return report
+
+    def push(self, approval, *, composed=False):
+        if composed:
+            options = ('--allow-operation', 'PUSH', '--stop-after', 'PUSH', *self.effect)
+            proposal = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
+            return self.command('advance', *options, '--reviewed', proposal['approval'], '--authorize-execution')
+        return self.command('publish', '--reviewed', approval, '--authorize-publication',
+            '--assume-administrative-quiescence', '--confirm-project-publication-rules')
+
+    def issue_deadline(self, *, launched, composed=False):
+        from adp.network_http import native_request_facts
+        from adp.personal_product_http import PersonalProductTransport
+        approval = self.prepare()
+        f = self.f
+        path = f.prefix + '/issues/1'
+        original = f.http.request
+        launched_file = f.base / 'offline-http-started'
+        http_script = ('import sys,time;from pathlib import Path;sys.stdin.buffer.read();'
+                       'Path(sys.argv[1]).touch();time.sleep(20)')
+        actor = {'fixture': 'controlled actor'}
+        reply = json.dumps(dict(context=actor, token='PRIVATE_FIXTURE_CREDENTIAL', version='2.0.0')).encode()
+        credential_script = 'import sys;sys.stdin.buffer.read();sys.stdout.buffer.write(' + repr(reply) + ')'
+        hits = []
+
+        def request(method, route, body, **kwargs):
+            owner = next((o for o in self.owners if getattr(o, '_dispatching', False)), None)
+            if owner is None or (method, route) != ('GET', path):
+                return original(method, route, body, **kwargs)
+            budget, row = current_budget(), current_request()
+            deadline = budget.started + row['deadline_seconds']
+            self.assertLess(deadline, budget.end)
+            self.assertEqual(f.http.server.mutations, [])
+            hits.append((owner, row['ordinal'], owner.service._request_directory))
+            native = PersonalProductTransport(owner.target, runtime_settings=f.http.runtime_settings)
+            native.bind_repository(owner.target.node_id, owner.target.database_id)
+            credential = native._credential
+            actual_clock = time.monotonic
+            offset = 0
+
+            def authorize(seconds):
+                nonlocal offset
+                token = credential(seconds)  # Actual stopped synthetic credential child.
+                if not launched:
+                    offset = deadline - actual_clock() + .001
+                return token
+
+            def child(filename):
+                args = (credential_script,) if filename == 'personal_network_child.py' else (http_script, str(launched_file))
+                return (sys.executable, '-I', '-B', '-c', *args)
+
+            with (patch.object(native, '_actor', return_value=actor),
+                  patch.object(native, '_credential', authorize),
+                  patch('adp.personal_network._supported', return_value=True),
+                  patch('adp.network_http._child_argv', side_effect=child),
+                  patch('time.monotonic', side_effect=lambda: actual_clock() + offset)):
+                return native.request(method, route, body, **kwargs)
+
+        workers = deepcopy(f.c.workers.records())
+        with patch.object(f.http, 'request', request):
+            result, code = self.push(approval, composed=composed)
+        self.assertEqual(len(hits), 1, (result, self.rejections[-3:]))
+        owner, ordinal, directory = hits[0]
+        self.assertEqual(code, 4)
+        self.assertEqual(result['blockers'][0]['code'], 'REQUEST_DEADLINE_EXHAUSTED')
+        cause = result['blockers'][0]['cause']
+        self.assertEqual((cause['request_ordinal'], cause['method'], cause['route_category']), (ordinal, 'GET', 'ISSUE'))
+        self.assertEqual((cause['registration'], cause['credential_stage'], cause['stop_disposition'], cause['response']),
+            ('REGISTERED', 'credential.response_validated', 'CONFIRMED', 'UNKNOWN'))
+        self.assertLessEqual(cause['request_remaining_seconds'], 0)
+        self.assertGreater(cause['operation_remaining_seconds'], 0)
+        self.assertNotIn('PRIVATE_FIXTURE_CREDENTIAL', json.dumps(result))
+        self.assertIsNotNone(native_request_facts(directory, 'credential')[1])
+        http, stop = native_request_facts(directory)
+        self.assertEqual(launched_file.exists(), launched)
+        self.assertEqual(cause['http_client'], 'STARTED' if launched else 'NOT_STARTED')
+        if launched:
+            self.assertEqual(cause['http_stage'], 'http.supervisor_launched')
+            self.assertIs(stop['capture']['cli_started'], True)
+            self.assertGreater(http['pid'], 0)
+        else:
+            self.assertEqual((http, stop), (None, None))
+        self.assertFalse(owner.service.unconfirmed_contexts())
+        row = owner.record()
+        facts = owner.journal.effect_prior(row['action_id'], owner.guard)
+        self.assertEqual((facts['stop'], facts['effect']), ('STOPPED', 'ABSENT'))
+        self.assertEqual(result['result']['effect_evidence']['acknowledged_objects'], 0)
+        self.assertEqual(owner.service._effect_record(row['action_id'])['objects'], [])
+        self.assertNotIn(owner.target.ref, f.http.server.refs())
+        self.assertEqual(f.http.server.mutations, [])
+        self.assertEqual(f.c.workers.records(), workers)
+
+    def test_push_issue_request_deadline_before_native_http_start(self):
+        """The credential stops, the Issue GET never launches, and the original attempt settles."""
+        self.issue_deadline(launched=False)
+
+    def test_advance_push_issue_request_deadline_after_native_http_start(self):
+        """The same Issue GET launches under composed PUSH, times out, and supplies a stopped receipt."""
+        self.issue_deadline(launched=True, composed=True)
+
+    def test_push_write_deadline_keeps_unconfirmed_stop_and_ref_effect_unknown(self):
+        """Lose the exact final CAS response after a real fixture ref mutation."""
+        from adp.execution_ports import UnconfirmedValidation
+        from adp.network_http import UPDATE_REFS_MUTATION
+        from adp.runtime_limits import BudgetRefusal
+        approval = self.prepare()
+        f = self.f
+        original = f.http.request
+        writes = []
+
+        def request(method, path, body, **kwargs):
+            response = original(method, path, body, **kwargs)
+            if (method, path) == ('POST', '/graphql') and body['query'] == UPDATE_REFS_MUTATION:
+                budget, row = current_budget(), current_request()
+                deadline = budget.started + row['deadline_seconds']
+                self.assertLess(deadline, budget.end)
+                writes.append(row['ordinal'])
+                try:
+                    budget.check_request(deadline, now=deadline)
+                except BudgetRefusal as error:
+                    raise UnconfirmedValidation('private-fixture-context', '/private-fixture-stop') from error
+            return response
+
+        workers = deepcopy(f.c.workers.records())
+        with patch.object(f.http, 'request', request):
+            report, code = self.push(approval)
+        self.assertEqual(len(writes), 1, (report, self.rejections[-3:]))
+        self.assertEqual(code, 4)
+        cause = report['blockers'][0]['cause']
+        self.assertEqual((cause['reason'], cause['request_ordinal'], cause['stop_disposition']),
+            ('REQUEST_DEADLINE_EXHAUSTED', writes[0], 'UNCONFIRMED'))
+        self.assertNotIn('private-fixture', json.dumps(report))
+        pub = PersonalPublication(f.c, transport=f.http)
+        row = pub.record()
+        native = pub.service._effect_record(row['action_id'])
+        self.assertEqual(native['final_request']['status'], 'STARTING')
+        self.assertTrue(pub.service.unconfirmed_contexts())
+        self.assertEqual(f.http.server.refs()[pub.target.ref], row['view']['revision'])
+        self.assertEqual(sum(kind == 'ref' for kind, _ in f.http.server.mutations), 1)
+        self.assertGreater(len(native['objects']), 0)
+        evidence = report['result']['effect_evidence']
+        self.assertEqual((evidence['acknowledged_objects'], evidence['attempt_stop'], evidence['ref_effect']),
+            (len(native['objects']), 'UNKNOWN', 'UNKNOWN'))
+        self.assertEqual(f.c.workers.records(), workers)
 
     def settle(self, approval):
         f = self.f

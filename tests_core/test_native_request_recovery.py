@@ -132,7 +132,8 @@ class NativeRequestRecoveryTests(unittest.TestCase):
         self.assertFalse(confirmed);self.assertEqual(row,original);self.assertTrue(restarted.unconfirmed_contexts())
 
     def test_completed_credential_then_original_deadline_refusal_has_no_http_stop_clock(self):
-        from adp.runtime_limits import BudgetRefusal
+        """Scoped verification reaches the operation bound without starting an HTTP client."""
+        from adp.runtime_limits import BudgetRefusal, causal_details
         clock=time.monotonic;offset=[0]
         verify=self.service.transport._authority.verify
         def verified(*a,**k):
@@ -144,6 +145,10 @@ class NativeRequestRecoveryTests(unittest.TestCase):
                 patch('adp.network_http.subprocess.Popen',side_effect=AssertionError('Zero HTTP launches')):
             with self.assertRaises(BudgetRefusal) as refused:self.request()
         self.assertEqual(refused.exception.reason,'OPERATION_TIME_EXHAUSTED')
+        cause = causal_details(refused.exception)
+        self.assertEqual((cause['registration'], cause['http_client'], cause['stop_disposition']),
+            ('REGISTERED', 'NOT_STARTED', 'CONFIRMED'))
+        self.assertLessEqual(cause['operation_remaining_seconds'], 0)
         row=self.service._effect_record(self.identifier)
         self.assertEqual(row['final_request']['status'],'NOT_LAUNCHED')
         self.assertIsNone(row['final_request']['stop_clock'])

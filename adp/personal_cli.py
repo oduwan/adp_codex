@@ -561,6 +561,7 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
             result = dispatch(args, personal, transport=transport, ci_transport=ci_transport,
                 publication_transport=publication_transport, runtime=runtime, clock=clock)
             report.update(result)
+            _effect_refusal(report, operation)
             assert_public(report)
             if (action in ('completion-preview','report-preview') and personal.intent['kind'] != 'ACCOUNTING_EPISODE'
                     and 'execution_semantics' in personal.plan):report['mode'] = 'MUTATING'
@@ -573,6 +574,7 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
             result = advance_dispatch(args, retained(args), transport=transport, ci_transport=ci_transport,
                 runtime=runtime, clock=clock, publication_transport=publication_transport)
             report.update(result)
+            _effect_refusal(report, operation)
             assert_public(report)
             return report, 0 if report["status"] in ("ADVANCE_PROPOSED", "LOCAL_DRAFT_CODE_REVIEWED", "PUBLISHED_UNACCEPTED",
                 "PR_PRESENT", "PASS", "NOT_REQUIRED", "PRODUCT_REVIEWED", "MERGED_DELEGATED_VERIFIED", "MERGED_EXTERNALLY_VERIFIED",
@@ -613,6 +615,7 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                     accept_plan_unavailable=args.accept_plan_unavailable,
                     reconcile_only=getattr(args, "reconcile_only", False), authorize_memory=getattr(args, "authorize_memory_write", False))
                 report.update(status=result["status"], result=result)
+                _effect_refusal(report, operation)
             assert_public(report)
             return report, 0 if report["status"] in ("PUBLICATION_PROPOSED", "PUBLISHED_UNACCEPTED", "PUBLICATION_PRESENT", "NOT_DELEGATED") else 4
         if transport is None and (action in ("inspect", "plan", "apply", "preview", "run", "resume", "reconnect", "doctor")
@@ -713,9 +716,10 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
         report.update(status=exc.status, blockers=[blocker])
         report["result"] = known_result(exc)
     except BudgetRefusal as exc:
-        report.update(status="BLOCKED", blockers=[{"code": exc.reason,
+        fields = _cause_fields(exc)
+        report.update(status="BLOCKED", blockers=[{"code": fields.get("cause", {}).get("reason", exc.reason),
             "action": "Preserve the original limits and intent. Observe uncertain effects only; do not repeat or renew the operation.",
-            **_cause_fields(exc)}])
+            "operation": operation, **fields}])
         report["result"] = known_result(exc)
     except CanonicalPermissionError:
         report.update(status="BLOCKED", blockers=[{"code": "LOCAL_PATH_PROTECTION_UNVERIFIED",
@@ -744,6 +748,13 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
         cause = causal_details(error)
         if cause is not None:
             report["blockers"][0].update(cause=cause, operation=operation)
+    if report["blockers"]:
+        cause = report["blockers"][0].get("cause", {})
+        if cause.get("reason") == "CONSENT_EXPIRED" and (action in ("report", "report-preview")
+                or action in ADVANCE and args.stop_after == "REPORT"):
+            if report["blockers"][0]["code"] == "CONSENT_EXPIRED":
+                report["blockers"][0]["action"] = ("Keep the original REPORT untouched. Verify current ownership "
+                    "and reconcile any unresolved delivery or stop.")
     try:
         assert_public(report)
     except (ADPError, ValueError, TypeError):
@@ -756,3 +767,13 @@ def _cause_fields(error):
     details = causal_details(error) or {}
     return {**{n: details.get(n) for n in ("request_ordinal", "last_reached_stage", "http_status")},
         **({"cause": details} if details else {})}
+
+
+def _effect_refusal(report, operation):
+    result = report if "facts" in report else report.get("result")
+    if not isinstance(result, dict) or "cause" not in result or not {"effect_evidence", "facts"} & result.keys():
+        return
+    details = causal_details(tuple(result["cause"].items()))
+    if details is not None:
+        report["blockers"] = [{"code": details["reason"], "operation": operation, "cause": details,
+            "action": "Reconcile the original operation using its stop and effect evidence before any successor."}]

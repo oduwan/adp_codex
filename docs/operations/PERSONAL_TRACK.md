@@ -235,6 +235,14 @@ still binds the exact selection and inner approval; changed target, body,
 completion or credential refuses. Retained REPORT attempts keep their existing
 material and composed approval format. No new consent ledger is involved.
 
+Direct and composed REPORT refusals identify an established UTC expiry as
+`CONSENT_EXPIRED` with `cause.expires_at_utc` in Unix seconds. Future issuance,
+an invalid approval window and changed local authority or acceptance evidence
+remain distinct refusal predicates. An otherwise valid fresh preview at exact
+expiry makes zero forge requests and creates no REPORT action. An unresolved
+original delivery or stop still requires reconciliation before fresh authority.
+The historical exception in the M8 pilot remains unknown.
+
 Legacy `report.json` material/approval and canonical attempts remain unchanged.
 An authenticated confirmed-stopped known-absent predecessor may admit one eligible
 physical successor of the same stable logical step under current authority and

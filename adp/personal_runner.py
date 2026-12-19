@@ -222,16 +222,18 @@ class PersonalCoordinator:
 
     def factual(self):
         """Authenticate the original local owner for accounting, never dispatch."""
+        from .runtime_limits import causal_require
         p = self.personal.admission_plan
         require(not self.episode, "Accounting episodes retain their original explicit owner contract")
-        require(read_private(self.personal.directory / INTENT) == self.personal.intent
+        causal_require(read_private(self.personal.directory / INTENT) == self.personal.intent
                 and read_private(Path(p["effects"]["marker"])) == {"schema_version": 1,
                     "directory": str(self.personal.directory), "approval": self.personal.intent["approval"]},
-                "Original personal consent binding changed")
+                "Original personal consent binding changed", invariant="PRIVATE_INTENT")
         observed = self.memory.observation()
-        require(observed["health"] == "SYNCED" and observed["local_owner"]
-                and observed["state"]["execution"].get("personal_grant") == self.personal.grant,
-                "Original synchronized accounting owner/grant required")
+        causal_require(observed["health"] == "SYNCED" and observed["local_owner"],
+                "Original synchronized accounting owner required", invariant="CANONICAL_OWNER")
+        causal_require(observed["state"]["execution"].get("personal_grant") == self.personal.grant,
+                "Original accounting grant required", invariant="CONSENT_VALIDITY")
         row = self.record()
         require(row is not None and row["generation"] == observed["state"]["generation"]
                 or row is None and key(self.task_id) not in observed['tasks'] and not self.workers.records(),

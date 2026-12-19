@@ -13,6 +13,7 @@ sys.path.extend((str(Path(__file__).resolve().parents[1] / 'tests'),
 
 from adp.codex_runtime import CodexExecRuntime
 from adp.discovery_schema import digest
+from adp.errors import ADPError
 from adp.personal_product import PersonalProduct
 from adp.personal_report import PersonalReport
 from adp.personal_runner import PersonalCoordinator
@@ -39,6 +40,98 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
     def receipt(self):
         identity = next(i for i, original in self.f.c.track.originals.items() if original.issue.number == 1)
         return self.f.c.track.completion_path(identity)
+
+    def test_expired_short_window_refuses_both_cli_routes_without_report_action(self):
+        """Exact expiry and a 902 s delayed answer both keep the accepted task untouched."""
+        self.enterContext(patch.object(self, 'current_authority',
+            lambda: LifecycleCLI.current_authority(self, seconds=600)))
+        self.accepted()
+        f = self.f
+        window = f.personal.plan['window']
+        self.assertEqual(window['expires_at'] - window['issued_at'], 600)
+        accepted = self.receipt().read_bytes()
+        workers = deepcopy(f.c.workers.records())
+        actions = deepcopy(f.c.memory.observation()['state']['execution']['actions'])
+        options = ('--allow-operation', 'REPORT', '--stop-after', 'REPORT', *self.effect)
+        direct = self.ok('report-preview', status='REPORT_PROPOSED')
+        composed = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
+        with self.forbid_requalification(), patch.object(f.http, 'request', wraps=f.http.request) as calls:
+            f.now = window['expires_at']
+            recoverable = PersonalCoordinator.recoverable
+            for mode in (False, True):
+                with patch.object(PersonalCoordinator, 'recoverable', recoverable if mode else lambda _: False):
+                    for verb, extra in (('report-preview', ()), ('advance-preview', options)):
+                        with self.subTest(mode=mode, command=verb):
+                            self.assert_window_refusal(window, verb, *extra)
+            f.now = window['issued_at'] + 902
+            self.assert_window_refusal(window, 'report', '--reviewed', direct['approval'],
+                '--authorize-report', *self.effect)
+            self.assert_window_refusal(window, 'advance', *options, '--reviewed', composed['approval'],
+                '--authorize-execution')
+            calls.assert_not_called()
+        self.assertEqual(self.receipt().read_bytes(), accepted)
+        self.assertEqual(f.c.workers.records(), workers)
+        self.assertEqual(f.c.memory.observation()['state']['execution']['actions'], actions)
+        self.assertFalse((f.personal.state / 'report.json').exists())
+        self.assertEqual(f.all_comments, [])
+
+    def assert_window_refusal(self, window, verb, *extra):
+        report, code = self.command(verb, *extra)
+        self.assertEqual((code, report['status']), (4, 'BLOCKED'), report)
+        cause = report['blockers'][0]['cause']
+        self.assertEqual((cause['reason'], cause['phase'], cause['causal_clock'], cause['expires_at_utc']),
+            ('CONSENT_EXPIRED', 'ADMISSION', 'CONSENT_UTC', window['expires_at']))
+        self.assertIsNone(cause['request_ordinal'])
+        self.assertEqual(report['runtime_diagnostics']['last_operation']['terminal_cause'], cause)
+
+    def test_report_expiry_does_not_explain_changed_authority_or_unknown_error(self):
+        """Malformed or future approvals, foreign owner/receipt and unknown failures stay distinct."""
+        self.accepted()
+        f = self.f
+        receipt = self.receipt()
+        accepted = receipt.read_bytes()
+        workers = deepcopy(f.c.workers.records())
+        window = f.personal.plan['window']
+        with (patch.object(PersonalCoordinator, 'recoverable', return_value=False),
+              patch.object(f.http, 'request', wraps=f.http.request) as calls):
+            def validate(approval):
+                report, code = self.command('report', '--reviewed', approval, '--authorize-report', *self.effect)
+                self.assertEqual(code, 4)
+                cause = report['blockers'][0]['cause']
+                self.assertEqual((cause['reason'], cause['invariant']),
+                    ('AUTHORIZATION_UNVERIFIED', 'CONSENT_VALIDITY'))
+                self.assertNotIn('expires_at_utc', cause)
+            validate('private-malformed-approval')
+            for issued, expires in ((f.now + 1, f.now + 60), (f.now - 301, f.now + 1),
+                                    (f.now, f.now)):
+                validate(f'product1.{issued}.{expires}.' + 'a' * 32 + '.' + 'b' * 64)
+            f.now = window['expires_at']
+            changed = json.loads(accepted)
+            changed['setup'] = 'private-other-setup'
+            try:
+                receipt.write_text(json.dumps(changed))
+                report, code = self.command('report-preview')
+                self.assertEqual(code, 4)
+                self.assertEqual(report['blockers'][0]['cause']['invariant'], 'HISTORY_IDENTITY')
+                self.assertNotIn('private-other-setup', json.dumps(report))
+            finally:
+                receipt.write_bytes(accepted)
+            owner = f.c.memory.control / 'owner.json'
+            owner.rename(owner.with_suffix('.held'))
+            try:
+                report, code = self.command('report-preview')
+                self.assertEqual(code, 4)
+                self.assertEqual(report['blockers'][0]['cause']['invariant'], 'CANONICAL_OWNER')
+            finally:
+                owner.with_suffix('.held').rename(owner)
+            with patch.object(PersonalReport, 'accepted_result',
+                    side_effect=ADPError('CONSENT_EXPIRED private-unclassified-failure')):
+                report, code = self.command('report-preview')
+            self.assertEqual((code, report['blockers'][0]['subreason']), (4, 'UNKNOWN'))
+            self.assertNotIn('private-unclassified-failure', json.dumps(report))
+            calls.assert_not_called()
+        self.assertFalse((f.personal.state / 'report.json').exists())
+        self.assertEqual(f.c.workers.records(), workers)
 
     def test_terminal_result_cli_and_advance_ignore_deleted_feature_and_governance(self):
         self.accepted(); f = self.f
@@ -83,6 +176,9 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                     f.http.credential_binding = binding
                 calls.clear(); started = time.monotonic()
                 advance = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
+                window = f.personal.plan['window']
+                self.assertEqual(window['expires_at'] - window['issued_at'], 3600)
+                f.now = window['issued_at'] + 902  # Same delay as the expired 600 s control.
                 close = PersonalCoordinator.close_task_clock; closure_losses = []
                 def interrupted_close(coordinator):
                     owner = getattr(coordinator, 'product', None)

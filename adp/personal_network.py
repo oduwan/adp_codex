@@ -126,6 +126,7 @@ class PersonalGitHubTransport:
                     and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", reply["version"]), "Actual private gh credential identity differs")
             self._context, self._token = actor, token
             self._version = reply["version"]
+            reached("credential.response_validated")
         return self._token
 
     @property

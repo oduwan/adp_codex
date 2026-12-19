@@ -506,12 +506,14 @@ class GitHubDiscoveryAdapter:
                 values = None
             self._check_bound_observation(path, values, names)
 
-    def _one(self, path, name):
+    def _one(self, path, name, *, required_cause=False):
         response = self._get(path)
         row = response.body if response.status == 200 and type(response.body) is dict else None
         for route in {path} | (self._document_routes(row) if row is not None else set()):
             self._observe_document(route, row)
         if response.status != 200 or type(response.body) is not dict:
+            if required_cause:
+                response.raise_cause()
             status, detail = self._failure(response)
             self._coverage(name, path, status, None, 0, detail, response)
             return None
@@ -585,7 +587,7 @@ class GitHubDiscoveryAdapter:
         require(match and match[1].lower() == self.name.lower(), "Selected Git remote does not identify the requested GitHub repository")
         return cfg.identity, value(cfg.root, "symbolic-ref", "--quiet", "HEAD"), value(cfg.root, "rev-parse", "HEAD")
 
-    def _issue(self, row, repo, *, context=True):
+    def _issue(self, row, repo, *, context=True, required_cause=False):
         """One native Issue, using the same complete paging and stability checks."""
         initial = row
         prefix = "/repos/" + self.name
@@ -679,7 +681,7 @@ class GitHubDiscoveryAdapter:
             for comment in comments:
                 if comment.source in seen and '#issuecomment-' in comment.source:
                     relations.extend(inferred(comment.body, repo.name, comment.source))
-            current = self._one(base, label + ":current")
+            current = self._one(base, label + ":current", required_cause=True) if required_cause else self._one(base, label + ":current")
             if current is None or _issue_revision(current) != _issue_revision(row):
                 self._coverage(label + ":stable", base, "CHANGED", None, 0, "Issue changed or became inaccessible during observation")
             else:
