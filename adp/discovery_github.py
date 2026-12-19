@@ -590,7 +590,7 @@ class GitHubDiscoveryAdapter:
         require(match and match[1].lower() == self.name.lower(), "Selected Git remote does not identify the requested GitHub repository")
         return cfg.identity, value(cfg.root, "symbolic-ref", "--quiet", "HEAD"), value(cfg.root, "rev-parse", "HEAD")
 
-    def _issue(self, row, repo, *, context=True, required_cause=False, page_causes=None, closing_read=None):
+    def _issue(self, row, repo, *, context=True, required_cause=False, page_causes=None, required_read=None):
         """One native Issue, using the same complete paging and stability checks."""
         initial = row
         prefix = "/repos/" + self.name
@@ -606,8 +606,14 @@ class GitHubDiscoveryAdapter:
             scoped = self.selection is not None or self.task is not None
             own_comments = any(r.startswith(repo.url + "/issues/" + str(number) + "#issuecomment-") for r in governing_references(body))
             comments_loaded = not scoped or own_comments
+
+            def read(fetch, path, name, **options):
+                skipped_comments = None if comments_loaded else label + ":comments"
+                with required_read(skipped_comments) if required_read is not None else nullcontext():
+                    return fetch(path, name, **options)
+
             if comments_loaded:
-                comments_raw = self._pages(base + "/comments", label + ":comments", page_causes=page_causes)
+                comments_raw = read(self._pages, base + "/comments", label + ":comments", page_causes=page_causes)
             else:
                 comments_raw = []
                 self._coverage(label + ":comments", base + "/comments", "NOTRUN", None, 0, "Non-governing discussion is outside this decision")
@@ -631,9 +637,9 @@ class GitHubDiscoveryAdapter:
                     same_issue = name.lower() == repo.name.lower() and int(issue_number) == number
                     if same_issue and not comments_loaded:
                         self._coverage_items = [c for c in self._coverage_items if c.name != label + ":comments"]
-                        comments_raw = self._pages(base + "/comments", label + ":comments", page_causes=page_causes)
+                        comments_raw = read(self._pages, base + "/comments", label + ":comments", page_causes=page_causes)
                         comments_loaded = True
-                    native = comments_raw if same_issue else self._pages(route + "/comments",
+                    native = comments_raw if same_issue else read(self._pages, route + "/comments",
                         label + ":decision:" + comment_number, page_causes=page_causes)
                     matches = [c for c in native if type(c) is dict and str(c.get("id")) == comment_number]
                     coverage = next(c for c in reversed(self._coverage_items)
@@ -654,7 +660,7 @@ class GitHubDiscoveryAdapter:
                         "COMPLETE" if complete else "UNKNOWN", _comment_identity(route + "/comments", comment_number, raw), 1)
                     found = Text(contract["id"], contract["body"], contract["author"], raw["updated_at"], reference)
                 else:
-                    raw = self._one(route, label + ":decision-issue:" + digest(reference))
+                    raw = read(self._one, route, label + ":decision-issue:" + digest(reference), required_cause=required_cause)
                     target = _target(raw)
                     require(target.repository.lower() == name.lower() and target.number == int(issue_number)
                             and raw["url"].lower() == (API + route).lower(), "Required authoritative Issue identity differs")
@@ -664,9 +670,9 @@ class GitHubDiscoveryAdapter:
                     found = Text(document["id"], document["body"], document["author"], raw["updated_at"], reference)
                 comments = tuple(c for c in comments if c.id != found.id and c.source != reference) + (found,)
                 pending.extend(governing_references(found.body))
-            timeline = self._pages(base + "/timeline", label + ":timeline", page_causes=page_causes)
-            dependencies = self._pages(base + "/dependencies/blocked_by", label + ":blocked_by", page_causes=page_causes)
-            children = self._pages(base + "/sub_issues", label + ":sub_issues", page_causes=page_causes)
+            timeline = read(self._pages, base + "/timeline", label + ":timeline", page_causes=page_causes)
+            dependencies = read(self._pages, base + "/dependencies/blocked_by", label + ":blocked_by", page_causes=page_causes)
+            children = read(self._pages, base + "/sub_issues", label + ":sub_issues", page_causes=page_causes)
             relations = [Relation("BLOCKED_BY", _target(dep), "NATIVE", API + base + "/dependencies/blocked_by") for dep in dependencies]
             relations.extend(Relation("SUB_ISSUE", _target(child), "NATIVE", API + base + "/sub_issues") for child in children)
             notices = []
@@ -691,9 +697,7 @@ class GitHubDiscoveryAdapter:
             for comment in comments:
                 if comment.source in seen and '#issuecomment-' in comment.source:
                     relations.extend(inferred(comment.body, repo.name, comment.source))
-            skipped_comments = None if comments_loaded else label + ":comments"
-            with closing_read(skipped_comments) if closing_read is not None else nullcontext():
-                current = self._one(base, label + ":current", required_cause=required_cause)
+            current = read(self._one, base, label + ":current", required_cause=required_cause)
             if current is None or _issue_revision(current) != _issue_revision(row):
                 self._coverage(label + ":stable", base, "CHANGED", None, 0, "Issue changed or became inaccessible during observation")
             else:

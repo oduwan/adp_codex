@@ -108,6 +108,7 @@ class DiagnosticRetentionTests(unittest.TestCase):
         from adp.discovery_github import FixtureTransport, Response
         from adp.personal_publication import read_originals
         from adp.personal_storage import PersonalBlocked
+        from adp.runtime_limits import BudgetRefusal
         route = '/repos/alpha/product/issues/1'
         page = route + '/comments?per_page=100&page=1'
         cause = (('reason', 'REQUEST_DEADLINE_EXHAUSTED'), ('request_ordinal', 2),
@@ -155,6 +156,34 @@ class DiagnosticRetentionTests(unittest.TestCase):
                         ('UNKNOWN', None, 'UNCONFIRMED'))
                 else:
                     self.assertIsNone(caught.exception.causal)
+
+        for typed_page in (True, False):
+            with self.subTest(typed_page=typed_page):
+                entries = responses()
+                timeline = route + '/timeline?per_page=100&page=1'
+                dependencies = route + '/dependencies/blocked_by?per_page=100&page=1'
+                page_cause = (('reason', 'OPERATION_TIME_EXHAUSTED'), ('request_ordinal', 2),
+                    ('method', 'GET'), ('route_category', 'ISSUE'), ('stop_disposition', 'CONFIRMED')) if typed_page else None
+                entries[timeline] = Response(0, None, causal=page_cause)
+                reader = FixtureTransport(entries)
+                get = reader.get
+                attempts = []
+
+                def read(path):
+                    attempts.append(path)
+                    if path == dependencies:
+                        later = BudgetRefusal('OPERATION_TIME_EXHAUSTED', 'Fixture pre-transport refusal')
+                        later.request_ordinal = 3
+                        raise later
+                    return get(path)
+
+                with patch.object(reader, 'get', read), self.assertRaises(PersonalBlocked) as caught:
+                    read_originals(reader, 'repo-opaque-A', 'alpha/product', (route,), clock=lambda: 100, request_limit=20)
+                self.assertEqual(caught.exception.reason, 'REQUIRED_ISSUE_OBSERVATION_INCOMPLETE')
+                self.assertIn(':timeline is UNKNOWN', str(caught.exception))
+                self.assertEqual(causal_details(caught.exception), causal_details(page_cause))
+                self.assertEqual(attempts, [route, timeline, dependencies])
+                self.assertEqual(reader.calls, [route, timeline])
 
     def test_product_stop_uncertainty_keeps_the_original_causal_refusal(self):
         from adp.personal_product import PersonalProduct
@@ -339,7 +368,20 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
                 *self.name.split('/'), p['feature']['branch'])
             self.http = TrackTransport(self, self.store, target)
             self.http_by_identity[typed(Identity, self.personal.intent['original']['identity'])] = self.http
+
+    class GoverningIssueFixture(Fixture):
+        def native_track(self):
+            route = self.prefix + '/issues/1'
+            original = self.transport.api.responses[route].body
+            original['body'] += '\nDecision: https://github.com/' + self.name + '/issues/2\n'
+            super().native_track()
+
     fixture_type = Fixture
+
+    def setUp(self):
+        if self._testMethodName == 'test_advance_push_keeps_governing_issue_request_deadline':
+            self.fixture_type = self.GoverningIssueFixture
+        super().setUp()
 
     def prepare(self):
         p = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
@@ -373,19 +415,26 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
             '--assume-administrative-quiescence', '--confirm-project-publication-rules')
 
     def issue_deadline(self, *, launched, composed=False, timeline=False, credential_timeout=False,
-                       reread_stop=None, operation_timeout=False, untyped_timeline=False):
+                       reread_stop=None, operation_timeout=False, untyped_timeline=False, governing_issue=False):
         from adp.execution_ports import UnconfirmedValidation
         from adp.network_git import GitHubCAS
         from adp.network_http import Response, native_request_facts, validation_stopped
         from adp.personal_product_http import PersonalProductTransport
         from adp.personal_product_review import ProductCoordinator
+        from adp.runtime_limits import BudgetRefusal
         approval = self.prepare()
         f = self.f
         issue_path = f.prefix + '/issues/1'
-        path = issue_path + '/timeline?per_page=100&page=1' if timeline else issue_path
+        path = issue_path
+        if timeline:
+            path += '/timeline?per_page=100&page=1'
+        if governing_issue:
+            path = f.prefix + '/issues/2'
+        dependencies = issue_path + '/dependencies/blocked_by?per_page=100&page=1'
+        page_operation_timeout = timeline and operation_timeout
         original = f.http.request
         launched_file = f.base / 'offline-http-started'
-        hits, dispatch_calls = [], []
+        hits, dispatch_calls, later_admission = [], [], []
         withheld_directory = None
 
         def verify_stop(stop_path, subject, pid):
@@ -398,10 +447,15 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
         original_request = GitHubCAS.request
 
         def admit(service, method, route, body=None, **kwargs):
-            if (operation_timeout and (method, route) == ('GET', issue_path)
-                    and any(o.service is service and getattr(o, '_dispatching', False) for o in self.owners)):
+            dispatching = any(o.service is service and getattr(o, '_dispatching', False) for o in self.owners)
+            if dispatching and operation_timeout and (method, route) == ('GET', path):
                 current_budget().tighten(seconds=1)
-            return original_request(service, method, route, body, **kwargs)
+            try:
+                return original_request(service, method, route, body, **kwargs)
+            except BudgetRefusal as error:
+                if dispatching and page_operation_timeout and (method, route) == ('GET', dependencies):
+                    later_admission.append(causal_details(error))
+                raise
 
         def request(method, route, body, **kwargs):
             nonlocal withheld_directory
@@ -429,7 +483,7 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
             else:
                 self.assertLess(deadline, budget.end)
             self.assertEqual(f.http.server.mutations, [])
-            if timeline:
+            if timeline or governing_issue:
                 self.assertIn(('GET', issue_path, 200), dispatch_calls)
             dispatch_calls.append((method, route, None))
             directory = owner.service._request_directory
@@ -459,7 +513,7 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
         print('PUSH_DEADLINE', json.dumps({'timeline': timeline, 'credential_timeout': credential_timeout,
             'reread_stop': reread_stop, 'later_request': hits[-1][1] if reread_stop is not None else None,
             'untyped_timeline': untyped_timeline,
-            'operation_timeout': operation_timeout,
+            'operation_timeout': operation_timeout, 'governing_issue': governing_issue, 'later_admission': later_admission,
             'calls': dispatch_calls, 'request': None if untyped_timeline else request_row,
             'terminal': diagnostic['terminal_cause'],
             'request_attempts': diagnostic['request_attempts'], 'stops': diagnostic['stop_observations'],
@@ -472,6 +526,14 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(result['blockers'][0]['code'], expected)
         if timeline:
             self.assertIn(':timeline is UNKNOWN', result['blockers'][0]['action'])
+        if page_operation_timeout or governing_issue:
+            self.assertEqual(dispatch_calls, [('GET', issue_path, 200), ('GET', path, None)])
+            status.assert_not_called()
+        if page_operation_timeout:
+            later, = later_admission
+            self.assertEqual(later['reason'], 'OPERATION_TIME_EXHAUSTED')
+            self.assertEqual((later['request_ordinal'], later['registration'], later['http_client']),
+                (None, 'UNKNOWN', 'UNKNOWN'))
         public_cause = result['blockers'][0].get('cause')
         self.assertEqual(public_cause, diagnostic['terminal_cause'])
         cause = public_cause or {}
@@ -491,6 +553,7 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
             self.assertLessEqual(cause['request_remaining_seconds'], 0)
             if operation_timeout:
                 self.assertLessEqual(cause['operation_remaining_seconds'], 0)
+                self.assertAlmostEqual(cause['deadline_seconds'], request_row['deadline_seconds'], places=3)
             else:
                 self.assertGreater(cause['operation_remaining_seconds'], 0)
             self.assertEqual(cause['http_client'], 'STARTED' if launched else 'NOT_STARTED')
@@ -569,6 +632,15 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
 
     def test_advance_push_operation_deadline_during_credential_before_http(self):
         self.issue_deadline(launched=False, composed=True, credential_timeout=True, operation_timeout=True)
+
+    def test_advance_push_keeps_timeline_operation_deadline_during_credential(self):
+        self.issue_deadline(launched=False, composed=True, timeline=True, credential_timeout=True, operation_timeout=True)
+
+    def test_advance_push_keeps_timeline_operation_deadline_during_http(self):
+        self.issue_deadline(launched=True, composed=True, timeline=True, operation_timeout=True)
+
+    def test_advance_push_keeps_governing_issue_request_deadline(self):
+        self.issue_deadline(launched=True, composed=True, governing_issue=True)
 
     def test_push_write_deadline_keeps_unconfirmed_stop_and_ref_effect_unknown(self):
         """Lose the exact final CAS response after a real fixture ref mutation."""

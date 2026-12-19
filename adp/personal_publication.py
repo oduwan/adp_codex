@@ -18,6 +18,7 @@ from .discovery_schema import digest, typed
 from .errors import ADPError
 from .enrollment import local_checkout
 from .execution_memory import ExecutionJournal, invocation_lock
+from .execution_ports import UnconfirmedValidation
 from .execution_types import ExternalObservation
 from .execution_policy import ReservedSafety
 from .guard import ProgressGuard
@@ -72,26 +73,29 @@ def read_originals(read, repository_id, name, bases, *, clock, request_limit, _i
     def coverage_refusal(item, later=None):
         cause = page_causes.get(item)
         if later is not None:
-            details = retain_transport_hazard(dict(cause or ()), later, fenced=False)
+            details = retain_transport_hazard(dict(cause or ()), later, fenced=isinstance(later, UnconfirmedValidation))
             cause = tuple(details.items()) if details else None
         return PersonalBlocked("REQUIRED_ISSUE_OBSERVATION_INCOMPLETE", "Required native observation " + item.name +
             " is " + item.status + "; resolve pagination, access or relevant drift before dispatch.", cause=cause)
 
     @contextmanager
-    def closing_read(skipped_comments):
-        # A failed final reread cannot displace the already incomplete required coverage.
+    def required_read(skipped_comments=None):
+        # A later read or admission refusal cannot displace the earlier incomplete coverage.
         incomplete = incomplete_coverage(skipped_comments)
         try:
             yield
         except ADPError as error:
-            if incomplete is not None:
-                raise coverage_refusal(incomplete, error) from None
+            if isinstance(error, (BudgetRefusal, UnconfirmedValidation)) or getattr(error, "required_observation", False) is True:
+                failed = incomplete or incomplete_coverage(skipped_comments)
+                if failed is not None:
+                    raise coverage_refusal(failed, error) from None
             raise
 
     for index, base in enumerate(bases):
         try:
-            row = observer._one(base, "original-before:" + str(index), required_cause=True)
-            issue = observer._issue(row, repo, required_cause=True, page_causes=page_causes, closing_read=closing_read)
+            with required_read():
+                row = observer._one(base, "original-before:" + str(index), required_cause=True)
+            issue = observer._issue(row, repo, required_cause=True, page_causes=page_causes, required_read=required_read)
         except ADPError as error:
             if getattr(error, "reason", None) is not None:
                 raise  # Keep actual budget, attributed transport or domain refusal.

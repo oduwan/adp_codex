@@ -42,12 +42,14 @@ in existing quiescence/task-clock and personal lost-check-delivery gates. There
 is no per-GET canonical transaction or new history ledger.
 
 A required Issue page that leaves coverage incomplete retains its own cause.
-The cause stays visible if the closing Issue reread also refuses, alongside
-any later stop uncertainty. Settled publication effect facts remain visible
-when the page has no typed cause. Optional discovery continues to record
-partial coverage. When a live credential child reaches its request or
-operation deadline and its stop is confirmed before HTTP supervision, the
-diagnostic records the expired bound and `http_client: NOT_STARTED`. A
+The cause stays visible if a later required read or its admission refuses,
+alongside any later stop uncertainty. A governing Issue read preserves its
+own attributed refusal when it is the first failure. Settled publication
+effect facts remain visible when the page has no typed cause. Optional
+discovery continues to record partial coverage. When a live credential child
+reaches its request or operation deadline and its stop is confirmed before
+HTTP supervision, the diagnostic records the expired bound and
+`http_client: NOT_STARTED`. A
 credential receipt alone after restart still leaves HTTP launch uncertain.
 The diagnostic field grants no authority to clear a stop fence or retry.
 
