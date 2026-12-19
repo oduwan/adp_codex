@@ -188,7 +188,8 @@ class PersonalCoordinator:
             now = self.clock()  # Original late time predicate, after authentic operands.
             causal_require(p["window"]["issued_at"] <= now < p["window"]["expires_at"], "Personal consent changed or expired",
                     reason="CONSENT_EXPIRED" if now >= p["window"]["expires_at"] else "AUTHORIZATION_UNVERIFIED",
-                    phase="ADMISSION", clock="CONSENT_UTC", invariant="CONSENT_VALIDITY")
+                    phase="ADMISSION", clock="CONSENT_UTC", invariant="CONSENT_VALIDITY",
+                    expires_at_utc=p["window"]["expires_at"])
         observed = self.memory.observation()
         if not self.episode:
             require(observed["state"]["execution"].get("personal_grant") == self.personal.grant,
@@ -313,7 +314,7 @@ class PersonalCoordinator:
         self.guard.task_clock(self.task_id,operation,operands,self.authority.task_clock(operation,operands))
 
     @contextmanager
-    def task_clock_boundary(self, lease, *, nested=False):
+    def task_clock_boundary(self, lease, *, nested=False, refusal=None):
         """Settle a foreground owner's interval before releasing its lease.
 
         A nested consumer leaves the inclusive interval to its caller. Failure
@@ -342,10 +343,23 @@ class PersonalCoordinator:
                             PersonalReport(current, transport=self.product.transport)
                         with invocation_lock(current.memory.control, memory=current.memory, lease=lease):
                             current.close_task_clock()
-                    except (ADPError, OSError, ValueError, TypeError, KeyError):
+                    except (ADPError, OSError, ValueError, TypeError, KeyError) as error:
                         # Retain the original failure, but never silently report
                         # a successful return when factual clock closure failed.
-                        if not failed:raise
+                        if not failed:
+                            self.retain_effect_refusal(error, refusal)
+                            raise
+
+    @staticmethod
+    def retain_effect_refusal(error, refusal):
+        """A failed clock close still reports the original returned effect evidence."""
+        from .runtime_limits import causal_details
+        if (isinstance(refusal, dict) and refusal.get("status") in ("NETWORK_UNRESOLVED", "NETWORK_ATTEMPT_STOPPED")
+                and "facts" in refusal and isinstance(refusal.get("cause"), dict)):
+            cause = causal_details(tuple(refusal["cause"].items()))
+            if cause is not None:
+                error.causal = tuple(cause.items())
+                error.known_result = {**refusal, "task_accounting": "UNCONFIRMED"}
 
     def episode_fence(self):
         """Final nonblocking consent/owner check after full evidence validation."""

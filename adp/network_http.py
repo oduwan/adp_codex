@@ -175,7 +175,7 @@ def _http_supervision(child_argv, seconds, deadline, payload, role):
     stop_path = directory / (role + '-stop.json')
     argv = (sys.executable, '-I', '-B', str(Path(__file__).with_name('execution_supervisor.py')),
         '--receipt', str(stop_path), '--request-digest', subject, '--seconds', str(max(1, math.ceil(seconds))),
-        '--monotonic-deadline', str(deadline),
+        '--monotonic-deadline', str(deadline), '--http-deadline-evidence',
         *(('--output', str(directory / 'http-output.bin'), '--output-bytes', str(MAX_OUTPUT_BYTES),
             '--output-samples', '1000', '--launch-nonce', nonce) if role == 'http' else ()), '--', *child_argv)
     yield argv, stop_path, subject, intent
@@ -478,10 +478,10 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
                 "Unsupported private credential environment")
     timeout_reason = ("OPERATION_TIME_EXHAUSTED" if budget is not None and deadline >= budget.end
                       else "REQUEST_DEADLINE_EXHAUSTED")
-    def timeout_refusal():
+    def timeout_refusal(observed_at):
         refusal = NetworkTransportError("UNKNOWN_NETWORK_OUTCOME: whole-request deadline reached", reason=timeout_reason)
         refusal.phase, refusal.causal_clock = "BUDGET", "OPERATION_MONOTONIC"
-        stamp_request_time(refusal, time.monotonic())
+        stamp_request_time(refusal, observed_at, deadline)
         return refusal
     child_argv = _child_argv() if child == "network_http_child.py" else _child_argv(child)
     with _http_supervision(child_argv, seconds, deadline, payload, role) as (argv, stop_path, subject, native):
@@ -520,7 +520,7 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
             except subprocess.TimeoutExpired:
                 # The limiting bound at I/O admission owns the timeout.
                 # Cleanup elapsed time cannot turn it into another timeout.
-                deadline_refusal = timeout_refusal()
+                deadline_refusal = timeout_refusal(time.monotonic())
                 try:
                     stopped = _stop(process, stop_path, subject)
                 except UnconfirmedValidation as error:
@@ -529,8 +529,9 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
                 raise deadline_refusal from None
             observed = validation_stopped(stop_path, subject, process.pid)
             _observe_supervised_stop(role, observed)
-            if observed["status"] == "TIMEOUT":
-                raise timeout_refusal() from None
+            observed_at = observed.get("monotonic_deadline_observed")
+            if observed["status"] == "TIMEOUT" and type(observed_at) in (float, int) and deadline <= observed_at <= time.monotonic():
+                raise timeout_refusal(observed_at) from None
             if type(observed.get("cli_exit")) is int:
                 reached(role + ".child_exit_observed")  # No launch-time/on-wire inference.
             require(observed["status"] == "EXITED" and observed["cli_exit"] == 0

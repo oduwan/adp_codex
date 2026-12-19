@@ -176,9 +176,29 @@ class PersonalReport(PersonalProduct):
     def report_preview(self, *, approved=None, _observation=None, _lease=None):
         with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory) as lease, \
                 self.c.task_clock_boundary(lease,nested=_lease is not None):
-            if self.c.recoverable():self.c.quiescent()
+            if self.c.recoverable():
+                try:
+                    self.c.quiescent()
+                except (ADPError, OSError) as error:
+                    self.retain_delivery_refusal(error)
+                    raise
             self.c.prepare_task_clock()
             return self._report_preview(approved=approved,_observation=_observation)
+
+    def retain_delivery_refusal(self, error):
+        """A blocked preview can describe its original canonical delivery locally."""
+        try:
+            row = self.report_record()
+            action = self.journal.effect_row(row["action"]) if row is not None else None
+            facts = self.journal.effect_prior(row["action"], self.guard) if action is not None else None
+        except (ADPError, OSError, KeyError, TypeError, ValueError):
+            return
+        if facts is None or facts["effect"] not in ("UNKNOWN", "CONFLICTING") and facts["stop"] != "UNKNOWN":
+            return
+        if (causal_details(error) or {}).get("reason", "UNKNOWN") == "UNKNOWN":
+            error.causal = (("reason", "EFFECT_UNRECONCILED"), ("phase", "ACCOUNTING"), ("causal_clock", "NONE"))
+        error.known_result = {"effect_evidence": {"delivery": facts["effect"], "attempt_stop": facts["stop"],
+            "next_decision": "RECONCILE_ORIGINAL_REPORT"}}
 
     def _report_preview(self, *, approved=None, _observation=None):
         retained = self.report_record()
@@ -204,14 +224,17 @@ class PersonalReport(PersonalProduct):
                 clock="CONSENT_UTC", invariant="CONSENT_VALIDITY")
         causal_require(plan["issued_at"] <= now and issued <= now, "REPORT approval is not yet valid",
             phase="ADMISSION", clock="CONSENT_UTC", invariant="CONSENT_VALIDITY")
-        if now >= expires:
+        if now >= plan["expires_at"]:
             # Authenticate the local receipt/owner even when the time boundary
             # refuses. No native observation is needed to prove UTC expiry.
             self.accepted_result()
             if not self.c.episode:
                 self.c.factual()
             causal_require(False, "Original report window expired", reason="CONSENT_EXPIRED",
-                phase="ADMISSION", clock="CONSENT_UTC", invariant="CONSENT_VALIDITY", expires_at_utc=expires)
+                phase="ADMISSION", clock="CONSENT_UTC", invariant="CONSENT_VALIDITY",
+                expires_at_utc=plan["expires_at"])
+        causal_require(now < expires, "Presented REPORT approval cannot be verified in its stated window",
+            phase="ADMISSION", clock="CONSENT_UTC", invariant="CONSENT_VALIDITY")
         bind_consent({"runtime_limits": self.service.limits.values(), "expires_at": expires}, now)
         with self.service.bounded():
             accepted = self.accepted_result()
@@ -303,8 +326,16 @@ class PersonalReport(PersonalProduct):
         require(reconcile_only is True and authorize_memory is True
                 or not reconcile_only and authorized is True and authorize_memory is True and assume_quiescence is True and confirm_rules is True,
                 "Separate exact REPORT, memory, rules and administrative-quiescence approvals required")
+        returned_refusal = {}
+        refusal = None
+        def remember(error):
+            nonlocal refusal
+            cause = causal_details(error)
+            if refusal is None and cause is not None and cause["reason"] != "UNKNOWN":
+                refusal = cause
+
         with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory) as lease, \
-                self.c.task_clock_boundary(lease,nested=_lease is not None), self.current_admission():
+                self.c.task_clock_boundary(lease,nested=_lease is not None, refusal=returned_refusal), self.current_admission():
             self.accepted_result()  # Refuse before opening active work when COMPLETE is absent.
             row = self.report_record()
             durable = self.c.recoverable() and DECISION.fullmatch(reviewed or '') is not None
@@ -322,7 +353,9 @@ class PersonalReport(PersonalProduct):
                 self.active = row
                 bind_consent(row["view"])
                 result = self.reconcile_report(row)
-                if reconcile_only or result['status'] not in ('NETWORK_ATTEMPT_STOPPED','NETWORK_UNADMITTED'):return result
+                if reconcile_only or result['status'] not in ('NETWORK_ATTEMPT_STOPPED','NETWORK_UNADMITTED'):
+                    returned_refusal.update(result)
+                    return result
                 if result['status'] == 'NETWORK_ATTEMPT_STOPPED':
                     self.c.prepare_task_clock()  # Eligibility precedes changing the retained successor selector.
                     original = self.journal.inspect()['state']['execution']['actions'][row['action']]
@@ -380,15 +413,24 @@ class PersonalReport(PersonalProduct):
                 try:
                     self.forge.submit(row["action"], Operation.REPORT, payload, authorization=effect,
                         plan_digest=action["plan_digest"], dispatch=dispatch, validate=self.final_boundary,
-                        on_observation=self.retain_report,
+                        on_observation=self.retain_report, on_refusal=remember,
                         baseline=typed(Permit, row["reservation"]).decision.baseline)
                 except (BudgetRefusal, EffectReceiptError):
                     raise
-                except (ADPError, OSError):
-                    pass
+                except (ADPError, OSError) as error:
+                    remember(error)
                 finally:
                     self._writing = None
-            return self.reconcile_report(self.report_record())
+            try:
+                result = self.reconcile_report(self.report_record())
+            except (ADPError, OSError) as error:
+                if refusal is not None:
+                    error.causal = tuple(refusal.items())
+                raise
+            if refusal is not None and result['status'] in ('NETWORK_ATTEMPT_STOPPED', 'NETWORK_UNRESOLVED'):
+                result['cause'] = refusal
+            returned_refusal.update(result)
+            return result
 
     def reconcile_report(self, row):
         """Exact comment observation/accounting is not new REPORT permission."""

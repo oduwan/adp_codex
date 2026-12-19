@@ -889,8 +889,9 @@ class PersonalPublication:
         require(reconcile_only is True and authorize_memory is True
                 or not reconcile_only and authorized is True and assume_quiescence is True and confirm_project_rules is True,
                 "Separately confirm the exact publication, project rules and finite quiescence warrant")
+        returned_refusal = {}
         with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory) as lease, \
-                self.c.task_clock_boundary(lease, nested=_lease is not None), self.current_admission():
+                self.c.task_clock_boundary(lease, nested=_lease is not None, refusal=returned_refusal), self.current_admission():
             qualification = {}
             existing = self.record()
             durable = self.c.recoverable() and DECISION.fullmatch(reviewed or '') is not None
@@ -1020,6 +1021,7 @@ class PersonalPublication:
                         stopped = self.stopped(row)
                         if refusal is not None:
                             stopped.update(cause=refusal, effect_evidence=self.refusal_evidence(row, stopped["facts"]))
+                            returned_refusal.update(stopped)
                         return stopped
                     return self.settle(result)
             except (ADPError, OSError) as error:

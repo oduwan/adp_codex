@@ -168,22 +168,20 @@ class CausalPropagationTests(unittest.TestCase):
         self.assertTrue(receipts[0][1]["confirmed"])
 
     def test_legacy_signed_mutation_and_keyword_read_are_classified_correctly(self):
-        import io
-        from types import SimpleNamespace
-        from unittest.mock import Mock
+        """The current signed ports label one offline bounded exchange per public call."""
         from adp.discovery_github import GitHubHTTPTransport
         from adp.execution_github import GitHubMutationTransport
         from adp import runtime_limits as limits
         for port, call, method, route in (
             (GitHubHTTPTransport("synthetic"), lambda p: p.get(path="/repos/owned/project/issues/1"), "GET", "ISSUE"),
             (GitHubMutationTransport("synthetic"), lambda p: p.request("POST", "/repos/owned/project/pulls", {}), "POST", "PULL")):
-            response = io.BytesIO(b'{}'); response.code = 200; response.headers = {}
-            port._opener = SimpleNamespace(open=Mock(return_value=response))
-            with limits.capture_measurements() as capture:
+            with patch("adp.network_http.bounded_http", return_value=(200, b"{}", ())) as exchange, \
+                    limits.capture_measurements() as capture:
                 self.assertEqual(call(port).status, 200)
+            exchange.assert_called_once()
             observed = capture["rows"][0]["requests"][0]
             self.assertEqual((observed["method"], observed["route_category"], observed["ordinal"]), (method, route, 1))
-            self.assertNotIn("supervisor_launched", str(observed))  # urllib is not a supervised child.
+            self.assertNotIn("supervisor_launched", str(observed))  # The exchange was scripted.
 
     def test_bounded_private_projection_keeps_safe_correlation_not_raw_routes(self):
         import json

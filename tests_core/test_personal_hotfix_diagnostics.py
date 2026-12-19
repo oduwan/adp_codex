@@ -86,6 +86,28 @@ class DiagnosticRetentionTests(unittest.TestCase):
         self.assertEqual(causal_details(error)['reason'], 'PROGRESS_GUARD_STOPPED')
         self.assertNotIn('PRIVATE_SECRET', json.dumps(causal_details(error)))
 
+    def test_shorter_request_deadline_and_stale_refusal_are_bound_to_actual_request(self):
+        """A shorter effective bound expires first, and its error cannot report a later request."""
+        from adp.runtime_limits import BudgetRefusal, request_observation, request_remaining
+        at = 100
+        with patch('time.monotonic', side_effect=lambda: at):
+            with self.assertRaises(BudgetRefusal) as expired, operation_scope(RuntimeSettings()) as budget:
+                with request_observation('GET', '/repos/fixture/project/issues/1'):
+                    self.assertEqual(budget.request_deadline(), 110)
+                    at = 103
+                    request_remaining(102, no_transport=True)
+            details = causal_details(expired.exception)
+            self.assertEqual((details['reason'], details['deadline_seconds'], details['request_remaining_seconds']),
+                ('REQUEST_DEADLINE_EXHAUSTED', 2, -1))
+            with self.assertRaises(BudgetRefusal) as refused, operation_scope(RuntimeSettings()) as budget:
+                with request_observation('POST', '/graphql'):
+                    budget.request_deadline()
+                    raise expired.exception
+            details = causal_details(refused.exception)
+            self.assertEqual((details['reason'], details['route_category'], details['request_remaining_seconds']),
+                ('UNKNOWN', 'GRAPHQL', 10))
+            self.assertNotIn('stop_disposition', details)
+
     def test_guard_accounting_refusals_keep_their_own_phase_and_original_decision(self):
         from adp.guard import GuardRefusal, ProgressGuard
         from adp.guard_types import Decision, DecisionKind, Observation, Outcome
@@ -323,7 +345,7 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
 
         workers = deepcopy(f.c.workers.records())
         with patch.object(f.http, 'request', request):
-            report, code = self.push(approval)
+            report, code = self.push(approval, composed=True)
         self.assertEqual(len(writes), 1, (report, self.rejections[-3:]))
         self.assertEqual(code, 4)
         cause = report['blockers'][0]['cause']

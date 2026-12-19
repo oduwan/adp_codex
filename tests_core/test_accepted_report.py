@@ -78,6 +78,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
     def assert_window_refusal(self, window, verb, *extra):
         report, code = self.command(verb, *extra)
         self.assertEqual((code, report['status']), (4, 'BLOCKED'), report)
+        self.assertIn('cause', report['blockers'][0], (report, self.rejections[-3:]))
         cause = report['blockers'][0]['cause']
         self.assertEqual((cause['reason'], cause['phase'], cause['causal_clock'], cause['expires_at_utc']),
             ('CONSENT_EXPIRED', 'ADMISSION', 'CONSENT_UTC', window['expires_at']))
@@ -103,7 +104,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                 self.assertNotIn('expires_at_utc', cause)
             validate('private-malformed-approval')
             for issued, expires in ((f.now + 1, f.now + 60), (f.now - 301, f.now + 1),
-                                    (f.now, f.now)):
+                                    (f.now, f.now), (f.now - 60, f.now - 1)):
                 validate(f'product1.{issued}.{expires}.' + 'a' * 32 + '.' + 'b' * 64)
             f.now = window['expires_at']
             changed = json.loads(accepted)
@@ -292,9 +293,21 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         workers = deepcopy(f.c.workers.records()); before = deepcopy(self.clock())
         proposal = self.ok('report-preview', status='REPORT_PROPOSED')
         f.http.report_loss = 'before'
-        with self.forbid_requalification():
+        from adp.network_http import NetworkTransportError
+        request = f.http.request
+        def lose_response(method, path, body, **kwargs):
+            try:
+                return request(method, path, body, **kwargs)
+            except NetworkTransportError as error:
+                self.assertEqual((method, path), ('POST', f.prefix + '/issues/1/comments'))
+                error.reason = 'RESPONSE_UNVERIFIED'
+                raise
+        with self.forbid_requalification(), patch.object(f.http, 'request', lose_response):
             result, code = self.command('report', '--reviewed', proposal['approval'], '--authorize-report', *self.effect)
             self.assertNotEqual(code, 0, result)
+            cause = result['blockers'][0]['cause']
+            self.assertEqual((cause['reason'], cause['method'], cause['route_category'], cause['stop_disposition']),
+                ('RESPONSE_UNVERIFIED', 'POST', 'COMMENT', 'CONFIRMED'))
             report = PersonalReport(f.c, transport=f.http); row = report.report_record()
             action = deepcopy(report.journal.effect_row(row['action']))
             self.assertEqual(action['status'], 'SUBMITTED')
@@ -313,6 +326,14 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
             '--feature-branch', 'work/issue-2', '--no-github-ci', '--seconds', '1800')
         self.assertNotEqual(code, 0, result)
         self.assertEqual(report.journal.effect_row(row['action']), action)
+        f.now = f.personal.plan['window']['expires_at']
+        with patch.object(f.http, 'request', wraps=f.http.request) as calls:
+            result, code = self.command('report-preview')
+            self.assertEqual((code, result['blockers'][0]['code']), (4, 'EFFECT_UNRECONCILED'))
+            self.assertEqual(result['result']['effect_evidence']['delivery'], 'UNKNOWN')
+            self.assertEqual(result['result']['effect_evidence']['attempt_stop'], 'STOPPED')
+            self.assertIsNone(result['approval'])
+            calls.assert_not_called()
         after = self.clock()
         self.assertEqual((after['allowance_ms'], after.get('reset')), (before['allowance_ms'], before.get('reset')))
         self.assertGreaterEqual(after['charged_ms'], before['charged_ms'])

@@ -32,7 +32,8 @@ from .policy_types import Effect, Operation, Ref
 from .schema import decode, encode, require, string
 from .runtime_limits import (Budget as _Budget, BudgetRefusal, current_budget, operation_scope,
                             measurements_for, network_operation, settings_for, work_span, reached,
-                            DIAGNOSTIC_REASONS, causal_details, current_request, request_observation, uncertain_request)
+                            DIAGNOSTIC_REASONS, causal_details, current_request, request_observation,
+                            stale_request_refusal, uncertain_request)
 
 ZERO = "0" * 40
 REF_QUERY = """query ADPRef($id: ID!, $ref: String!) {
@@ -493,8 +494,11 @@ class GitHubCAS:
                 try:nonlaunch = RequestNotLaunched(error.__cause__).current()
                 except ADPError:pass
             boundary = request_boundary()
+            stopped_here = (getattr(error, "transport_stopped", False) is True
+                and not stale_request_refusal(error)
+                and error.request_ordinal == (current_request() or {}).get("ordinal"))
             if (boundary is None or not boundary['uncertain']) and (nonlaunch
-                    or not typed_preflight and getattr(error, "transport_stopped", False) is True):
+                    or not typed_preflight and stopped_here):
                 self._confirm_refused_stop(error, nonlaunch=nonlaunch)  # Exact current request only.
             else:
                 uncertain_request()
@@ -518,6 +522,10 @@ class GitHubCAS:
         except NetworkTransportError as error:
             # The qualified transport raises this only after confirmed stop or
             # before launch. UnconfirmedValidation has a separate durable path.
+            if stale_request_refusal(error):
+                uncertain_request()
+                reached("transport.stop_unconfirmed")
+                raise
             self._confirm_refused_stop(error)
             try:
                 retain(None, True)  # Qualified stopped delivery uncertainty, not ACK.

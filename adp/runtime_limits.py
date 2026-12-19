@@ -507,6 +507,16 @@ def uncertain_request():
     for boundary in _REQUEST_BOUNDARIES.get():boundary["uncertain"] = True
 
 
+def stale_request_refusal(error):
+    budget = current_budget()
+    bound = getattr(error, "_diagnostic_budget", None)
+    if bound is not None and budget is not None and bound is not budget:
+        return True
+    boundary = request_boundary()
+    ancestry = getattr(error, "_diagnostic_requests", ())
+    return boundary is not None and bool(ancestry) and not any(item is boundary for item in ancestry)
+
+
 def causal_details(value):
     """Closed observational metadata from this value, never a last-error lookup.
 
@@ -515,6 +525,8 @@ def causal_details(value):
     Stop metadata here is not the live transport_stopped control flag.
     """
     for _ in range(4):
+        if stale_request_refusal(value):
+            return {"reason": "UNKNOWN", "request_ordinal": None, "last_reached_stage": None, "http_status": None}
         raw = value if type(value) is tuple else getattr(value, "causal", None)
         if raw is None:
             raw = tuple((name, getattr(value, name, None)) for name in
@@ -572,14 +584,14 @@ class BudgetRefusal(ADPError):
             "OPERATION_MONOTONIC" if self.reason in ("OPERATION_TIME_EXHAUSTED", "REQUEST_DEADLINE_EXHAUSTED", "OPERATION_AND_REQUEST_COUNT_EXHAUSTED") else "NONE")
 
 
-def _refuse(budget, code, message, *, transport_stopped=None, expires_at_utc=None, now=None):
+def _refuse(budget, code, message, *, transport_stopped=None, expires_at_utc=None, now=None, deadline=None):
     error = BudgetRefusal(code, message)
     if expires_at_utc is not None:
         error.expires_at_utc = expires_at_utc
     if transport_stopped is not None:
         error.transport_stopped = transport_stopped
     if now is not None:
-        stamp_request_time(error, now)
+        stamp_request_time(error, now, deadline)
     observe_refusal(error, budget=budget)
     raise error
 
@@ -640,7 +652,7 @@ class Budget:
         if now >= deadline:
             code = "OPERATION_TIME_EXHAUSTED" if deadline >= self.end else "REQUEST_DEADLINE_EXHAUSTED"
             _refuse(self, code, "Network request exhausted its fixed budget",
-                transport_stopped=transport_stopped, now=now)
+                transport_stopped=transport_stopped, now=now, deadline=deadline)
 
     def request_deadline(self, seconds=None):
         self.calls += 1
@@ -702,7 +714,7 @@ def current_request():
     return value[1] if value is not None and value[0] is current_budget() else None
 
 
-def stamp_request_time(error, now):
+def stamp_request_time(error, now, deadline):
     """Sample the refusing monotonic predicate before cleanup or translation."""
     budget, row = current_budget(), current_request()
     if budget is None or row is None:
@@ -710,9 +722,9 @@ def stamp_request_time(error, now):
     details = causal_details(error) or {}
     details.update(clock="OPERATION_MONOTONIC", elapsed_seconds=now - budget.started,
         operation_remaining_seconds=budget.end - now)
-    if row["deadline_seconds"] is not None:
-        details.update(deadline_seconds=row["deadline_seconds"],
-            request_remaining_seconds=budget.started + row["deadline_seconds"] - now)
+    if deadline is not None:
+        details.update(deadline_seconds=deadline - budget.started,
+            request_remaining_seconds=deadline - now)
     error.causal = tuple(details.items())
 
 
@@ -747,8 +759,9 @@ def request_observation(method, path):
     try:
         yield
     except (ADPError, OSError) as error:
-        details = causal_details(error) or {}
-        ordinal = details.get("request_ordinal", getattr(error, "request_ordinal", row["ordinal"]))
+        stale = stale_request_refusal(error)
+        details = {"reason": "UNKNOWN"} if stale else causal_details(error) or {}
+        ordinal = row["ordinal"] if stale else details.get("request_ordinal", getattr(error, "request_ordinal", row["ordinal"]))
         row["cause_ordinal"] = ordinal
         if (details.get("last_reached_stage") is None and getattr(error, "last_reached_stage", None) is None
                 and ordinal == row["ordinal"]):
@@ -773,9 +786,16 @@ def request_observation(method, path):
             for name in ("credential_stage", "http_stage"):
                 details[name] = row.get(name, "UNKNOWN")
             error.causal = tuple(details.items())
+            if stale:
+                error._diagnostic_budget = budget
+                error._diagnostic_requests = _REQUEST_BOUNDARIES.get()
         elif request_boundary()["uncertain"] and details:
             error.causal = tuple({**details, "enclosing_stop": "UNCONFIRMED"}.items())
         observe_refusal(error)
+        if ordinal == row["ordinal"] or "route_category" in details:
+            error._diagnostic_budget = budget
+            if stale or not getattr(error, "_diagnostic_requests", ()):
+                error._diagnostic_requests = _REQUEST_BOUNDARIES.get()
         raise
     finally:
         _REQUEST_BOUNDARIES.reset(boundary_token)
@@ -880,6 +900,9 @@ def operation_scope(settings, *, name="network", seconds=None, budget=None, meas
         outcome = "RETURNED"
     except (ADPError, OSError) as error:
         details = causal_details(error) or {}
+        if root and (bound := getattr(error, "_diagnostic_budget", None)) is not None and bound is not current:
+            error.causal = tuple(details.items())
+            error._diagnostic_budget = current
         if root and details.get("reason") in DIAGNOSTIC_REASONS:
             current.final_refusal = details["reason"]
         if root:

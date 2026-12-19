@@ -363,6 +363,7 @@ class ProductCoordinator(PersonalCoordinator):
                         "Advance merge method changed")
 
     def advance(self, choices, *, reviewed, authorized, transport=None):
+        result = None
         try:
             from .execution_memory import invocation_lock
             require(authorized is True, "Separately approve the exact conditional foreground invocation")
@@ -473,6 +474,8 @@ class ProductCoordinator(PersonalCoordinator):
             return result
 
         except (ADPError, OSError, ValueError, TypeError, KeyError) as error:
+            if isinstance(result, dict):
+                self.retain_effect_refusal(error, result.get("result"))
             if callable(getattr(getattr(self, 'product', None), 'accepted_result', None)):
                 raise  # REPORT failure is not a request to replay product/Worker status.
             if causal_details(error) is not None:

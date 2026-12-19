@@ -721,13 +721,16 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
             "action": "Preserve the original limits and intent. Observe uncertain effects only; do not repeat or renew the operation.",
             "operation": operation, **fields}])
         report["result"] = known_result(exc)
-    except CanonicalPermissionError:
+    except CanonicalPermissionError as error:
         report.update(status="BLOCKED", blockers=[{"code": "LOCAL_PATH_PROTECTION_UNVERIFIED",
-            "subreason": "UNSAFE_PERMISSIONS", "operation": operation,
+            "subreason": "UNSAFE_PERMISSIONS", "operation": operation, **_cause_fields(error),
             "action": "Canonical directories must be owned and not group- or world-writable; control must remain private. Preserve the original state for operator inspection; ADP does not change existing permissions."}])
-    except PermissionError:
+        report["result"] = getattr(error, "known_result", None)
+    except PermissionError as error:
         report.update(status="BLOCKED", blockers=[{"code": "LOCAL_PERMISSION_REFUSED",
+            "operation": operation, **_cause_fields(error),
             "action": "Use the original owning account and protected paths; do not change permissions automatically."}])
+        report["result"] = getattr(error, "known_result", None)
     except (ADPError, OSError, ValueError, TypeError, KeyError) as error:
         # Never disclose raw transport, policy, filesystem or worker exceptions.
         report.update(status="BLOCKED", blockers=[{"code": "PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED",

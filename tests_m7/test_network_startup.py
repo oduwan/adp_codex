@@ -50,6 +50,7 @@ class NetworkStartupTests(unittest.TestCase):
                 validator('GET', path, None, 61)
 
     def test_cancel_during_supervisor_startup_has_bound_stop_and_no_child(self):
+        """A live supervisor receives cancellation during bootstrap without launching HTTP."""
         captured = {}
         real_context = supervised_validation
         with tempfile.TemporaryDirectory(prefix='adp-short-startup-test-') as root:
@@ -58,11 +59,11 @@ class NetworkStartupTests(unittest.TestCase):
                 'from pathlib import Path; Path(' + repr(str(marker)) + ').write_text("started")')
 
             @contextmanager
-            def delayed(argv, seconds):
-                with real_context(argv, seconds) as (command, path, subject):
+            def delayed(argv, seconds, *, monotonic_deadline=None):
+                with real_context(argv, seconds, monotonic_deadline=monotonic_deadline) as (command, path, subject):
                     # Deterministically delay interpreter bootstrap, before the
                     # supervisor can install its cancellation handlers.
-                    bootstrap = ('import runpy,time,sys; time.sleep(0.3); '
+                    bootstrap = ('import runpy,time,sys; time.sleep(1.5); '
                         'sys.argv=["supervisor",*sys.argv[1:]]; runpy.run_path('
                         + repr(execution_supervisor.__file__) + ',run_name="__main__")')
                     command = (command[0], '-I', '-B', '-c', bootstrap, *command[2:])
@@ -76,7 +77,7 @@ class NetworkStartupTests(unittest.TestCase):
             with patch.object(network_http, 'supervised_validation', delayed), \
                     patch.object(network_http, '_child_argv', return_value=child), \
                     self.assertRaises(network_http.NetworkTransportError) as refused:
-                network_http.supervised_output(b'', 0.05)
+                network_http.supervised_output(b'', 0.5)
             self.assertEqual(refused.exception.reason, 'REQUEST_DEADLINE_EXHAUSTED')
             self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, set()), original_mask)
             receipt = captured['receipt']
