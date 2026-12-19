@@ -13,12 +13,12 @@ from adp.guard_types import Action, ActionKind, DecisionKind
 from adp.schema import key
 from execution_fixtures import ExecutionFixture
 from test_config import run
-from test_forensic_journal import ForensicJournalTests
+import test_forensic_journal
 
 
 class BoundedFollowupTests(unittest.TestCase):
     def fixture(self, *, unchanged=False):
-        f=ForensicJournalTests('runTest')
+        f=test_forensic_journal.ForensicJournalTests('runTest')
         if unchanged:
             setup=ExecutionFixture.setUp
             def initial_goal_met(instance):
