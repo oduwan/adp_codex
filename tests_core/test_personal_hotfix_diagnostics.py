@@ -476,9 +476,11 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(public_cause, diagnostic['terminal_cause'])
         cause = public_cause or {}
         if untyped_timeline:
-            self.assertEqual(cause.get('reason'), 'UNKNOWN' if reread_stop == 'unconfirmed' else None)
-            self.assertIsNone(cause.get('request_ordinal'))
-            self.assertNotIn('deadline_seconds', cause)
+            if reread_stop == 'unconfirmed':
+                self.assertEqual(public_cause, {'reason': 'UNKNOWN', 'request_ordinal': None,
+                    'last_reached_stage': None, 'http_status': None, 'additional_stop': 'UNCONFIRMED'})
+            else:
+                self.assertIsNone(public_cause)
             status.assert_not_called()
         else:
             self.assertEqual((cause['reason'], cause['request_ordinal'], cause['method'], cause['route_category']),
@@ -498,6 +500,8 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(launched_file.with_suffix('.credential').exists(), credential_timeout)
         if launched:
             self.assertEqual(request_row['http_stage'], 'http.supervisor_launched')
+            if not untyped_timeline:
+                self.assertEqual(cause['http_stage'], 'http.supervisor_launched')
             self.assertIs(stop['capture']['cli_started'], True)
             self.assertGreater(http['pid'], 0)
         else:
