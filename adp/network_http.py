@@ -539,6 +539,8 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
                 raise deadline_refusal from None
             observed = validation_stopped(stop_path, subject, process.pid)
             _observe_supervised_stop(role, observed)
+            if native is None and observe_http:
+                output = _observe_http_prelude(output)
             observed_at = observed.get("monotonic_deadline_observed")
             if observed["status"] == "TIMEOUT" and type(observed_at) in (float, int) and deadline <= observed_at <= time.monotonic():
                 raise timeout_refusal(observed_at) from None
@@ -548,8 +550,6 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
                     and process.returncode == 0, "Trusted HTTP request did not return a confirmed result")
             if native is not None and role == 'http':
                 output = native_response(_native_owner.get())
-            elif observe_http:
-                output = _observe_http_prelude(output)
             require(len(output) <= MAX_OUTPUT_BYTES, "Trusted HTTP output exceeds bound")
             return output
         except BudgetRefusal as error:

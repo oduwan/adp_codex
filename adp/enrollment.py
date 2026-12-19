@@ -67,8 +67,8 @@ def local_checkout(root: Path, remote: str, *, _config=None, _allow_detached=Fal
     return facts
 
 
-def _selection_read(transport, name, path):
-    with adapter_read(name, path) as observed:
+def _selection_read(transport, name, path, *, observe_transport=True):
+    with adapter_read(name, path, enabled=observe_transport) as observed:
         response = transport.get(path)
         if observed is not None:
             observed["returned"] = True
@@ -95,12 +95,12 @@ def canonical(transport: ReadOnlyTransport, name: str, expected: str | None) -> 
     return facts
 
 
-def branch_rules(transport: ReadOnlyTransport, name: str, branch: str) -> dict:
+def branch_rules(transport: ReadOnlyTransport, name: str, branch: str, *, observe_transport=True) -> dict:
     git_branch(branch)
     suffix = quote(branch, safe="")
     base = "/repos/" + name
-    branch_response = _selection_read(transport, name, base + "/branches/" + suffix)
-    rules = _selection_read(transport, name, base + "/rules/branches/" + suffix)
+    branch_response = _selection_read(transport, name, base + "/branches/" + suffix, observe_transport=observe_transport)
+    rules = _selection_read(transport, name, base + "/rules/branches/" + suffix, observe_transport=observe_transport)
     protected = None
     if (branch_response.status == 200 and type(branch_response.body) is dict
             and branch_response.body.get("name") == branch

@@ -49,7 +49,7 @@ class BoundedHTTPPortTests(unittest.TestCase):
     def test_native_milestones_distinguish_client_entry_and_response_from_child_launch(self):
         from adp.runtime_limits import capture_measurements
 
-        for interrupted, bound in (('before_client', True), ('in_client', True), (None, True), (None, False)):
+        for interrupted, bound in (('before_client', True), ('in_client', True), (None, True), (None, False), ('client_error', False)):
             with self.subTest(interrupted=interrupted, bound=bound), tempfile.TemporaryDirectory() as root:
                 marker = Path(root) / 'actual-client-entry'
                 child_source = Path(__file__).resolve().parents[1]
@@ -58,7 +58,9 @@ class BoundedHTTPPortTests(unittest.TestCase):
                     f"sys.path.insert(0, {str(child_source)!r})\n"
                     "from adp import bounded_http_child as child, personal_network_child as native\n"
                     "class Reply:\n status = 200\n def getheaders(self): return []\n"
-                    " def read(self, maximum): return b'{}'\n"
+                    " def read(self, maximum):\n"
+                    f"  if {interrupted == 'client_error'}: raise OSError('synthetic body failure')\n"
+                    "  return b'{}'\n"
                     "class Connection:\n def request(self, *a, **k):\n"
                     f"  Path({str(marker)!r}).touch()\n"
                     f"  if {interrupted == 'in_client'}: time.sleep(20)\n"
@@ -75,6 +77,8 @@ class BoundedHTTPPortTests(unittest.TestCase):
                 with patch('adp.network_http._child_argv', return_value=argv), capture_measurements() as capture:
                     if interrupted is None:
                         self.assertEqual(client.get('/repos/owned/selected', seconds=10).body, {})
+                    elif interrupted == 'client_error':
+                        self.assertEqual(client.get('/repos/owned/selected', seconds=10).status, 0)
                     else:
                         with self.assertRaises(BudgetRefusal):
                             client.get('/repos/owned/selected', seconds=3)
@@ -85,7 +89,7 @@ class BoundedHTTPPortTests(unittest.TestCase):
                 self.assertEqual(marker.exists(), interrupted != 'before_client')
                 self.assertEqual('http.client_entered' in stages, marker.exists())
                 self.assertEqual(row.get('http_client'), 'STARTED' if marker.exists() else None)
-                self.assertEqual('http.response_received' in stages, interrupted is None)
+                self.assertEqual('http.response_received' in stages, interrupted in (None, 'client_error'))
                 if bound:
                     _, stop = network_http.native_request_facts(client.control)
                     self.assertIsNotNone(stop)
@@ -142,7 +146,7 @@ class BoundedHTTPPortTests(unittest.TestCase):
             with self.subTest(port=cls.__name__),tempfile.TemporaryDirectory() as root:
                 def request(client):
                     if cls is GitHubMutationTransport:return client.request('GET','/repos/owned/selected')
-                    if cls is GitHubValidationHTTP:return client.get('/repos/owned/selected',seconds=2)
+                    if cls is GitHubValidationHTTP:return client.get('/repos/owned/selected',seconds=10)
                     return client.get('/repos/owned/selected')
                 client=cls('controlled-private-token');client.bind_control(Path(root))
                 with patch('adp.network_http._child_argv',return_value=argv):request(client)

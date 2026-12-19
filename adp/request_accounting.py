@@ -34,7 +34,7 @@ class RequestAccounting:
 
     def identify(self, method, path, body, project, operand):
         """Use only the supplied call operands. No hash of a response/error body."""
-        if (type(path) is not str or len(path) > 4096 or method not in HTTP_METHODS
+        if (type(path) is not str or len(path) > 4096 or type(method) is not str or method not in HTTP_METHODS
                 or operand is not None and (type(operand) is not str or not 0 < len(operand) <= 1024)):
             return {}
         route, _, query = path.partition("?")

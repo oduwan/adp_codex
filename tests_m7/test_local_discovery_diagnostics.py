@@ -1,4 +1,5 @@
 """Issue77 F1: actual admission scopes and the existing bounded projection."""
+from contextlib import nullcontext
 import hashlib
 import json
 from pathlib import Path
@@ -65,11 +66,27 @@ class LocalDiscoveryDiagnosticTests(unittest.TestCase):
 
     def test_review_root_and_nested_scope_keep_original_budget_without_progression(self):
         from adp.network_git import GitHubCAS
+        from adp.personal_product_review import ProductCoordinator
         from test_personal_network import PersonalNetworkTests
-        # Both recovery paths have an admission scope. The service control
-        # exercises one entry and its nesting, independently of dispatch.
+
+        class AdmissionObserved(Exception):
+            pass
+
+        def stop_after_admission():
+            raise AdmissionObserved
+
         f = PersonalNetworkTests(methodName="runTest"); f.setUp(); self.addCleanup(f.doCleanups)
         service = GitHubCAS(f.target, f.http)
+        coordinator = ProductCoordinator.__new__(ProductCoordinator)
+        coordinator.recoverable = lambda: False
+        coordinator.requirement = lambda _: "original"
+        coordinator.task_id = "fixture"
+        coordinator.guard = SimpleNamespace(_snapshot=lambda *_: (None, None,
+            {"active": {"deadline": 120, "started": 90}, "mode": "running"}))
+        coordinator.clock = lambda: 100
+        coordinator.live = coordinator.local = lambda: None
+        coordinator.workers = SimpleNamespace(fence=lambda: None)
+        coordinator.original_approval = stop_after_admission
         for status in (200, 403):
             f.status = status
             for parent_name in (None, "publication.publish"):
@@ -78,21 +95,27 @@ class LocalDiscoveryDiagnosticTests(unittest.TestCase):
                     caught = None
                     with limits.capture_measurements() as capture:
                         try:
-                            with limits.operation_scope(limits.RuntimeSettings(), name=parent_name) if parent_name else service.bounded(name=NAMES[1], seconds=20) as parent:
-                                deadline, request_limit = parent.end, parent.maximum_calls
-                                with service.bounded(name=NAMES[1], seconds=20) as nested:
-                                    self.assertIs(nested, parent)
-                                    self.assertLessEqual(nested.end, deadline)
-                                    self.assertEqual(nested.maximum_calls, request_limit)
-                                    service.request("GET", "/user")  # Real adapters, synthetic supervision only.
+                            scope = limits.operation_scope(limits.RuntimeSettings(), name=parent_name) if parent_name else nullcontext()
+                            with scope as parent:
+                                def original():
+                                    actual = limits.current_budget()
+                                    if parent is not None:
+                                        self.assertIs(actual, parent)
+                                    self.assertLessEqual(actual.end - limits.time.monotonic(), 20)
+                                    return service.request("GET", "/user")
+                                coordinator.product = SimpleNamespace(service=service, original=original)
+                                try:
+                                    coordinator.resume_product_review({"view": {"expires_at": 140}})
+                                except AdmissionObserved:
+                                    pass  # The actual recovery owner completed its scoped read.
                         except NetworkUncertain as error:
                             caught = error
                     self.assertEqual(len(capture["rows"]), 1)
                     result, body = self.retained(personal, capture, parent_name or NAMES[1])
                     last = result["last_operation"]
                     spans = body["operations"][0]["spans"]
-                    admission = next(span for span in spans if span["name"] == NAMES[1] and span["parent"] is not None)
-                    self.assertIsNotNone(admission["parent_offset_seconds"])
+                    admission = next(span for span in spans if span["name"] == NAMES[1])
+                    self.assertEqual(admission["parent_offset_seconds"] is not None, parent_name is not None)
                     self.assertEqual(body["request_accounting"]["completed"]["completed_roots"], 1)
                     self.assertEqual((last["request_attempts"], last["transport_calls"], last["requests_remaining"]), (1, 1, 127))
                     self.assertEqual(body["operations"][0]["outcome"], "RETURNED" if status == 200 else "ERROR")

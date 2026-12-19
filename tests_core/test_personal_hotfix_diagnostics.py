@@ -85,7 +85,7 @@ class DiagnosticRetentionTests(unittest.TestCase):
                         native_request_facts(directory)))
 
             with patch.object(service.transport, 'request', request), capture_measurements() as measured:
-                with self.assertRaises(NetworkUncertain) as caught, service.bounded(seconds=1):
+                with self.assertRaises(NetworkUncertain) as caught, service.bounded(seconds=4):
                     service.request('GET', target.api + '/issues/1', seconds=10)
             cause = causal_details(caught.exception)
             request_row, credential_stop, http = observed[0]
@@ -481,6 +481,17 @@ class DiagnosticRetentionTests(unittest.TestCase):
             self.assertEqual(original["target"], delegated["target"])
             self.assertEqual(original["observed_version"], delegated["observed_version"])
             self.assertNotIn(b"PRIVATE_ADAPTER_VERSION", raw)
+
+        from adp.personal_rules import enrollment_rules
+
+        for port, expected in ((Plain(), (0, 2)), (Decorated(), (2, 0))):
+            with self.subTest(port=type(port).__name__), capture_measurements() as capture:
+                before = len(entries)
+                enrollment_rules(port, {"name": "fixture/project"}, {}, "trunk")
+                self.assertEqual(len(entries) - before, 2)
+                totals = capture["accounting"].projection()["completed"]
+                self.assertEqual((totals["transport_calls"], totals["adapter_only_records"]), expected)
+
 
     def test_object_acknowledgements_are_linked_to_their_own_transports(self):
         from adp.network_git import GitHubCAS

@@ -820,10 +820,9 @@ def observe_version(kind, value):
 
 
 def observe_etag(headers):
-    for name, value in headers:
-        if type(name) is str and name.lower() == "etag":
-            observe_version("ETAG", value)
-            break
+    found = [value for name, value in headers if type(name) is str and name.lower() == "etag"]
+    if len(found) == 1:
+        observe_version("ETAG", found[0])
 
 
 def observation_stage(name):
@@ -925,7 +924,7 @@ def request_observation(method, path, body=None, *, project=None, operand=None, 
     if budget is None:
         yield
         return
-    row = {"ordinal": None, "method": method if method in HTTP_METHODS else "UNKNOWN",
+    row = {"ordinal": None, "method": method if type(method) is str and method in HTTP_METHODS else "UNKNOWN",
         "route_category": route_category(path), "clock": "OPERATION_MONOTONIC", "deadline_seconds": None, "events": [], "events_dropped": 0}
     parent = current_request()
     capture = budget.measurement
