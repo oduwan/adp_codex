@@ -10,12 +10,20 @@ import time
 from pathlib import Path
 
 from .errors import ConfigurationError, GitError
-from .runtime_limits import measured
+from .runtime_limits import observation_stage, work_span
 
 SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
-@measured("git.native")
 def git(path: Path, *args: str, input: bytes | None = None,
         limit: int = 8 * 1024 * 1024, _stream=None) -> bytes:
+    """Measure which Git operation entered its existing native subprocess path."""
+    with work_span("git.native"):
+        name = "git.remote" if args and args[0] in ("fetch", "ls-remote", "push", "pull", "clone") else "git.local"
+        with work_span(name):
+            return _git(path, *args, input=input, limit=limit, _stream=_stream, _measurement=name)
+
+
+def _git(path: Path, *args: str, input: bytes | None = None,
+        limit: int, _stream, _measurement) -> bytes:
     """Finite ordinary Git IO; an owned mutation still needs its stage stop proof.
 
     Streaming digest consumers retain bounded blocks rather than raw listings.
@@ -35,6 +43,7 @@ def git(path: Path, *args: str, input: bytes | None = None,
         process = subprocess.Popen(argv, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, umask=0o077,
             start_new_session=True, bufsize=0)
+        observation_stage(_measurement + ".started")
         output, sent = bytearray(), 0
         with selectors.DefaultSelector() as selector:
             os.set_blocking(process.stdout.fileno(), False)
@@ -68,7 +77,9 @@ def git(path: Path, *args: str, input: bytes | None = None,
                                 raise GitError(f"Git {args[0]} output exceeds the permitted size")
         remaining = deadline - time.monotonic()
         if remaining <= 0:raise GitError(f"Git {args[0]} timed out")
-        if process.wait(timeout=remaining):
+        returncode = process.wait(timeout=remaining)
+        observation_stage(_measurement + ".exited")
+        if returncode:
             raise GitError(f"Git {args[0]} failed; inspect transport/auth or repository health")
         return bytes(output)
     except BaseException as original:

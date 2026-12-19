@@ -23,7 +23,9 @@ from .personal_storage import PersonalBlocked, approval, assert_public, load_sta
 from .personal_storage import REFUSALS
 from .project_validation_github import GitHubValidationHTTP
 from .schema import require
-from .runtime_limits import (BUDGET_REFUSALS, DIAGNOSTIC_REASONS, REQUEST_STAGES, ROUTE_CATEGORIES,
+from .request_accounting import HTTP_METHODS
+from .runtime_limits import (ACCOUNTING_STAGES, EFFECT_STAGES, OBSERVATION_STAGES, BUDGET_REFUSALS,
+    DIAGNOSTIC_REASONS, REQUEST_STAGES, ROUTE_CATEGORIES,
     BudgetRefusal, causal_details, capture_measurements, load_runtime_limits)
 
 ACTIONS = ("inspect", "plan", "apply", "status", "doctor", "preview", "reconnect", "run", "resume", "handoff", "cancel", "supersede")
@@ -401,7 +403,7 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
         # Only source-owned labels are retained; arbitrary exception/config
         # strings, endpoints, Worker content and credentials are never copied.
         names = {"network", "network.request", "network.inspect_ref", "network.upload", "http.request", "discovery", "enrollment.selection",
-            "forge.inventory", "forge.observe", "forge.submit", "project.validation_observation",
+            "forge.inventory", "forge.observe", "forge.submit", "project.validation_observation", "project.native_inventory",
             "personal.validation_admission", "personal.worker_admission", "personal.continuation_admission",
             "product.review_admission", "personal.advance_preview", "backup.export"}
         names.update("publication." + n for n in ("proposed", "preview", "publish", "status"))
@@ -410,39 +412,76 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
         names.update("product_forge." + n for n in ("pull", "reviews", "observe", "submit"))
         names.update("track." + n for n in ("registration", "register", "status", "completion_preview", "complete", "next_preview", "next"))
         work = {"git.native", "memory.inspect", "configuration.load", "project.governance", "network.transport", "network.stop_boundary",
-            "network.supervisor_probe", "network.supervised_execution", "recovery.engine_digest",
+            "network.supervisor_probe", "network.supervised_execution", "git.local", "git.remote", "recovery.engine_digest",
             "recovery.administration_snapshot", "publication.live", "publication.write_authorized",
             "publication.count_admission", "publication.provider", "publication.reauthorize", "product.live",
             "policy.plan", "policy.decide", "product.local", "publication.local", "product.facts",
             "product.review_seal", "publication.current_original", "project.selection"}
-        boundaries = {"transport.entered", "transport.stop_confirmed", "transport.stop_unconfirmed", "response.validated", "http.supervision_requested", "http.supervision_returned",
-            "object.requested", "object.acknowledged", "cas.requested", "cas.acknowledged",
-            "intent.prepared", "intent.submitted", "dispatch.claimed", "target.present", "effect.settled",
-            "effect.prepared", "effect.submitted", "effect.dispatch_requested", "effect.acknowledged", "effect.observed",
-            "effect.response_retained", "effect.accounted"}
-        boundaries |= REQUEST_STAGES
+        boundaries = REQUEST_STAGES | EFFECT_STAGES | ACCOUNTING_STAGES | OBSERVATION_STAGES
         reasons = DIAGNOSTIC_REASONS
         configuration = {"MISSING_FILE", "CONFIGURATION_FAILURE", "INVALID_VALUE"}
         def number(value):
             require(type(value) in (int, float) and math.isfinite(value), "Invalid diagnostic measurement")
             return value
+        def optional(row, key):
+            return number(row[key]) if row.get(key) is not None else None
+        def label(row, key, allowed):
+            value = row.get(key)
+            return value if type(value) is str and value in allowed else None
+        def opaque(row, key):
+            value = row.get(key)
+            return value if type(value) is str and re.fullmatch(r"[a-f0-9]{32}", value) else None
+        kinds = {"REST_READ", "REST_WRITE", "GRAPHQL_QUERY", "GRAPHQL_MUTATION", "UNKNOWN"}
         def request(row):
             events = [{"stage": e["stage"] if e["stage"] in REQUEST_STAGES else "UNKNOWN",
                 **{k: number(e[k]) if e.get(k) is not None else None for k in
-                    ("elapsed_seconds", "operation_remaining_seconds", "request_remaining_seconds")},
+                    ("elapsed_seconds", "operation_remaining_seconds", "request_remaining_seconds", "request_offset_seconds")},
                 **({"reason": e["reason"] if e["reason"] in reasons else "UNKNOWN"} if "reason" in e else {})} for e in row["events"][-16:]]
+            stages = [v for v in row["stages"] if v in boundaries] if "stages" in row else None
+            client_entry = None
+            if stages is not None and "http.client_entered" in stages:
+                client_entry = "ENTERED"
+            elif row.get("http_client") == "NOT_STARTED":
+                client_entry = "NOT_ENTERED"
             return {"ordinal": number(row["ordinal"]) if row.get("ordinal") is not None else None,
                 "cause_ordinal": number(row["cause_ordinal"]) if row.get("cause_ordinal") is not None else None,
-                "method": row["method"] if row["method"] in ("GET", "POST", "PUT") else "UNKNOWN",
+                "method": row["method"] if row["method"] in HTTP_METHODS else "UNKNOWN",
                 "route_category": row["route_category"] if row["route_category"] in ROUTE_CATEGORIES else "UNKNOWN",
-                "clock": "OPERATION_MONOTONIC", "deadline_seconds": number(row["deadline_seconds"]) if row.get("deadline_seconds") is not None else None,
-                "events": events, "events_dropped": number(row["events_dropped"])}
+                "clock": label(row, "clock", {"OPERATION_MONOTONIC", "INVOCATION_MONOTONIC"}), "deadline_seconds": number(row["deadline_seconds"]) if row.get("deadline_seconds") is not None else None,
+                "events": events, "events_dropped": optional(row, "events_dropped"),
+                **{k: optional(row, k) for k in ("root", "observation", "parent_request", "span", "started_offset_seconds",
+                    "parent_offset_seconds", "wall_seconds")},
+                **{k: opaque(row, k) for k in ("target", "page", "request_shape", "observed_version")},
+                "request_kind": label(row, "request_kind", kinds), "scope": label(row, "scope", names | work),
+                "parent_scope": label(row, "parent_scope", names | work),
+                "caller": label(row, "caller", {"DECORATED_HTTP", "GITHUB_CAS", "DISCOVERY_ADAPTER"}),
+                "purpose": label(row, "purpose", {"PRODUCT_AUTHORIZATION", "REPORT_AUTHORIZATION",
+                    "PUBLICATION_AUTHORIZATION", "REVIEW_AUTHORIZATION", "OBJECT_UPLOAD", "REF_CAS",
+                    "DISCOVERY", "EXACT_REF", "REF_INVENTORY"}),
+                "reuse_or_fresh": label(row, "reuse_or_fresh", {"CURRENT_TRANSPORT_INVOCATION", "ADAPTER_ENTRY"}),
+                "fence_role": label(row, "fence_role", {"FINAL_CHECK", "FINAL_EFFECT"}),
+                "version_basis": label(row, "version_basis", {"ETAG", "REF_OID", "OBJECT_SHA", "PR_HEAD_SHA"}),
+                "stop_disposition": label(row, "stop_disposition", {"CONFIRMED", "UNCONFIRMED"}),
+                "registration": label(row, "registration", {"REGISTERED"}),
+                "response": label(row, "response", {"RECEIVED", "VALIDATED"}),
+                "client_entry": client_entry, "stages_reached": stages,
+                "native_http_stop": "UNCONFIRMED" if stages and "http.stop_unconfirmed" in stages else
+                                    "CONFIRMED" if stages and "http.stop_confirmed" in stages else None}
+        def span(row):
+            return {"name": label(row, "name", names | work), "parent_name": label(row, "parent_name", names | work),
+                **{k: optional(row, k) for k in ("span", "parent", "started_offset_seconds",
+                    "parent_offset_seconds", "wall_seconds")}}
         records, truncated = [], bool(capture["dropped"] or capture["errors"])
         for raw in capture["rows"]:
-            row = {k: number(raw[k]) for k in ("wall_seconds", "request_attempts", "transport_calls", "parent_cpu_seconds",
+            row = {k: optional(raw, k) for k in ("wall_seconds", "request_attempts", "transport_calls", "parent_cpu_seconds",
                 "operation_allowance_seconds", "operation_remaining_seconds", "request_timeout_seconds", "request_limit",
                 "requests_remaining", "configuration_loading_seconds", "profile_initial_loading_seconds",
-                "substantive_execution_seconds", "orchestration_seconds", "refusals_dropped")}
+                "substantive_execution_seconds", "orchestration_seconds", "refusals_dropped", "root",
+                "invocation_offset_seconds", "request_records", "request_events", "request_event_tail_omitted",
+                "span_records_dropped")}
+            row["clock"] = label(raw, "clock", {"INVOCATION_MONOTONIC"})
+            row["cpu_clock"] = "CURRENT_PROCESS_CPU" if row["parent_cpu_seconds"] is not None else None
+            row["spans"] = [span(v) for v in raw["spans"][-16:]] if "spans" in raw else None
             row.update(name=raw["name"] if raw["name"] in names else "UNAVAILABLE",
                 outcome=raw["outcome"] if raw["outcome"] in ("RETURNED", "ERROR") else "UNKNOWN",
                 failure_stage=raw["failure_stage"] if raw["failure_stage"] in work else None,
@@ -457,12 +496,13 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
             row["boundaries"] = {k: number(v) for k, v in raw["boundaries"].items() if k in boundaries}
             row["request_latencies_seconds"] = [number(v) for v in raw["request_latencies_seconds"][-256:]]
             row["requests"] = [request(r) for r in raw.get("requests", ())[-16:]]
-            row["request_records_dropped"] = number(raw.get("request_records_dropped", 0))
+            row["request_records_dropped"] = optional(raw, "request_records_dropped")
             truncated |= bool(row["request_records_dropped"] or any(r["events_dropped"] for r in row["requests"]))
             truncated |= len(raw["request_latencies_seconds"]) > 256 or len(row["work"]) != len(raw["work"])
-            truncated |= bool(raw["refusals_dropped"])
+            truncated |= bool(raw["refusals_dropped"] or row["span_records_dropped"])
             records.append(row)
-        summary_fields = ('name', 'outcome', 'wall_seconds', 'request_attempts', 'transport_calls',
+        summary_fields = ('root', 'name', 'outcome', 'wall_seconds', 'request_attempts', 'transport_calls',
+            'request_records', 'request_events',
             'operation_allowance_seconds', 'operation_remaining_seconds', 'terminal_cause')
         summaries = [{k: row[k] for k in summary_fields} for row in records]
         body = {"schema_version": 1, "invocation_wall_excluding_retention_seconds": number(elapsed), "operations": records,
@@ -470,8 +510,45 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
             "command": command if command in ACTIONS + ADVANCE + PUBLICATION + PRODUCT + TRACK else "UNKNOWN",
             "truncated": truncated, "operations_dropped": number(capture["dropped"]), "recording_errors": number(capture["errors"]),
             "qualification": "NOT_CLAIMED",
-            "coverage": "EXISTING_OPERATION_SCOPES_ONLY", "latency_basis": "CAS_SETUP_THROUGH_TRANSPORT_OR_DECORATED_HTTP"}
+            "coverage": "EXISTING_OPERATION_SCOPES_AND_DISCOVERY_ADAPTER", "latency_basis": "CAS_SETUP_THROUGH_TRANSPORT_OR_DECORATED_HTTP"}
+        accounting = capture.get("accounting")
+        if accounting is not None:
+            projection = accounting.projection()
+            for key in ("stages", "unscoped_stages"):
+                projection[key] = {k: number(v) for k, v in projection[key].items() if k in boundaries}
+            def request_counts(counts):
+                return {k: number(v) for k, v in counts.items() if k in boundaries or k == "records"}
+            for row in projection["by_target"]:
+                row["requests_reaching"] = request_counts(row["requests_reaching"])
+            for key in ("unknown_target", "target_overflow"):
+                projection[key] = request_counts(projection[key])
+            projection["adapter_reads"] = [request(row) for row in capture["adapter_reads"]]
+            projection["accounting_errors"] = number(capture["accounting_errors"])
+            body["request_accounting"] = projection
+            body["truncated"] |= bool(projection["accounting_errors"] or projection["target_overflow"]
+                or projection["completed"]["adapter_only_records"] > len(projection["adapter_reads"]))
         while True:
+            if accounting is not None:
+                totals = projection["completed"]
+                # Count the actual detail surviving the encoder, independently of
+                # what was counted while scopes, requests and events still existed.
+                retained_requests = [q for r in records for q in r["requests"]]
+                retained = {"roots": len(records), "requests": len(retained_requests),
+                    "transport_calls": sum("transport.entered" in (q["stages_reached"] or ()) for q in retained_requests),
+                    "events": sum(len(q["events"]) for q in retained_requests)}
+                covered = {key: sum(r[key] for r in records) for key in
+                    ("transport_calls", "request_records", "request_events")}
+                projection["detail"] = {"retained": retained, "outside": {
+                    "roots": totals["completed_roots"] - retained["roots"],
+                    **{key: totals[key] - count for key, count in covered.items()}},
+                    "omitted_inside": {"requests": covered["request_records"] - retained["requests"],
+                        "transport_calls": covered["transport_calls"] - retained["transport_calls"],
+                        "events": covered["request_events"] - retained["events"]},
+                    "adapter_records_omitted": totals["adapter_only_records"] - len(projection["adapter_reads"])}
+                projection["summary_omitted"] = {
+                    "roots": totals["completed_roots"] - len(summaries),
+                    **{key: totals[key] - sum(r[key] for r in summaries)
+                       for key in ("transport_calls", "request_attempts", "request_records", "request_events")}}
             try:
                 payload = encode(body, LIMIT)
                 break

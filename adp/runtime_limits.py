@@ -16,6 +16,7 @@ from pathlib import Path
 import time
 from types import MappingProxyType
 from .errors import ADPError
+from .request_accounting import HTTP_METHODS, RequestAccounting
 
 
 def clock_record(value):
@@ -426,6 +427,10 @@ _CURRENT = ContextVar("adp_runtime_operation", default=None)
 _CONSENT_CAPS = ContextVar("adp_runtime_consent_caps", default=())
 _MEASUREMENTS = ContextVar("adp_runtime_measurements", default=None)
 _REQUEST = ContextVar("adp_runtime_request_observation", default=None)
+_SPAN = ContextVar("adp_runtime_measurement_span", default=None)
+_CHECK = ContextVar("adp_runtime_check_purpose", default=None)
+_ADAPTER_READ = ContextVar("adp_runtime_adapter_read", default=None)
+_EVIDENCE_TAIL = 16
 _REQUEST_BOUNDARIES = ContextVar("adp_runtime_request_boundaries", default=())
 BUDGET_REFUSALS = frozenset({"OPERATION_AND_REQUEST_COUNT_EXHAUSTED", "OPERATION_TIME_EXHAUSTED",
     "REQUEST_COUNT_EXHAUSTED", "REQUEST_DEADLINE_EXHAUSTED", "CONSENT_EXPIRED",
@@ -435,6 +440,12 @@ DIAGNOSTIC_REASONS = BUDGET_REFUSALS | {"REQUEST_INVALID", "RECIPIENT_UNVERIFIED
     "CREDENTIAL_UNAVAILABLE", "TRANSPORT_UNSUPPORTED", "TRANSPORT_LAUNCH_FAILED", "TRANSPORT_STOP_UNCONFIRMED",
     "RESPONSE_UNVERIFIED", "GITHUB_RESPONSE_REFUSED", "GITHUB_CONTROL_UNVERIFIED",
     "PROGRESS_GUARD_STOPPED", "PERSONAL_FORENSIC_RECOVERY_UNSUPPORTED", "EFFECT_UNRECONCILED"}
+EFFECT_STAGES = frozenset({"object.requested", "object.acknowledged", "object.acknowledgement_reused",
+    "cas.requested", "cas.acknowledged", "intent.prepared", "intent.submitted", "dispatch.claimed",
+    "target.present", "effect.settled", "effect.prepared", "effect.submitted"})
+ACCOUNTING_STAGES = frozenset({"adapter.entered", "adapter.returned", "adapter.validated", "http.child_started", "http.child_not_started", "http.client_entered",
+    "git.local.started", "git.remote.started", "git.local.exited", "git.remote.exited",
+    "transport.invoked", "transport.returned"})
 REQUEST_STAGES = frozenset({"request.admitted", "request.registered", "request.refused", "transport.entered",
     "response.received", "response.validated", "http.authorization_checked", "http.supervision_returned",
     "supervisor.probe_requested", "supervisor.probe_returned",
@@ -442,6 +453,10 @@ REQUEST_STAGES = frozenset({"request.admitted", "request.registered", "request.r
     *(role + "." + stage for role in ("http", "credential") for stage in
         ("supervision_requested", "supervisor_launched", "child_exit_observed", "stop_confirmed", "stop_unconfirmed", "response_validated")),
     "effect.dispatch_requested", "effect.acknowledged", "effect.response_retained", "effect.observed", "effect.accounted"})
+# Keep newly sampled evidence out of the accepted first-cause event sequence.
+OBSERVATION_STAGES = frozenset({"native.registered", "response.decoded", "http.response_received", "credential.requested",
+    "credential.reused", "http.child_started", "http.child_not_started", "http.client_entered",
+    "transport.invoked", "transport.returned", "http.supervisor_process_started", "credential.supervisor_process_started"})
 ROUTE_CATEGORIES = frozenset({"GRAPHQL", "ACCOUNT", "GIT_OBJECT", "COMMENT", "PULL", "ISSUE", "RULE", "REF", "CHECK", "REPOSITORY", "UNKNOWN"})
 CREDENTIAL_STAGES = frozenset(s for s in REQUEST_STAGES if s.startswith("credential.")) | {"UNKNOWN"}
 HTTP_STAGES = frozenset(s for s in REQUEST_STAGES if s.startswith("http.")) | {"UNKNOWN"}
@@ -545,7 +560,7 @@ def causal_details(value):
         result.update(request_ordinal=ordinal if type(ordinal) is int and 0 < ordinal <= PARAMETERS["request_limit"].maximum + 1 else None,
             last_reached_stage=stage if type(stage) is str and stage in REQUEST_STAGES else None,
             http_status=status if type(status) is int and 100 <= status <= 599 else None)
-        for name, allowed in (("stop_disposition", ("CONFIRMED", "UNCONFIRMED")), ("method", ("GET", "POST", "PUT")),
+        for name, allowed in (("stop_disposition", ("CONFIRMED", "UNCONFIRMED")), ("method", HTTP_METHODS),
                 ("route_category", ROUTE_CATEGORIES), ("clock", CAUSAL_CLOCKS),
                 ("invariant", AUTHORIZATION_INVARIANTS), ("phase", CAUSAL_PHASES), ("causal_clock", CAUSAL_CLOCKS),
                 ("registration", ("REGISTERED", "UNKNOWN")),
@@ -627,7 +642,7 @@ class Budget:
     name: str = "network"
     request_seconds: float | None = None
     maximum_calls: int | None = None
-    latencies: list = field(default_factory=list)
+    latencies: deque = field(default_factory=lambda: deque(maxlen=256))
     work: dict = field(default_factory=dict)
     execution_seconds: float = 0.0
     execution_depth: int = 0
@@ -640,6 +655,12 @@ class Budget:
     final_refusal: str | None = None
     requests: deque = field(default_factory=lambda: deque(maxlen=16))
     request_records: int = 0
+    request_events: int = 0
+    request_event_drops: int = 0
+    span_records: int = 0
+    spans: deque = field(default_factory=lambda: deque(maxlen=_EVIDENCE_TAIL))
+    measurement: dict | None = field(default=None, repr=False)
+    root_number: int | None = None
     terminal_request_ordinal: int | None = None
     terminal_last_reached_stage: str | None = None
     terminal_cause: dict | None = None
@@ -706,6 +727,12 @@ class Budget:
                 "terminal_last_reached_stage": self.terminal_last_reached_stage,
                 "terminal_cause": self.terminal_cause,
                 "boundaries": dict(self.boundaries),
+                "root": self.root_number,
+                "clock": "INVOCATION_MONOTONIC",
+                "invocation_offset_seconds": self.started - self.measurement["started"] if self.measurement else None,
+                "request_records": self.request_records, "request_events": self.request_events,
+                "request_event_tail_omitted": self.request_event_drops,
+                "spans": tuple(self.spans), "span_records_dropped": self.span_records - len(self.spans),
                 "requests": tuple(self.requests), "request_records_dropped": max(0, self.request_records - len(self.requests)),
                 "request_latencies_seconds": tuple(self.latencies),
                 "configuration_loading_seconds": self.work.get("configuration.load", {}).get("seconds", 0.0),
@@ -750,20 +777,186 @@ def observe_refusal(error, *, budget=None):
         reached("request.refused", reason=reason)
 
 
+def _measurement_error(capture):
+    capture["accounting_errors"] += 1
+
+
+def _account_request(capture, row, stages):
+    try:
+        return capture["accounting"].request(row, stages)
+    except Exception:
+        _measurement_error(capture)
+
+
+def link_request_stages(evidence, stages):
+    """Attach facts only through the owning call's completed observation."""
+    if evidence is None:
+        return
+    try:
+        row, counts = evidence.get("row"), evidence.get("counts")
+        if row is not None:
+            added = stages.difference(row["stages"])
+            if counts is not None:
+                counts.update(added)
+            row["stages"] = tuple(sorted(set(row["stages"]) | added))
+    except Exception:
+        capture = _MEASUREMENTS.get()
+        if capture is not None:
+            _measurement_error(capture)
+
+
+def observe_version(kind, value, *, evidence=None):
+    """Project a version from a response fact the existing owner already has."""
+    if evidence is None:
+        budget, row = current_budget(), current_request()
+        capture = budget.measurement if budget is not None else None
+    else:
+        row, capture = evidence.get("row"), _MEASUREMENTS.get()
+    if row is not None and capture is not None:
+        try:
+            version = capture["accounting"].version(row.get("target"), kind, value)
+            if version is not None:
+                row["observed_version"] = version
+                row["version_basis"] = kind
+        except Exception:
+            _measurement_error(capture)
+
+
+def observe_etag(headers):
+    found = [value for name, value in headers if type(name) is str and name.lower() == "etag"]
+    if len(found) == 1:
+        observe_version("ETAG", found[0])
+
+
+def observation_stage(name):
+    """Count additional evidence without replacing the accepted causal stages."""
+    if name not in ACCOUNTING_STAGES | OBSERVATION_STAGES | EFFECT_STAGES:
+        return
+    current, row = current_budget(), current_request()
+    capture = _MEASUREMENTS.get()
+    if current is not None and current.measurement is not None:
+        if row is not None and name in OBSERVATION_STAGES:
+            if name in row["stages"]:
+                return
+            row["stages"].add(name)
+        current.boundaries[name] = current.boundaries.get(name, 0) + 1
+    elif capture is not None:
+        capture["accounting"].unscoped_stages[name] += 1
+
+
 @contextmanager
-def request_observation(method, path):
+def adapter_read(project, path, *, enabled=True):
+    """Measure an existing discovery adapter call, with explicit fallback coverage."""
+    capture = _MEASUREMENTS.get()
+    if capture is None or not enabled:
+        yield None
+        return
+    started = time.monotonic()
+    budget, frame = current_budget(), _SPAN.get()
+    marker = {"path": path, "parent": current_request(), "project": project, "delegated": False}
+    token = _ADAPTER_READ.set(marker)
+    try:
+        yield marker
+    finally:
+        _ADAPTER_READ.reset(token)
+        try:
+            accounting = capture["accounting"]
+            stages = {"adapter.entered"}
+            if marker.get("returned"):
+                stages.add("adapter.returned")
+            if marker.get("validated"):
+                stages.add("adapter.validated")
+            accounting.stages.update(stages)
+            row = marker.get("row")
+            if row is None:
+                accounting.roots["adapter_only_records"] += 1
+                row = accounting.identify("GET", path, None, project, None)
+                parent = marker["parent"]
+                purpose, final = _CHECK.get() or ("DISCOVERY", False)
+                row.update(method="GET", route_category=route_category(path), events=[], events_dropped=0,
+                    clock="OPERATION_MONOTONIC" if budget else "INVOCATION_MONOTONIC",
+                    root=budget.root_number if budget else None, parent_request=parent.get("observation") if parent else None,
+                    caller="DISCOVERY_ADAPTER", span=frame["span"] if frame else None,
+                    scope=frame["name"] if frame else None, purpose=purpose, fence_role="FINAL_CHECK" if final else None,
+                    reuse_or_fresh="ADAPTER_ENTRY", stages=tuple(sorted(stages)),
+                    started_offset_seconds=started - (budget.started if budget else capture["started"]),
+                    parent_offset_seconds=started - parent["started_at"] if parent else started - frame["started_at"] if frame else None,
+                    wall_seconds=time.monotonic() - started)
+                capture["adapter_reads"].append(row)
+                _account_request(capture, row, stages)
+            else:
+                link_request_stages(marker, stages)
+            if row.get("observed_version") is None:
+                version = accounting.version(row.get("target"), "ETAG", marker.get("etag"))
+                if version is not None:
+                    row.update(observed_version=version, version_basis="ETAG")
+        except Exception:
+            _measurement_error(capture)
+
+
+def check_observation(purpose, *, final=False):
+    """Label an existing check at its owner. Timing and execution stay lexical."""
+    def decorate(function):
+        @wraps(function)
+        def wrapped(*args, **kwargs):
+            if _MEASUREMENTS.get() is None:
+                return function(*args, **kwargs)
+            previous = _CHECK.get()
+            token = _CHECK.set(previous if previous and previous[1] and not final else (purpose, final))
+            try:
+                return function(*args, **kwargs)
+            finally:
+                _CHECK.reset(token)
+        return wrapped
+    return decorate
+
+
+def route_category(path):
+    path = path.partition("?")[0] if type(path) is str else ""
+    return ("GRAPHQL" if path == "/graphql" else "ACCOUNT" if path == "/user" else
+        next((name for part, name in (("/git/", "GIT_OBJECT"), ("/comments", "COMMENT"), ("/pulls", "PULL"),
+            ("/issues", "ISSUE"), ("/rules", "RULE"), ("/protection", "RULE"), ("/branches", "REF"),
+            ("/check-", "CHECK"), ("/actions", "CHECK")) if part in path), "REPOSITORY" if path.startswith("/repos/") else "UNKNOWN"))
+
+
+@contextmanager
+def request_observation(method, path, body=None, *, project=None, operand=None, caller=None,
+                        final_effect=False, evidence=None):
     """Existing Budget evidence only; no payload, route text, rights or store."""
     budget = current_budget()
     if budget is None:
         yield
         return
-    path = path if type(path) is str else ""
-    category = ("GRAPHQL" if path == "/graphql" else "ACCOUNT" if path == "/user" else
-        next((name for part, name in (("/git/", "GIT_OBJECT"), ("/comments", "COMMENT"), ("/pulls", "PULL"),
-            ("/issues", "ISSUE"), ("/rules", "RULE"), ("/protection", "RULE"), ("/branches", "REF"),
-            ("/check-", "CHECK"), ("/actions", "CHECK")) if part in path), "REPOSITORY" if path.startswith("/repos/") else "UNKNOWN"))
-    row = {"ordinal": None, "method": method if method in ("GET", "POST", "PUT") else "UNKNOWN",
-        "route_category": category, "clock": "OPERATION_MONOTONIC", "deadline_seconds": None, "events": [], "events_dropped": 0}
+    row = {"ordinal": None, "method": method if type(method) is str and method in HTTP_METHODS else "UNKNOWN",
+        "route_category": route_category(path), "clock": "OPERATION_MONOTONIC", "deadline_seconds": None, "events": [], "events_dropped": 0}
+    parent = current_request()
+    capture = budget.measurement
+    delegated = None
+    if capture is not None:
+        adapter = _ADAPTER_READ.get()
+        if (adapter is not None and not adapter["delegated"] and adapter["parent"] is parent
+                and method == "GET" and adapter["path"] == path):
+            delegated = adapter
+            adapter["delegated"] = True
+            adapter["row"] = row
+            project = project or adapter["project"]
+        frame = _SPAN.get()
+        purpose, final = _CHECK.get() or (None, False)
+        now = time.monotonic()
+        row.update(observation=budget.request_records + 1, parent_request=parent.get("observation") if parent else None,
+            caller=caller, span=frame["span"] if frame else None, scope=frame["name"] if frame else None,
+            parent_scope=frame["parent_name"] if frame else None,
+            purpose=purpose or ("DISCOVERY" if delegated is not None else None),
+            fence_role="FINAL_CHECK" if final else "FINAL_EFFECT" if final_effect else None,
+            started_offset_seconds=now - budget.started,
+            parent_offset_seconds=now - parent["started_at"] if parent else now - frame["started_at"] if frame else None,
+            started_at=now, stages=set())
+        try:
+            row.update(capture["accounting"].identify(method, path, body, project, operand))
+        except (ValueError, TypeError):
+            pass  # Invalid/unsupported private operands do not establish identity.
+        except Exception:
+            _measurement_error(capture)
     budget.requests.append(row); budget.request_records += 1
     token = _REQUEST.set((budget, row))
     boundary_token = _REQUEST_BOUNDARIES.set((*_REQUEST_BOUNDARIES.get(), {"uncertain": False}))
@@ -811,6 +1004,19 @@ def request_observation(method, path):
     finally:
         _REQUEST_BOUNDARIES.reset(boundary_token)
         _REQUEST.reset(token)
+        if capture is not None:
+            try:
+                row["wall_seconds"] = time.monotonic() - row.pop("started_at")
+                if "transport.invoked" in row["stages"]:
+                    row["reuse_or_fresh"] = "CURRENT_TRANSPORT_INVOCATION"
+                counts = _account_request(capture, row, row["stages"])
+                if delegated is not None:
+                    delegated["counts"] = counts
+                if evidence is not None:
+                    evidence.update(row=row, counts=counts)
+                row["stages"] = tuple(sorted(row["stages"]))
+            except Exception:
+                _measurement_error(capture)
 
 
 def request_remaining(deadline, *, no_transport=False):
@@ -846,13 +1052,29 @@ def measurements_for(owner):
     return history
 
 
+def observe_task_charge(previous, updated):
+    capture = _MEASUREMENTS.get()
+    if capture is None or previous is None or updated is None:
+        return
+    try:
+        increase = updated["charged_ms"] - previous["charged_ms"]
+        if updated["last"] is not None and updated["last"] != previous["last"] and increase >= 0:
+            basis = updated["last"].get("basis", "MONOTONIC")
+            capture["accounting"].task_charge_samples[basis] += 1
+            capture["accounting"].task_charge_ms[basis] += increase
+    except Exception:
+        _measurement_error(capture)
+
+
 @contextmanager
 def capture_measurements():
     """One invocation's existing summaries, selected at scope entry, not authority.
 
     Does not start a clock or attach a collector to an injected/long-lived port.
     """
-    capture = {"rows": deque(maxlen=64), "dropped": 0, "errors": 0}
+    capture = {"rows": deque(maxlen=64), "dropped": 0, "errors": 0, "accounting_errors": 0,
+        "started": time.monotonic(), "accounting": RequestAccounting(), "roots_started": 0,
+        "adapter_reads": deque(maxlen=_EVIDENCE_TAIL)}
     token = _MEASUREMENTS.set(capture)
     try:
         yield capture
@@ -863,10 +1085,19 @@ def capture_measurements():
 def reached(name, *, deadline=None, reason=None):
     """Count an actually reached internal boundary, never infer a remote effect."""
     current = current_budget()
+    if current is None and name in EFFECT_STAGES | REQUEST_STAGES:
+        capture = _MEASUREMENTS.get()
+        if capture is not None:
+            capture["accounting"].unscoped_stages[name] += 1
     if current is not None:
         current.boundaries[name] = current.boundaries.get(name, 0) + 1
         row = current_request()
+        if row is not None and current.measurement is not None and name == "cas.acknowledged":
+            row["stages"].add(name)
         if row is not None and name in REQUEST_STAGES:
+            current.request_events += 1
+            if current.measurement is not None:
+                row["stages"].add(name)
             if name in ("transport.stop_confirmed", "transport.stop_unconfirmed"):
                 row["stop_disposition"] = "CONFIRMED" if name.endswith("stop_confirmed") else "UNCONFIRMED"
             if deadline is not None:
@@ -884,10 +1115,13 @@ def reached(name, *, deadline=None, reason=None):
             event = {"stage": name, "elapsed_seconds": now - current.started,
                 "operation_remaining_seconds": current.end - now,
                 "request_remaining_seconds": None if row["deadline_seconds"] is None else current.started + row["deadline_seconds"] - now}
+            if current.measurement is not None:
+                event["request_offset_seconds"] = now - row["started_at"]
             if type(reason) is str and reason in DIAGNOSTIC_REASONS:
                 event["reason"] = reason
             if len(row["events"]) == 16:
                 row["events"].pop(0); row["events_dropped"] += 1
+                current.request_event_drops += 1
             row["events"].append(event)
 
 
@@ -896,11 +1130,16 @@ def operation_scope(settings, *, name="network", seconds=None, budget=None, meas
     parent = _CURRENT.get()
     current = budget or parent
     root = current is None
+    capture = _MEASUREMENTS.get()
     if root:
         started = time.monotonic()
         current = Budget(started + settings.limits.operation_timeout_seconds,
-                         settings=settings, started=started, name=name)
+                         settings=settings, started=started, name=name, measurement=capture)
+        if capture is not None:
+            capture["roots_started"] += 1
+            current.root_number = capture["roots_started"]
     token = _CURRENT.set(current)
+    span_token = _start_span(current, name, started=started if root else None, root=root)
     outcome = "ERROR"
     try:
         current.tighten(settings.limits, seconds)
@@ -922,8 +1161,14 @@ def operation_scope(settings, *, name="network", seconds=None, budget=None, meas
             current.terminal_last_reached_stage = details.get("last_reached_stage")
         raise
     finally:
+        _finish_span(current, span_token)
         _CURRENT.reset(token)
-        capture = _MEASUREMENTS.get()
+        capture = current.measurement
+        if root and capture is not None:
+            try:
+                capture["accounting"].completed(current)
+            except Exception:
+                _measurement_error(capture)
         selected = measurements if capture is None else capture["rows"]
         if root and selected is not None:
             try:
@@ -936,6 +1181,8 @@ def operation_scope(settings, *, name="network", seconds=None, budget=None, meas
                 # cancellation or its original result. No authority is changed.
                 if capture is not None:
                     capture["errors"] += 1
+        if root:
+            current.measurement = None
 
 
 def network_operation(name, *, service=lambda self, *a, **k: self.service,
@@ -975,13 +1222,17 @@ def http_request(function):
             mutation = function.__name__ == "request"
             method = (args[0] if args else kwargs.get("method")) if mutation else "GET"
             path = (args[1] if len(args) > 1 else kwargs.get("path")) if mutation else (args[0] if args else kwargs.get("path"))
-            with request_observation(method, path):
+            body = (args[2] if len(args) > 2 else kwargs.get("payload")) if mutation else None
+            with request_observation(method, path, body, caller="DECORATED_HTTP"):
                 deadline = budget.request_deadline(seconds)
                 started = time.monotonic()
                 budget.transport_calls += 1
                 try:
                     reached("transport.entered")
-                    result = function(self, *args, seconds=request_remaining(deadline), **kwargs)
+                    remaining = request_remaining(deadline)
+                    observation_stage("transport.invoked")
+                    result = function(self, *args, seconds=remaining, **kwargs)
+                    observation_stage("transport.returned")
                     budget.check_request(deadline)
                     return result
                 finally:
@@ -1022,6 +1273,34 @@ def consent_scope(view):
         _CONSENT_CAPS.reset(token)
 
 
+def _start_span(budget, name, *, started=None, root=False):
+    if budget.measurement is None:
+        return None
+    try:
+        now = time.monotonic() if started is None else started
+        parent = None if root else _SPAN.get()
+        budget.span_records += 1
+        return _SPAN.set(dict(span=budget.span_records, parent=parent["span"] if parent else None,
+            parent_name=parent["name"] if parent else None, name=name, started_at=now,
+            started_offset_seconds=now - budget.started,
+            parent_offset_seconds=now - parent["started_at"] if parent else None))
+    except Exception:
+        _measurement_error(budget.measurement)
+        return None
+
+
+def _finish_span(budget, token, *, stopped_at=None):
+    if token is not None:
+        frame = _SPAN.get()
+        _SPAN.reset(token)
+        try:
+            now = time.monotonic() if stopped_at is None else stopped_at
+            frame["wall_seconds"] = now - frame.pop("started_at")
+            budget.spans.append(frame)
+        except Exception:
+            _measurement_error(budget.measurement)
+
+
 @contextmanager
 def work_span(name, *, execution=False):
     current = current_budget()
@@ -1029,6 +1308,7 @@ def work_span(name, *, execution=False):
         yield
         return
     started = time.monotonic()
+    span_token = _start_span(current, name, started=started)
     top = execution and current.execution_depth == 0
     if execution:
         current.execution_depth += 1
@@ -1039,7 +1319,9 @@ def work_span(name, *, execution=False):
             current.failure_stage = name
         raise
     finally:
-        elapsed = time.monotonic() - started
+        stopped_at = time.monotonic()
+        elapsed = stopped_at - started
+        _finish_span(current, span_token, stopped_at=stopped_at)
         row = current.work.setdefault(name, {"calls": 0, "seconds": 0.0})
         row["calls"] += 1
         row["seconds"] += elapsed

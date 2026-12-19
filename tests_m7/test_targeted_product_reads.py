@@ -50,7 +50,8 @@ class TargetedProductReadTests(unittest.TestCase):
 
     def test_filtered_inventory_pages_and_refuses_partial_or_oversized(self):
         full = [self.row(i + 1) for i in range(100)]
-        for second, count in ((Response(200, [self.row(101)]), 101), (Response(403, None), None),
+        for second, count in ((Response(200, []), 100), (Response(200, [self.row(101)]), 101),
+                              (Response(403, None), None),
                               (Response(200, [self.row()]), None)):
             b, calls = self.backend([Response(200, full), second])
             rows = b.inventory(Operation.PR, {})
@@ -76,9 +77,24 @@ class TargetedProductReadTests(unittest.TestCase):
                     validator("GET", changed, None, 10)
 
     def test_known_refs_are_one_pinned_query_and_validate_all_semantic_fields(self):
+        from adp.runtime_limits import capture_measurements
+
         f = Native()
-        self.assertEqual(product_refs(f.service, "refs/heads/trunk"), {f.target.ref: HEAD, "refs/heads/trunk": BASE})
-        self.assertEqual(f.calls, [("POST", "/graphql")])
+        with capture_measurements() as capture:
+            self.assertEqual(product_refs(f.service, "refs/heads/trunk"), {f.target.ref: HEAD, "refs/heads/trunk": BASE})
+            self.assertEqual(f.calls, [("POST", "/graphql")])
+            # Use two exact remote-ref operands via the same real CAS owner.
+            from adp.personal_rules import PERSONAL_REF_QUERY
+            f.service._repository(PERSONAL_REF_QUERY, {"ref": f.target.ref})
+            f.service._repository(PERSONAL_REF_QUERY, {"ref": "refs/heads/trunk"})
+        rows = [request for root in capture["rows"] for request in root["requests"]]
+        self.assertEqual(len(f.calls), len(rows))
+        self.assertEqual({row["request_kind"] for row in rows}, {"GRAPHQL_QUERY"})
+        self.assertEqual(rows[0]["target"], rows[1]["target"])
+        self.assertNotEqual(rows[1]["target"], rows[2]["target"])
+        self.assertEqual(rows[0]["version_basis"], "REF_OID")
+        self.assertEqual(rows[0]["observed_version"], rows[1]["observed_version"])
+        self.assertNotIn("observed_version", rows[2])
         for permission in ("READ", None):
             f.permission = permission
             with self.assertRaises(ADPError):product_refs(f.service, "refs/heads/trunk")
@@ -91,13 +107,43 @@ class TargetedProductReadTests(unittest.TestCase):
         with self.assertRaises(ADPError):product_refs(f.service, "refs/heads/trunk")
 
     def test_known_refs_refuse_repository_oid_and_object_type_drift(self):
+        import json
+        from adp.network_http import Response as NativeResponse
+        from adp.runtime_limits import capture_measurements
+
         for field, value in (("name", "wrong"), ("prefix", "refs/tags/"),
-                             ("target", {"oid": HEAD, "__typename": "Tag"}), ("target", {"oid": "bad", "__typename": "Commit"})):
-            f = Native();original = f.service._repository
-            def changed(*a):
-                row = original(*a);row["ref"][field] = value;return row
-            with patch.object(f.service, "_repository", side_effect=changed), self.subTest(field=field), self.assertRaises(ADPError):
-                product_refs(f.service, "refs/heads/trunk")
+                             ("target", {"oid": HEAD, "__typename": "Tag"}), ("target", {"oid": "bad", "__typename": "Commit"}),
+                             ("repository", "another/project"), ("split_ref", {"prefix": "refs/heads/work/", "name": "task"})):
+            f = Native()
+            original = f.request
+
+            def changed(*args, **kwargs):
+                response = original(*args, **kwargs)
+                raw = json.loads(response.body)
+                if field == "repository":
+                    raw["data"]["node"]["nameWithOwner"] = value
+                elif field == "split_ref":
+                    raw["data"]["node"]["ref"].update(value)
+                else:
+                    raw["data"]["node"]["ref"][field] = value
+                return NativeResponse(response.status, json.dumps(raw).encode())
+
+            with patch.object(f, "request", side_effect=changed), self.subTest(field=field), capture_measurements() as measured:
+                with self.assertRaises(ADPError):
+                    product_refs(f.service, "refs/heads/trunk")
+            row, = measured["rows"][0]["requests"]
+            self.assertNotIn("observed_version", row)
+
+        f = Native()
+        for suffix, name in (("trunk/protection", "trunk/protection"), ("trunk", "\ud800")):
+            route = f.prefix + "/branches/" + suffix
+            body = {"name": name, "commit": {"sha": HEAD}}
+            f.entries[route] = Response(200, body)
+            with capture_measurements() as measured:
+                self.assertEqual(f.service.request("GET", route), body)
+            row, = measured["rows"][0]["requests"]
+            self.assertNotIn("observed_version", row)
+
     def test_publication_operands_are_the_selected_task_only(self):
         p = PersonalPublication.__new__(PersonalPublication)
         p.target = SimpleNamespace(api="/repos/owned/project")
@@ -135,11 +181,15 @@ class TargetedProductReadTests(unittest.TestCase):
         from adp.runtime_limits import DEFAULTS
         with TemporaryDirectory() as directory:
             p = PersonalProduct.__new__(PersonalProduct)
-            p.c = SimpleNamespace(episode=False, memory=SimpleNamespace(control=Path(directory)))
+            p.c = SimpleNamespace(episode=False, memory=SimpleNamespace(control=Path(directory), owning=lambda _: nullcontext()),
+                task_clock_boundary=lambda *a, **k: nullcontext(), recoverable=lambda: False,
+                record=lambda: {}, check_administration=Mock())
+            p.current_admission = nullcontext
+            p.network_recovery = Mock(return_value=None)
             p.clock = lambda: 100
             view = {"operation": "PR", "title": "original", "body": "Refs #1", "method": None,
                 "original_observation": {"old-wide-map": "unchanged"}, "runtime_limits": DEFAULTS.values(),
-                "issued_at": 90, "expires_at": 190}
+                "issued_at": 90, "expires_at": 190, "source_tree": "1" * 40}
             old = {"approval": "retained", "view": view, "action": "id", "requirement": "existing"}
             p.record = lambda: {"intents": [old]}
             p.service = SimpleNamespace(bounded=lambda **kw: nullcontext())
@@ -147,10 +197,17 @@ class TargetedProductReadTests(unittest.TestCase):
             p.original = Mock(side_effect=AssertionError("No migration into new targeted write authority"))
             p.journal = SimpleNamespace(upgrade_product_flow=Mock(), inspect=lambda: {
                 "state": {"execution": {"actions": {"id": {"status": "SUBMITTED", "payload": {"original": True}}}}}})
-            p.forge = SimpleNamespace(observe=Mock(return_value="actual-observation"), submit=Mock())
-            p.settle = Mock(return_value="settled-original")
-            self.assertEqual(p.intent("PR", reviewed="retained", authorized=True, authorize_memory=True,
-                assume_quiescence=True, confirm_rules=True), "settled-original")
-            p.forge.observe.assert_called_once_with("id", "PR", {"original": True}, attempted=True)
+            observation = SimpleNamespace(status="PRESENT")
+            p.forge = SimpleNamespace(observe=Mock(return_value=observation), submit=Mock())
+            p.settle = Mock(return_value={"status": "PR_PRESENT"})
+            with patch("adp.personal_read_frame.source_checkout") as source:
+                self.assertEqual(p.intent("PR", reviewed="retained", authorized=True, authorize_memory=True,
+                    assume_quiescence=True, confirm_rules=True), {"status": "PR_PRESENT"})
+                source.assert_called_once_with(p, view, view["source_tree"])
+            p.forge.observe.assert_called_once_with("id", "PR", {"original": True}, attempted=True,
+                on_observation=p.retain_observation)
+            p.settle.assert_called_once_with(observation)
             p.forge.submit.assert_not_called()
+            p.journal.upgrade_product_flow.assert_not_called()
             p.original.assert_not_called()
+            self.assertEqual(old["view"]["original_observation"], {"old-wide-map": "unchanged"})

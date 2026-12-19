@@ -69,7 +69,7 @@ def enrollment_rules(read, repository: dict, owner: dict, branch: str, *, _ident
         observations[path] = response
         return response
     bounded = SimpleNamespace(get=get)
-    value = branch_rules(bounded, name, branch)
+    value = branch_rules(bounded, name, branch, observe_transport=False)
     path = "/repos/" + name + "/rules/branches/" + quote(branch, safe="")
     result = observations[path]
     unavailable = plan_error(result, path)

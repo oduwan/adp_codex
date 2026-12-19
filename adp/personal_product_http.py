@@ -18,7 +18,7 @@ class PersonalProductTransport(PersonalGitHubTransport):
         parser = GitHubDiscoveryAdapter(self.target.owner + "/" + self.target.name,
             SimpleNamespace(get=lambda _: native), max_requests=1)
         parser._halt, parser._requests = False, 0
-        checked = parser._get(path)
+        checked = parser._get(path, observe_transport=False)
         if checked.status == 0 or checked.status == 200 and parser._halt:
             raise NetworkTransportError("UNKNOWN: native control headers or rate budget unavailable")
         if method == "GET" and response.status == 200 and re.fullmatch(

@@ -15,11 +15,11 @@ PLAN_ASSENT = ("I accept the verified private personal repository plan limitatio
     "protection absence is not independently observed, and no project requirement or check is waived.")
 
 
-def checked(read, name: str, path: str, *, retain_final_response=False) -> Response:
+def checked(read, name: str, path: str, *, retain_final_response=False, observe_transport=True) -> Response:
     """Reuse M4's header/control validation without changing its deny behavior."""
     parser = GitHubDiscoveryAdapter(name, read, max_requests=1)
     parser._halt, parser._requests = False, 0
-    response = parser._get(path)
+    response = parser._get(path, observe_transport=observe_transport)
     # A final rate-exhausted 200 remains valid for discovery, never for a write.
     return Response(0, None, causal=response.causal or (("reason", "GITHUB_CONTROL_UNVERIFIED"), ("http_status", 200))) if response.status == 200 and parser._halt and not retain_final_response else response
 
@@ -33,7 +33,7 @@ def plan_error(response: Response, path: str) -> dict | None:
     match = re.fullmatch(r"/repos/([^/]+/[^/]+)/(?:rules/branches/([^/?]+)(?:\?per_page=100&page=1)?|branches/([^/?]+)/protection)", path)
     if not match or type(response) is not Response or response.status != 403:
         return None
-    clean = checked(SimpleNamespace(get=lambda _: response), match[1], path)
+    clean = checked(SimpleNamespace(get=lambda _: response), match[1], path, observe_transport=False)
     headers = dict(clean.headers)
     if (clean.status != 403 or headers.get("content-type", "").lower() not in
             ("application/json", "application/json; charset=utf-8")
