@@ -1024,8 +1024,9 @@ class PersonalPublication:
                 if refusal is not None:
                     return
                 cause = causal_details(error)
-                if isinstance(error, PersonalBlocked) and error.reason == "REQUIRED_ISSUE_OBSERVATION_INCOMPLETE":
-                    # Incomplete coverage can have factual effect evidence even with no typed cause.
+                if isinstance(error, PersonalBlocked) and error.reason in (
+                        "REQUIRED_ISSUE_OBSERVATION_INCOMPLETE", "REQUIRED_ISSUE_OBSERVATION_UNVERIFIED"):
+                    # A required read can fail without a typed cause even when the attempt has settled.
                     refusal = cause or {}
                 elif cause is not None and cause["reason"] != "UNKNOWN":
                     refusal = cause

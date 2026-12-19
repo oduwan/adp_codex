@@ -430,7 +430,10 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
     fixture_type = Fixture
 
     def setUp(self):
-        if self._testMethodName == 'test_advance_push_keeps_governing_issue_request_deadline':
+        if self._testMethodName in (
+            'test_advance_push_keeps_governing_issue_request_deadline',
+            'test_advance_push_missing_governing_issue_preserves_effect_evidence',
+        ):
             self.fixture_type = self.GoverningIssueFixture
         super().setUp()
 
@@ -692,6 +695,56 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
 
     def test_advance_push_keeps_governing_issue_request_deadline(self):
         self.issue_deadline(launched=True, composed=True, governing_issue=True)
+
+    def test_advance_push_missing_governing_issue_preserves_effect_evidence(self):
+        """A dispatch-only Decision Issue 404 blocks PUSH and keeps the original settlement."""
+        from adp.discovery_github import Response
+        from adp.personal_product_review import ProductCoordinator
+        approval = self.prepare()
+        f = self.f
+        original = f.http.request
+        issue, decision = f.prefix + '/issues/1', f.prefix + '/issues/2'
+        calls, owners = [], []
+
+        def request(method, route, body, **kwargs):
+            owner = next((o for o in self.owners if getattr(o, '_dispatching', False)), None)
+            if owner is not None and (method, route) == ('GET', decision):
+                owners.append(owner)
+                with patch.dict(f.transport.api.responses, {decision: Response(404, None)}):
+                    response = original(method, route, body, **kwargs)
+            else:
+                response = original(method, route, body, **kwargs)
+            if owner is not None:
+                calls.append((method, route, response.status))
+            return response
+
+        with (patch.object(f.http, 'request', request),
+              patch.object(ProductCoordinator, 'status', autospec=True, side_effect=ProductCoordinator.status) as status):
+            result, code = self.push(approval, composed=True)
+        self.assertEqual((code, result['status'], result['blockers'][0]['code']),
+            (4, 'BLOCKED', 'REQUIRED_ISSUE_OBSERVATION_UNVERIFIED'))
+        self.assertIsNone(result['blockers'][0].get('cause'))
+        self.assertEqual(calls, [('GET', issue, 200), ('GET', decision, 404)])
+        owner, = owners
+        action_id = owner.record()['action_id']
+        facts = owner.journal.effect_prior(action_id, owner.guard)
+        self.assertEqual((facts['stop'], facts['effect']), ('STOPPED', 'ABSENT'))
+        self.assertIsNotNone(owner.journal.effect_row(action_id)['effect']['facts_checkpoint'])
+        objects = owner.service._effect_record(action_id)['objects']
+        self.assertEqual(objects, [])
+        self.assertEqual(f.http.server.mutations, [])
+        self.assertNotIn(owner.target.ref, f.http.server.refs())
+        evidence = (result.get('result') or {}).get('effect_evidence')
+        self.assertIsNotNone(evidence, f'Original PUSH evidence missing after {status.call_count} product status replays')
+        self.assertEqual(evidence, {
+            'acknowledged_objects': len(objects),
+            'attempt_stop': facts['stop'],
+            'ref_effect': facts['effect'],
+            'accounting': 'FACTS_RECORDED',
+            'elapsed_ms': facts['elapsed_ms'],
+            'next_decision': 'RECONCILE_ORIGINAL_PUBLICATION',
+        })
+        status.assert_not_called()
 
     def test_push_write_deadline_keeps_unconfirmed_stop_and_ref_effect_unknown(self):
         """Lose the exact final CAS response after a real fixture ref mutation."""
