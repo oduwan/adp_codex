@@ -432,6 +432,7 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
             value = row.get(key)
             return value if type(value) is str and re.fullmatch(r"[a-f0-9]{32}", value) else None
         kinds = {"REST_READ", "REST_WRITE", "GRAPHQL_QUERY", "GRAPHQL_MUTATION", "UNKNOWN"}
+        authorizations = {"PRODUCT_AUTHORIZATION", "REPORT_AUTHORIZATION", "PUBLICATION_AUTHORIZATION", "REVIEW_AUTHORIZATION"}
         def request(row):
             events = [{"stage": e["stage"] if e["stage"] in REQUEST_STAGES else "UNKNOWN",
                 **{k: number(e[k]) if e.get(k) is not None else None for k in
@@ -455,12 +456,16 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
                 "request_kind": label(row, "request_kind", kinds), "scope": label(row, "scope", names | work),
                 "parent_scope": label(row, "parent_scope", names | work),
                 "caller": label(row, "caller", {"DECORATED_HTTP", "GITHUB_CAS", "DISCOVERY_ADAPTER"}),
-                "purpose": label(row, "purpose", {"PRODUCT_AUTHORIZATION", "REPORT_AUTHORIZATION",
-                    "PUBLICATION_AUTHORIZATION", "REVIEW_AUTHORIZATION", "OBJECT_UPLOAD", "REF_CAS",
-                    "DISCOVERY", "EXACT_REF", "REF_INVENTORY"}),
+                "purpose": label(row, "purpose", authorizations | {"OBJECT_UPLOAD", "REF_CAS", "DISCOVERY",
+                    "EXACT_REF", "REF_INVENTORY", "PRODUCT_SOURCE_BASE", "PRODUCT_POLICY_RECHECK",
+                    "ISSUE_OPENING_READ", "ISSUE_STABILITY_CHECK"}),
+                **({"authorization_fence": row["authorization_fence"]}
+                   if label(row, "authorization_fence", authorizations) is not None else {}),
+                **({"observed_base_version": opaque(row, "observed_base_version")}
+                   if row.get("observed_base_version") is not None else {}),
                 "reuse_or_fresh": label(row, "reuse_or_fresh", {"CURRENT_TRANSPORT_INVOCATION", "ADAPTER_ENTRY"}),
                 "fence_role": label(row, "fence_role", {"FINAL_CHECK", "FINAL_EFFECT"}),
-                "version_basis": label(row, "version_basis", {"ETAG", "REF_OID", "OBJECT_SHA", "PR_HEAD_SHA"}),
+                "version_basis": label(row, "version_basis", {"ETAG", "REF_OID", "OBJECT_SHA", "PR_HEAD_SHA", "ISSUE_REVISION"}),
                 "stop_disposition": label(row, "stop_disposition", {"CONFIRMED", "UNCONFIRMED"}),
                 "registration": label(row, "registration", {"REGISTERED"}),
                 "response": label(row, "response", {"RECEIVED", "VALIDATED"}),
@@ -512,6 +517,11 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
             "qualification": "NOT_CLAIMED",
             "coverage": "EXISTING_OPERATION_SCOPES_AND_DISCOVERY_ADAPTER", "latency_basis": "CAS_SETUP_THROUGH_TRANSPORT_OR_DECORATED_HTTP"}
         accounting = capture.get("accounting")
+        # Public terminal evidence belongs to the final operation even if
+        # the private encoder drops every detailed row.
+        last = records[-1] if records else None
+        if accounting is not None and last is not None and last["root"] != capture["roots_started"]:
+            last = None  # The most recent root could not be recorded.
         if accounting is not None:
             projection = accounting.projection()
             for key in ("stages", "unscoped_stages"):
@@ -562,8 +572,7 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
             _retain_diagnostic(personal.state, payload)
         result = {"status": "OBSERVED_NOT_PERSISTED" if command in STATUSES else "RETAINED", "sha256": hashlib.sha256(payload).hexdigest(),
             "operations": len(records), "truncated": body["truncated"]}
-        if records:
-            last = records[-1]
+        if last is not None:
             result["last_operation"] = {k: last[k] for k in ("name", "outcome", "final_refusal", "terminal_cause", "observed_refusals",
                 "terminal_request_ordinal", "terminal_last_reached_stage", "request_attempts", "transport_calls",
                 "requests_remaining", "operation_remaining_seconds")}

@@ -307,6 +307,243 @@ class DiagnosticRetentionTests(unittest.TestCase):
                 counts['detail']['retained']['requests'], len(entries))
             self.assertNotIn('/repos/fixture/project', raw.decode())
 
+    def test_final_refusal_survives_eviction_of_every_detailed_root(self):
+        from adp.network_git import GitHubCAS, NetworkUncertain
+        from adp.network_http import Response
+
+        class Transport:
+            runtime_settings = RuntimeSettings()
+
+            def __init__(self):
+                self.entries = []
+
+            def bind_repository(self, *identity):
+                pass
+
+            def request(self, method, path, body, *, seconds):
+                self.entries.append((method, path))
+                return Response(404 if len(self.entries) == 16 else 200, b"{}")
+
+        with TemporaryDirectory() as root:
+            state = Path(root)
+            personal = SimpleNamespace(state=state)
+            target = GitHubTarget("7", "R_fixture", 7, "fixture", "project", "work/task")
+            transport = Transport()
+            service = GitHubCAS(target, transport)
+            with capture_measurements() as capture:
+                with operation_scope(RuntimeSettings(), name="product.intent"):
+                    pass
+                with self.assertRaises(NetworkUncertain) as refused, service.bounded(name="publication.publish"):
+                    for _ in range(16):
+                        service.request("GET", target.api + "/issues/1")
+            # Exercise the actual encoder eviction path with a small limit.
+            with patch("adp.personal_storage.LIMIT", 4096):
+                receipt = _retain_measurements(personal, capture, 1, command="advance")
+                latest = state / "runtime-diagnostics.json"
+                before = latest.read_bytes()
+                archive = state / "runtime-diagnostics"
+                archived = {entry.name: entry.read_bytes() for entry in archive.iterdir()}
+                status = _retain_measurements(personal, capture, 1, command="status")
+
+            self.assertEqual(len(transport.entries), 16)
+            self.assertEqual((receipt["status"], status["status"]), ("RETAINED", "OBSERVED_NOT_PERSISTED"))
+            document = json.loads(before)
+            self.assertEqual(document["operations"], [])
+            self.assertEqual(document["operations_dropped"], 2)
+            self.assertEqual(document["operation_summaries_dropped"], 0)
+            self.assertEqual(document["request_accounting"]["detail"]["outside"]["transport_calls"], 16)
+            cause = causal_details(refused.exception)
+            self.assertEqual(cause["reason"], "GITHUB_RESPONSE_REFUSED")
+            self.assertEqual(document["operation_summaries"][-1]["terminal_cause"], cause)
+            for view in (receipt, status):
+                last = view["last_operation"]
+                self.assertEqual(last["name"], "publication.publish")
+                self.assertEqual(last["terminal_cause"], cause)
+                self.assertEqual(last["terminal_request_ordinal"], 16)
+                self.assertEqual((last["request_attempts"], last["transport_calls"]), (16, 16))
+                self.assertEqual(last["stop_observations"]["transport.stop_confirmed"], 16)
+            self.assertEqual(latest.read_bytes(), before)
+            self.assertEqual({entry.name: entry.read_bytes() for entry in archive.iterdir()}, archived)
+
+    def test_failed_final_summary_never_promotes_previous_root(self):
+        from adp.runtime_limits import Budget
+
+        with TemporaryDirectory() as root:
+            state = Path(root)
+            personal = SimpleNamespace(state=state)
+            with capture_measurements() as capture:
+                with operation_scope(RuntimeSettings(), name="product.intent"):
+                    pass
+                with patch.object(Budget, "summary", side_effect=ValueError("PRIVATE_SUMMARY_ERROR")):
+                    with operation_scope(RuntimeSettings(), name="publication.publish"):
+                        pass
+            receipt = _retain_measurements(personal, capture, 1, command="advance")
+            raw = (state / "runtime-diagnostics.json").read_bytes()
+            status = _retain_measurements(personal, capture, 1, command="status")
+            document = json.loads(raw)
+            self.assertEqual(document["recording_errors"], 1)
+            self.assertEqual(document["request_accounting"]["summary_omitted"]["roots"], 1)
+            self.assertEqual([row["name"] for row in document["operation_summaries"]], ["product.intent"])
+            self.assertEqual((receipt["status"], status["status"]), ("RETAINED", "OBSERVED_NOT_PERSISTED"))
+            self.assertNotIn("last_operation", receipt)
+            self.assertNotIn("last_operation", status)
+            self.assertNotIn(b"PRIVATE_SUMMARY_ERROR", raw)
+
+    def test_product_ref_checks_keep_distinct_purpose_and_bound_base_version(self):
+        from adp.network_http import Response
+        from adp.personal_network import PersonalDiscoveryRead
+        from adp.personal_product import PersonalProduct
+        from adp.runtime_limits import check_observation
+        import test_personal_rules as fixture
+
+        @check_observation("PRODUCT_AUTHORIZATION", final=True)
+        def facts(product):
+            return product.facts()
+
+        for evidence in ("stable", "drift", "foreign", "missing", "malformed"):
+            with self.subTest(evidence=evidence), TemporaryDirectory() as root:
+                native = fixture.Native()
+                product = PersonalProduct.__new__(PersonalProduct)
+                product.c = SimpleNamespace(revision=lambda: fixture.HEAD, recoverable=lambda: False)
+                product.service, product.target = native.service, native.target
+                product.read = PersonalDiscoveryRead(native.service)
+                product.personal = SimpleNamespace(repository_id="17", plan={
+                    "repository": native.repository, "owner": native.owner, "check_requirements": "NOT_REQUIRED",
+                    "required_check_names": []})
+                original = native.request
+                queries = []
+
+                def respond(method, path, body, **kwargs):
+                    result = original(method, path, body, **kwargs)
+                    if path != "/graphql":
+                        return result
+                    queries.append((method, body))
+                    if len(queries) != 2 or evidence == "stable":
+                        return result
+                    data = json.loads(result.body)
+                    repo = data["data"]["node"]
+                    if evidence == "missing":
+                        repo.pop("defaultBranchRef")
+                    elif evidence == "foreign":
+                        repo["defaultBranchRef"]["name"] = "PRIVATE_OTHER_BRANCH"
+                    elif evidence == "malformed":
+                        repo["defaultBranchRef"]["target"]["__typename"] = "Tag"
+                    else:
+                        repo["defaultBranchRef"]["target"]["oid"] = "c" * 40
+                    return Response(result.status, json.dumps(data).encode())
+
+                with capture_measurements() as capture, patch.object(native, "request", respond):
+                    with native.service.bounded(name="product.intent"):
+                        if evidence == "stable":
+                            self.assertEqual(facts(product)["base_sha"], fixture.BASE)
+                        else:
+                            with self.assertRaises(ADPError) as refused:
+                                facts(product)
+                            if evidence == "drift":
+                                self.assertIn("independent current GraphQL owner/base/source", str(refused.exception))
+                self.assertEqual(len(native.calls), 7 if evidence == "stable" else 6)
+                self.assertEqual(len(queries), 2)
+                self.assertEqual(queries[0], queries[1])
+                state = Path(root)
+                _retain_measurements(SimpleNamespace(state=state), capture, 1, command="advance")
+                raw = (state / "runtime-diagnostics.json").read_bytes()
+                document = json.loads(raw)
+                self.assertFalse(document["truncated"])
+                self.assertEqual(document["request_accounting"]["completed"]["transport_calls"], len(native.calls))
+                first, second = [row for row in document["operations"][0]["requests"] if row["request_kind"] == "GRAPHQL_QUERY"]
+                self.assertEqual((first["purpose"], second["purpose"]), ("PRODUCT_SOURCE_BASE", "PRODUCT_POLICY_RECHECK"))
+                for row in (first, second):
+                    self.assertEqual((row["authorization_fence"], row["fence_role"]), ("PRODUCT_AUTHORIZATION", "FINAL_CHECK"))
+                    self.assertEqual(row["version_basis"], "REF_OID")
+                for key in ("target", "request_shape", "observed_version"):
+                    self.assertIsNotNone(first[key])
+                    self.assertEqual(first[key], second[key])
+                self.assertIsNotNone(first["observed_base_version"])
+                if evidence == "stable":
+                    self.assertEqual(first["observed_base_version"], second["observed_base_version"])
+                elif evidence == "drift":
+                    self.assertIsNotNone(second["observed_base_version"])
+                    self.assertNotEqual(first["observed_base_version"], second["observed_base_version"])
+                else:
+                    self.assertNotIn("observed_base_version", second)
+                for secret in (b"PRIVATE_OTHER_BRANCH", fixture.BASE.encode(), b"c" * 40, b"/repos/"):
+                    self.assertNotIn(secret, raw)
+
+    def test_original_issue_closing_check_records_semantic_drift_on_existing_reads(self):
+        from adp.discovery_github import FixtureTransport, Response, _issue_revision
+        from adp.personal_publication import read_originals
+        from adp.personal_storage import PersonalBlocked
+        from adp.runtime_limits import check_observation, http_request
+        from discovery_fixtures import responses
+
+        class Decorated(FixtureTransport):
+            runtime_settings = RuntimeSettings()
+
+            @http_request
+            def get(self, path, *, seconds=None):
+                return super().get(path)
+
+        @check_observation("PUBLICATION_AUTHORIZATION", final=True)
+        def original(read):
+            return read_originals(read, "repo-opaque-A", "alpha/product", (route,), clock=lambda: 100, request_limit=20)
+
+        route = "/repos/alpha/product/issues/1"
+        for transport in (FixtureTransport, Decorated):
+            for change in ("stable", "title", "foreign", "replaced", "missing", "invalid"):
+                with self.subTest(transport=transport.__name__, change=change), TemporaryDirectory() as root:
+                    entries = responses()
+                    opening = entries[route]
+                    closing = opening
+                    headers = (("etag", "PRIVATE_ETAG"),) if change in ("foreign", "replaced", "missing", "invalid") else ()
+                    if change == "title":
+                        closing = Response(200, {**opening.body, "title": "PRIVATE_NEW_TITLE"})
+                    elif change == "foreign":
+                        closing = Response(200, {**opening.body, "url": "https://api.github.com/repos/foreign/project/issues/1"}, headers)
+                    elif change == "replaced":
+                        closing = Response(200, {**opening.body, "node_id": "PRIVATE_NEW_NODE"}, headers)
+                    elif change == "missing":
+                        closing = Response(404, None, headers)
+                    elif change == "invalid":
+                        closing = Response(200, {**opening.body, "title": []}, headers)
+                    entries[route] = (opening, closing)
+                    read = transport(entries)
+                    with capture_measurements() as capture:
+                        if change == "stable":
+                            self.assertEqual(len(original(read)), 1)
+                        else:
+                            with self.assertRaises(PersonalBlocked) as refused:
+                                original(read)
+                            self.assertEqual(refused.exception.reason, "REQUIRED_ISSUE_OBSERVATION_INCOMPLETE")
+                    self.assertEqual(read.calls, [route, route + "/timeline?per_page=100&page=1",
+                        route + "/dependencies/blocked_by?per_page=100&page=1", route + "/sub_issues?per_page=100&page=1", route])
+                    state = Path(root)
+                    _retain_measurements(SimpleNamespace(state=state), capture, 1, command="advance")
+                    raw = (state / "runtime-diagnostics.json").read_bytes()
+                    document = json.loads(raw)
+                    self.assertFalse(document["truncated"])
+                    accounting = document["request_accounting"]
+                    rows = (accounting["adapter_reads"] if transport is FixtureTransport else
+                            [row for operation in document["operations"] for row in operation["requests"]])
+                    self.assertEqual(len(rows), len(read.calls))
+                    first, last = rows[0], rows[-1]
+                    self.assertEqual((first["purpose"], last["purpose"]), ("ISSUE_OPENING_READ", "ISSUE_STABILITY_CHECK"))
+                    self.assertEqual(first["target"], last["target"])
+                    self.assertEqual(first["version_basis"], "ISSUE_REVISION")
+                    self.assertIsNotNone(first["observed_version"])
+                    for row in (first, last):
+                        self.assertEqual((row["authorization_fence"], row["fence_role"]),
+                            ("PUBLICATION_AUTHORIZATION", "FINAL_CHECK"))
+                    if change in ("stable", "title"):
+                        self.assertEqual(last["version_basis"], "ISSUE_REVISION")
+                        self.assertIsNotNone(last["observed_version"])
+                        self.assertEqual(first["observed_version"] == last["observed_version"], change == "stable")
+                    else:
+                        self.assertIsNone(last["observed_version"])
+                        self.assertIsNone(last["version_basis"])
+                    for secret in (b"PRIVATE_NEW_TITLE", b"PRIVATE_NEW_NODE", b"PRIVATE_ETAG", b"/repos/",
+                                   b"repo-opaque-A", _issue_revision(opening.body).encode()):
+                        self.assertNotIn(secret, raw)
+
     def test_root_ring_preserves_independent_totals_for_evicted_nested_requests(self):
         from adp.runtime_limits import http_request
 

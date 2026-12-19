@@ -93,7 +93,8 @@ def read_originals(read, repository_id, name, bases, *, clock, request_limit, _i
     for index, base in enumerate(bases):
         try:
             with required_read():
-                row = observer._one(base, "original-before:" + str(index), required_cause=True, require_body=True)
+                row = observer._one(base, "original-before:" + str(index), required_cause=True, require_body=True,
+                    issue_check=("ISSUE_OPENING_READ", None))
             issue = observer._issue(row, repo, required_cause=True, page_causes=page_causes, required_read=required_read)
         except ADPError as error:
             if getattr(error, "reason", None) is not None:

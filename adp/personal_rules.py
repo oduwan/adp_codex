@@ -12,6 +12,7 @@ from .discovery_schema import digest
 from .github_rules import checked, plan_error
 from .network_git import REF_QUERY
 from .network_objects import oid
+from .runtime_limits import check_observation
 from .personal_github import owned_repository
 from .schema import require
 from .errors import ADPError
@@ -150,9 +151,10 @@ def ref_value(repo: dict, branch: str):
     return oid(row["target"].get("oid"))
 
 
+@check_observation("PRODUCT_SOURCE_BASE")
 def product_refs(service, base_ref):
     """Current exact feature/default pair; no claim of a complete ref inventory."""
-    repo = service._repository(PERSONAL_REF_QUERY, {"ref": service.target.ref})
+    repo = service._repository(PERSONAL_REF_QUERY, {"ref": service.target.ref}, observed_base_ref=base_ref)
     require(repo.get("viewerPermission") in ("WRITE", "MAINTAIN", "ADMIN")
             and base_ref.startswith("refs/heads/"), "UNKNOWN: current product ref permission unavailable")
     source = ref_value(repo, service.target.branch)

@@ -816,8 +816,11 @@ def observe_version(kind, value, *, evidence=None):
         try:
             version = capture["accounting"].version(row.get("target"), kind, value)
             if version is not None:
-                row["observed_version"] = version
-                row["version_basis"] = kind
+                if kind == "BASE_REF_OID":
+                    row["observed_base_version"] = version
+                else:
+                    row["observed_version"] = version
+                    row["version_basis"] = kind
         except Exception:
             _measurement_error(capture)
 
@@ -872,12 +875,13 @@ def adapter_read(project, path, *, enabled=True):
                 accounting.roots["adapter_only_records"] += 1
                 row = accounting.identify("GET", path, None, project, None)
                 parent = marker["parent"]
-                purpose, final = _CHECK.get() or ("DISCOVERY", False)
+                purpose, authorization = _CHECK.get() or ("DISCOVERY", None)
                 row.update(method="GET", route_category=route_category(path), events=[], events_dropped=0,
                     clock="OPERATION_MONOTONIC" if budget else "INVOCATION_MONOTONIC",
                     root=budget.root_number if budget else None, parent_request=parent.get("observation") if parent else None,
                     caller="DISCOVERY_ADAPTER", span=frame["span"] if frame else None,
-                    scope=frame["name"] if frame else None, purpose=purpose, fence_role="FINAL_CHECK" if final else None,
+                    scope=frame["name"] if frame else None, purpose=purpose, authorization_fence=authorization,
+                    fence_role="FINAL_CHECK" if authorization else None,
                     reuse_or_fresh="ADAPTER_ENTRY", stages=tuple(sorted(stages)),
                     started_offset_seconds=started - (budget.started if budget else capture["started"]),
                     parent_offset_seconds=started - parent["started_at"] if parent else started - frame["started_at"] if frame else None,
@@ -886,12 +890,30 @@ def adapter_read(project, path, *, enabled=True):
                 _account_request(capture, row, stages)
             else:
                 link_request_stages(marker, stages)
-            if row.get("observed_version") is None:
+            if "issue_revision" in marker:
+                row.pop("observed_version", None)
+                row.pop("version_basis", None)
+                observe_version("ISSUE_REVISION", marker["issue_revision"], evidence={"row": row})
+            elif row.get("observed_version") is None:
                 version = accounting.version(row.get("target"), "ETAG", marker.get("etag"))
                 if version is not None:
                     row.update(observed_version=version, version_basis="ETAG")
         except Exception:
             _measurement_error(capture)
+
+
+@contextmanager
+def observation_check(purpose, *, final=False):
+    """Keep the particular check and its enclosing final authorization distinct."""
+    if _MEASUREMENTS.get() is None:
+        yield
+        return
+    _, authorization = _CHECK.get() or (None, None)
+    token = _CHECK.set((purpose, purpose if final else authorization))
+    try:
+        yield
+    finally:
+        _CHECK.reset(token)
 
 
 def check_observation(purpose, *, final=False):
@@ -901,12 +923,8 @@ def check_observation(purpose, *, final=False):
         def wrapped(*args, **kwargs):
             if _MEASUREMENTS.get() is None:
                 return function(*args, **kwargs)
-            previous = _CHECK.get()
-            token = _CHECK.set(previous if previous and previous[1] and not final else (purpose, final))
-            try:
+            with observation_check(purpose, final=final):
                 return function(*args, **kwargs)
-            finally:
-                _CHECK.reset(token)
         return wrapped
     return decorate
 
@@ -941,13 +959,13 @@ def request_observation(method, path, body=None, *, project=None, operand=None, 
             adapter["row"] = row
             project = project or adapter["project"]
         frame = _SPAN.get()
-        purpose, final = _CHECK.get() or (None, False)
+        purpose, authorization = _CHECK.get() or (None, None)
         now = time.monotonic()
         row.update(observation=budget.request_records + 1, parent_request=parent.get("observation") if parent else None,
             caller=caller, span=frame["span"] if frame else None, scope=frame["name"] if frame else None,
             parent_scope=frame["parent_name"] if frame else None,
-            purpose=purpose or ("DISCOVERY" if delegated is not None else None),
-            fence_role="FINAL_CHECK" if final else "FINAL_EFFECT" if final_effect else None,
+            purpose=purpose or ("DISCOVERY" if delegated is not None else None), authorization_fence=authorization,
+            fence_role="FINAL_CHECK" if authorization else "FINAL_EFFECT" if final_effect else None,
             started_offset_seconds=now - budget.started,
             parent_offset_seconds=now - parent["started_at"] if parent else now - frame["started_at"] if frame else None,
             started_at=now, stages=set())

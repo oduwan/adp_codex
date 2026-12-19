@@ -5,6 +5,7 @@ import re
 from urllib.parse import quote
 
 from .discovery_schema import digest
+from .runtime_limits import observation_check
 from .schema import integer, require, string
 
 _UNOBSERVED_HEAD = object()
@@ -139,7 +140,8 @@ def observe_policy(read, target, base_ref, *, personal=None, expected_sha=None, 
             identity = private_repository(read, repository, owner, _identity=_identity)
             require(type(service) is GitHubCAS and service.target == target and expected_head is not _UNOBSERVED_HEAD,
                     "PLAN_UNAVAILABLE: current authenticated source/ref service required")
-            repo = service._repository(PERSONAL_REF_QUERY, {"ref": target.ref})
+            with observation_check("PRODUCT_POLICY_RECHECK"):
+                repo = service._repository(PERSONAL_REF_QUERY, {"ref": target.ref}, observed_base_ref=base_ref)
             require(repo.get("viewerPermission") == "ADMIN" and ref_value(repo, target.branch) == expected_head
                     and ref_value({"ref": repo.get("defaultBranchRef")}, branch) == expected_sha,
                     "UNKNOWN: independent current GraphQL owner/base/source evidence differs")

@@ -627,7 +627,7 @@ class GitHubCAS:
             raise NetworkUncertain("UNKNOWN: malformed GitHub JSON response") from None
         return wrapped["value"]
 
-    def _repository(self, query, variables):
+    def _repository(self, query, variables, *, observed_base_ref=None):
         evidence = {}
         raw = self.request("POST", "/graphql", {"query": query, "variables": {"id": self.target.node_id, **variables}},
             _evidence=evidence)
@@ -639,15 +639,24 @@ class GitHubCAS:
                 == (self.target.node_id, self.target.database_id, self.target.owner + "/" + self.target.name),
                 "UNKNOWN: canonical GitHub repository binding changed")
         if "row" in evidence:
-            ref, requested = repo.get("ref"), variables.get("ref")
-            if (type(requested) is str and requested.startswith("refs/heads/") and type(ref) is dict
-                    and ref.get("prefix") == "refs/heads/" and ref.get("name") == requested.removeprefix("refs/heads/")
-                    and type(ref.get("target")) is dict):
-                target = ref["target"]
-                sha = target.get("oid")
-                if target.get("__typename") == "Commit" and type(sha) is str and OID.fullmatch(sha) and sha != ZERO:
-                    observe_version("REF_OID", sha, evidence=evidence)
+            feature = self._observed_branch_oid(repo.get("ref"), variables.get("ref"))
+            if feature is not None:
+                observe_version("REF_OID", feature, evidence=evidence)
+            base = self._observed_branch_oid(repo.get("defaultBranchRef"), observed_base_ref)
+            if base is not None:
+                observe_version("BASE_REF_OID", observed_base_ref + "\0" + base, evidence=evidence)
         return repo
+
+    @staticmethod
+    def _observed_branch_oid(ref, requested):
+        if (type(requested) is str and requested.startswith("refs/heads/") and type(ref) is dict
+                and ref.get("prefix") == "refs/heads/" and ref.get("name") == requested.removeprefix("refs/heads/")
+                and type(ref.get("target")) is dict):
+            target = ref["target"]
+            sha = target.get("oid")
+            if target.get("__typename") == "Commit" and type(sha) is str and OID.fullmatch(sha) and sha != ZERO:
+                return sha
+        return None
 
     @check_observation("REF_INVENTORY")
     def refs(self):

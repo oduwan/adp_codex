@@ -51,7 +51,10 @@ Status receipts remain `OBSERVED_NOT_PERSISTED`: their digest describes the
 returned observation, not an archived record. Status creates no diagnostic
 archive, replaces no latest file, and evicts nothing. Failure and reconciliation
 records independently identify their command and actual scope outcome. RETURNED
-means the scope returned; it does not mean that publication succeeded.
+describes the scope outcome. The public `last_operation` carries the safe
+summary of the invocation's final root even if the private size limit removes
+every detailed root. If recording that final summary fails, the receipt omits
+`last_operation` and the private projection reports the recording error.
 
 An original settled effect result explicitly reports
 `factual_settlement: RECORDED` after canonical factual accounting returns.
@@ -235,10 +238,23 @@ observation for the stated boundary.
 Target and page identifiers compare operands within one invocation. A random
 in-memory key and repository namespace scope the opaque values. Tokens change
 on a new invocation and do not grant reuse. REST filters and GraphQL operands
-distinguish reads on the same route. A response version, an owner-labelled check purpose and finality are separate
-from target identity. A native JSON envelope can be valid while the returned
-object fails binding to the requested target. Ref versions require the
-expected repository and exact ref in the response. Client entry follows
+distinguish reads on the same route. Response versions and check roles describe
+what happened to a target during a particular observation. A valid JSON
+envelope can carry an object that fails binding to the requested target.
+Ref versions require the expected repository and exact ref in the response.
+
+The Product source/base read and the independent policy recheck retain their
+own purposes even when they use the same GraphQL query. For a bound default
+branch, `observed_base_version` compares the base revision separately from
+the requested feature's `REF_OID`. For original Issue reads,
+`ISSUE_OPENING_READ` and `ISSUE_STABILITY_CHECK` mark the two reads on either
+side of the existing context reads. A bound response carries an opaque
+`ISSUE_REVISION` derived from the semantic revision used by the stability
+comparison. Missing, invalid or unrelated responses leave that version
+unknown. `authorization_fence` retains the enclosing final authorization
+when the request has a more specific purpose.
+
+Client entry follows
 positive native evidence at the HTTP call boundary. An authenticated child
 launch or a stopped child alone leaves client entry unknown. A response
 observed by the native child can still fail validation. No timestamp or

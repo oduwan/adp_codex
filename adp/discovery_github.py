@@ -14,7 +14,7 @@ from .config import Config
 from .errors import ADPError
 from .git import value
 from .schema import integer, require, string
-from .runtime_limits import BudgetRefusal, adapter_read, causal_details, http_request, read_operation, settings_for
+from .runtime_limits import BudgetRefusal, adapter_read, causal_details, http_request, observation_check, read_operation, settings_for
 from .discovery_schema import (MAX_ITEMS, NAME, digest, json_value, key, text,
     validate_snapshot, pull_operands_complete)
 from .discovery_types import (Coverage, Identity, Issue, PullRequest, Relation,
@@ -131,6 +131,23 @@ def _issue_revision(item: dict) -> str:
         "author": _author(item)})
 
 
+def _observed_issue_revision(path, item, expected_issue_id):
+    """Only attach a semantic revision to an available, bound Issue response."""
+    try:
+        target = _target(item)
+        if (item["url"].lower() == (API + path).lower() and "pull_request" not in item
+                and (expected_issue_id is None or expected_issue_id == target.issue_id)
+                and type(item.get("title")) is str and "body" in item
+                and (item["body"] is None or type(item["body"]) is str)
+                and item.get("state") in ("open", "closed")
+                and (item.get("state_reason") is None or type(item["state_reason"]) is str)
+                and _author(item) != "UNKNOWN"):
+            return _issue_revision(item)
+    except (ADPError, KeyError, TypeError, ValueError):
+        pass
+    return None
+
+
 def _document_identity(item):
     target = _target(item)
     return {"id": target.issue_id, "url": item["url"].lower(), "number": target.number}
@@ -243,12 +260,15 @@ class GitHubDiscoveryAdapter:
         self.clock = clock or (lambda: int(time.time()))
         self.per_page, self.max_pages, self.max_requests = per_page, max_pages, max_requests
 
-    def _get(self, path, *, observe_transport=True):
+    def _get(self, path, *, observe_transport=True, issue_check=None):
         if self._halt or self._requests >= self.max_requests:
             return Response(-1, None)
         self._requests += 1
         try:
-            with adapter_read(self.name, path, enabled=observe_transport) as observed:
+            scope = observation_check(issue_check[0]) if issue_check is not None else nullcontext()
+            with scope, adapter_read(self.name, path, enabled=observe_transport) as observed:
+                if observed is not None and issue_check is not None:
+                    observed["issue_revision"] = None
                 response = self.transport.get(path)
                 if observed is not None:
                     observed["returned"] = True
@@ -282,6 +302,8 @@ class GitHubDiscoveryAdapter:
                     etags = [value for name, value in headers if name == "etag"]
                     if len(etags) == 1:
                         observed["etag"] = etags[0]
+                    if issue_check is not None and response.status == 200:
+                        observed["issue_revision"] = _observed_issue_revision(path, response.body, issue_check[1])
                     observed["validated"] = True
                 return Response(response.status, response.body, tuple(headers), response.causal)
         except BudgetRefusal:
@@ -515,8 +537,8 @@ class GitHubDiscoveryAdapter:
                 values = None
             self._check_bound_observation(path, values, names)
 
-    def _one(self, path, name, *, required_cause=False, require_body=False):
-        response = self._get(path)
+    def _one(self, path, name, *, required_cause=False, require_body=False, issue_check=None):
+        response = self._get(path, issue_check=issue_check) if issue_check is not None else self._get(path)
         row = response.body if response.status == 200 and type(response.body) is dict else None
         for route in {path} | (self._document_routes(row) if row is not None else set()):
             self._observe_document(route, row)
@@ -717,7 +739,8 @@ class GitHubDiscoveryAdapter:
             for comment in comments:
                 if comment.source in seen and '#issuecomment-' in comment.source:
                     relations.extend(inferred(comment.body, repo.name, comment.source))
-            current = read(self._one, base, label + ":current", required_cause=required_cause)
+            current = read(self._one, base, label + ":current", required_cause=required_cause,
+                issue_check=("ISSUE_STABILITY_CHECK", iid.issue_id))
             if current is None or _issue_revision(current) != _issue_revision(row):
                 self._coverage(label + ":stable", base, "CHANGED", None, 0, "Issue changed or became inaccessible during observation")
             else:
