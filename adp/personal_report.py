@@ -186,8 +186,8 @@ class PersonalReport(PersonalProduct):
             self.c.prepare_task_clock()
             return self._report_preview(approved=approved,_observation=_observation)
 
-    def retain_delivery_refusal(self, error):
-        """A blocked preview can describe its original canonical delivery locally."""
+    def retain_delivery_refusal(self, error, *, accounting_unconfirmed=False):
+        """Describe the original canonical delivery using local evidence."""
         try:
             row = self.report_record()
             action = self.journal.effect_row(row["action"]) if row is not None else None
@@ -198,8 +198,12 @@ class PersonalReport(PersonalProduct):
             return
         if (causal_details(error) or {}).get("reason", "UNKNOWN") == "UNKNOWN":
             error.causal = (("reason", "EFFECT_UNRECONCILED"), ("phase", "ACCOUNTING"), ("causal_clock", "NONE"))
-        error.known_result = {"effect_evidence": {"delivery": facts["effect"], "attempt_stop": facts["stop"],
-            "next_decision": "RECONCILE_ORIGINAL_REPORT"}}
+        if getattr(error, "known_result", None) is None:
+            result = {"effect_evidence": {"delivery": facts["effect"], "attempt_stop": facts["stop"],
+                "next_decision": "RECONCILE_ORIGINAL_REPORT"}}
+            if accounting_unconfirmed:
+                result["task_accounting"] = "UNCONFIRMED"
+            error.known_result = result
 
     def _report_preview(self, *, approved=None, _observation=None):
         retained = self.report_record()
@@ -426,8 +430,10 @@ class PersonalReport(PersonalProduct):
                 result = self.reconcile_report(self.report_record())
             except (ADPError, OSError) as error:
                 if refusal is not None:
-                    cause = retain_transport_hazard(refusal, error, fenced=bool(self.service.unconfirmed_contexts()))
+                    fenced = bool(self.service.unconfirmed_contexts())
+                    cause = retain_transport_hazard(refusal, error, fenced=fenced)
                     error.causal = tuple(cause.items())
+                    self.retain_delivery_refusal(error, accounting_unconfirmed=fenced)
                 raise
             if refusal is not None and result['status'] in ('NETWORK_ATTEMPT_STOPPED', 'NETWORK_UNRESOLVED'):
                 result['cause'] = retain_transport_hazard(refusal, tuple(result.get('cause', {}).items()),

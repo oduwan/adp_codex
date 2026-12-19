@@ -60,6 +60,37 @@ def controlled_request_deadline(native, method, route, body, *, seconds, marker,
 
 
 class DiagnosticRetentionTests(unittest.TestCase):
+    def test_required_issue_page_refusal_uses_its_own_coverage(self):
+        from discovery_fixtures import issue, responses
+        from adp.discovery_github import FixtureTransport, Response
+        from adp.personal_publication import read_originals
+        from adp.personal_storage import PersonalBlocked
+        route = '/repos/alpha/product/issues/1'
+        page = route + '/comments?per_page=100&page=1'
+        cause = (('reason', 'REQUEST_DEADLINE_EXHAUSTED'), ('request_ordinal', 2),
+            ('method', 'GET'), ('route_category', 'COMMENT'), ('http_client', 'STARTED'), ('stop_disposition', 'CONFIRMED'))
+        entries = responses([issue(body='Decision: https://github.com/alpha/product/issues/1#issuecomment-99')])
+        entries[page] = Response(0, None, causal=cause)
+        reader = FixtureTransport(entries)
+        with self.assertRaises(PersonalBlocked) as caught:
+            read_originals(reader, 'repo-opaque-A', 'alpha/product', (route,), clock=lambda: 100, request_limit=20)
+        self.assertEqual(caught.exception.reason, 'REQUIRED_ISSUE_OBSERVATION_UNVERIFIED')
+        self.assertEqual(causal_details(caught.exception), causal_details(cause))
+        self.assertEqual(reader.calls, [route, page])
+
+        entries = responses()
+        entries[route + '/timeline?per_page=100&page=1'] = Response(0, None)
+        sub_issues = route + '/sub_issues?per_page=100&page=1'
+        entries[sub_issues] = Response(0, None, causal=(
+            ('reason', 'REQUEST_DEADLINE_EXHAUSTED'), ('request_ordinal', 4), ('route_category', 'ISSUE')))
+        reader = FixtureTransport(entries)
+        with self.assertRaises(PersonalBlocked) as caught:
+            read_originals(reader, 'repo-opaque-A', 'alpha/product', (route,), clock=lambda: 100, request_limit=20)
+        self.assertEqual(caught.exception.reason, 'REQUIRED_ISSUE_OBSERVATION_INCOMPLETE')
+        self.assertIn(':timeline is UNKNOWN', str(caught.exception))
+        self.assertIsNone(caught.exception.causal)
+        self.assertEqual(reader.calls[-2:], [sub_issues, route])
+
     def test_product_stop_uncertainty_keeps_the_original_causal_refusal(self):
         from adp.personal_product import PersonalProduct
         from adp.personal_storage import PersonalBlocked

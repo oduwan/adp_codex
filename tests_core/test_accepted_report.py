@@ -342,12 +342,27 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.assertGreaterEqual(after['charged_ms'], before['charged_ms'])
 
     def test_report_keeps_first_timed_out_native_comment_readback(self):
+        self.report_readback_deadlines(later_stop_unconfirmed=False)
+
+    def test_report_keeps_delivery_and_first_readback_when_later_stop_is_unconfirmed(self):
+        self.report_readback_deadlines(later_stop_unconfirmed=True)
+
+    def report_readback_deadlines(self, *, later_stop_unconfirmed):
+        from adp.execution_ports import UnconfirmedValidation
+        from adp.network_http import validation_stopped
         self.accepted(); f = self.f
         receipt = self.receipt(); accepted_bytes = receipt.read_bytes()
         workers = deepcopy(f.c.workers.records())
         proposal = self.ok('report-preview', status='REPORT_PROPOSED')
         original = f.http.request
         calls, reads, markers, native_receipts = [], [], [], []
+
+        def verify_stop(path, subject, pid):
+            receipt = validation_stopped(path, subject, pid)
+            if later_stop_unconfirmed and len(reads) == 2 and path.name == 'http-stop.json':
+                # The fixture contains the child and withholds confirmation from this caller.
+                raise UnconfirmedValidation('validation:' + subject, str(path.parent))
+            return receipt
 
         def request(method, path, body, **kwargs):
             budget, row = current_budget(), current_request()
@@ -362,7 +377,8 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                 owner = next(o for o in reversed(self.owners) if isinstance(o, PersonalReport))
                 directory = owner.service._request_directory
                 try:
-                    return controlled_request_deadline(native, method, path, body, marker=marker, timeout='http', **kwargs)
+                    with patch('adp.network_http.validation_stopped', verify_stop):
+                        return controlled_request_deadline(native, method, path, body, marker=marker, timeout='http', **kwargs)
                 finally:
                     native_receipts.append(native_request_facts(directory))
             return original(method, path, body, **kwargs)
@@ -377,7 +393,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         terminal = diagnostic['terminal_cause']
         print('REPORT_READBACK_DEADLINE', json.dumps({'calls': calls, 'readbacks': reads, 'terminal': terminal,
             'blocker': result['blockers'][0], 'stops': diagnostic['stop_observations'],
-            'settlement': (result['result'] or {}).get('status'),
+            'settlement': (result['result'] or {}).get('status'), 'later_stop_unconfirmed': later_stop_unconfirmed,
             'accounting': (result['result'] or {}).get('task_accounting'), 'comments': len(f.all_comments),
             'attempt_stop': facts['stop'], 'delivery': facts['effect']}), flush=True)
 
@@ -393,8 +409,11 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
             self.assertGreater(intent['pid'], 0)
             self.assertIs(stop['capture']['cli_started'], True)
         for read in reads:
-            self.assertEqual((read['method'], read['route_category'], read['http_client'], read['stop_disposition']),
-                ('GET', 'COMMENT', 'STARTED', 'CONFIRMED'))
+            self.assertEqual((read['method'], read['route_category'], read['http_stage']),
+                ('GET', 'COMMENT', 'http.supervisor_launched'))
+        confirmed_reads = [first] if later_stop_unconfirmed else reads
+        for read in confirmed_reads:
+            self.assertEqual((read['http_client'], read['stop_disposition']), ('STARTED', 'CONFIRMED'))
             self.assertIn('http.stop_confirmed', [event['stage'] for event in read['events']])
             self.assertIn('REQUEST_DEADLINE_EXHAUSTED', [event.get('reason') for event in read['events']])
         cause = result['blockers'][0]['cause']
@@ -405,10 +424,17 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.assertGreater(cause['operation_remaining_seconds'], 0)
         self.assertLessEqual(cause['request_remaining_seconds'], 0)
         self.assertAlmostEqual(cause['deadline_seconds'], first['deadline_seconds'], places=3)
-        self.assertEqual((result['result']['status'], result['result']['product_acceptance']),
-            ('NETWORK_UNRESOLVED', 'NOT_ACCEPTED'))
         self.assertEqual(result['result']['task_accounting'], 'UNCONFIRMED')
-        self.assertEqual(result['result']['facts'], facts)
+        if later_stop_unconfirmed:
+            self.assertEqual(second['stop_disposition'], 'UNCONFIRMED')
+            self.assertEqual(cause['additional_stop'], 'UNCONFIRMED')
+            self.assertTrue(report.service.unconfirmed_contexts())
+            self.assertEqual(result['result']['effect_evidence'],
+                {'delivery': 'UNKNOWN', 'attempt_stop': 'STOPPED', 'next_decision': 'RECONCILE_ORIGINAL_REPORT'})
+        else:
+            self.assertEqual((result['result']['status'], result['result']['product_acceptance']),
+                ('NETWORK_UNRESOLVED', 'NOT_ACCEPTED'))
+            self.assertEqual(result['result']['facts'], facts)
         self.assertEqual((facts['stop'], facts['effect']), ('STOPPED', 'UNKNOWN'))
         self.assertEqual(action['status'], 'SUBMITTED')
         self.assertIsNone(action['observation'])

@@ -635,11 +635,17 @@ class GitHubDiscoveryAdapter:
                     native = comments_raw if same_issue else self._pages(route + "/comments",
                         label + ":decision:" + comment_number, page_causes=page_causes)
                     matches = [c for c in native if type(c) is dict and str(c.get("id")) == comment_number]
-                    require(len(matches) == 1, "Required referenced native comment identity is unavailable")
+                    coverage = next(c for c in reversed(self._coverage_items)
+                        if c.source.lower() == (API + route + "/comments").lower())
+                    if len(matches) != 1:
+                        error = ADPError("Required referenced native comment identity is unavailable")
+                        if page_causes is not None:
+                            error.causal = page_causes.get(coverage)
+                        raise error
                     raw = matches[0]
                     contract = _comment_contract(route + "/comments", comment_number, raw)
                     source_path = route + "/comments#issuecomment-" + comment_number
-                    complete = next(c.status == "COMPLETE" for c in reversed(self._coverage_items) if c.source.lower() == (API + route + "/comments").lower())
+                    complete = coverage.status == "COMPLETE"
                     self._coverage(label + ":decision-comment:" + digest(reference) + ":contract", source_path,
                         "COMPLETE" if complete else "UNKNOWN", contract, 1,
                         "" if complete else "Required comment read is incomplete")
