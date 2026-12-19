@@ -135,17 +135,21 @@ def _observed_issue_revision(path, item, expected_issue_id):
     """Only attach a semantic revision to an available, bound Issue response."""
     try:
         target = _target(item)
-        if (item["url"].lower() == (API + path).lower() and "pull_request" not in item
-                and (expected_issue_id is None or expected_issue_id == target.issue_id)
-                and type(item.get("title")) is str and "body" in item
-                and (item["body"] is None or type(item["body"]) is str)
-                and item.get("state") in ("open", "closed")
-                and (item.get("state_reason") is None or type(item["state_reason"]) is str)
-                and _author(item) != "UNKNOWN"):
-            return _issue_revision(item)
+        author = _author(item)
+        if (item["url"].lower() != (API + path).lower() or "pull_request" in item
+                or expected_issue_id is not None and expected_issue_id != target.issue_id
+                or item.get("state") not in ("open", "closed") or author == "UNKNOWN"):
+            return None
+        text(item["title"], 1024)
+        text("" if item["body"] is None else item["body"])
+        reason = item.get("state_reason")
+        if reason is not None:
+            string(reason, 128)
+        string(author, 128)
+        string(item.get("updated_at"), 64)
+        return _issue_revision(item)
     except (ADPError, KeyError, TypeError, ValueError):
-        pass
-    return None
+        return None
 
 
 def _document_identity(item):

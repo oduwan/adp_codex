@@ -443,6 +443,7 @@ class DiagnosticRetentionTests(unittest.TestCase):
                                 self.assertIn("independent current GraphQL owner/base/source", str(refused.exception))
                 self.assertEqual(len(native.calls), 7 if evidence == "stable" else 6)
                 self.assertEqual(len(queries), 2)
+                self.assertTrue(queries[0][1]["query"].startswith("query "))
                 self.assertEqual(queries[0], queries[1])
                 state = Path(root)
                 _retain_measurements(SimpleNamespace(state=state), capture, 1, command="advance")
@@ -489,12 +490,12 @@ class DiagnosticRetentionTests(unittest.TestCase):
 
         route = "/repos/alpha/product/issues/1"
         for transport in (FixtureTransport, Decorated):
-            for change in ("stable", "title", "foreign", "replaced", "missing", "invalid"):
+            for change in ("stable", "title", "foreign", "replaced", "missing", "invalid", "overlong_title", "nul_body", "invalid_reason"):
                 with self.subTest(transport=transport.__name__, change=change), TemporaryDirectory() as root:
                     entries = responses()
                     opening = entries[route]
                     closing = opening
-                    headers = (("etag", "PRIVATE_ETAG"),) if change in ("foreign", "replaced", "missing", "invalid") else ()
+                    headers = () if change in ("stable", "title") else (("etag", "PRIVATE_ETAG"),)
                     if change == "title":
                         closing = Response(200, {**opening.body, "title": "PRIVATE_NEW_TITLE"})
                     elif change == "foreign":
@@ -505,6 +506,12 @@ class DiagnosticRetentionTests(unittest.TestCase):
                         closing = Response(404, None, headers)
                     elif change == "invalid":
                         closing = Response(200, {**opening.body, "title": []}, headers)
+                    elif change == "overlong_title":
+                        closing = Response(200, {**opening.body, "title": "é" * 513}, headers)
+                    elif change == "nul_body":
+                        closing = Response(200, {**opening.body, "body": "PRIVATE_BODY\0"}, headers)
+                    elif change == "invalid_reason":
+                        closing = Response(200, {**opening.body, "state_reason": "x" * 129}, headers)
                     entries[route] = (opening, closing)
                     read = transport(entries)
                     with capture_measurements() as capture:
