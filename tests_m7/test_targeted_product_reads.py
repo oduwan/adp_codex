@@ -92,6 +92,9 @@ class TargetedProductReadTests(unittest.TestCase):
         self.assertEqual({row["request_kind"] for row in rows}, {"GRAPHQL_QUERY"})
         self.assertEqual(rows[0]["target"], rows[1]["target"])
         self.assertNotEqual(rows[1]["target"], rows[2]["target"])
+        self.assertEqual(rows[0]["version_basis"], "REF_OID")
+        self.assertEqual(rows[0]["observed_version"], rows[1]["observed_version"])
+        self.assertNotIn("observed_version", rows[2])
         for permission in ("READ", None):
             f.permission = permission
             with self.assertRaises(ADPError):product_refs(f.service, "refs/heads/trunk")
@@ -104,13 +107,31 @@ class TargetedProductReadTests(unittest.TestCase):
         with self.assertRaises(ADPError):product_refs(f.service, "refs/heads/trunk")
 
     def test_known_refs_refuse_repository_oid_and_object_type_drift(self):
+        import json
+        from adp.network_http import Response as NativeResponse
+        from adp.runtime_limits import capture_measurements
+
         for field, value in (("name", "wrong"), ("prefix", "refs/tags/"),
-                             ("target", {"oid": HEAD, "__typename": "Tag"}), ("target", {"oid": "bad", "__typename": "Commit"})):
-            f = Native();original = f.service._repository
-            def changed(*a):
-                row = original(*a);row["ref"][field] = value;return row
-            with patch.object(f.service, "_repository", side_effect=changed), self.subTest(field=field), self.assertRaises(ADPError):
-                product_refs(f.service, "refs/heads/trunk")
+                             ("target", {"oid": HEAD, "__typename": "Tag"}), ("target", {"oid": "bad", "__typename": "Commit"}),
+                             ("repository", "another/project")):
+            f = Native()
+            original = f.request
+
+            def changed(*args, **kwargs):
+                response = original(*args, **kwargs)
+                raw = json.loads(response.body)
+                if field == "repository":
+                    raw["data"]["node"]["nameWithOwner"] = value
+                else:
+                    raw["data"]["node"]["ref"][field] = value
+                return NativeResponse(response.status, json.dumps(raw).encode())
+
+            with patch.object(f, "request", side_effect=changed), self.subTest(field=field), capture_measurements() as measured:
+                with self.assertRaises(ADPError):
+                    product_refs(f.service, "refs/heads/trunk")
+            row, = measured["rows"][0]["requests"]
+            self.assertNotIn("observed_version", row)
+
     def test_publication_operands_are_the_selected_task_only(self):
         p = PersonalPublication.__new__(PersonalPublication)
         p.target = SimpleNamespace(api="/repos/owned/project")

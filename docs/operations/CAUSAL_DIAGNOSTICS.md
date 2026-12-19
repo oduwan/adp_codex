@@ -235,8 +235,10 @@ observation for the stated boundary.
 Target and page identifiers compare operands within one invocation. A random
 in-memory key and repository namespace scope the opaque values. Tokens change
 on a new invocation and do not grant reuse. REST filters and GraphQL operands
-distinguish reads on the same route. A response version, an owner-labelled check
-purpose and finality are separate from target identity. Client entry follows
+distinguish reads on the same route. A response version, an owner-labelled check purpose and finality are separate
+from target identity. A native JSON envelope can be valid while the returned
+object fails binding to the requested target. Ref versions require the
+expected repository and exact ref in the response. Client entry follows
 positive native evidence at the HTTP call boundary. An authenticated child
 launch or a stopped child alone leaves client entry unknown. A response
 observed by the native child can still fail validation. No timestamp or

@@ -13,7 +13,7 @@ import time
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from .config import Config, load_json, remote_identity, safe_path
 from .discovery_schema import digest
@@ -24,7 +24,7 @@ from .execution_types import ExternalObservation
 from .git import value
 from .guard_types import data
 from .network_http import HTTPTransport, NetworkTransportError, RequestNotLaunched, UPDATE_REFS_MUTATION
-from .network_objects import closure, oid
+from .network_objects import OID, closure, oid
 from .policy import PolicyProvider
 from .policy_adapters import GitPolicyAdapter
 from .policy_schema import branch
@@ -582,28 +582,29 @@ class GitHubCAS:
         observation_stage("response.decoded")
         budget.check_request(deadline)
         reached("response.validated")
-        self._observe_version(path, value)
+        if budget.measurement is not None:
+            self._observe_version(path, value)
         return value
 
-    @staticmethod
-    def _observe_version(path, value):
-        if type(value) is not dict:
+    def _observe_version(self, path, value):
+        if type(value) is not dict or type(path) is not str or not path.startswith(self.target.api + "/"):
             return
-        if path == "/graphql":
-            data = value.get("data")
-            node = data.get("node") if type(data) is dict else None
-            ref = node.get("ref") if type(node) is dict else None
-            target = ref.get("target") if type(ref) is dict else None
-            if type(target) is dict:
-                observe_version("REF_OID", target.get("oid"))
-        elif path.startswith("/repos/"):
-            route = path.partition("?")[0].split("/", 4)[-1]
-            if route.startswith("git/"):
-                observe_version("OBJECT_SHA", value.get("sha"))
-            elif route.startswith("pulls/") and type(value.get("head")) is dict:
-                observe_version("PR_HEAD_SHA", value["head"].get("sha"))
-            elif route.startswith("branches/") and type(value.get("commit")) is dict:
-                observe_version("REF_OID", value["commit"].get("sha"))
+        route = path.partition("?")[0][len(self.target.api) + 1:]
+        if route.startswith("git/commits/") and value.get("sha") == route.removeprefix("git/commits/"):
+            observe_version("OBJECT_SHA", value["sha"])
+        elif (route.startswith("branches/") and value.get("name") == unquote(route.removeprefix("branches/"))
+                and type(value.get("commit")) is dict):
+            sha = value["commit"].get("sha")
+            if type(sha) is str and OID.fullmatch(sha) and sha != ZERO:
+                observe_version("REF_OID", sha)
+        elif (route.startswith("pulls/") and type(value.get("number")) is int
+                and str(value["number"]) == route.removeprefix("pulls/") and type(value.get("head")) is dict):
+            base = value.get("base")
+            repo = base.get("repo") if type(base) is dict else None
+            sha = value["head"].get("sha")
+            if (type(repo) is dict and (repo.get("id"), repo.get("node_id")) == (self.target.database_id, self.target.node_id)
+                    and type(sha) is str and OID.fullmatch(sha) and sha != ZERO):
+                observe_version("PR_HEAD_SHA", sha)
 
     @staticmethod
     def _response(response, *, missing=False):
@@ -623,7 +624,9 @@ class GitHubCAS:
         return wrapped["value"]
 
     def _repository(self, query, variables):
-        raw = self.request("POST", "/graphql", {"query": query, "variables": {"id": self.target.node_id, **variables}})
+        evidence = {}
+        raw = self.request("POST", "/graphql", {"query": query, "variables": {"id": self.target.node_id, **variables}},
+            _evidence=evidence)
         require(type(raw) is dict and not raw.get("errors") and type(raw.get("data")) is dict,
                 "UNKNOWN: incomplete GraphQL repository observation")
         repo = raw["data"].get("node")
@@ -631,6 +634,14 @@ class GitHubCAS:
                 and (repo.get("id"), repo.get("databaseId"), repo.get("nameWithOwner"))
                 == (self.target.node_id, self.target.database_id, self.target.owner + "/" + self.target.name),
                 "UNKNOWN: canonical GitHub repository binding changed")
+        if "row" in evidence:
+            ref = repo.get("ref")
+            if (type(ref) is dict and type(ref.get("prefix")) is str and type(ref.get("name")) is str
+                    and ref["prefix"] + ref["name"] == variables.get("ref") and type(ref.get("target")) is dict):
+                target = ref["target"]
+                sha = target.get("oid")
+                if target.get("__typename") == "Commit" and type(sha) is str and OID.fullmatch(sha) and sha != ZERO:
+                    observe_version("REF_OID", sha, evidence=evidence)
         return repo
 
     @check_observation("REF_INVENTORY")
@@ -728,6 +739,8 @@ class GitHubCAS:
                     "UNSUPPORTED_ATOMIC_REF: provider changed immutable object identity")
             reached("object.acknowledged")
             link_request_stages(evidence, {"object.acknowledged"})
+            if evidence is not None:
+                observe_version("OBJECT_SHA", response["sha"], evidence=evidence)
             if retained is not None:
                 retained = self._effect_record()
                 retained['objects'].append(item.oid)

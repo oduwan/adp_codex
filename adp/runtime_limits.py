@@ -805,11 +805,14 @@ def link_request_stages(evidence, stages):
             _measurement_error(capture)
 
 
-def observe_version(kind, value):
+def observe_version(kind, value, *, evidence=None):
     """Project a version from a response fact the existing owner already has."""
-    budget, row = current_budget(), current_request()
-    if row is not None and budget.measurement is not None:
-        capture = budget.measurement
+    if evidence is None:
+        budget, row = current_budget(), current_request()
+        capture = budget.measurement if budget is not None else None
+    else:
+        row, capture = evidence.get("row"), _MEASUREMENTS.get()
+    if row is not None and capture is not None:
         try:
             version = capture["accounting"].version(row.get("target"), kind, value)
             if version is not None:

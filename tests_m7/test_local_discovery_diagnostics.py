@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from adp.network_git import NetworkUncertain
 from adp.personal_cli import STATUSES, _retain_measurements
@@ -93,7 +94,7 @@ class LocalDiscoveryDiagnosticTests(unittest.TestCase):
                 with self.subTest(status=status, parent=parent_name), TemporaryDirectory() as directory:
                     personal = SimpleNamespace(state=Path(directory)); personal.state.chmod(0o700)
                     caught = None
-                    with limits.capture_measurements() as capture:
+                    with patch("time.monotonic", return_value=100), limits.capture_measurements() as capture:
                         try:
                             scope = limits.operation_scope(limits.RuntimeSettings(), name=parent_name) if parent_name else nullcontext()
                             with scope as parent:
@@ -101,7 +102,7 @@ class LocalDiscoveryDiagnosticTests(unittest.TestCase):
                                     actual = limits.current_budget()
                                     if parent is not None:
                                         self.assertIs(actual, parent)
-                                    self.assertLessEqual(actual.end - limits.time.monotonic(), 20)
+                                    self.assertEqual(actual.end - limits.time.monotonic(), 20)
                                     return service.request("GET", "/user")
                                 coordinator.product = SimpleNamespace(service=service, original=original)
                                 try:
