@@ -413,11 +413,14 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             trace.decision = 'preview'
             p = self.ok('advance-preview', *review_only, status='ADVANCE_PROPOSED')
             trace.decision = 'apply'
-            denied, code = self.command('advance', *review_only, '--reviewed', p['approval'],
-                '--authorize-execution')
+            with patch.object(ProductCoordinator, 'status', side_effect=AssertionError('Refusal must not replay status')):
+                denied, code = self.command('advance', *review_only, '--reviewed', p['approval'],
+                    '--authorize-execution')
         self.reopen()
         self.emit('REVIEW_EXHAUSTION', proposals=trace.proposals, transport=len(trace.calls),
-            charged_ms=self.clock()['charged_ms'], refusals=refusals, blockers=denied['blockers'])
+            charged_ms=self.clock()['charged_ms'], refusals=refusals, blockers=denied['blockers'],
+            settled_attempts=[w.get('settled_attempt') for w in (denied['result'] or {}).get('workers', [])
+                if w['role'] == 'product'])
         self.assertEqual((code, denied['status']), (4, 'BLOCKED'), denied)
         self.assertEqual([r['reason'] for r in refusals], ['OPERATION_TIME_EXHAUSTED'])
         self.assertEqual(denied['blockers'][0]['cause'], refusals[0])
@@ -430,6 +433,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         published, = [w for w in denied['result']['workers'] if w['role'] == 'product']
         self.assertEqual(published['settled_attempt'], {k: facts[k] for k in
             ('dispatch', 'stop', 'effect', 'outcome', 'verdict')})
+        self.assertEqual(published['request_id'], failed['request']['id'])
         self.assertIsNone(f.product.record()['review'])
         self.assertIsNone(f.product.record()['execution'][-1]['result'])
         self.assertEqual([w for w in records if w['purpose'] != 'product'], workers)

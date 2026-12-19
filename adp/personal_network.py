@@ -26,7 +26,7 @@ from .execution_ports import UnconfirmedValidation
 from .personal_network_child import context, head_inventory, validate_personal
 from .schema import decode, fields, require
 from .github_rules import checked, retained_error
-from .runtime_limits import (AuthorizationPredicate, BudgetRefusal, causal_details, reached, request_allowance,
+from .runtime_limits import (AuthorizationPredicate, BudgetRefusal, causal_details, current_request, reached, request_allowance,
     request_remaining, settings_for, http_request, authorization_require)
 from .personal_storage import PersonalBlocked
 from .personal_rules import PERSONAL_REF_QUERY
@@ -118,7 +118,17 @@ class PersonalGitHubTransport:
             payload = json.dumps({"kind": "credential", "context": actor}, separators=(",", ":")).encode()
             environment = {name: os.environ[name] for name in ("LANG", "LC_ALL", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR") if name in os.environ}
             remaining = request_remaining(deadline, no_transport=True)
-            reply = decode(supervised_output(payload, remaining, child="personal_network_child.py", environment=environment, role="credential"), 16384)
+            try:
+                output = supervised_output(payload, remaining, child="personal_network_child.py", environment=environment, role="credential")
+            except (BudgetRefusal, NetworkTransportError) as error:
+                row = current_request()
+                if (error.reason == "REQUEST_DEADLINE_EXHAUSTED" and row is not None
+                        and error.request_ordinal == row["ordinal"]
+                        and any(event["stage"] == "credential.stop_confirmed" for event in row["events"])):
+                    # This live call ended before entering HTTP supervision.
+                    row["http_client"] = "NOT_STARTED"
+                raise
+            reply = decode(output, 16384)
             fields(reply, "context token version")
             token = reply["token"]
             require(reply["context"] == actor and type(token) is str and 0 < len(token) <= 4096

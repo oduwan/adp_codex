@@ -117,6 +117,12 @@ expires. ADP checks it before allocation and again at Worker admission and
 dispatch. If authority expires after allocation, ADP settles the attempt
 with its factual nonlaunch and preserves the prior verdict.
 
+A REVIEW dispatch refusal that settles its Product Worker before launch
+includes the Worker request and its verified `settled_attempt` alongside the
+refusal. It records `NOT_DISPATCHED`, `NOT_STARTED`, `NONE` and `NOTRUN`
+with a null verdict. The failed assignment remains incomplete and the original
+recovery requirements still apply.
+
 If the cumulative task allowance is exhausted, a separately approved
 `task-time-preview` and `reset-task-time --reviewed TOKEN --authorize-memory-write`
 can renew the stopped task clock. Obtain a fresh REVIEW decision afterwards.

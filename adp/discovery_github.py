@@ -520,16 +520,16 @@ class GitHubDiscoveryAdapter:
         self._coverage(name, path, "COMPLETE", response.body, 1)
         return response.body
 
-    def _pages(self, path, name, query=""):
+    def _pages(self, path, name, query="", *, page_causes=None):
         obtained = []
-        items = self._read_pages(path, name, query, _obtained=obtained)
+        items = self._read_pages(path, name, query, _obtained=obtained, page_causes=page_causes)
         complete = self._coverage_items[-1].status == "COMPLETE"
         # Observe each obtained payload once, including rows refused by the
         # returned inventory's existing bounds. Discarding is not a new read.
         self._observe_payload(path, obtained, complete=complete)
         return items
 
-    def _read_pages(self, path, name, query="", *, _obtained):
+    def _read_pages(self, path, name, query="", *, _obtained, page_causes):
         items, page = [], 1
         seen = set()
         while page <= self.max_pages:
@@ -538,6 +538,8 @@ class GitHubDiscoveryAdapter:
             if response.status != 200 or type(response.body) is not list:
                 status, detail = self._failure(response)
                 self._coverage(name, path, status if not items else "PARTIAL", items, page - 1, detail, response)
+                if page_causes is not None and response.causal is not None:
+                    page_causes[self._coverage_items[-1]] = response.causal
                 return items
             batch = response.body
             _obtained.extend(batch)
@@ -587,7 +589,7 @@ class GitHubDiscoveryAdapter:
         require(match and match[1].lower() == self.name.lower(), "Selected Git remote does not identify the requested GitHub repository")
         return cfg.identity, value(cfg.root, "symbolic-ref", "--quiet", "HEAD"), value(cfg.root, "rev-parse", "HEAD")
 
-    def _issue(self, row, repo, *, context=True, required_cause=False):
+    def _issue(self, row, repo, *, context=True, required_cause=False, page_causes=None):
         """One native Issue, using the same complete paging and stability checks."""
         initial = row
         prefix = "/repos/" + self.name
@@ -604,7 +606,7 @@ class GitHubDiscoveryAdapter:
             own_comments = any(r.startswith(repo.url + "/issues/" + str(number) + "#issuecomment-") for r in governing_references(body))
             comments_loaded = not scoped or own_comments
             if comments_loaded:
-                comments_raw = self._pages(base + "/comments", label + ":comments")
+                comments_raw = self._pages(base + "/comments", label + ":comments", page_causes=page_causes)
             else:
                 comments_raw = []
                 self._coverage(label + ":comments", base + "/comments", "NOTRUN", None, 0, "Non-governing discussion is outside this decision")
@@ -628,9 +630,10 @@ class GitHubDiscoveryAdapter:
                     same_issue = name.lower() == repo.name.lower() and int(issue_number) == number
                     if same_issue and not comments_loaded:
                         self._coverage_items = [c for c in self._coverage_items if c.name != label + ":comments"]
-                        comments_raw = self._pages(base + "/comments", label + ":comments")
+                        comments_raw = self._pages(base + "/comments", label + ":comments", page_causes=page_causes)
                         comments_loaded = True
-                    native = comments_raw if same_issue else self._pages(route + "/comments", label + ":decision:" + comment_number)
+                    native = comments_raw if same_issue else self._pages(route + "/comments",
+                        label + ":decision:" + comment_number, page_causes=page_causes)
                     matches = [c for c in native if type(c) is dict and str(c.get("id")) == comment_number]
                     require(len(matches) == 1, "Required referenced native comment identity is unavailable")
                     raw = matches[0]
@@ -654,9 +657,9 @@ class GitHubDiscoveryAdapter:
                     found = Text(document["id"], document["body"], document["author"], raw["updated_at"], reference)
                 comments = tuple(c for c in comments if c.id != found.id and c.source != reference) + (found,)
                 pending.extend(governing_references(found.body))
-            timeline = self._pages(base + "/timeline", label + ":timeline")
-            dependencies = self._pages(base + "/dependencies/blocked_by", label + ":blocked_by")
-            children = self._pages(base + "/sub_issues", label + ":sub_issues")
+            timeline = self._pages(base + "/timeline", label + ":timeline", page_causes=page_causes)
+            dependencies = self._pages(base + "/dependencies/blocked_by", label + ":blocked_by", page_causes=page_causes)
+            children = self._pages(base + "/sub_issues", label + ":sub_issues", page_causes=page_causes)
             relations = [Relation("BLOCKED_BY", _target(dep), "NATIVE", API + base + "/dependencies/blocked_by") for dep in dependencies]
             relations.extend(Relation("SUB_ISSUE", _target(child), "NATIVE", API + base + "/sub_issues") for child in children)
             notices = []

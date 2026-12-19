@@ -41,6 +41,14 @@ a count or promote a cached result. Native read uncertainty also participates
 in existing quiescence/task-clock and personal lost-check-delivery gates. There
 is no per-GET canonical transaction or new history ledger.
 
+A required Issue page that leaves coverage incomplete retains the causal
+details of that rejected page. Optional discovery continues to record partial
+coverage. When a live credential child reaches its request deadline and its
+stop is confirmed before HTTP supervision, the diagnostic records
+`http_client: NOT_STARTED`. A credential receipt alone after restart still
+leaves HTTP launch uncertain. The diagnostic field grants no authority to
+clear a stop fence or retry the request.
+
 Their absolute complete-response deadline includes startup/body collection;
 termination/reaping uses the existing finite cleanup boundary. Typed unknown stop
 propagates through discovery hydration and CI observation without a follow-up read

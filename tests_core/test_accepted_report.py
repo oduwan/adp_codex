@@ -14,14 +14,17 @@ sys.path.extend((str(Path(__file__).resolve().parents[1] / 'tests'),
 from adp.codex_runtime import CodexExecRuntime
 from adp.discovery_schema import digest
 from adp.errors import ADPError
+from adp.network_http import native_request_facts
 from adp.personal_product import PersonalProduct
-from adp.personal_report import PersonalReport
+from adp.personal_report import PersonalReport, PersonalReportTransport
 from adp.personal_runner import PersonalCoordinator
 from adp.personal_track import PersonalTrack
 from adp.personal_workers import PersonalWorkers
+from adp.runtime_limits import current_budget, current_request
 from adp.schema import key
 from network_fixtures import gv
 from test_general_effect_corrections import nonlaunch
+from test_personal_hotfix_diagnostics import controlled_request_deadline
 from test_personal_hotfix_lifecycle import LifecycleCLI
 
 
@@ -337,6 +340,88 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         after = self.clock()
         self.assertEqual((after['allowance_ms'], after.get('reset')), (before['allowance_ms'], before.get('reset')))
         self.assertGreaterEqual(after['charged_ms'], before['charged_ms'])
+
+    def test_report_keeps_first_timed_out_native_comment_readback(self):
+        self.accepted(); f = self.f
+        receipt = self.receipt(); accepted_bytes = receipt.read_bytes()
+        workers = deepcopy(f.c.workers.records())
+        proposal = self.ok('report-preview', status='REPORT_PROPOSED')
+        original = f.http.request
+        calls, reads, markers, native_receipts = [], [], [], []
+
+        def request(method, path, body, **kwargs):
+            budget, row = current_budget(), current_request()
+            calls.append((method, path, row['ordinal']))
+            if method == 'GET' and path.startswith(f.prefix + '/issues/comments/'):
+                comment, = f.all_comments
+                self.assertEqual(path, f.prefix + '/issues/comments/' + str(comment['id']))
+                self.assertLess(budget.started + row['deadline_seconds'], budget.end)
+                marker = f.base / ('offline-comment-read-' + str(row['ordinal']))
+                reads.append(row); markers.append(marker)
+                native = PersonalReportTransport(f.product.target, runtime_settings=f.http.runtime_settings)
+                owner = next(o for o in reversed(self.owners) if isinstance(o, PersonalReport))
+                directory = owner.service._request_directory
+                try:
+                    return controlled_request_deadline(native, method, path, body, marker=marker, timeout='http', **kwargs)
+                finally:
+                    native_receipts.append(native_request_facts(directory))
+            return original(method, path, body, **kwargs)
+
+        with self.forbid_requalification(), patch.object(f.http, 'request', request):
+            result, code = self.command('report', '--reviewed', proposal['approval'], '--authorize-report', *self.effect)
+        report = PersonalReport(f.c, transport=f.http)
+        row = report.report_record()
+        action = report.journal.effect_row(row['action'])
+        facts = report.journal.effect_prior(row['action'], report.guard)
+        diagnostic = result['runtime_diagnostics']['last_operation']
+        terminal = diagnostic['terminal_cause']
+        print('REPORT_READBACK_DEADLINE', json.dumps({'calls': calls, 'readbacks': reads, 'terminal': terminal,
+            'blocker': result['blockers'][0], 'stops': diagnostic['stop_observations'],
+            'settlement': (result['result'] or {}).get('status'),
+            'accounting': (result['result'] or {}).get('task_accounting'), 'comments': len(f.all_comments),
+            'attempt_stop': facts['stop'], 'delivery': facts['effect']}), flush=True)
+
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+        self.assertEqual([m for m, _, _ in calls], ['GET', 'POST', 'GET', 'GET'])
+        self.assertEqual(len(f.all_comments), 1)
+        first, second = reads
+        self.assertLess(calls[1][2], first['ordinal'])
+        self.assertLess(first['ordinal'], second['ordinal'])
+        self.assertTrue(all(marker.is_file() for marker in markers))
+        self.assertEqual(len(native_receipts), 2)
+        for intent, stop in native_receipts:
+            self.assertGreater(intent['pid'], 0)
+            self.assertIs(stop['capture']['cli_started'], True)
+        for read in reads:
+            self.assertEqual((read['method'], read['route_category'], read['http_client'], read['stop_disposition']),
+                ('GET', 'COMMENT', 'STARTED', 'CONFIRMED'))
+            self.assertIn('http.stop_confirmed', [event['stage'] for event in read['events']])
+            self.assertIn('REQUEST_DEADLINE_EXHAUSTED', [event.get('reason') for event in read['events']])
+        cause = result['blockers'][0]['cause']
+        self.assertEqual(cause, terminal)
+        self.assertEqual((cause['reason'], cause['request_ordinal'], cause['method'], cause['route_category'],
+            cause['http_client'], cause['stop_disposition']),
+            ('REQUEST_DEADLINE_EXHAUSTED', first['ordinal'], 'GET', 'COMMENT', 'STARTED', 'CONFIRMED'))
+        self.assertGreater(cause['operation_remaining_seconds'], 0)
+        self.assertLessEqual(cause['request_remaining_seconds'], 0)
+        self.assertAlmostEqual(cause['deadline_seconds'], first['deadline_seconds'], places=3)
+        self.assertEqual((result['result']['status'], result['result']['product_acceptance']),
+            ('NETWORK_UNRESOLVED', 'NOT_ACCEPTED'))
+        self.assertEqual(result['result']['task_accounting'], 'UNCONFIRMED')
+        self.assertEqual(result['result']['facts'], facts)
+        self.assertEqual((facts['stop'], facts['effect']), ('STOPPED', 'UNKNOWN'))
+        self.assertEqual(action['status'], 'SUBMITTED')
+        self.assertIsNone(action['observation'])
+        self.assertEqual((row['observation'], row['comment'], row['after']), (None, None, None))
+        self.assertEqual(receipt.read_bytes(), accepted_bytes)
+        self.assertEqual(f.c.workers.records(), workers)
+        self.assertNotIn('PRIVATE_FIXTURE_CREDENTIAL', json.dumps(result))
+        f.synchronize(f.all_pulls[0]['merge_commit_sha'])
+        blocked, code = self.command('next-preview', '--next-issue', '2', '--path', 'product',
+            '--feature-branch', 'work/issue-2', '--no-github-ci', '--seconds', '1800')
+        self.assertEqual((code, blocked['approval']), (4, None))
+        self.assertEqual(report.journal.effect_row(row['action']), action)
+        self.assertEqual(len(f.all_comments), 1)
 
     def test_exhausted_allowance_retains_factual_failure_without_new_admission(self):
         from adp.execution_memory import invocation_lock

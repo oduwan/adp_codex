@@ -892,6 +892,21 @@ class PersonalWorkers:
         self.c.memory._write_git("merge-base", "--is-ancestor", checkpoint, current["checkpoint"])
         return True
 
+    @staticmethod
+    def settled_attempt(row):
+        return {name: row["attempt"]["facts"][name] for name in
+            ("dispatch", "stop", "effect", "outcome", "verdict")}
+
+    def settle_dispatch_refusal(self, row, error):
+        from .runtime_limits import causal_details
+        self.settle_failure(row)
+        if (row["purpose"] == "product" and row["attempt"]["facts"]["dispatch"] == "NOT_DISPATCHED"
+                and getattr(error, "known_result", None) is None and causal_details(error) is not None):
+            # The owning call just authenticated and persisted this settlement.
+            error.known_result = {"workers": [{"role": row["purpose"], "phase": row["phase"],
+                "request_id": row["request"]["id"], "settled_attempt": self.settled_attempt(row),
+                "permission_to_continue": "NOT_GRANTED_BY_RESULT"}]}
+
     def role_usage(self, records=None, *, _observed=None, _historical=False):
         """Project existing attempts into semantic role usage; never refund an attempt."""
         usage = {limit: 0 for _, limit in ROLES.values()}
@@ -1194,8 +1209,8 @@ class PersonalWorkers:
                         self.c.authorize_worker(row)
                     else:
                         self.c.authorize_worker(row, _dispatch_fence=_dispatch_fence)
-                except ADPError:
-                    if "attempt" in row:self.settle_failure(row)
+                except ADPError as error:
+                    if "attempt" in row:self.settle_dispatch_refusal(row, error)
                     else:self.retire(row)
                     raise
                 prepared = None
@@ -1214,8 +1229,8 @@ class PersonalWorkers:
                 if _dispatch_fence is not None:
                     try:
                         _dispatch_fence(row)
-                    except ADPError:
-                        self.settle_failure(row)
+                    except ADPError as error:
+                        self.settle_dispatch_refusal(row, error)
                         raise
                 row["phase"] = "SUBMITTED"
                 self.save(row)

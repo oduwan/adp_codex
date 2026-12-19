@@ -461,8 +461,15 @@ class PersonalReport(PersonalProduct):
                     observed, comment = self.observed_report(row, on_observation=self.retain_report)
                 except ADPError as error:
                     if 'effect' in action:
-                        result = self.stopped_network(row)
                         cause = causal_details(error)
+                        try:
+                            result = self.stopped_network(row)
+                        except (ADPError, OSError) as settlement_error:
+                            if cause is not None and cause["reason"] != "UNKNOWN":
+                                details = retain_transport_hazard(cause, settlement_error,
+                                    fenced=bool(self.service.unconfirmed_contexts()))
+                                settlement_error.causal = tuple(details.items())
+                            raise
                         if cause is not None:
                             result['cause'] = cause
                         return result

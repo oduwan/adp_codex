@@ -478,7 +478,7 @@ class ProductCoordinator(PersonalCoordinator):
                 self.retain_effect_refusal(error, result.get("result"))
             if callable(getattr(getattr(self, 'product', None), 'accepted_result', None)):
                 raise  # REPORT failure is not a request to replay product/Worker status.
-            if causal_details(error) is not None:
+            if getattr(error, "known_result", None) is not None or causal_details(error) is not None:
                 raise  # The current refusal already has evidence. Status is a separate observation.
             try:
                 error.known_result = self.status()

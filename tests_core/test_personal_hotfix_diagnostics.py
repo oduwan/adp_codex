@@ -23,6 +23,42 @@ from test_personal_hotfix_lifecycle import LifecycleCLI
 import test_lifecycle_consumers as consumers
 
 
+def controlled_request_deadline(native, method, route, body, *, seconds, marker, timeout):
+    """Run the actual native supervisor with a finite, local credential/HTTP fixture."""
+    budget, row = current_budget(), current_request()
+    deadline = budget.started + row['deadline_seconds']
+    native.bind_repository(native.target.node_id, native.target.database_id)
+    actor = {'fixture': 'controlled actor'}
+    reply = json.dumps(dict(context=actor, token='PRIVATE_FIXTURE_CREDENTIAL', version='2.0.0')).encode()
+    credential_script = 'import sys;sys.stdin.buffer.read();sys.stdout.buffer.write(' + repr(reply) + ')'
+    stalled = ('import sys,time;from pathlib import Path;sys.stdin.buffer.read();'
+               'Path(sys.argv[1]).touch();time.sleep(20)')
+    credential = native._credential
+    actual_clock = time.monotonic
+    offset = 0
+
+    def authorize(seconds):
+        nonlocal offset
+        token = credential(seconds)
+        if timeout == 'after_credential':
+            offset = deadline - actual_clock() + .001
+        return token
+
+    def child(filename):
+        if filename == 'personal_network_child.py':
+            args = (stalled, str(marker.with_suffix('.credential'))) if timeout == 'credential' else (credential_script,)
+        else:
+            args = (stalled, str(marker))
+        return (sys.executable, '-I', '-B', '-c', *args)
+
+    with (patch.object(native, '_actor', return_value=actor),
+          patch.object(native, '_credential', authorize),
+          patch('adp.personal_network._supported', return_value=True),
+          patch('adp.network_http._child_argv', side_effect=child),
+          patch('time.monotonic', side_effect=lambda: actual_clock() + offset)):
+        return native.request(method, route, body, seconds=seconds)
+
+
 class DiagnosticRetentionTests(unittest.TestCase):
     def test_product_stop_uncertainty_keeps_the_original_causal_refusal(self):
         from adp.personal_product import PersonalProduct
@@ -240,71 +276,72 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
         return self.command('publish', '--reviewed', approval, '--authorize-publication',
             '--assume-administrative-quiescence', '--confirm-project-publication-rules')
 
-    def issue_deadline(self, *, launched, composed=False):
+    def issue_deadline(self, *, launched, composed=False, timeline=False, credential_timeout=False):
         from adp.network_http import native_request_facts
         from adp.personal_product_http import PersonalProductTransport
         approval = self.prepare()
         f = self.f
-        path = f.prefix + '/issues/1'
+        issue_path = f.prefix + '/issues/1'
+        path = issue_path + '/timeline?per_page=100&page=1' if timeline else issue_path
         original = f.http.request
         launched_file = f.base / 'offline-http-started'
-        http_script = ('import sys,time;from pathlib import Path;sys.stdin.buffer.read();'
-                       'Path(sys.argv[1]).touch();time.sleep(20)')
-        actor = {'fixture': 'controlled actor'}
-        reply = json.dumps(dict(context=actor, token='PRIVATE_FIXTURE_CREDENTIAL', version='2.0.0')).encode()
-        credential_script = 'import sys;sys.stdin.buffer.read();sys.stdout.buffer.write(' + repr(reply) + ')'
-        hits = []
+        hits, dispatch_calls = [], []
 
         def request(method, route, body, **kwargs):
             owner = next((o for o in self.owners if getattr(o, '_dispatching', False)), None)
-            if owner is None or (method, route) != ('GET', path):
+            if owner is None:
                 return original(method, route, body, **kwargs)
+            if (method, route) != ('GET', path):
+                reply = original(method, route, body, **kwargs)
+                dispatch_calls.append((method, route, reply.status))
+                return reply
             budget, row = current_budget(), current_request()
             deadline = budget.started + row['deadline_seconds']
             self.assertLess(deadline, budget.end)
             self.assertEqual(f.http.server.mutations, [])
-            hits.append((owner, row['ordinal'], owner.service._request_directory))
+            if timeline:
+                self.assertIn(('GET', issue_path, 200), dispatch_calls)
+            dispatch_calls.append((method, route, None))
+            directory = owner.service._request_directory
             native = PersonalProductTransport(owner.target, runtime_settings=f.http.runtime_settings)
-            native.bind_repository(owner.target.node_id, owner.target.database_id)
-            credential = native._credential
-            actual_clock = time.monotonic
-            offset = 0
-
-            def authorize(seconds):
-                nonlocal offset
-                token = credential(seconds)  # Actual stopped synthetic credential child.
-                if not launched:
-                    offset = deadline - actual_clock() + .001
-                return token
-
-            def child(filename):
-                args = (credential_script,) if filename == 'personal_network_child.py' else (http_script, str(launched_file))
-                return (sys.executable, '-I', '-B', '-c', *args)
-
-            with (patch.object(native, '_actor', return_value=actor),
-                  patch.object(native, '_credential', authorize),
-                  patch('adp.personal_network._supported', return_value=True),
-                  patch('adp.network_http._child_argv', side_effect=child),
-                  patch('time.monotonic', side_effect=lambda: actual_clock() + offset)):
-                return native.request(method, route, body, **kwargs)
+            timeout = 'credential' if credential_timeout else 'http' if launched else 'after_credential'
+            try:
+                return controlled_request_deadline(native, method, route, body, marker=launched_file, timeout=timeout, **kwargs)
+            finally:
+                # The next successful Issue read may replace this nonfinal native slot.
+                hits.append((owner, row, native_request_facts(directory, 'credential')[1], native_request_facts(directory)))
 
         workers = deepcopy(f.c.workers.records())
         with patch.object(f.http, 'request', request):
             result, code = self.push(approval, composed=composed)
         self.assertEqual(len(hits), 1, (result, self.rejections[-3:]))
-        owner, ordinal, directory = hits[0]
+        owner, request_row, credential_stop, (http, stop) = hits[0]
+        diagnostic = result['runtime_diagnostics']['last_operation']
+        row = owner.record()
+        facts = owner.journal.effect_prior(row['action_id'], owner.guard)
+        print('PUSH_DEADLINE', json.dumps({'timeline': timeline, 'credential_timeout': credential_timeout,
+            'calls': dispatch_calls, 'request': request_row, 'terminal': diagnostic['terminal_cause'],
+            'request_attempts': diagnostic['request_attempts'], 'stops': diagnostic['stop_observations'],
+            'blocker': result['blockers'][0], 'evidence': (result['result'] or {}).get('effect_evidence'),
+            'attempt_stop': facts['stop'], 'ref_effect': facts['effect']}), flush=True)
         self.assertEqual(code, 4)
-        self.assertEqual(result['blockers'][0]['code'], 'REQUEST_DEADLINE_EXHAUSTED')
+        expected = 'REQUIRED_ISSUE_OBSERVATION_INCOMPLETE' if timeline else 'REQUEST_DEADLINE_EXHAUSTED'
+        self.assertEqual(result['blockers'][0]['code'], expected)
+        if timeline:
+            self.assertIn(':timeline is UNKNOWN', result['blockers'][0]['action'])
         cause = result['blockers'][0]['cause']
-        self.assertEqual((cause['request_ordinal'], cause['method'], cause['route_category']), (ordinal, 'GET', 'ISSUE'))
+        self.assertEqual(cause, diagnostic['terminal_cause'])
+        self.assertEqual((cause['reason'], cause['request_ordinal'], cause['method'], cause['route_category']),
+            ('REQUEST_DEADLINE_EXHAUSTED', request_row['ordinal'], 'GET', 'ISSUE'))
+        credential_stage = 'credential.supervisor_launched' if credential_timeout else 'credential.response_validated'
         self.assertEqual((cause['registration'], cause['credential_stage'], cause['stop_disposition'], cause['response']),
-            ('REGISTERED', 'credential.response_validated', 'CONFIRMED', 'UNKNOWN'))
+            ('REGISTERED', credential_stage, 'CONFIRMED', 'UNKNOWN'))
         self.assertLessEqual(cause['request_remaining_seconds'], 0)
         self.assertGreater(cause['operation_remaining_seconds'], 0)
         self.assertNotIn('PRIVATE_FIXTURE_CREDENTIAL', json.dumps(result))
-        self.assertIsNotNone(native_request_facts(directory, 'credential')[1])
-        http, stop = native_request_facts(directory)
+        self.assertIsNotNone(credential_stop)
         self.assertEqual(launched_file.exists(), launched)
+        self.assertEqual(launched_file.with_suffix('.credential').exists(), credential_timeout)
         self.assertEqual(cause['http_client'], 'STARTED' if launched else 'NOT_STARTED')
         if launched:
             self.assertEqual(cause['http_stage'], 'http.supervisor_launched')
@@ -312,12 +349,16 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
             self.assertGreater(http['pid'], 0)
         else:
             self.assertEqual((http, stop), (None, None))
+            self.assertEqual(cause['http_stage'], 'UNKNOWN')
         self.assertFalse(owner.service.unconfirmed_contexts())
-        row = owner.record()
-        facts = owner.journal.effect_prior(row['action_id'], owner.guard)
         self.assertEqual((facts['stop'], facts['effect']), ('STOPPED', 'ABSENT'))
-        self.assertEqual(result['result']['effect_evidence']['acknowledged_objects'], 0)
-        self.assertEqual(owner.service._effect_record(row['action_id'])['objects'], [])
+        evidence = result['result']['effect_evidence']
+        self.assertEqual((evidence['acknowledged_objects'], evidence['attempt_stop'], evidence['ref_effect']),
+            (0, 'STOPPED', 'ABSENT'))
+        native_effect = owner.service._effect_record(row['action_id'])
+        self.assertEqual(native_effect['objects'], [])
+        if credential_timeout:
+            self.assertEqual((native_effect['request']['status'], native_effect['request']['stop_clock']), ('STOPPED', None))
         self.assertNotIn(owner.target.ref, f.http.server.refs())
         self.assertEqual(f.http.server.mutations, [])
         self.assertEqual(f.c.workers.records(), workers)
@@ -329,6 +370,12 @@ class PersonalHotfixDiagnosticsTests(LifecycleCLI, unittest.TestCase):
     def test_advance_push_issue_request_deadline_after_native_http_start(self):
         """The same Issue GET launches under composed PUSH, times out, and supplies a stopped receipt."""
         self.issue_deadline(launched=True, composed=True)
+
+    def test_advance_push_required_issue_timeline_deadline_keeps_page_cause(self):
+        self.issue_deadline(launched=True, composed=True, timeline=True)
+
+    def test_push_credential_deadline_before_http_supervision(self):
+        self.issue_deadline(launched=False, credential_timeout=True)
 
     def test_push_write_deadline_keeps_unconfirmed_stop_and_ref_effect_unknown(self):
         """Lose the exact final CAS response after a real fixture ref mutation."""

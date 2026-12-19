@@ -58,10 +58,11 @@ def read_originals(read, repository_id, name, bases, *, clock, request_limit, _i
     from .discovery_types import Repository
     repo = Repository(repository_id, observer.name, "https://github.com/" + observer.name, None, None, None)
     contracts, primary_prefix, unneeded_comments = {}, None, set()
+    page_causes = {}
     for index, base in enumerate(bases):
         try:
             row = observer._one(base, "original-before:" + str(index), required_cause=True)
-            issue = observer._issue(row, repo, required_cause=True)
+            issue = observer._issue(row, repo, required_cause=True, page_causes=page_causes)
         except ADPError as error:
             if getattr(error, "reason", None) is not None:
                 raise  # Keep actual budget, attributed transport or domain refusal.
@@ -83,7 +84,8 @@ def read_originals(read, repository_id, name, bases, *, clock, request_limit, _i
         and (":metadata:" not in item.name or item.name.rsplit(":", 1)[1] in required_metadata or item.name.startswith(primary_prefix) and item.name.rsplit(":", 1)[1] in required_fields)), None)
     if incomplete is not None:
         raise PersonalBlocked("REQUIRED_ISSUE_OBSERVATION_INCOMPLETE", "Required native observation " + incomplete.name +
-            " is " + incomplete.status + "; resolve pagination, access or relevant drift before dispatch.")
+            " is " + incomplete.status + "; resolve pagination, access or relevant drift before dispatch.",
+            cause=page_causes.get(incomplete))
     if _snapshots is not None:
         from .discovery_types import Snapshot
         _snapshots.append(Snapshot(repo, tuple(_issues), (), tuple(observer._coverage_items), observer._now))
