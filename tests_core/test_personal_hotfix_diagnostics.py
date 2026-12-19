@@ -204,6 +204,7 @@ class DiagnosticRetentionTests(unittest.TestCase):
 
         for reference, path, reply in (
                 (later_comment, other + '/comments?per_page=100&page=1', Response(0, None, causal=tuple(later.items()))),
+                (later_comment, other + '/comments?per_page=100&page=1', Response(200, [])),
                 (governing_issue, other, Response(404, None))):
             with self.subTest(reference=reference):
                 entries = responses([issue(body=f'Decision: {own_comment}\nDecision: {reference}')])

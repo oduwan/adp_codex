@@ -658,7 +658,7 @@ class GitHubDiscoveryAdapter:
                             error = ADPError("Required referenced native comment identity is unavailable")
                             if page_causes is not None:
                                 error.causal = page_causes.get(coverage)
-                            error.required_observation = required_cause and coverage.status != "COMPLETE"
+                            error.required_observation = required_cause and (not matches or coverage.status != "COMPLETE")
                             raise error
                     raw = matches[0]
                     contract = _comment_contract(route + "/comments", comment_number, raw)
