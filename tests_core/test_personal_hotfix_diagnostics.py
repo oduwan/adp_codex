@@ -40,6 +40,16 @@ class DiagnosticRetentionTests(unittest.TestCase):
         self.assertIs(caught.exception.__cause__, cause)
         self.assertEqual(causal_details(caught.exception)['reason'], 'OPERATION_TIME_EXHAUSTED')
 
+        # A later readback can fence the task after the original request stopped.
+        from adp.runtime_limits import retain_transport_hazard
+        first = {"reason": "REQUEST_DEADLINE_EXHAUSTED", "stop_disposition": "CONFIRMED", "request_ordinal": 2}
+        later = (("reason", "TRANSPORT_STOP_UNCONFIRMED"), ("request_ordinal", 3))
+        combined = retain_transport_hazard(first, later, fenced=False)
+        actual = causal_details(tuple(combined.items()))
+        self.assertEqual((actual['reason'], actual['request_ordinal'], actual['stop_disposition'], actual['additional_stop']),
+            ('REQUEST_DEADLINE_EXHAUSTED', 2, 'CONFIRMED', 'UNCONFIRMED'))
+        self.assertNotIn('additional_stop', first)
+
     @staticmethod
     def raise_error(error):
         raise error

@@ -140,14 +140,15 @@ class NativeRequestRecoveryTests(unittest.TestCase):
         """Scoped verification reaches the operation bound without starting an HTTP client."""
         from adp.runtime_limits import BudgetRefusal, causal_details
         self.native_fixture(limit_ms=5000)
-        clock=time.monotonic;offset=[0]
+        now = [self.bound['started_ms'] / 1000 + .001]
         verify=self.service.transport._authority.verify
         def verified(*a,**k):
-            result=verify(*a,**k);offset[0]=6
+            result = verify(*a, **k)
+            now[0] += 6
             return result
         with patch('adp.network_http._supported',return_value=True), \
                 patch.object(self.service.transport._authority,'verify',side_effect=verified), \
-                patch('time.monotonic',side_effect=lambda:clock()+offset[0]), \
+                patch('time.monotonic',side_effect=lambda:now[0]), \
                 patch('adp.network_http.subprocess.Popen',side_effect=AssertionError('Zero HTTP launches')):
             with self.assertRaises(BudgetRefusal) as refused:self.request()
         self.assertEqual(refused.exception.reason,'OPERATION_TIME_EXHAUSTED')

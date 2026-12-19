@@ -534,7 +534,7 @@ def causal_details(value):
         keys = {"reason", "request_ordinal", "last_reached_stage", "http_status", "stop_disposition", "method", "route_category", "clock",
             "deadline_seconds", "elapsed_seconds", "request_remaining_seconds", "operation_remaining_seconds",
             "invariant", "phase", "causal_clock", "expires_at_utc", "registration", "credential_stage",
-            "http_stage", "http_client", "response", "enclosing_stop"}
+            "http_stage", "http_client", "response", "enclosing_stop", "additional_stop"}
         if (type(raw) is not tuple or len(raw) > len(keys) or any(type(p) is not tuple or len(p) != 2 or type(p[0]) is not str for p in raw)
                 or len({p[0] for p in raw}) != len(raw) or any(p[0] not in keys for p in raw)):
             return None
@@ -551,7 +551,8 @@ def causal_details(value):
                 ("registration", ("REGISTERED", "UNKNOWN")),
                 ("credential_stage", CREDENTIAL_STAGES), ("http_stage", HTTP_STAGES),
                 ("http_client", ("STARTED", "NOT_STARTED", "UNKNOWN")),
-                ("response", ("RECEIVED", "VALIDATED", "UNKNOWN")), ("enclosing_stop", ("UNCONFIRMED",))):
+                ("response", ("RECEIVED", "VALIDATED", "UNKNOWN")), ("enclosing_stop", ("UNCONFIRMED",)),
+                ("additional_stop", ("UNCONFIRMED",))):
             if type(raw.get(name)) is str and raw[name] in allowed:
                 result[name] = raw[name]
         if result.get("clock") == "OPERATION_MONOTONIC":
@@ -568,6 +569,16 @@ def causal_details(value):
         if value is None:
             return None
     return None
+
+
+def retain_transport_hazard(cause, later, *, fenced):
+    """Keep the original request evidence and any separately binding stop hazard."""
+    details = causal_details(later) or {}
+    if cause.get("stop_disposition") != "UNCONFIRMED" and (
+            fenced or details.get("reason") == "TRANSPORT_STOP_UNCONFIRMED"
+            or details.get("stop_disposition") == "UNCONFIRMED" or details.get("enclosing_stop") == "UNCONFIRMED"):
+        return {**cause, "additional_stop": "UNCONFIRMED"}
+    return cause
 
 
 class BudgetRefusal(ADPError):
@@ -650,7 +661,7 @@ class Budget:
     def check_request(self, deadline, *, now=None, transport_stopped=None):
         now = time.monotonic() if now is None else now
         if now >= deadline:
-            code = "OPERATION_TIME_EXHAUSTED" if deadline >= self.end else "REQUEST_DEADLINE_EXHAUSTED"
+            code = "OPERATION_TIME_EXHAUSTED" if now >= self.end else "REQUEST_DEADLINE_EXHAUSTED"
             _refuse(self, code, "Network request exhausted its fixed budget",
                 transport_stopped=transport_stopped, now=now, deadline=deadline)
 

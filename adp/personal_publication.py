@@ -33,7 +33,7 @@ from .policy_types import Authorization, Effect, Operation, Permission, Plan, Pr
 from .schema import encode, fields, key, require
 from .storage import atomic
 from .runtime_limits import (BudgetRefusal, bind_consent, causal_details, consent_limits, measured, network_operation, reached,
-    authorization_require, authorization_phase)
+    authorization_require, authorization_phase, retain_transport_hazard)
 from .github_rules import PLAN_ASSENT
 from .personal_rules import enrollment_rules
 
@@ -1020,13 +1020,15 @@ class PersonalPublication:
                     if prospective and result.status != 'PRESENT':
                         stopped = self.stopped(row)
                         if refusal is not None:
-                            stopped.update(cause=refusal, effect_evidence=self.refusal_evidence(row, stopped["facts"]))
+                            cause = retain_transport_hazard(refusal, None, fenced=bool(self.service.unconfirmed_contexts()))
+                            stopped.update(cause=cause, effect_evidence=self.refusal_evidence(row, stopped["facts"]))
                             returned_refusal.update(stopped)
                         return stopped
                     return self.settle(result)
             except (ADPError, OSError) as error:
                 if refusal is not None:
-                    error.causal = tuple(refusal.items())
+                    cause = retain_transport_hazard(refusal, error, fenced=bool(self.service.unconfirmed_contexts()))
+                    error.causal = tuple(cause.items())
                     error.known_result = {"effect_evidence": self.refusal_evidence(row, facts)}
                 raise
 

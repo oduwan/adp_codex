@@ -206,7 +206,9 @@ The attempt's `effect_evidence` reports its recorded acknowledgement count,
 ref effect, stop and accounting separately. The count covers authenticated
 immutable acknowledgements, including any inherited by the current attempt.
 An absent ref cannot establish zero uploads. An unresolved stop or delivery
-still binds even when the first refusal has a precise cause. The supported next
+still binds even when the first refusal has a precise cause. An independent
+stop hazard discovered during readback is exposed in `cause.additional_stop`
+while the original request's stop disposition remains available. The supported next
 decision comes from the existing reconciliation and admission gates.
 
 Object admission and transfer share one tuple of authenticated remaining OIDs.

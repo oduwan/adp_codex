@@ -22,7 +22,8 @@ from .personal_track import immutable
 from .network_git import GitHubTarget
 from .schema import encode, fields, key, require
 from .storage import atomic
-from .runtime_limits import BudgetRefusal, bind_consent, causal_details, causal_require, network_operation, reached
+from .runtime_limits import (BudgetRefusal, bind_consent, causal_details, causal_require, network_operation,
+    reached, retain_transport_hazard)
 
 
 class PersonalReportTransport(PersonalProductTransport):
@@ -425,10 +426,12 @@ class PersonalReport(PersonalProduct):
                 result = self.reconcile_report(self.report_record())
             except (ADPError, OSError) as error:
                 if refusal is not None:
-                    error.causal = tuple(refusal.items())
+                    cause = retain_transport_hazard(refusal, error, fenced=bool(self.service.unconfirmed_contexts()))
+                    error.causal = tuple(cause.items())
                 raise
             if refusal is not None and result['status'] in ('NETWORK_ATTEMPT_STOPPED', 'NETWORK_UNRESOLVED'):
-                result['cause'] = refusal
+                result['cause'] = retain_transport_hazard(refusal, tuple(result.get('cause', {}).items()),
+                    fenced=bool(self.service.unconfirmed_contexts()))
             returned_refusal.update(result)
             return result
 
