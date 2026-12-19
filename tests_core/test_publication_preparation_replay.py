@@ -114,12 +114,18 @@ class PublicationPreparationReplayTests(unittest.TestCase):
             return request(method, path, body, **kwargs)
         with patch.object(f.http, 'request', nonlaunch):result, code = f.invoke(approval)
         self.assertEqual((code, result['status']), (4, 'NETWORK_ATTEMPT_STOPPED'), result)
+        settled = dict(result['result'])
+        cause, effect = settled.pop('cause'), settled.pop('effect_evidence')
+        self.assertEqual((cause['reason'], cause['stop_disposition'], cause['method'], cause['route_category']),
+            ('AUTHORIZATION_UNVERIFIED', 'CONFIRMED', 'POST', 'GIT_OBJECT'))
+        self.assertEqual((effect['acknowledged_objects'], effect['attempt_stop'], effect['ref_effect'], effect['accounting']),
+            (0, 'STOPPED', 'ABSENT', 'FACTS_RECORDED'))
         f.reopen(); clock = deepcopy(f.clock()); action = deepcopy(pub.journal.effect_row(pub.record()['action_id']))
         self.assertIsNone(clock['open']); self.assertEqual(action['status'], 'SUBMITTED')
         f.now += 10000
         with patch.object(f.http, 'request', side_effect=AssertionError('Settled negative must not launch HTTP')) as http:
             replay, code = f.invoke(approval, reconcile=True)
-        self.assertEqual((code, replay['result']), (4, result['result']), replay)
+        self.assertEqual((code, replay['result']), (4, settled), replay)
         http.assert_not_called(); f.reopen()
         self.assertEqual(f.clock(), clock)
         self.assertEqual(pub.journal.effect_row(pub.record()['action_id']), action)

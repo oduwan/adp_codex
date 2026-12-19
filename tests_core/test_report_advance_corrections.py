@@ -25,7 +25,7 @@ from adp.personal_product_review import ProductCoordinator
 from adp.personal_report import PersonalReport
 from adp.personal_runner import AdvanceSelection
 from adp.personal_storage import LIMIT, read_private
-from adp.runtime_limits import DEFAULTS, current_budget
+from adp.runtime_limits import DEFAULTS, causal_details, current_budget
 from adp.schema import encode, key
 from adp.storage import atomic
 
@@ -74,7 +74,7 @@ class ReportAdvanceCorrections(unittest.TestCase):
             plan={"repository": {"name": "personal/project", "node_id": "R1", "database_id": 17},
                 "feature": {"branch": "work/issue-1"}, "checkout": {"path": str(root / "checkout")},
                 "owner": {"account_id": 91}, "issue": 1,
-                "window": {"expires_at": self.now + 600, "developers": 1}})
+                "window": {"issued_at": self.now, "expires_at": self.now + 600, "developers": 1}})
         self.c.personal.state.mkdir(parents=True, mode=0o700)
         self.c.live = Mock(side_effect=lambda **kw: copy.deepcopy(self.observed))
         self.c.recoverable = lambda: False  # Actual accounting-episode consent lane.
@@ -177,9 +177,11 @@ class ReportAdvanceCorrections(unittest.TestCase):
                 self.account, self.credential = account, credential
                 cold = PersonalReport(self.c)
                 for _ in range(2):
-                    message = "Actual REPORT account changed" if account != 91 else "Retained REPORT material changed"
-                    with self.assertRaisesRegex(ADPError, message):
+                    message = "Actual REPORT account changed" if account != 91 else "Retained REPORT credential changed"
+                    with self.assertRaisesRegex(ADPError, message) as caught:
                         cold.report_preview()
+                    if account == 91:
+                        self.assertEqual(causal_details(caught.exception)["invariant"], "CREDENTIAL_BINDING")
         self.account = 91
         from adp.execution_ports import UnconfirmedValidation
         self.child.side_effect = UnconfirmedValidation("validation:synthetic", str(self.c.memory.control))
@@ -273,9 +275,15 @@ class ReportAdvanceCorrections(unittest.TestCase):
                 if change == "credential":self.credential += "-changed"
                 if change == "selection":choices = replace(choices, confirm_rules=False)
                 if change == "expiry":self.now += 301
-                message = "Original report window expired" if change == "expiry" else "Accepted REPORT advance material changed"
-                with self.assertRaisesRegex(ADPError, message):
+                message = ("Presented REPORT approval cannot be verified in its stated window" if change == "expiry"
+                    else "Accepted REPORT advance material changed")
+                with self.assertRaisesRegex(ADPError, message) as caught:
                     self.c.advance(choices, reviewed=proposed["approval"], authorized=True)
+                if change == "expiry":
+                    cause = causal_details(caught.exception)
+                    self.assertEqual((cause["reason"], cause["phase"], cause["causal_clock"], cause["invariant"]),
+                        ("AUTHORIZATION_UNVERIFIED", "ADMISSION", "CONSENT_UTC", "CONSENT_VALIDITY"))
+                    self.assertNotIn("expires_at_utc", cause)
                 self.c.reserve.assert_not_called()
                 self.assertFalse((self.c.personal.state / "report.json").exists())
                 self.c.personal.intent, self.credential, self.now = original, credential, now
