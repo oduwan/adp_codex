@@ -135,12 +135,14 @@ class TargetedProductReadTests(unittest.TestCase):
             self.assertNotIn("observed_version", row)
 
         f = Native()
-        protection = f.prefix + "/branches/trunk/protection"
-        f.entries[protection] = Response(200, {"name": "trunk/protection", "commit": {"sha": HEAD}})
-        with capture_measurements() as measured:
-            f.service.request("GET", protection)
-        row, = measured["rows"][0]["requests"]
-        self.assertNotIn("observed_version", row)
+        for suffix, name in (("trunk/protection", "trunk/protection"), ("trunk", "\ud800")):
+            route = f.prefix + "/branches/" + suffix
+            body = {"name": name, "commit": {"sha": HEAD}}
+            f.entries[route] = Response(200, body)
+            with capture_measurements() as measured:
+                self.assertEqual(f.service.request("GET", route), body)
+            row, = measured["rows"][0]["requests"]
+            self.assertNotIn("observed_version", row)
 
     def test_publication_operands_are_the_selected_task_only(self):
         p = PersonalPublication.__new__(PersonalPublication)

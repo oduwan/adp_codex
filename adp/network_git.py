@@ -594,6 +594,7 @@ class GitHubCAS:
         if route.startswith("git/commits/") and OID.fullmatch(object_sha) and object_sha != ZERO and value.get("sha") == object_sha:
             observe_version("OBJECT_SHA", object_sha)
         elif (route.startswith("branches/") and type(value.get("name")) is str
+                and 0 < len(value["name"]) <= 512 and value["name"].isascii()
                 and quote(value["name"], safe="") == route.removeprefix("branches/")
                 and type(value.get("commit")) is dict):
             sha = value["commit"].get("sha")
