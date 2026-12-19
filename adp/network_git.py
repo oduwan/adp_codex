@@ -13,7 +13,7 @@ import time
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote, unquote
+from urllib.parse import quote
 
 from .config import Config, load_json, remote_identity, safe_path
 from .discovery_schema import digest
@@ -590,9 +590,11 @@ class GitHubCAS:
         if type(value) is not dict or type(path) is not str or not path.startswith(self.target.api + "/"):
             return
         route = path.partition("?")[0][len(self.target.api) + 1:]
-        if route.startswith("git/commits/") and value.get("sha") == route.removeprefix("git/commits/"):
-            observe_version("OBJECT_SHA", value["sha"])
-        elif (route.startswith("branches/") and value.get("name") == unquote(route.removeprefix("branches/"))
+        object_sha = route.removeprefix("git/commits/")
+        if route.startswith("git/commits/") and OID.fullmatch(object_sha) and object_sha != ZERO and value.get("sha") == object_sha:
+            observe_version("OBJECT_SHA", object_sha)
+        elif (route.startswith("branches/") and type(value.get("name")) is str
+                and quote(value["name"], safe="") == route.removeprefix("branches/")
                 and type(value.get("commit")) is dict):
             sha = value["commit"].get("sha")
             if type(sha) is str and OID.fullmatch(sha) and sha != ZERO:
@@ -602,7 +604,8 @@ class GitHubCAS:
             base = value.get("base")
             repo = base.get("repo") if type(base) is dict else None
             sha = value["head"].get("sha")
-            if (type(repo) is dict and (repo.get("id"), repo.get("node_id")) == (self.target.database_id, self.target.node_id)
+            if (type(repo) is dict and type(repo.get("id")) is int
+                    and (repo.get("id"), repo.get("node_id")) == (self.target.database_id, self.target.node_id)
                     and type(sha) is str and OID.fullmatch(sha) and sha != ZERO):
                 observe_version("PR_HEAD_SHA", sha)
 
@@ -635,9 +638,10 @@ class GitHubCAS:
                 == (self.target.node_id, self.target.database_id, self.target.owner + "/" + self.target.name),
                 "UNKNOWN: canonical GitHub repository binding changed")
         if "row" in evidence:
-            ref = repo.get("ref")
-            if (type(ref) is dict and type(ref.get("prefix")) is str and type(ref.get("name")) is str
-                    and ref["prefix"] + ref["name"] == variables.get("ref") and type(ref.get("target")) is dict):
+            ref, requested = repo.get("ref"), variables.get("ref")
+            if (type(requested) is str and requested.startswith("refs/heads/") and type(ref) is dict
+                    and ref.get("prefix") == "refs/heads/" and ref.get("name") == requested.removeprefix("refs/heads/")
+                    and type(ref.get("target")) is dict):
                 target = ref["target"]
                 sha = target.get("oid")
                 if target.get("__typename") == "Commit" and type(sha) is str and OID.fullmatch(sha) and sha != ZERO:

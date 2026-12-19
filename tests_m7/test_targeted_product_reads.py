@@ -113,7 +113,7 @@ class TargetedProductReadTests(unittest.TestCase):
 
         for field, value in (("name", "wrong"), ("prefix", "refs/tags/"),
                              ("target", {"oid": HEAD, "__typename": "Tag"}), ("target", {"oid": "bad", "__typename": "Commit"}),
-                             ("repository", "another/project")):
+                             ("repository", "another/project"), ("split_ref", {"prefix": "refs/heads/work/", "name": "task"})):
             f = Native()
             original = f.request
 
@@ -122,6 +122,8 @@ class TargetedProductReadTests(unittest.TestCase):
                 raw = json.loads(response.body)
                 if field == "repository":
                     raw["data"]["node"]["nameWithOwner"] = value
+                elif field == "split_ref":
+                    raw["data"]["node"]["ref"].update(value)
                 else:
                     raw["data"]["node"]["ref"][field] = value
                 return NativeResponse(response.status, json.dumps(raw).encode())
@@ -131,6 +133,14 @@ class TargetedProductReadTests(unittest.TestCase):
                     product_refs(f.service, "refs/heads/trunk")
             row, = measured["rows"][0]["requests"]
             self.assertNotIn("observed_version", row)
+
+        f = Native()
+        protection = f.prefix + "/branches/trunk/protection"
+        f.entries[protection] = Response(200, {"name": "trunk/protection", "commit": {"sha": HEAD}})
+        with capture_measurements() as measured:
+            f.service.request("GET", protection)
+        row, = measured["rows"][0]["requests"]
+        self.assertNotIn("observed_version", row)
 
     def test_publication_operands_are_the_selected_task_only(self):
         p = PersonalPublication.__new__(PersonalPublication)
