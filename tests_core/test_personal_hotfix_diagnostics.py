@@ -185,6 +185,56 @@ class DiagnosticRetentionTests(unittest.TestCase):
                 self.assertEqual(attempts, [route, timeline, dependencies])
                 self.assertEqual(reader.calls, [route, timeline])
 
+    def test_earlier_required_page_remains_visible_when_governing_operand_is_missing(self):
+        from discovery_fixtures import issue, responses
+        from adp.discovery_github import API, FixtureTransport, Response
+        from adp.personal_publication import read_originals
+        from adp.personal_storage import PersonalBlocked
+
+        name = 'alpha/product'
+        route = f'/repos/{name}/issues/1'
+        other = f'/repos/{name}/issues/2'
+        comment_page = route + '/comments?per_page=100&page='
+        own_comment = f'https://github.com/{name}/issues/1#issuecomment-99'
+        governing_issue = f'https://github.com/{name}/issues/2'
+        later_comment = governing_issue + '#issuecomment-88'
+        first = dict(reason='REQUEST_DEADLINE_EXHAUSTED', request_ordinal=3, method='GET',
+            route_category='COMMENT', http_client='STARTED', stop_disposition='CONFIRMED')
+        later = {**first, 'request_ordinal': 4, 'stop_disposition': 'UNCONFIRMED'}
+
+        for reference, path, reply in (
+                (later_comment, other + '/comments?per_page=100&page=1', Response(0, None, causal=tuple(later.items()))),
+                (governing_issue, other, Response(404, None))):
+            with self.subTest(reference=reference):
+                entries = responses([issue(body=f'Decision: {own_comment}\nDecision: {reference}')])
+                entries[comment_page + '1'] = Response(200, [dict(id=99, body='Required governing comment',
+                    user=dict(id=71), updated_at='then', html_url=own_comment)],
+                    (('link', f'<{API}{comment_page}2>; rel="next"'),))
+                entries[comment_page + '2'] = Response(0, None, causal=tuple(first.items()))
+                entries[path] = reply
+                reader = FixtureTransport(entries)
+                with self.assertRaises(PersonalBlocked) as caught:
+                    read_originals(reader, 'repo-opaque-A', name, (route,), clock=lambda: 100, request_limit=20)
+                self.assertEqual(caught.exception.reason, 'REQUIRED_ISSUE_OBSERVATION_INCOMPLETE')
+                self.assertIn(':comments is PARTIAL', str(caught.exception))
+                expected = {**first, 'additional_stop': 'UNCONFIRMED'} if reply.causal else first
+                self.assertEqual(causal_details(caught.exception), causal_details(tuple(expected.items())))
+                self.assertEqual(reader.calls, [route, comment_page + '1', comment_page + '2', path])
+
+        entries = responses()
+        timeline = route + '/timeline?per_page=100&page=1'
+        first = {**first, 'request_ordinal': 2, 'route_category': 'ISSUE'}
+        entries[timeline] = Response(0, None, causal=tuple(first.items()))
+        entries[other] = Response(404, None)
+        reader = FixtureTransport(entries)
+        with self.assertRaises(PersonalBlocked) as caught:
+            read_originals(reader, 'repo-opaque-A', name, (route, other), clock=lambda: 100, request_limit=20)
+        self.assertEqual(caught.exception.reason, 'REQUIRED_ISSUE_OBSERVATION_INCOMPLETE')
+        self.assertIn(':timeline is UNKNOWN', str(caught.exception))
+        self.assertEqual(causal_details(caught.exception), causal_details(tuple(first.items())))
+        self.assertEqual(reader.calls, [route, timeline, route + '/dependencies/blocked_by?per_page=100&page=1',
+            route + '/sub_issues?per_page=100&page=1', route, other])
+
     def test_product_stop_uncertainty_keeps_the_original_causal_refusal(self):
         from adp.personal_product import PersonalProduct
         from adp.personal_storage import PersonalBlocked

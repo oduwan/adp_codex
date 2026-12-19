@@ -86,15 +86,14 @@ def read_originals(read, repository_id, name, bases, *, clock, request_limit, _i
             yield
         except ADPError as error:
             if isinstance(error, (BudgetRefusal, UnconfirmedValidation)) or getattr(error, "required_observation", False) is True:
-                failed = incomplete or incomplete_coverage(skipped_comments)
-                if failed is not None:
-                    raise coverage_refusal(failed, error) from None
+                if incomplete is not None:
+                    raise coverage_refusal(incomplete, error) from None
             raise
 
     for index, base in enumerate(bases):
         try:
             with required_read():
-                row = observer._one(base, "original-before:" + str(index), required_cause=True)
+                row = observer._one(base, "original-before:" + str(index), required_cause=True, require_body=True)
             issue = observer._issue(row, repo, required_cause=True, page_causes=page_causes, required_read=required_read)
         except ADPError as error:
             if getattr(error, "reason", None) is not None:

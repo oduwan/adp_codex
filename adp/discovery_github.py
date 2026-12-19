@@ -507,7 +507,7 @@ class GitHubDiscoveryAdapter:
                 values = None
             self._check_bound_observation(path, values, names)
 
-    def _one(self, path, name, *, required_cause=False):
+    def _one(self, path, name, *, required_cause=False, require_body=False):
         response = self._get(path)
         row = response.body if response.status == 200 and type(response.body) is dict else None
         for route in {path} | (self._document_routes(row) if row is not None else set()):
@@ -517,6 +517,10 @@ class GitHubDiscoveryAdapter:
                 response.raise_cause()
             status, detail = self._failure(response)
             self._coverage(name, path, status, None, 0, detail, response)
+            if require_body:
+                error = ADPError("Required native Issue data is unavailable")
+                error.required_observation = True
+                raise error
             return None
         self._coverage(name, path, "COMPLETE", response.body, 1)
         return response.body
@@ -607,9 +611,12 @@ class GitHubDiscoveryAdapter:
             own_comments = any(r.startswith(repo.url + "/issues/" + str(number) + "#issuecomment-") for r in governing_references(body))
             comments_loaded = not scoped or own_comments
 
-            def read(fetch, path, name, **options):
+            def read_scope():
                 skipped_comments = None if comments_loaded else label + ":comments"
-                with required_read(skipped_comments) if required_read is not None else nullcontext():
+                return required_read(skipped_comments) if required_read is not None else nullcontext()
+
+            def read(fetch, path, name, **options):
+                with read_scope():
                     return fetch(path, name, **options)
 
             if comments_loaded:
@@ -637,18 +644,22 @@ class GitHubDiscoveryAdapter:
                     same_issue = name.lower() == repo.name.lower() and int(issue_number) == number
                     if same_issue and not comments_loaded:
                         self._coverage_items = [c for c in self._coverage_items if c.name != label + ":comments"]
-                        comments_raw = read(self._pages, base + "/comments", label + ":comments", page_causes=page_causes)
-                        comments_loaded = True
-                    native = comments_raw if same_issue else read(self._pages, route + "/comments",
-                        label + ":decision:" + comment_number, page_causes=page_causes)
-                    matches = [c for c in native if type(c) is dict and str(c.get("id")) == comment_number]
-                    coverage = next(c for c in reversed(self._coverage_items)
-                        if c.source.lower() == (API + route + "/comments").lower())
-                    if len(matches) != 1:
-                        error = ADPError("Required referenced native comment identity is unavailable")
-                        if page_causes is not None:
-                            error.causal = page_causes.get(coverage)
-                        raise error
+                    # Previously loaded comments belong to their original read.
+                    with nullcontext() if same_issue and comments_loaded else read_scope():
+                        if same_issue and not comments_loaded:
+                            comments_raw = self._pages(base + "/comments", label + ":comments", page_causes=page_causes)
+                            comments_loaded = True
+                        native = comments_raw if same_issue else self._pages(route + "/comments",
+                            label + ":decision:" + comment_number, page_causes=page_causes)
+                        matches = [c for c in native if type(c) is dict and str(c.get("id")) == comment_number]
+                        coverage = next(c for c in reversed(self._coverage_items)
+                            if c.source.lower() == (API + route + "/comments").lower())
+                        if len(matches) != 1:
+                            error = ADPError("Required referenced native comment identity is unavailable")
+                            if page_causes is not None:
+                                error.causal = page_causes.get(coverage)
+                            error.required_observation = required_cause and coverage.status != "COMPLETE"
+                            raise error
                     raw = matches[0]
                     contract = _comment_contract(route + "/comments", comment_number, raw)
                     source_path = route + "/comments#issuecomment-" + comment_number
@@ -660,7 +671,8 @@ class GitHubDiscoveryAdapter:
                         "COMPLETE" if complete else "UNKNOWN", _comment_identity(route + "/comments", comment_number, raw), 1)
                     found = Text(contract["id"], contract["body"], contract["author"], raw["updated_at"], reference)
                 else:
-                    raw = read(self._one, route, label + ":decision-issue:" + digest(reference), required_cause=required_cause)
+                    raw = read(self._one, route, label + ":decision-issue:" + digest(reference),
+                        required_cause=required_cause, require_body=required_cause)
                     target = _target(raw)
                     require(target.repository.lower() == name.lower() and target.number == int(issue_number)
                             and raw["url"].lower() == (API + route).lower(), "Required authoritative Issue identity differs")
