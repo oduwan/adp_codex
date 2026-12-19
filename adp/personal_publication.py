@@ -59,10 +59,39 @@ def read_originals(read, repository_id, name, bases, *, clock, request_limit, _i
     repo = Repository(repository_id, observer.name, "https://github.com/" + observer.name, None, None, None)
     contracts, primary_prefix, unneeded_comments = {}, None, set()
     page_causes = {}
+    required_metadata = ({"labels"} if (contract_policy or {}).get("governing_labels") else set()) | (
+        {"assignees"} if (contract_policy or {}).get("governing_assignees") else set())
+
+    def incomplete_coverage(skipped_comments=None):
+        return next((item for item in observer._coverage_items if item.status != "COMPLETE"
+            and not (item.status == "NOTRUN" and (item.name == skipped_comments or item.name in unneeded_comments))
+            and (":metadata:" not in item.name or item.name.rsplit(":", 1)[1] in required_metadata
+                or primary_prefix is not None and item.name.startswith(primary_prefix)
+                and item.name.rsplit(":", 1)[1] in required_fields)), None)
+
+    def coverage_refusal(item, later=None):
+        cause = page_causes.get(item)
+        if later is not None:
+            details = retain_transport_hazard(dict(cause or ()), later, fenced=False)
+            cause = tuple(details.items()) if details else None
+        return PersonalBlocked("REQUIRED_ISSUE_OBSERVATION_INCOMPLETE", "Required native observation " + item.name +
+            " is " + item.status + "; resolve pagination, access or relevant drift before dispatch.", cause=cause)
+
+    @contextmanager
+    def closing_read(skipped_comments):
+        # A failed final reread cannot displace the already incomplete required coverage.
+        incomplete = incomplete_coverage(skipped_comments)
+        try:
+            yield
+        except ADPError as error:
+            if incomplete is not None:
+                raise coverage_refusal(incomplete, error) from None
+            raise
+
     for index, base in enumerate(bases):
         try:
             row = observer._one(base, "original-before:" + str(index), required_cause=True)
-            issue = observer._issue(row, repo, required_cause=True, page_causes=page_causes)
+            issue = observer._issue(row, repo, required_cause=True, page_causes=page_causes, closing_read=closing_read)
         except ADPError as error:
             if getattr(error, "reason", None) is not None:
                 raise  # Keep actual budget, attributed transport or domain refusal.
@@ -78,14 +107,9 @@ def read_originals(read, repository_id, name, bases, *, clock, request_limit, _i
         if not any(r[0].startswith(issue.url + "#issuecomment-") for r in referenced_decisions(issue)):
             unneeded_comments.add("issue:" + issue_key(issue.identity) + ":comments")
         contracts[issue.url] = {"identity": data(issue.identity), "contract": contract_digest(issue, **(contract_policy or {})), "state": issue.state}
-    required_metadata = ({"labels"} if (contract_policy or {}).get("governing_labels") else set()) | ({"assignees"} if (contract_policy or {}).get("governing_assignees") else set())
-    incomplete = next((item for item in observer._coverage_items if item.status != "COMPLETE"
-        and not (item.status == "NOTRUN" and item.name in unneeded_comments)
-        and (":metadata:" not in item.name or item.name.rsplit(":", 1)[1] in required_metadata or item.name.startswith(primary_prefix) and item.name.rsplit(":", 1)[1] in required_fields)), None)
+    incomplete = incomplete_coverage()
     if incomplete is not None:
-        raise PersonalBlocked("REQUIRED_ISSUE_OBSERVATION_INCOMPLETE", "Required native observation " + incomplete.name +
-            " is " + incomplete.status + "; resolve pagination, access or relevant drift before dispatch.",
-            cause=page_causes.get(incomplete))
+        raise coverage_refusal(incomplete)
     if _snapshots is not None:
         from .discovery_types import Snapshot
         _snapshots.append(Snapshot(repo, tuple(_issues), (), tuple(observer._coverage_items), observer._now))

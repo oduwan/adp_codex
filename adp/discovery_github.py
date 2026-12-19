@@ -5,6 +5,7 @@ import copy
 import os
 import re
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import Protocol
 from urllib.parse import parse_qs, urlsplit
@@ -589,7 +590,7 @@ class GitHubDiscoveryAdapter:
         require(match and match[1].lower() == self.name.lower(), "Selected Git remote does not identify the requested GitHub repository")
         return cfg.identity, value(cfg.root, "symbolic-ref", "--quiet", "HEAD"), value(cfg.root, "rev-parse", "HEAD")
 
-    def _issue(self, row, repo, *, context=True, required_cause=False, page_causes=None):
+    def _issue(self, row, repo, *, context=True, required_cause=False, page_causes=None, closing_read=None):
         """One native Issue, using the same complete paging and stability checks."""
         initial = row
         prefix = "/repos/" + self.name
@@ -690,7 +691,9 @@ class GitHubDiscoveryAdapter:
             for comment in comments:
                 if comment.source in seen and '#issuecomment-' in comment.source:
                     relations.extend(inferred(comment.body, repo.name, comment.source))
-            current = self._one(base, label + ":current", required_cause=True) if required_cause else self._one(base, label + ":current")
+            skipped_comments = None if comments_loaded else label + ":comments"
+            with closing_read(skipped_comments) if closing_read is not None else nullcontext():
+                current = self._one(base, label + ":current", required_cause=required_cause)
             if current is None or _issue_revision(current) != _issue_revision(row):
                 self._coverage(label + ":stable", base, "CHANGED", None, 0, "Issue changed or became inaccessible during observation")
             else:

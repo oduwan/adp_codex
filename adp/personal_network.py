@@ -118,13 +118,13 @@ class PersonalGitHubTransport:
             payload = json.dumps({"kind": "credential", "context": actor}, separators=(",", ":")).encode()
             environment = {name: os.environ[name] for name in ("LANG", "LC_ALL", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR") if name in os.environ}
             remaining = request_remaining(deadline, no_transport=True)
+            row = current_request()
             try:
                 output = supervised_output(payload, remaining, child="personal_network_child.py", environment=environment, role="credential")
             except (BudgetRefusal, NetworkTransportError) as error:
-                row = current_request()
-                if (error.reason == "REQUEST_DEADLINE_EXHAUSTED" and row is not None
-                        and error.request_ordinal == row["ordinal"]
-                        and any(event["stage"] == "credential.stop_confirmed" for event in row["events"])):
+                if (error.reason in ("REQUEST_DEADLINE_EXHAUSTED", "OPERATION_TIME_EXHAUSTED")
+                        and row is not None and current_request() is row and error.request_ordinal == row["ordinal"]
+                        and row["events"] and row["events"][-1]["stage"] == "credential.stop_confirmed"):
                     # This live call ended before entering HTTP supervision.
                     row["http_client"] = "NOT_STARTED"
                 raise
