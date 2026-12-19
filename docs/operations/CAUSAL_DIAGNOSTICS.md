@@ -221,8 +221,10 @@ stages. Per-target stage counts count each request once at a given stage.
 
 `summary_omitted` counts what the summary ring lost. `detail.outside` counts
 completed root evidence outside the detailed roots that fit the encoded limit.
-`detail.omitted_inside` counts request and event records omitted within those
-roots. The original 16-request and 16-event tails apply before the encoded
+`detail.omitted_inside` counts transport calls, request records and event
+records omitted within those roots. `detail.retained.transport_calls`
+requires a retained request record that reached the Budget transport
+boundary. The original 16-request and 16-event tails apply before the encoded
 131072-byte limit. A retained request can have lost some event rows and still
 show the reached stages. Discovery adapter entries that never reach a decorated
 or CAS request boundary have their own bounded evidence. These entries do not
@@ -238,7 +240,11 @@ purpose and finality are separate from target identity. Client entry follows
 positive native evidence at the HTTP call boundary. An authenticated child
 launch or a stopped child alone leaves client entry unknown. A response
 observed by the native child can still fail validation. No timestamp or
-wire delivery is inferred from these milestones. The first refusal retains
+wire delivery is inferred from these milestones. The bound supervisor strips
+the fixed markers from its existing captured output before hashing the
+original response. Unbound native calls sample the same markers from the
+existing pipe. If the original boundary supplies no markers or positive
+nonlaunch evidence, client entry remains unknown. The first refusal retains
 its original request, stage and deadline.
 
 At most 32 target/page combinations contribute individual stage counts per

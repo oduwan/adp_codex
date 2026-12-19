@@ -49,8 +49,8 @@ class BoundedHTTPPortTests(unittest.TestCase):
     def test_native_milestones_distinguish_client_entry_and_response_from_child_launch(self):
         from adp.runtime_limits import capture_measurements
 
-        for interrupted in ('before_client', 'in_client', None):
-            with self.subTest(interrupted=interrupted), tempfile.TemporaryDirectory() as root:
+        for interrupted, bound in (('before_client', True), ('in_client', True), (None, True), (None, False)):
+            with self.subTest(interrupted=interrupted, bound=bound), tempfile.TemporaryDirectory() as root:
                 marker = Path(root) / 'actual-client-entry'
                 child_source = Path(__file__).resolve().parents[1]
                 code = (
@@ -69,24 +69,28 @@ class BoundedHTTPPortTests(unittest.TestCase):
                     "raise SystemExit(child.main())\n"
                 )
                 client = GitHubHTTPTransport('synthetic-private-token', runtime_settings=RuntimeSettings())
-                client.bind_control(Path(root))
+                if bound:
+                    client.bind_control(Path(root))
                 argv = (sys.executable, '-I', '-B', '-c', code)
                 with patch('adp.network_http._child_argv', return_value=argv), capture_measurements() as capture:
                     if interrupted is None:
-                        self.assertEqual(client.get('/repos/owned/selected', seconds=3).body, {})
+                        self.assertEqual(client.get('/repos/owned/selected', seconds=10).body, {})
                     else:
                         with self.assertRaises(BudgetRefusal):
                             client.get('/repos/owned/selected', seconds=3)
                 row, = capture['rows'][-1]['requests']
                 stages = row['stages']
-                self.assertIn('http.child_started', stages)
+                self.assertEqual('http.child_started' in stages, bound)
                 self.assertIn('http.stop_confirmed', stages)
+                self.assertEqual(marker.exists(), interrupted != 'before_client')
                 self.assertEqual('http.client_entered' in stages, marker.exists())
+                self.assertEqual(row.get('http_client'), 'STARTED' if marker.exists() else None)
                 self.assertEqual('http.response_received' in stages, interrupted is None)
-                _, stop = network_http.native_request_facts(client.control)
-                self.assertIsNotNone(stop)
-                if interrupted is None:
-                    self.assertEqual(json.loads(network_http.native_response(client.control))['status'], 200)
+                if bound:
+                    _, stop = network_http.native_request_facts(client.control)
+                    self.assertIsNotNone(stop)
+                    if interrupted is None:
+                        self.assertEqual(json.loads(network_http.native_response(client.control))['status'], 200)
 
     def test_typed_unknown_stop_propagates_and_prevents_next_discovery_request(self):
         calls=[]

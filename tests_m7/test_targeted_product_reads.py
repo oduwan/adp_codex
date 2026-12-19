@@ -50,7 +50,8 @@ class TargetedProductReadTests(unittest.TestCase):
 
     def test_filtered_inventory_pages_and_refuses_partial_or_oversized(self):
         full = [self.row(i + 1) for i in range(100)]
-        for second, count in ((Response(200, [self.row(101)]), 101), (Response(403, None), None),
+        for second, count in ((Response(200, []), 100), (Response(200, [self.row(101)]), 101),
+                              (Response(403, None), None),
                               (Response(200, [self.row()]), None)):
             b, calls = self.backend([Response(200, full), second])
             rows = b.inventory(Operation.PR, {})

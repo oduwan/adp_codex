@@ -11,6 +11,7 @@ from urllib.parse import parse_qsl
 TARGET_LIMIT = 32
 _TOKEN_LENGTH = 32
 _CASES = ("identified", "unknown", "overflow")
+HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 _PAGINATION = frozenset({"page", "per_page", "cursor", "after", "before"})
 
 
@@ -33,7 +34,7 @@ class RequestAccounting:
 
     def identify(self, method, path, body, project, operand):
         """Use only the supplied call operands. No hash of a response/error body."""
-        if (type(path) is not str or len(path) > 4096 or method not in ("GET", "POST", "PUT")
+        if (type(path) is not str or len(path) > 4096 or method not in HTTP_METHODS
                 or operand is not None and (type(operand) is not str or not 0 < len(operand) <= 1024)):
             return {}
         route, _, query = path.partition("?")
@@ -59,23 +60,33 @@ class RequestAccounting:
                 if any(v is not None and (type(v) is not str or len(v) > 1024) for v in variables.values()):
                     return {}
             parameters = sorted(variables.items())
-            subject = " ".join(body["query"].split())
-            kind = "GRAPHQL_MUTATION" if subject.startswith("mutation") else "GRAPHQL_QUERY" if subject.startswith("query") else "UNKNOWN"
+            shape = " ".join(body["query"].split())
+            kind = "GRAPHQL_MUTATION" if shape.startswith("mutation") else "GRAPHQL_QUERY" if shape.startswith("query") else "UNKNOWN"
+            subject = ("repository-ref" if shape.startswith("query ADPRef(") and set(variables) == {"id", "ref"}
+                       else shape)
         else:
             parameters = sorted(parse_qsl(query, keep_blank_values=True, max_num_fields=32, strict_parsing=True, errors="strict"))
             subject = route
-            kind = "REST_READ" if method == "GET" else "REST_WRITE" if method in ("POST", "PUT") else "UNKNOWN"
+            kind = "REST_READ" if method == "GET" else "REST_WRITE"
             if kind == "REST_WRITE" and operand is None:
                 if route.endswith("/pulls") and type(body) is dict and all(
                         type(body.get(k)) is str and 0 < len(body[k]) <= 512 for k in ("head", "base")):
                     operand = (body["head"], body["base"])
-                elif not (route.endswith("/comments") or route.endswith("/merge")):
+                elif method == "POST" and route.endswith("/dependencies/blocked_by") and type(body) is dict:
+                    issue = body.get("issue_id")
+                    if type(issue) is not int or not 0 < issue < 10**18:
+                        return {"request_kind": kind}
+                    operand = issue
+                elif method not in ("PATCH", "DELETE") and not (route.endswith("/comments") or route.endswith("/merge")):
                     return {"request_kind": kind}
         page = [(k, v) for k, v in parameters if k in _PAGINATION]
         target = self._opaque("target", (project.lower(), method, kind, subject,
             [(k, v) for k, v in parameters if k not in _PAGINATION], operand))
-        return {"target": target, "page": self._opaque("page", (target, page)) if page else None,
-                "request_kind": kind}
+        identity = {"target": target, "page": self._opaque("page", (target, page)) if page else None,
+                    "request_kind": kind}
+        if route == "/graphql":
+            identity["request_shape"] = self._opaque("graphql-shape", (project.lower(), shape))
+        return identity
 
     def version(self, target, kind, value):
         if target is not None and type(value) is str and 0 < len(value) <= 512:
@@ -97,6 +108,7 @@ class RequestAccounting:
         counts.update(stages)
         counts["records"] += 1
         self.roots[label + "_records"] += 1
+        return counts
 
     def completed(self, budget):
         self.roots.update(completed_roots=1, request_attempts=budget.calls, transport_calls=budget.transport_calls,

@@ -293,7 +293,8 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             budget_entries = accounting['completed']['transport_calls']
             additional_entries = accounting['completed']['adapter_only_records']
             measured[decision] = (budget_entries, additional_entries, trace.discovery_by_decision[decision])
-            self.assertEqual(budget_entries + additional_entries, total, measured)
+            self.assertEqual(additional_entries, trace.discovery_by_decision[decision], measured)
+            self.assertEqual(budget_entries, total - additional_entries, measured)
         self.emit('PR_REVIEW_DIAGNOSTIC_COVERAGE', entries=measured)
         self.assertTrue(any(row['operation'] == 'personal.worker_admission' for row in trace.evidence()))
         self.assertEqual([stage['stage'] for stage in result['stages']], ['PR', 'REVIEW'])

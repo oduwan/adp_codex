@@ -27,7 +27,7 @@ from .policy_schema import branch as git_branch
 from .project_validation_types import EvidenceRequest, ProjectObservation
 from .schema import encode, fields, require, string
 from .storage import atomic, locked, mkdir_private, temporary_slot
-from .runtime_limits import BudgetRefusal
+from .runtime_limits import BudgetRefusal, adapter_read
 
 SCHEMA = 2
 LIMIT = 131072
@@ -67,8 +67,16 @@ def local_checkout(root: Path, remote: str, *, _config=None, _allow_detached=Fal
     return facts
 
 
+def _selection_read(transport, name, path):
+    with adapter_read(name, path) as observed:
+        response = transport.get(path)
+        if observed is not None:
+            observed["returned"] = True
+        return response
+
+
 def canonical(transport: ReadOnlyTransport, name: str, expected: str | None) -> dict:
-    response = transport.get("/repos/" + name)
+    response = _selection_read(transport, name, "/repos/" + name)
     if response.status in (401, 403):
         raise Blocked("DISCOVERY_CREDENTIAL_REFUSED", "Provide a current read credential for the selected GitHub repository.")
     if response.status != 200 or type(response.body) is not dict:
@@ -91,8 +99,8 @@ def branch_rules(transport: ReadOnlyTransport, name: str, branch: str) -> dict:
     git_branch(branch)
     suffix = quote(branch, safe="")
     base = "/repos/" + name
-    branch_response = transport.get(base + "/branches/" + suffix)
-    rules = transport.get(base + "/rules/branches/" + suffix)
+    branch_response = _selection_read(transport, name, base + "/branches/" + suffix)
+    rules = _selection_read(transport, name, base + "/rules/branches/" + suffix)
     protected = None
     if (branch_response.status == 200 and type(branch_response.body) is dict
             and branch_response.body.get("name") == branch

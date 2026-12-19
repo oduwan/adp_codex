@@ -33,7 +33,7 @@ from .schema import decode, encode, require, string
 from .runtime_limits import (Budget as _Budget, BudgetRefusal, current_budget, operation_scope,
                             measurements_for, network_operation, settings_for, work_span, reached,
                             DIAGNOSTIC_REASONS, causal_details, current_request, request_observation,
-                            stale_request_refusal, uncertain_request, check_observation, observation_stage, observe_version)
+                            stale_request_refusal, uncertain_request, check_observation, observation_stage, observe_version, link_request_stages)
 
 ZERO = "0" * 40
 REF_QUERY = """query ADPRef($id: ID!, $ref: String!) {
@@ -426,10 +426,11 @@ class GitHubCAS:
             finally:
                 self._budget.reset(token)
 
-    def request(self, method, path, payload=None, *, missing=False, seconds=None, receipt=None, final=False, _operand=None):
+    def request(self, method, path, payload=None, *, missing=False, seconds=None, receipt=None, final=False,
+                _operand=None, _evidence=None):
         scope = self.bounded(name="network.request") if self._budget.get() is None and current_budget() is None else nullcontext()
         with scope, request_observation(method, path, payload, project=self.target.owner + "/" + self.target.name,
-                caller="GITHUB_CAS", operand=_operand, final_effect=final or receipt is not None):
+                caller="GITHUB_CAS", operand=_operand, final_effect=final or receipt is not None, evidence=_evidence):
             try:
                 return self._request(method, path, payload, missing=missing, seconds=seconds, receipt=receipt, final=final)
             finally:
@@ -717,10 +718,16 @@ class GitHubCAS:
                 observation_stage("object.acknowledgement_reused")
                 continue  # Exact original content-addressed acknowledgement.
             reached("object.requested")
-            response = self.request("POST", self.target.api + "/git/" + {"blob": "blobs", "tree": "trees", "commit": "commits"}[item.kind], item.payload, _operand=item.oid)
+            evidence = {} if current_budget().measurement is not None else None
+            route = self.target.api + "/git/" + {"blob": "blobs", "tree": "trees", "commit": "commits"}[item.kind]
+            try:
+                response = self.request("POST", route, item.payload, _operand=item.oid, _evidence=evidence)
+            finally:
+                link_request_stages(evidence, {"object.requested"})
             require(type(response) is dict and response.get("sha") == item.oid,
                     "UNSUPPORTED_ATOMIC_REF: provider changed immutable object identity")
             reached("object.acknowledged")
+            link_request_stages(evidence, {"object.acknowledged"})
             if retained is not None:
                 retained = self._effect_record()
                 retained['objects'].append(item.oid)

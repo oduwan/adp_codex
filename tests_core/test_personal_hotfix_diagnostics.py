@@ -31,8 +31,10 @@ def controlled_request_deadline(native, method, route, body, *, seconds, marker,
     actor = {'fixture': 'controlled actor'}
     reply = json.dumps(dict(context=actor, token='PRIVATE_FIXTURE_CREDENTIAL', version='2.0.0')).encode()
     credential_script = 'import sys;sys.stdin.buffer.read();sys.stdout.buffer.write(' + repr(reply) + ')'
-    stalled = ('import sys,time;from pathlib import Path;sys.stdin.buffer.read();'
-               'Path(sys.argv[1]).touch();time.sleep(20)')
+    stalled = ('import os,sys,time;from pathlib import Path;sys.stdin.buffer.read();'
+               'Path(sys.argv[1]).touch();'
+               'os.write(1, bytes([1])) if os.environ.get("ADP_HTTP_OBSERVATION") == "1" else None;'
+               'time.sleep(20)')
     credential = native._credential
     actual_clock = time.monotonic
     offset = 0
@@ -336,7 +338,7 @@ class DiagnosticRetentionTests(unittest.TestCase):
                 self.assertEqual(accounting['completed']['transport_calls'], port.entries)
                 self.assertEqual(accounting['summary_omitted']['transport_calls'], first_root)
                 self.assertEqual(accounting['detail']['outside']['transport_calls'] +
-                    accounting['detail']['retained']['requests'], port.entries)
+                    accounting['detail']['retained']['transport_calls'], port.entries)
 
     def test_request_and_event_tails_keep_stage_counts_and_nested_links(self):
         from adp.runtime_limits import http_request, reached
@@ -369,7 +371,7 @@ class DiagnosticRetentionTests(unittest.TestCase):
             self.assertEqual((outer['ordinal'], nested['ordinal'], nested['parent_request']), (18, 19, outer['observation']))
             self.assertEqual(outer['events_dropped'], 5)
             self.assertIn('request.admitted', outer['stages_reached'])
-            self.assertEqual(accounting['detail']['omitted_inside'], {'requests': 3, 'events': 14})
+            self.assertEqual(accounting['detail']['omitted_inside'], {'requests': 3, 'transport_calls': 3, 'events': 14})
 
     def test_scoped_page_version_and_final_fence_survive_redaction_and_overflow(self):
         from adp.discovery_github import Response
@@ -434,6 +436,90 @@ class DiagnosticRetentionTests(unittest.TestCase):
             with capture_measurements() as independent:
                 port.get(pages + '1')
             self.assertNotEqual(independent['rows'][0]['requests'][0]['target'], first['target'])
+
+    def test_discovery_adapter_keeps_final_fence_version_and_independent_coverage(self):
+        from adp.discovery_github import GitHubDiscoveryAdapter, Response
+        from adp.runtime_limits import check_observation, http_request
+
+        entries = []
+
+        class Plain:
+            runtime_settings = RuntimeSettings()
+
+            def get(self, path, *, seconds=None):
+                entries.append(path)
+                return Response(200, {}, (("etag", "PRIVATE_ADAPTER_VERSION"),))
+
+        class Decorated(Plain):
+            @http_request
+            def get(self, path, *, seconds=None):
+                return super().get(path, seconds=seconds)
+
+        @check_observation("PRODUCT_AUTHORIZATION", final=True)
+        def final_check(port):
+            adapter = GitHubDiscoveryAdapter("fixture/project", port)
+            adapter._halt, adapter._requests = False, 0
+            return adapter._get("/repos/fixture/project")
+
+        with TemporaryDirectory() as root:
+            with capture_measurements() as capture, operation_scope(RuntimeSettings(), name="product.intent"):
+                for port in (Plain(), Decorated()):
+                    self.assertEqual(final_check(port).status, 200)
+            state = Path(root)
+            _retain_measurements(SimpleNamespace(state=state), capture, 1, command="advance")
+            raw = (state/"runtime-diagnostics.json").read_bytes()
+            doc = json.loads(raw)
+            ledger = doc["request_accounting"]
+            self.assertEqual(len(entries), 2)
+            self.assertEqual(ledger["completed"]["transport_calls"], 1)
+            self.assertEqual(ledger["completed"]["adapter_only_records"], 1)
+            original, = ledger["adapter_reads"]
+            delegated, = doc["operations"][0]["requests"]
+            for row in (original, delegated):
+                self.assertEqual((row["purpose"], row["fence_role"]), ("PRODUCT_AUTHORIZATION", "FINAL_CHECK"))
+                self.assertIn("adapter.validated", row["stages_reached"])
+            self.assertEqual(original["target"], delegated["target"])
+            self.assertEqual(original["observed_version"], delegated["observed_version"])
+            self.assertNotIn(b"PRIVATE_ADAPTER_VERSION", raw)
+
+    def test_object_acknowledgements_are_linked_to_their_own_transports(self):
+        from adp.network_git import GitHubCAS
+        from adp.network_http import Response
+        from adp.network_objects import ObjectPayload
+
+        class Transport:
+            runtime_settings = RuntimeSettings()
+
+            def __init__(self):
+                self.entries = []
+
+            def bind_repository(self, *identity):
+                pass
+
+            def request(self, method, path, body, *, seconds):
+                self.entries.append((method, path, body))
+                return Response(200, json.dumps({"sha": "1" * 40 if body["content"] == "YQ==" else "2" * 40}).encode())
+
+        with TemporaryDirectory() as root, capture_measurements() as capture:
+            state = Path(root)
+            target = GitHubTarget("7", "R_fixture", 7, "fixture", "project", "work/task")
+            transport = Transport()
+            service = GitHubCAS(target, transport)
+            service.upload([ObjectPayload(sha, "blob", {"content": body, "encoding": "base64"})
+                for sha, body in (("1" * 40, "YQ=="), ("2" * 40, "Yg=="))])
+            _retain_measurements(SimpleNamespace(state=state), capture, 1, command="advance")
+            raw = (state/"runtime-diagnostics.json").read_bytes()
+            ledger = json.loads(raw)["request_accounting"]
+            self.assertEqual(len(transport.entries), 2)
+            self.assertTrue(all(method == "POST" and path.endswith("/git/blobs") for method, path, _ in transport.entries))
+            self.assertEqual(ledger["stages"]["object.acknowledged"], 2)
+            self.assertNotIn("cas.acknowledged", ledger["stages"])
+            first, second = ledger["by_target"]
+            self.assertNotEqual(first["target"], second["target"])
+            for row in (first, second):
+                self.assertEqual(row["requests_reaching"]["object.acknowledged"], 1)
+                self.assertEqual(row["requests_reaching"]["object.requested"], 1)
+            self.assertNotIn(b"YQ==", raw)
 
     def test_budget_and_guard_labels_identify_their_actual_boundary(self):
         from adp.guard import GuardRefusal
@@ -533,6 +619,9 @@ class DiagnosticRetentionTests(unittest.TestCase):
             result = _retain_measurements(personal, capture, 1, command='publish')
             self.assertEqual(result['status'], 'RETAINED')
             self.assertEqual((personal.state / 'runtime-diagnostics' / (sha + '.json')).read_bytes(), original)
+            current = json.loads(latest.read_bytes())
+            self.assertNotIn("request_accounting", json.loads(original))
+            self.assertEqual(current["request_accounting"]["completed"]["transport_calls"], 0)
 
     def test_labelled_plain_error_is_not_a_nonlaunch_proof(self):
         from test_personal_network import PersonalNetworkTests

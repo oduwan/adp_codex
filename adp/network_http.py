@@ -487,6 +487,7 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
         stamp_request_time(refusal, observed_at, deadline)
         return refusal
     child_argv = _child_argv() if child == "network_http_child.py" else _child_argv(child)
+    observe_http = role == "http" and request is not None and "stages" in request
     with _http_supervision(child_argv, seconds, deadline, payload, role) as (argv, stop_path, subject, native):
         reached(role + ".supervision_requested")
         process = None
@@ -499,7 +500,7 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
             # exact mask immediately, without changing the request deadline.
             from .execution_supervisor import launch_mask
             launch_environment = _environment() if environment is None else environment
-            if native is not None and role == "http" and request is not None and "stages" in request:
+            if observe_http:
                 launch_environment = {**launch_environment, "ADP_HTTP_OBSERVATION": "1"}
             try:
                 with launch_mask():
@@ -524,7 +525,7 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
                 # Popen and interpreter startup spend the same allowance.
                 remaining = request_remaining(deadline)
                 output, _ = process.communicate(input=payload, timeout=remaining)
-            except subprocess.TimeoutExpired:
+            except subprocess.TimeoutExpired as timeout:
                 # The limiting bound at I/O admission owns the timeout.
                 # Cleanup elapsed time cannot turn it into another timeout.
                 deadline_refusal = timeout_refusal(time.monotonic())
@@ -533,6 +534,8 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
                 except UnconfirmedValidation as error:
                     raise error from deadline_refusal
                 _observe_supervised_stop(role, stopped)
+                if native is None and observe_http and timeout.output is not None:
+                    _observe_http_prelude(timeout.output)
                 raise deadline_refusal from None
             observed = validation_stopped(stop_path, subject, process.pid)
             _observe_supervised_stop(role, observed)
@@ -545,6 +548,8 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
                     and process.returncode == 0, "Trusted HTTP request did not return a confirmed result")
             if native is not None and role == 'http':
                 output = native_response(_native_owner.get())
+            elif observe_http:
+                output = _observe_http_prelude(output)
             require(len(output) <= MAX_OUTPUT_BYTES, "Trusted HTTP output exceeds bound")
             return output
         except BudgetRefusal as error:
@@ -587,6 +592,20 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
                     raise
 
 
+def _observe_http_prelude(output):
+    """Project native facts carried by the existing unbound stdout pipe."""
+    if output.startswith(b"\x01"):
+        row = current_request()
+        if row is not None:
+            row["http_client"] = "STARTED"
+        observation_stage("http.client_entered")
+        output = output[1:]
+        if output.startswith(b"\x02"):
+            observation_stage("http.response_received")
+            output = output[1:]
+    return output
+
+
 def _observe_supervised_stop(role, stopped):
     from .runtime_limits import current_request
     reached(role + ".stop_confirmed")
@@ -595,12 +614,15 @@ def _observe_supervised_stop(role, stopped):
         capture = stopped.get("capture", {})
         started = capture.get("cli_started")
         if capture.get("http_client_entered") is True:
+            row["http_client"] = "STARTED"
             observation_stage("http.client_entered")
         if capture.get("http_response_received") is True:
             observation_stage("http.response_received")
-        if type(started) is bool:
-            row["http_client"] = "STARTED" if started else "NOT_STARTED"
-            observation_stage("http.child_started" if started else "http.child_not_started")
+        if started is True:
+            observation_stage("http.child_started")
+        elif started is False:
+            row["http_client"] = "NOT_STARTED"
+            observation_stage("http.child_not_started")
 
 
 def bounded_http(profile, token, method, path, body, seconds, *, control=None):
