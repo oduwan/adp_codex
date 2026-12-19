@@ -1,12 +1,9 @@
 """Issue77 F1: actual admission scopes and the existing bounded projection."""
-import ast
 import hashlib
-import inspect
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from textwrap import dedent
 import unittest
 
 from adp.network_git import NetworkUncertain
@@ -41,10 +38,14 @@ class LocalDiscoveryDiagnosticTests(unittest.TestCase):
         helper = LocalDiscoveryTests(methodName="runTest")
         self.addCleanup(helper.doCleanups)
         f, _, permit = helper.validation()
+        entries = []
+
         class Read:
             runtime_settings = limits.settings_for(f.transport)
+
             @limits.http_request
             def get(self, path, *, seconds=None):
+                entries.append(path)
                 return f.transport.get(path)
         f.c.transport = Read()  # Real Budget/capture; synthetic API only.
         before, run, workers = f.c.memory.inspect(), f.c.record(), len(f.requests)
@@ -53,7 +54,10 @@ class LocalDiscoveryDiagnosticTests(unittest.TestCase):
         self.assertEqual(len(capture["rows"]), 1)
         _, body = self.retained(f.personal, capture, NAMES[0])
         operation = body["operations"][0]
-        self.assertEqual((operation["request_attempts"], operation["transport_calls"], operation["requests_remaining"]), (13, 13, 115))
+        self.assertEqual(len(entries), 12)
+        self.assertEqual((operation["request_attempts"], operation["transport_calls"]), (len(entries), len(entries)))
+        self.assertEqual(operation["requests_remaining"], operation["request_limit"] - len(entries))
+        self.assertEqual(body["request_accounting"]["completed"]["transport_calls"], len(entries))
         self.assertEqual(operation["outcome"], "RETURNED")
         self.assertEqual(f.c.memory.inspect(), before)
         self.assertEqual(f.c.record(), run)
@@ -61,16 +65,9 @@ class LocalDiscoveryDiagnosticTests(unittest.TestCase):
 
     def test_review_root_and_nested_scope_keep_original_budget_without_progression(self):
         from adp.network_git import GitHubCAS
-        from adp.personal_product_review import ProductCoordinator
         from test_personal_network import PersonalNetworkTests
-        # Static coupling to the actual caller; dynamic coverage below is the
-        # production service/scope protocol, not fresh REVIEW authority proof.
-        source = ast.parse(dedent(inspect.getsource(ProductCoordinator.resume_product_review)))
-        scopes = [n for n in ast.walk(source) if isinstance(n, ast.Call)
-                  and ast.unparse(n.func) == "self.product.service.bounded"]
-        self.assertEqual(len(scopes), 1)
-        self.assertEqual({k.arg: ast.literal_eval(k.value) if k.arg == "name" else ast.unparse(k.value)
-                          for k in scopes[0].keywords}, {"name": NAMES[1], "seconds": "remaining"})
+        # Both recovery paths have an admission scope. The service control
+        # exercises one entry and its nesting, independently of dispatch.
         f = PersonalNetworkTests(methodName="runTest"); f.setUp(); self.addCleanup(f.doCleanups)
         service = GitHubCAS(f.target, f.http)
         for status in (200, 403):
@@ -93,6 +90,10 @@ class LocalDiscoveryDiagnosticTests(unittest.TestCase):
                     self.assertEqual(len(capture["rows"]), 1)
                     result, body = self.retained(personal, capture, parent_name or NAMES[1])
                     last = result["last_operation"]
+                    spans = body["operations"][0]["spans"]
+                    admission = next(span for span in spans if span["name"] == NAMES[1] and span["parent"] is not None)
+                    self.assertIsNotNone(admission["parent_offset_seconds"])
+                    self.assertEqual(body["request_accounting"]["completed"]["completed_roots"], 1)
                     self.assertEqual((last["request_attempts"], last["transport_calls"], last["requests_remaining"]), (1, 1, 127))
                     self.assertEqual(body["operations"][0]["outcome"], "RETURNED" if status == 200 else "ERROR")
                     if status == 403:

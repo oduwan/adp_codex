@@ -76,9 +76,21 @@ class TargetedProductReadTests(unittest.TestCase):
                     validator("GET", changed, None, 10)
 
     def test_known_refs_are_one_pinned_query_and_validate_all_semantic_fields(self):
+        from adp.runtime_limits import capture_measurements
+
         f = Native()
-        self.assertEqual(product_refs(f.service, "refs/heads/trunk"), {f.target.ref: HEAD, "refs/heads/trunk": BASE})
-        self.assertEqual(f.calls, [("POST", "/graphql")])
+        with capture_measurements() as capture:
+            self.assertEqual(product_refs(f.service, "refs/heads/trunk"), {f.target.ref: HEAD, "refs/heads/trunk": BASE})
+            self.assertEqual(f.calls, [("POST", "/graphql")])
+            # Use two exact remote-ref operands via the same real CAS owner.
+            from adp.personal_rules import PERSONAL_REF_QUERY
+            f.service._repository(PERSONAL_REF_QUERY, {"ref": f.target.ref})
+            f.service._repository(PERSONAL_REF_QUERY, {"ref": "refs/heads/trunk"})
+        rows = [request for root in capture["rows"] for request in root["requests"]]
+        self.assertEqual(len(f.calls), len(rows))
+        self.assertEqual({row["request_kind"] for row in rows}, {"GRAPHQL_QUERY"})
+        self.assertEqual(rows[0]["target"], rows[1]["target"])
+        self.assertNotEqual(rows[1]["target"], rows[2]["target"])
         for permission in ("READ", None):
             f.permission = permission
             with self.assertRaises(ADPError):product_refs(f.service, "refs/heads/trunk")
@@ -135,11 +147,15 @@ class TargetedProductReadTests(unittest.TestCase):
         from adp.runtime_limits import DEFAULTS
         with TemporaryDirectory() as directory:
             p = PersonalProduct.__new__(PersonalProduct)
-            p.c = SimpleNamespace(episode=False, memory=SimpleNamespace(control=Path(directory)))
+            p.c = SimpleNamespace(episode=False, memory=SimpleNamespace(control=Path(directory), owning=lambda _: nullcontext()),
+                task_clock_boundary=lambda *a, **k: nullcontext(), recoverable=lambda: False,
+                record=lambda: {}, check_administration=Mock())
+            p.current_admission = nullcontext
+            p.network_recovery = Mock(return_value=None)
             p.clock = lambda: 100
             view = {"operation": "PR", "title": "original", "body": "Refs #1", "method": None,
                 "original_observation": {"old-wide-map": "unchanged"}, "runtime_limits": DEFAULTS.values(),
-                "issued_at": 90, "expires_at": 190}
+                "issued_at": 90, "expires_at": 190, "source_tree": "1" * 40}
             old = {"approval": "retained", "view": view, "action": "id", "requirement": "existing"}
             p.record = lambda: {"intents": [old]}
             p.service = SimpleNamespace(bounded=lambda **kw: nullcontext())
@@ -147,10 +163,17 @@ class TargetedProductReadTests(unittest.TestCase):
             p.original = Mock(side_effect=AssertionError("No migration into new targeted write authority"))
             p.journal = SimpleNamespace(upgrade_product_flow=Mock(), inspect=lambda: {
                 "state": {"execution": {"actions": {"id": {"status": "SUBMITTED", "payload": {"original": True}}}}}})
-            p.forge = SimpleNamespace(observe=Mock(return_value="actual-observation"), submit=Mock())
-            p.settle = Mock(return_value="settled-original")
-            self.assertEqual(p.intent("PR", reviewed="retained", authorized=True, authorize_memory=True,
-                assume_quiescence=True, confirm_rules=True), "settled-original")
-            p.forge.observe.assert_called_once_with("id", "PR", {"original": True}, attempted=True)
+            observation = SimpleNamespace(status="PRESENT")
+            p.forge = SimpleNamespace(observe=Mock(return_value=observation), submit=Mock())
+            p.settle = Mock(return_value={"status": "PR_PRESENT"})
+            with patch("adp.personal_read_frame.source_checkout") as source:
+                self.assertEqual(p.intent("PR", reviewed="retained", authorized=True, authorize_memory=True,
+                    assume_quiescence=True, confirm_rules=True), {"status": "PR_PRESENT"})
+                source.assert_called_once_with(p, view, view["source_tree"])
+            p.forge.observe.assert_called_once_with("id", "PR", {"original": True}, attempted=True,
+                on_observation=p.retain_observation)
+            p.settle.assert_called_once_with(observation)
             p.forge.submit.assert_not_called()
+            p.journal.upgrade_product_flow.assert_not_called()
             p.original.assert_not_called()
+            self.assertEqual(old["view"]["original_observation"], {"old-wide-map": "unchanged"})

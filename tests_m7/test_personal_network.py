@@ -72,16 +72,25 @@ class PersonalNetworkTests(unittest.TestCase):
         self.exchange.assert_not_called()
 
     def test_exact_mutation_needs_the_live_personal_warrant(self):
+        from adp.network_git import NetworkUncertain
+        from adp.runtime_limits import capture_measurements, causal_details
+
+        service = GitHubCAS(self.target, self.http)
         permit = Mock(return_value=True)
         self.http.authorize_write = permit
         self.body = {"sha": "1" * 40}
-        self.http.request("POST", self.target.api + "/git/blobs", {"encoding": "base64", "content": "YQ=="}, seconds=5)
+        route = self.target.api + "/git/blobs"
+        payload = {"encoding": "base64", "content": "YQ=="}
+        service.request("POST", route, payload)
         permit.assert_called_once_with()
         permit.return_value = False
         before = len(self.calls)
-        with self.assertRaises(NetworkTransportError):
-            self.http.request("POST", self.target.api + "/git/blobs", {}, seconds=5)
+        with capture_measurements() as measured, self.assertRaises(NetworkUncertain) as refused:
+            service.request("POST", route, payload)
         self.assertEqual(len(self.calls), before)
+        cause = causal_details(refused.exception)
+        self.assertEqual((cause["invariant"], cause["http_client"]), ("CALLBACK_DENIED", "NOT_STARTED"))
+        self.assertEqual(measured["rows"][-1]["requests"][-1]["stop_disposition"], "CONFIRMED")
 
     def test_native_headers_keep_empty_repeated_benign_and_conflicting_control_semantics(self):
         service = GitHubCAS(self.target, self.http)

@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import http.client
 import json
+import os
 import math
 import re
 import ssl
@@ -120,6 +121,16 @@ def validate_request(method: object, path: object, body: object, seconds: object
     raise ValueError("Unsupported API operation")
 
 
+
+def http_milestone(value):
+    """Fixed native milestones on the existing supervisor's output pipe."""
+    if os.environ.get("ADP_HTTP_OBSERVATION") == "1":
+        try:
+            os.write(1, value)
+        except OSError:
+            pass  # The diagnostic cannot change the response or exception.
+
+
 def exchange(value: object, validator=validate_request) -> dict:
     """One HTTPS request, no retries, redirects, proxy environment or helper."""
     if type(value) is not dict or set(value) != {"method", "path", "body", "seconds", "token"}:
@@ -131,12 +142,14 @@ def exchange(value: object, validator=validate_request) -> dict:
     connection = http.client.HTTPSConnection("api.github.com", 443,
         timeout=value["seconds"], context=ssl.create_default_context())
     try:
+        http_milestone(b"\x01")
         connection.request(value["method"], value["path"],
             body=body if value["method"] != "GET" else None,
             headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
                      "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json",
                      "User-Agent": "adp-codex-network-cas"})
         response = connection.getresponse()
+        http_milestone(b"\x02")
         if not 100 <= response.status <= 599 or 300 <= response.status <= 399:
             raise ValueError("HTTP redirects are unsupported")
         raw = response.read(MAX_RESPONSE_BYTES + 1)

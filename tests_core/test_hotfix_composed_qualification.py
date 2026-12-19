@@ -51,6 +51,7 @@ class ProductReadTrace:
         self.budget = None
         self.inside_request = False
         self.discovery_reads = 0
+        self.discovery_by_decision = Counter()
         self.review_budget_ms = None
         self.dispatch_clock = None
         self.native_elapsed_ms = None
@@ -103,6 +104,7 @@ class ProductReadTrace:
                 route = urlsplit(path)
                 record('read', (route.path, sorted(parse_qsl(route.query))))
                 self.discovery_reads += 1
+                self.discovery_by_decision[self.decision] += 1
             return read_discovery(path)
 
         def count(method, path, body, **kwargs):
@@ -278,6 +280,21 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.assertEqual([p for p in trace.proposals if p[0] == 'REVIEW'], [('REVIEW', 'initial', 20)])
         self.assertEqual([p for p in trace.proposals if p[0] == 'PR'], [('PR', 'initial', 18)])
         self.assertEqual(len(trace.calls), 147)
+        self.assertEqual(Counter((decision, kind) for decision, _, _, _, _, kind, _ in trace.calls),
+            {('preview', 'read'): 17, ('apply', 'read'): 129, ('apply', 'write'): 1})
+        self.assertEqual(trace.discovery_reads, 19)
+        measured = {}
+        for decision, receipt, total in (('preview', p, 17), ('apply', result, 130)):
+            digest = receipt['runtime_diagnostics']['sha256']
+            path = f.personal.state / 'runtime-diagnostics' / (digest + '.json')
+            raw = path.read_bytes()
+            self.assertEqual(hashlib.sha256(raw).hexdigest(), digest)
+            accounting = json.loads(raw)['request_accounting']
+            budget_entries = accounting['completed']['transport_calls']
+            additional_entries = accounting['completed']['adapter_only_records']
+            measured[decision] = (budget_entries, additional_entries, trace.discovery_by_decision[decision])
+            self.assertEqual(budget_entries + additional_entries, total, measured)
+        self.emit('PR_REVIEW_DIAGNOSTIC_COVERAGE', entries=measured)
         self.assertTrue(any(row['operation'] == 'personal.worker_admission' for row in trace.evidence()))
         self.assertEqual([stage['stage'] for stage in result['stages']], ['PR', 'REVIEW'])
         records = f.c.workers.records()

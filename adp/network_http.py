@@ -27,7 +27,7 @@ from .execution_ports import UnconfirmedValidation, supervised_validation, valid
 from .network_http_child import (MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, MAX_RESPONSE_BYTES,
     UPDATE_REFS_MUTATION, validate_request)
 from .schema import decode, fields, require
-from .runtime_limits import (AuthorizationPredicate,authorization_require,BudgetRefusal, DIAGNOSTIC_REASONS, current_request, measured, reached,
+from .runtime_limits import (AuthorizationPredicate,authorization_require,BudgetRefusal, DIAGNOSTIC_REASONS, current_request, measured, reached, observation_stage, observe_etag,
     request_allowance, request_remaining, settings_for)
 
 
@@ -166,6 +166,8 @@ def _http_supervision(child_argv, seconds, deadline, payload, role):
         started_ms=started_ms, deadline_ms=int(deadline * 1000), owner=directory.parent.name, request=directory.name, role=role)
     reusable=directory.name == 'current'  # The existing observation owner's single read slot.
     atomic(directory / (role + '.json'), encode(intent), replace=reusable)
+    if role == 'http':
+        observation_stage('native.registered')
     if reusable:
         # The new exact STARTING identity is durable before retiring old stopped files.
         # A crash cannot turn the old receipt into this request's stop proof.
@@ -441,6 +443,7 @@ class GitHubHTTPTransport:
                     "Invalid trusted HTTP response")
             raw = base64.b64decode(reply["body_base64"], validate=True)
             require(len(raw) <= MAX_RESPONSE_BYTES, "HTTP response exceeds bound")
+            observation_stage("response.decoded")
             reached("http.response_validated")
             return Response(reply["status"], raw)
         except BudgetRefusal:
@@ -495,11 +498,15 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
             # The child inherits this thread's mask; the parent restores its
             # exact mask immediately, without changing the request deadline.
             from .execution_supervisor import launch_mask
+            launch_environment = _environment() if environment is None else environment
+            if native is not None and role == "http" and request is not None and "stages" in request:
+                launch_environment = {**launch_environment, "ADP_HTTP_OBSERVATION": "1"}
             try:
                 with launch_mask():
                     process = subprocess.Popen(argv, stdin=subprocess.PIPE,
                         stdout=subprocess.DEVNULL if native is not None and role == 'http' else subprocess.PIPE,
-                        stderr=subprocess.DEVNULL, env=_environment() if environment is None else environment, start_new_session=True)
+                        stderr=subprocess.DEVNULL, env=launch_environment, start_new_session=True)
+                    observation_stage(role + ".supervisor_process_started")
             except OSError:
                 if native is not None and process is None:
                     from .schema import encode
@@ -585,9 +592,15 @@ def _observe_supervised_stop(role, stopped):
     reached(role + ".stop_confirmed")
     row = current_request()
     if role == "http" and row is not None and isinstance(stopped, dict):
-        started = stopped.get("capture", {}).get("cli_started")
+        capture = stopped.get("capture", {})
+        started = capture.get("cli_started")
+        if capture.get("http_client_entered") is True:
+            observation_stage("http.client_entered")
+        if capture.get("http_response_received") is True:
+            observation_stage("http.response_received")
         if type(started) is bool:
             row["http_client"] = "STARTED" if started else "NOT_STARTED"
+            observation_stage("http.child_started" if started else "http.child_not_started")
 
 
 def bounded_http(profile, token, method, path, body, seconds, *, control=None):
@@ -618,4 +631,7 @@ def bounded_http(profile, token, method, path, body, seconds, *, control=None):
     require(type(headers) is list and len(headers) <= 128 and all(type(h) is list and len(h) == 2
         and all(type(v) is str for v in h) for h in headers)
         and sum(len(k) + len(v) for k,v in headers) <= 65536, 'Invalid native HTTP headers')
-    return value['status'], raw, tuple((k.lower(), v) for k,v in headers)
+    observation_stage("response.decoded")
+    headers = tuple((k.lower(), v) for k, v in headers)
+    observe_etag(headers)
+    return value['status'], raw, headers

@@ -46,6 +46,48 @@ class BoundedHTTPPortTests(unittest.TestCase):
                 self.assertLess(len(progress.read_text().splitlines()),100)
                 self.assertTrue(stops);self.assertTrue(all(s['stopped'] for s in stops))
 
+    def test_native_milestones_distinguish_client_entry_and_response_from_child_launch(self):
+        from adp.runtime_limits import capture_measurements
+
+        for interrupted in ('before_client', 'in_client', None):
+            with self.subTest(interrupted=interrupted), tempfile.TemporaryDirectory() as root:
+                marker = Path(root) / 'actual-client-entry'
+                child_source = Path(__file__).resolve().parents[1]
+                code = (
+                    "import sys, time\nfrom pathlib import Path\n"
+                    f"sys.path.insert(0, {str(child_source)!r})\n"
+                    "from adp import bounded_http_child as child, personal_network_child as native\n"
+                    "class Reply:\n status = 200\n def getheaders(self): return []\n"
+                    " def read(self, maximum): return b'{}'\n"
+                    "class Connection:\n def request(self, *a, **k):\n"
+                    f"  Path({str(marker)!r}).touch()\n"
+                    f"  if {interrupted == 'in_client'}: time.sleep(20)\n"
+                    " def getresponse(self): return Reply()\n def close(self): pass\n"
+                    "def connect(*a, **k):\n"
+                    f" if {interrupted == 'before_client'}: time.sleep(20)\n"
+                    " return Connection()\nnative.http.client.HTTPSConnection = connect\n"
+                    "raise SystemExit(child.main())\n"
+                )
+                client = GitHubHTTPTransport('synthetic-private-token', runtime_settings=RuntimeSettings())
+                client.bind_control(Path(root))
+                argv = (sys.executable, '-I', '-B', '-c', code)
+                with patch('adp.network_http._child_argv', return_value=argv), capture_measurements() as capture:
+                    if interrupted is None:
+                        self.assertEqual(client.get('/repos/owned/selected', seconds=3).body, {})
+                    else:
+                        with self.assertRaises(BudgetRefusal):
+                            client.get('/repos/owned/selected', seconds=3)
+                row, = capture['rows'][-1]['requests']
+                stages = row['stages']
+                self.assertIn('http.child_started', stages)
+                self.assertIn('http.stop_confirmed', stages)
+                self.assertEqual('http.client_entered' in stages, marker.exists())
+                self.assertEqual('http.response_received' in stages, interrupted is None)
+                _, stop = network_http.native_request_facts(client.control)
+                self.assertIsNotNone(stop)
+                if interrupted is None:
+                    self.assertEqual(json.loads(network_http.native_response(client.control))['status'], 200)
+
     def test_typed_unknown_stop_propagates_and_prevents_next_discovery_request(self):
         calls=[]
         class Unknown:

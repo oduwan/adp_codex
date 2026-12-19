@@ -14,7 +14,7 @@ from .config import Config
 from .errors import ADPError
 from .git import value
 from .schema import integer, require, string
-from .runtime_limits import BudgetRefusal, causal_details, http_request, read_operation, settings_for
+from .runtime_limits import BudgetRefusal, adapter_read, causal_details, http_request, read_operation, settings_for
 from .discovery_schema import (MAX_ITEMS, NAME, digest, json_value, key, text,
     validate_snapshot, pull_operands_complete)
 from .discovery_types import (Coverage, Identity, Issue, PullRequest, Relation,
@@ -243,39 +243,47 @@ class GitHubDiscoveryAdapter:
         self.clock = clock or (lambda: int(time.time()))
         self.per_page, self.max_pages, self.max_requests = per_page, max_pages, max_requests
 
-    def _get(self, path):
+    def _get(self, path, *, observe_transport=True):
         if self._halt or self._requests >= self.max_requests:
             return Response(-1, None)
         self._requests += 1
         try:
-            response = self.transport.get(path)
-            require(type(response) is Response and type(response.status) is int
-                    and type(response.headers) is tuple, "Malformed GitHub transport response")
-            require(len(response.headers) <= 128, "Too many HTTP headers")
-            headers, controls = [], {}
-            for name, value in response.headers:
-                string(name, 128)
-                require(HEADER_NAME.fullmatch(name), "Malformed HTTP header name")
-                name = name.lower()
-                require(isinstance(value, str), "Malformed HTTP header value")
-                # Empty benign metadata is valid; shared portable strings and
-                # control values retain their existing nonempty validation.
-                if value or name in SINGLETON_HEADERS:
-                    string(value, 4096)
-                if name in SINGLETON_HEADERS:
-                    require(name not in controls, "Duplicate HTTP control header")
-                    controls[name] = value
-                # Preserve benign repetitions without coalescing their values.
-                # Only unique controls can affect discovery decisions below.
-                headers.append((name, value))
-            # Bound even injected responses; credentials and error bodies are
-            # never included in the observation or diagnostics.
-            if response.status == 200:
-                from .schema import encode
-                encode(response.body, MAX_RESPONSE)
-            if response.status in (401, 403, 429) or controls.get("x-ratelimit-remaining") == "0":
-                self._halt = True
-            return Response(response.status, response.body, tuple(headers), response.causal)
+            with adapter_read(self.name, path, enabled=observe_transport) as observed:
+                response = self.transport.get(path)
+                if observed is not None:
+                    observed["returned"] = True
+                require(type(response) is Response and type(response.status) is int
+                        and type(response.headers) is tuple, "Malformed GitHub transport response")
+                require(len(response.headers) <= 128, "Too many HTTP headers")
+                headers, controls = [], {}
+                for name, value in response.headers:
+                    string(name, 128)
+                    require(HEADER_NAME.fullmatch(name), "Malformed HTTP header name")
+                    name = name.lower()
+                    require(isinstance(value, str), "Malformed HTTP header value")
+                    # Empty benign metadata is valid; shared portable strings and
+                    # control values retain their existing nonempty validation.
+                    if value or name in SINGLETON_HEADERS:
+                        string(value, 4096)
+                    if name in SINGLETON_HEADERS:
+                        require(name not in controls, "Duplicate HTTP control header")
+                        controls[name] = value
+                    # Preserve benign repetitions without coalescing their values.
+                    # Only unique controls can affect discovery decisions below.
+                    headers.append((name, value))
+                # Bound even injected responses; credentials and error bodies are
+                # never included in the observation or diagnostics.
+                if response.status == 200:
+                    from .schema import encode
+                    encode(response.body, MAX_RESPONSE)
+                if response.status in (401, 403, 429) or controls.get("x-ratelimit-remaining") == "0":
+                    self._halt = True
+                if observed is not None:
+                    etags = [value for name, value in headers if name == "etag"]
+                    if len(etags) == 1:
+                        observed["etag"] = etags[0]
+                    observed["validated"] = True
+                return Response(response.status, response.body, tuple(headers), response.causal)
         except BudgetRefusal:
             raise
         except (ADPError, OSError, ValueError, TypeError) as error:

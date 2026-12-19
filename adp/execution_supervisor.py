@@ -229,6 +229,8 @@ def main():
         end = min(end, args.monotonic_deadline)
     process, code, status = None, None, 'UNSUPPORTED_RUNTIME'
     output, selector = bytearray(), None
+    http_observation = args.http_deadline_evidence and os.environ.get("ADP_HTTP_OBSERVATION") == "1"
+    http_client_entered, http_response_received, http_prelude = False, False, http_observation
     started_ms = int(time.monotonic() * 1000)
     deadline_observed = None
     def expired():
@@ -241,6 +243,7 @@ def main():
         return True
 
     def collect():
+        nonlocal http_client_entered, http_response_received, http_prelude
         if selector is None:
             return True
         for event, _ in selector.select(0):
@@ -248,6 +251,17 @@ def main():
             if not block:
                 selector.unregister(event.fileobj)
                 continue
+            if http_prelude:
+                # The child emits at most two fixed single bytes before JSON.
+                # Preserve the original output and its exact response budget.
+                if not http_client_entered and block.startswith(b"\x01"):
+                    http_client_entered = True
+                    block = block[1:]
+                if http_client_entered and not http_response_received and block.startswith(b"\x02"):
+                    http_response_received = True
+                    block = block[1:]
+                if block:
+                    http_prelude = False
             output.extend(block)
             if len(output) > args.output_bytes or output.count(b'\n') > args.output_samples:
                 return False
@@ -322,6 +336,10 @@ def main():
                 payload['capture'] = {'sha256': hashlib.sha256(output).hexdigest(),
                     'bytes': len(output), 'samples': output.count(b'\n'), 'cli_started': process is not None, 'launch_nonce': args.launch_nonce,
                     'domain': clock_domain(), 'started_ms': started_ms, 'stopped_ms': int(time.monotonic() * 1000)}
+                if http_client_entered:
+                    payload['capture']['http_client_entered'] = True
+                if http_response_received:
+                    payload['capture']['http_response_received'] = True
                 if stopped and args.workspace is not None:
                     payload['capture']['workspace'] = workspace_snapshot(args.workspace, args.admitted)
             if diagnostics:

@@ -33,7 +33,7 @@ from .schema import decode, encode, require, string
 from .runtime_limits import (Budget as _Budget, BudgetRefusal, current_budget, operation_scope,
                             measurements_for, network_operation, settings_for, work_span, reached,
                             DIAGNOSTIC_REASONS, causal_details, current_request, request_observation,
-                            stale_request_refusal, uncertain_request)
+                            stale_request_refusal, uncertain_request, check_observation, observation_stage, observe_version)
 
 ZERO = "0" * 40
 REF_QUERY = """query ADPRef($id: ID!, $ref: String!) {
@@ -426,9 +426,10 @@ class GitHubCAS:
             finally:
                 self._budget.reset(token)
 
-    def request(self, method, path, payload=None, *, missing=False, seconds=None, receipt=None, final=False):
+    def request(self, method, path, payload=None, *, missing=False, seconds=None, receipt=None, final=False, _operand=None):
         scope = self.bounded(name="network.request") if self._budget.get() is None and current_budget() is None else nullcontext()
-        with scope, request_observation(method, path):
+        with scope, request_observation(method, path, payload, project=self.target.owner + "/" + self.target.name,
+                caller="GITHUB_CAS", operand=_operand, final_effect=final or receipt is not None):
             try:
                 return self._request(method, path, payload, missing=missing, seconds=seconds, receipt=receipt, final=final)
             finally:
@@ -484,7 +485,9 @@ class GitHubCAS:
             with work_span("network.transport"):
                 from .network_http import native_request_owner
                 with native_request_owner(self._request_directory):
+                    observation_stage("transport.invoked")
                     response = self.transport.request(method, path, payload, seconds=remaining)
+                    observation_stage("transport.returned")
                 reached("response.received")
         except BudgetRefusal as error:
             from .runtime_limits import AuthorizationPredicate, request_boundary
@@ -575,9 +578,31 @@ class GitHubCAS:
         budget.check()
         if receipt is None:
             value = self._response(response, missing=missing)
+        observation_stage("response.decoded")
         budget.check_request(deadline)
         reached("response.validated")
+        self._observe_version(path, value)
         return value
+
+    @staticmethod
+    def _observe_version(path, value):
+        if type(value) is not dict:
+            return
+        if path == "/graphql":
+            data = value.get("data")
+            node = data.get("node") if type(data) is dict else None
+            ref = node.get("ref") if type(node) is dict else None
+            target = ref.get("target") if type(ref) is dict else None
+            if type(target) is dict:
+                observe_version("REF_OID", target.get("oid"))
+        elif path.startswith("/repos/"):
+            route = path.partition("?")[0].split("/", 4)[-1]
+            if route.startswith("git/"):
+                observe_version("OBJECT_SHA", value.get("sha"))
+            elif route.startswith("pulls/") and type(value.get("head")) is dict:
+                observe_version("PR_HEAD_SHA", value["head"].get("sha"))
+            elif route.startswith("branches/") and type(value.get("commit")) is dict:
+                observe_version("REF_OID", value["commit"].get("sha"))
 
     @staticmethod
     def _response(response, *, missing=False):
@@ -607,6 +632,7 @@ class GitHubCAS:
                 "UNKNOWN: canonical GitHub repository binding changed")
         return repo
 
+    @check_observation("REF_INVENTORY")
     def refs(self):
         result = []
         with self.bounded() if self._budget.get() is None else _unchanged():
@@ -637,6 +663,7 @@ class GitHubCAS:
         return actual
 
     @network_operation("network.inspect_ref", service=lambda self, **k: self)
+    @check_observation("EXACT_REF")
     def inspect_ref(self, *, writable=False, _identity=None):
         if self.personal:
             from .personal_rules import inspect_ref
@@ -682,13 +709,15 @@ class GitHubCAS:
         return tuple(item for item in objects if item.oid not in acknowledged)
 
     @network_operation("network.upload", service=lambda self, *a, **k: self)
+    @check_observation("OBJECT_UPLOAD")
     def upload(self, objects):
         for item in objects:
             retained = self._effect_record()
             if retained is not None and item.oid in retained['objects']:
+                observation_stage("object.acknowledgement_reused")
                 continue  # Exact original content-addressed acknowledgement.
             reached("object.requested")
-            response = self.request("POST", self.target.api + "/git/" + {"blob": "blobs", "tree": "trees", "commit": "commits"}[item.kind], item.payload)
+            response = self.request("POST", self.target.api + "/git/" + {"blob": "blobs", "tree": "trees", "commit": "commits"}[item.kind], item.payload, _operand=item.oid)
             require(type(response) is dict and response.get("sha") == item.oid,
                     "UNSUPPORTED_ATOMIC_REF: provider changed immutable object identity")
             reached("object.acknowledged")
@@ -697,6 +726,7 @@ class GitHubCAS:
                 retained['objects'].append(item.oid)
                 self._save_effect(retained)
 
+    @check_observation("REF_CAS")
     def cas(self, expected, revision, intent_id, *, receipt=None):
         reached("cas.requested")
         payload = {"repositoryId": self.target.node_id, "clientMutationId": intent_id,
@@ -710,7 +740,7 @@ class GitHubCAS:
                 receipt({"acknowledged": known, "digest": digest(raw)}, stop)
             if known:
                 reached("cas.acknowledged")
-        raw = self.request("POST", "/graphql", {"query": UPDATE_REFS_MUTATION, "variables": {"input": payload}}, receipt=qualify)
+        raw = self.request("POST", "/graphql", {"query": UPDATE_REFS_MUTATION, "variables": {"input": payload}}, receipt=qualify, _operand=self.target.ref)
         require(type(raw) is dict and not raw.get("errors") and type(raw.get("data")) is dict
                 and type(raw["data"].get("updateRefs")) is dict
                 and raw["data"]["updateRefs"].get("clientMutationId") == intent_id,

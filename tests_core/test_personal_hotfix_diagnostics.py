@@ -266,29 +266,174 @@ class DiagnosticRetentionTests(unittest.TestCase):
     def raise_error(error):
         raise error
 
-    def test_compact_totals_survive_request_detail_truncation(self):
-        from adp.runtime_limits import reached, request_observation
+    def test_compact_totals_survive_encoded_size_truncation(self):
+        from adp.runtime_limits import http_request, reached
+        entries = []
+
+        class Transport:
+            runtime_settings = RuntimeSettings()
+
+            @http_request
+            def get(self, path, *, seconds):
+                entries.append(path)
+                for _ in range(9):
+                    reached("http.authorization_checked")
+
         names = ('personal.advance_preview', 'product.proposed', 'product.intent',
                  'product.execution_preview', 'network', 'personal.worker_admission')
         with TemporaryDirectory() as root, capture_measurements() as capture:
             state = Path(root)
             for name in names:
-                with operation_scope(RuntimeSettings(), name=name) as budget:
-                    for _ in range(32):
-                        with request_observation('GET', '/repos/fixture/project/issues/1'):
-                            deadline = budget.request_deadline()
-                            budget.transport_calls += 1
-                            for _ in range(12):
-                                reached('transport.entered', deadline=deadline)
+                with operation_scope(RuntimeSettings(), name=name):
+                    for _ in range(16):
+                        Transport().get('/repos/fixture/project/issues/1')
+            # Exclude request-tail and root-ring loss on this case. Pad the
+            # normally populated event tail by using the existing recorder.
             result = _retain_measurements(SimpleNamespace(state=state), capture, 1, command='advance')
-            document = json.loads((state/'runtime-diagnostics.json').read_bytes())
+            raw = (state/'runtime-diagnostics.json').read_bytes()
+            document = json.loads(raw)
+            self.assertLessEqual(len(raw), 131072)
             self.assertTrue(result['truncated'])
             self.assertGreater(document['operations_dropped'], 0)
             self.assertEqual(document['operation_summaries_dropped'], 0)
             self.assertEqual([r['name'] for r in document['operation_summaries']], list(names))
-            self.assertTrue(all(r['transport_calls'] == r['request_attempts'] == 32
-                                for r in document['operation_summaries']))
-            self.assertNotIn('/repos/fixture/project', json.dumps(document))
+            counts = document['request_accounting']
+            self.assertEqual(counts['completed']['transport_calls'], len(entries))
+            self.assertEqual(counts['completed']['request_tail_omitted'], 0)
+            self.assertEqual(counts['completed']['event_tail_omitted'], 0)
+            self.assertEqual(counts['detail']['outside']['transport_calls'] +
+                counts['detail']['retained']['requests'], len(entries))
+            self.assertNotIn('/repos/fixture/project', raw.decode())
+
+    def test_root_ring_preserves_independent_totals_for_evicted_nested_requests(self):
+        from adp.runtime_limits import http_request
+
+        class Transport:
+            runtime_settings = RuntimeSettings()
+
+            def __init__(self):
+                self.entries = 0
+
+            @http_request
+            def get(self, path, *, seconds):
+                self.entries += 1
+
+        for first_root in (1, 3):
+            with self.subTest(first_root=first_root), TemporaryDirectory() as root:
+                port = Transport()
+                with capture_measurements() as capture:
+                    for index in range(65):
+                        with operation_scope(port.runtime_settings, name='product.review_admission'):
+                            with operation_scope(port.runtime_settings, name='product.proposed'):
+                                for _ in range(first_root if index == 0 else 1):
+                                    port.get('/repos/fixture/project/issues/1')
+                _retain_measurements(SimpleNamespace(state=Path(root)), capture, 1, command='advance')
+                document = json.loads((Path(root)/'runtime-diagnostics.json').read_bytes())
+                self.assertEqual(document['operation_summaries_dropped'], 1)
+                self.assertEqual(sum(r['transport_calls'] for r in document['operation_summaries']), 64)
+                accounting = document['request_accounting']
+                self.assertEqual(accounting['completed']['completed_roots'], 65)
+                self.assertEqual(accounting['completed']['transport_calls'], port.entries)
+                self.assertEqual(accounting['summary_omitted']['transport_calls'], first_root)
+                self.assertEqual(accounting['detail']['outside']['transport_calls'] +
+                    accounting['detail']['retained']['requests'], port.entries)
+
+    def test_request_and_event_tails_keep_stage_counts_and_nested_links(self):
+        from adp.runtime_limits import http_request, reached
+
+        class Transport:
+            runtime_settings = RuntimeSettings()
+
+            @http_request
+            def get(self, path, *, seconds):
+                if path.endswith('/1'):
+                    for _ in range(18):
+                        reached('http.authorization_checked')
+                    self.get('/repos/fixture/project/issues/2')
+                reached('response.validated')
+
+        with TemporaryDirectory() as root, capture_measurements() as capture:
+            state = Path(root)
+            with operation_scope(RuntimeSettings(), name='product.review_admission'):
+                port = Transport()
+                for _ in range(17):
+                    port.get('/repos/fixture/project/issues/3')
+                port.get('/repos/fixture/project/issues/1')
+            _retain_measurements(SimpleNamespace(state=state), capture, 1, command='advance')
+            doc = json.loads((state/'runtime-diagnostics.json').read_bytes())
+            accounting = doc['request_accounting']
+            self.assertEqual(accounting['completed']['request_tail_omitted'], 3)
+            self.assertEqual(accounting['completed']['event_tail_omitted'], 5)
+            self.assertEqual(accounting['stages']['http.authorization_checked'], 18)
+            outer, nested = doc['operations'][0]['requests'][-2:]
+            self.assertEqual((outer['ordinal'], nested['ordinal'], nested['parent_request']), (18, 19, outer['observation']))
+            self.assertEqual(outer['events_dropped'], 5)
+            self.assertIn('request.admitted', outer['stages_reached'])
+            self.assertEqual(accounting['detail']['omitted_inside'], {'requests': 3, 'events': 14})
+
+    def test_scoped_page_version_and_final_fence_survive_redaction_and_overflow(self):
+        from adp.discovery_github import Response
+        from adp.runtime_limits import check_observation, http_request, observe_etag, reached
+
+        entries = []
+        secret = "PRIVATE_SEEDED_VALUE"
+
+        class Transport:
+            runtime_settings = RuntimeSettings()
+
+            @http_request
+            def get(self, path, *, seconds):
+                entries.append(path)
+                if 'error=' in path:
+                    raise ADPError(secret)
+                items = [{}] * 100 if path.endswith('page=1') else []
+                observed = Response(200, items, (('etag', secret + str(len(entries))),))
+                observe_etag(observed.headers)
+                reached('response.validated')
+                return observed
+
+        @check_observation('PRODUCT_AUTHORIZATION', final=True)
+        def final_check(port, path):
+            return port.get(path)
+
+        with TemporaryDirectory() as root:
+            state = Path(root)
+            port = Transport()
+            pages = '/repos/' + secret + '/project/pulls?head=' + secret + '&per_page=100&page='
+            with capture_measurements() as capture:
+                with operation_scope(RuntimeSettings(), name='product.intent'):
+                    self.assertEqual(len(port.get(pages + '1').body), 100)
+                    self.assertEqual(len(port.get(pages + '2').body), 0)
+                    self.assertEqual(len(final_check(port, pages + '1').body), 100)
+                    port.get(pages.replace('head=', 'base=') + '1')
+                with operation_scope(RuntimeSettings(), name='product.intent'):
+                    for i in range(40):
+                        port.get('/repos/' + secret + '/project/issues/' + str(i + 1))
+                    with self.assertRaisesRegex(ADPError, secret):
+                        port.get('/repos/fixture/project/issues/1?error=' + secret)
+                    port.get('/unclassified')
+            receipt = _retain_measurements(SimpleNamespace(state=state), capture, 1, command='advance')
+            raw = (state/'runtime-diagnostics.json').read_bytes()
+            doc = json.loads(raw)
+            self.assertNotIn(secret, raw.decode() + json.dumps(receipt))
+            self.assertNotIn('/repos/', raw.decode() + json.dumps(receipt))
+            self.assertTrue(receipt['truncated'])
+            accounting = doc['request_accounting']
+            self.assertEqual(accounting['completed']['transport_calls'], len(entries))
+            self.assertEqual(accounting['completed']['unknown_records'], 1)
+            self.assertEqual(accounting['target_overflow']['records'], 12)
+            self.assertEqual(len(accounting['by_target']), 32)
+            first, terminal, final, other = doc['operations'][0]['requests']
+            self.assertEqual(first['target'], terminal['target'])
+            self.assertNotEqual(first['page'], terminal['page'])
+            self.assertEqual((first['target'], first['page']), (final['target'], final['page']))
+            self.assertNotEqual(first['observed_version'], final['observed_version'])
+            self.assertNotEqual(first['target'], other['target'])
+            self.assertEqual((final['fence_role'], final['purpose']), ('FINAL_CHECK', 'PRODUCT_AUTHORIZATION'))
+            self.assertIsNone(first['fence_role'])
+            with capture_measurements() as independent:
+                port.get(pages + '1')
+            self.assertNotEqual(independent['rows'][0]['requests'][0]['target'], first['target'])
 
     def test_budget_and_guard_labels_identify_their_actual_boundary(self):
         from adp.guard import GuardRefusal

@@ -33,7 +33,7 @@ from .policy import PolicyProvider
 from .policy_types import Authorization, Effect, Operation, Permission, Plan, Protection, Qualifications, RepositorySnapshot, Request, Rules, SourceClaim, SourceKind, Task
 from .schema import encode, fields, key, require
 from .storage import atomic
-from .runtime_limits import (BudgetRefusal, bind_consent, causal_details, consent_limits, measured, network_operation, reached,
+from .runtime_limits import (check_observation, BudgetRefusal, bind_consent, causal_details, consent_limits, measured, network_operation, reached,
     authorization_require, authorization_phase, retain_transport_hazard)
 from .github_rules import PLAN_ASSENT
 from .personal_rules import enrollment_rules
@@ -500,6 +500,7 @@ class PersonalPublication:
         return row
 
     @measured("publication.write_authorized")
+    @check_observation("PUBLICATION_AUTHORIZATION", final=True)
     def write_authorized(self):
         from .personal_read_frame import forbid_writes
         forbid_writes()
