@@ -220,6 +220,8 @@ class ProductCoordinator(PersonalCoordinator):
                 result = self.track.next_preview(report, choices.next_choices, approved=choices.setup_approved)
             else:
                 child, complete = self.track.successor(retained["view"])
+                if not complete and report is not None:
+                    report.report_record()
                 result = {"status": "NEXT_ALREADY_ENROLLED" if complete else "RECONCILIATION_REQUIRED",
                     "result": {"directory": retained["view"]["plan"]["effects"]["directory"],
                         "approval": retained["approval"], "setup_approval": retained["setup"],
@@ -275,7 +277,9 @@ class ProductCoordinator(PersonalCoordinator):
             completion_digests = {digest(i): digest(r) for i, r in completed.items()}
             stable["snapshot"] = {**self.track.next_subject(observation.snapshot, current["next_issue"],
                 completions=completion_digests), "completions": completion_digests}
-        return view, "personal-advance:" + digest({"view": stable, "credential": binding}), binding
+        token = "personal-advance:" + digest({"view": stable, "credential": binding})
+        view["track"] = self.track.present_status(current, observation.snapshot, completed)
+        return view, token, binding
 
     def _accepted_report(self, choices, transport):
         from .personal_report import PersonalReport
@@ -506,7 +510,8 @@ class ProductCoordinator(PersonalCoordinator):
         def permitted(stage):
             return stage in choices.operations and stages.index(stage) <= through
         def reached_stage(stage, result):
-            evidence = {k: result[k] for k in ("accounting", "stopped", "external_observation", "product_acceptance")
+            evidence = {k: result[k] for k in ("action", "accounting", "stopped", "effect_evidence",
+                "external_observation", "product_acceptance")
                 if k in result}
             verdict = result.get("verdict")
             if isinstance(verdict, dict):

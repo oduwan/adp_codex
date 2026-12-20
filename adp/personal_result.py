@@ -49,13 +49,18 @@ def controller_result(report, exit_code, started_at, ended_at, elapsed) -> Contr
     """Keep process return, authority and an original attempt's stop independent."""
     status = report["status"]
     result = report["result"] if isinstance(report["result"], dict) else report
+    if status == "RECONCILIATION_REQUIRED" and isinstance(result.get("result"), dict):
+        result = result["result"]
     stages = report.get("stages") or ()
     last = stages[-1] if stages else {}
-    attempt = result.get("effect_evidence") or result.get("facts") or result.get("settled_attempt")
+    attempt = result.get("effect_evidence") or result.get("facts") or result.get("settled_attempt") or last.get("effect_evidence")
     attempt = attempt if isinstance(attempt, dict) else {}
     permission = result.get("permission")
     permission = permission if isinstance(permission, dict) else {}
-    blocker = report["blockers"][0]["code"] if report["blockers"] else None
+    next_blocker = result.get("next_blocker")
+    next_blocker = next_blocker if isinstance(next_blocker, dict) else {}
+    blocker = (report["blockers"][0]["code"] if report["blockers"] else
+        permission.get("blocker") or next_blocker.get("reason"))
     proposal = exit_code == 0 and report["approval"] is not None
     foreground = result.get("foreground", "UNKNOWN")
     stop = attempt.get("attempt_stop") or attempt.get("stop")
@@ -72,9 +77,10 @@ def controller_result(report, exit_code, started_at, ended_at, elapsed) -> Contr
         step = "MANUAL_ISSUE_CLOSURE"
     else:
         step = attempt.get("next_decision") or result.get("next_decision") or _NEXT.get(status) or permission.get("next_action")
-    action = result.get("action")
-    return {"status": status, "exit_code": exit_code, "proposal": proposal, "stage": last.get("stage") or result.get("phase"),
-        "action": action if isinstance(action, str) and re.fullmatch(r"[a-f0-9]{64}", action) else last.get("stage"),
+    action = result.get("action") or last.get("action")
+    return {"status": result.get("status", status) if status == "OBSERVED" else status,
+        "exit_code": exit_code, "proposal": proposal, "stage": last.get("stage") or result.get("phase"),
+        "action": action if isinstance(action, str) and re.fullmatch(r"[a-f0-9]{64}", action) else None,
         "foreground": foreground,
         "dispatch": attempt.get("dispatch") or "UNKNOWN", "stop": stop or "UNKNOWN", "blocker": blocker,
         "next_step": step, "invocation": {"status": "RETURNED", "started_at_utc_ms": started_at, "ended_at_utc_ms": ended_at,

@@ -25,6 +25,7 @@ from adp.personal_product_review import ProductCoordinator
 from adp.personal_report import PersonalReport
 from adp.personal_runner import AdvanceSelection
 from adp.personal_storage import LIMIT, read_private
+from adp.personal_track import PersonalTrack
 from adp.runtime_limits import DEFAULTS, causal_details, current_budget
 from adp.schema import encode, key
 from adp.storage import atomic
@@ -63,7 +64,7 @@ class ReportAdvanceCorrections(unittest.TestCase):
         self.c.runtime = None
         self.observed = {"checkpoint": "c" * 40, "health": "SYNCED", "local_owner": True, "state": {"schema_version": 3, "generation": 1,
             "execution": {"actions": {}}, "progress_guard": {"requirements": {}}},
-            "tasks": {key(self.c.task_id): {"iteration": 1, "execution_clock": {
+            "tasks": {key(self.c.task_id): {"key": key(self.c.task_id), "iteration": 1, "execution_clock": {
                 "allowance_ms": 3600000, "charged_ms": 123456, "open": None, "waiting": None}}}}
         self.c.memory = SimpleNamespace(control=root / "control", repository_id="17",
             observation=lambda: copy.deepcopy(self.observed), inspect=lambda: copy.deepcopy(self.observed))
@@ -151,9 +152,25 @@ class ReportAdvanceCorrections(unittest.TestCase):
         row["view"]["facts"] = {"historical": "unchanged"}
         row["approval"] = report.token(row["view"], row["binding"])
         report.save_report(row)
-        original = {"status": "SUBMITTED", "effect": {"logical_step": report.report_key(),
+        view = row["view"]
+        original = {"task_key": key(self.c.task_id), "operation": "REPORT", "generation": view["generation"],
+            "revision": view["revision"], "source_ref": view["source_ref"], "target": view["target"],
+            "payload": {name: view[name] for name in ("target", "body", "revision")}, "plan_digest": digest(view),
+            "status": "SUBMITTED", "observation": None, "effect": {"logical_step": report.report_key(),
             "permit": {"token": "old-permit"}, "settlement": "SETTLED", "outcome": "ABSENT"}}
-        self.observed["state"]["execution"]["actions"][row["action"]] = original
+        actions = self.observed["state"]["execution"]["actions"]
+        actions[row["action"]] = {**original, "status": "OBSERVED", "payload": {}, "target": view["source_ref"],
+            "effect": {**original["effect"], "permit": None},
+            "observation": {"status": "UNKNOWN", "reference": "network:unadmitted",
+                "revision": view["revision"], "body_digest": None}}
+        self.calls.clear()
+        with patch.object(report.guard, "settled_action", return_value=True) as guard:
+            unadmitted = report.report_status()
+            self.assertEqual(unadmitted["status"], "REPORT_INTENT_UNADMITTED")
+            self.assertEqual(unadmitted["result"]["effect_evidence"]["dispatch"], "NOT_DISPATCHED")
+            guard.assert_called_with(actions[row["action"]])
+        self.assertEqual(self.calls, [])
+        actions[row["action"]] = original
         before = copy.deepcopy(self.observed)
         self.calls.clear()
         cold = PersonalReport(self.c)
@@ -329,7 +346,9 @@ class ReportAdvanceCorrections(unittest.TestCase):
                 track = self.c.track = SimpleNamespace(accepted=Mock(return_value=None),
                     completion_preview=Mock(return_value={"approval": "completion-token"}),
                     accept_completion=Mock(return_value={"status": "ACCEPTED_COMPLETION"}),
-                    status=Mock(return_value=({"status": next_status}, None, None)),
+                    status=Mock(return_value=({"status": next_status, "issues": []},
+                        SimpleNamespace(snapshot=SimpleNamespace(issues=(), coverage=())), {})),
+                    present_status=PersonalTrack.present_status,
                     next_preview=Mock(return_value={"status": "NEXT_PROPOSED"}))
                 selected = replace(choices, stop_after=stop_after, next_choices=SimpleNamespace())
                 with patch("adp.personal_product.PersonalProduct", return_value=product) as upstream, \

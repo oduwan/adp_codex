@@ -46,16 +46,15 @@ def report_target_witness(before, raw, *, contract, policy=None):
         "work_applicability": "NOT_ASSESSED_BY_EFFECT_SETTLEMENT", "permission_to_continue": "NOT_GRANTED_BY_RESULT"}
 
 
-def canonical_report_actions(observed, repository, task_id):
+def canonical_report_actions(observed, repository, task_id, *, task=None):
     """Select the original logical REPORT and its physical attempts."""
-    task = observed["tasks"].get(key(task_id))
+    task = observed["tasks"].get(key(task_id)) if task is None else task
     if task is None:
         return None, {}
     logical = _report_key(repository, task_id, task)
     state = observed["state"]
     return logical, {identifier: action for identifier, action in state["execution"]["actions"].items()
-        if action["task_key"] == task["key"] and action["generation"] == state["generation"]
-        and action["operation"] == "REPORT"
+        if action["task_key"] == task["key"] and action["operation"] == "REPORT"
         and (identifier == logical or (action.get("effect") or {}).get("logical_step") == logical)}
 
 
@@ -91,6 +90,7 @@ class PersonalReport(PersonalProduct):
         self.forge.actor_id = p['owner']['account_id']
         self.forge._direct_report_readback = True  # Only this selected transport supports comment-ID GET.
         self.active = self._writing = self._current = None
+        self._verified_at = None
         self.report_path = self.personal.state / "report.json"
 
     @staticmethod
@@ -170,6 +170,14 @@ class PersonalReport(PersonalProduct):
         observed = self.c.memory.observation() if _observed is None else _observed
         require(observed["health"] == "SYNCED", "Original REPORT journal is unavailable")
         logical, actions = canonical_report_actions(observed, self.personal.repository_id, self.c.task_id)
+        if not actions and any(a["task_key"] == key(self.c.task_id) and a["operation"] == "REPORT"
+                for a in observed["state"]["execution"]["actions"].values()):
+            accepted = self.accepted_result()
+            from .git import git
+            git(self.c.memory.store, "merge-base", "--is-ancestor", accepted["checkpoint"], observed["checkpoint"])
+            _, tasks = self.c.memory._read_ref(accepted["checkpoint"])
+            logical, actions = canonical_report_actions(observed, self.personal.repository_id, self.c.task_id,
+                task=tasks[key(self.c.task_id)])
         # A successor is identified by its parent's original permit. Keep
         # forks or incomplete lineage blocked rather than choosing a row by age.
         tips = set(actions)
@@ -211,24 +219,29 @@ class PersonalReport(PersonalProduct):
                 # Issue witness. Its payload still binds the exact visible
                 # text, revision and target.
                 legacy_plan = "original_observation" in view and "effect" not in action
+                unadmitted = self.unadmitted(action)
                 require(identifier == selected and action["revision"] == view["revision"]
+                    and action["generation"] == view["generation"]
                     and action["source_ref"] == view["source_ref"] and (legacy_plan or action["plan_digest"] == digest(view))
-                    and (action["status"] == "PREPARED" and action["payload"] == {} and action["target"] == view["source_ref"]
+                    and ((action["status"] == "PREPARED" or unadmitted) and action["payload"] == {}
+                         and action["target"] == view["source_ref"]
                          or (action["target"] == view["target"] or legacy_plan and action["target"] is None) and action["payload"] == {
                             k: view[k] for k in ("body", "revision", "target")}), "Original REPORT action differs")
                 if "effect" in action:
                     require(action["effect"]["logical_step"] == logical
                         and (row["reservation"] is None or action["effect"]["permit"] == row["reservation"]),
                         "Original REPORT attempt or permit differs")
-                if action["observation"] is not None:
+                if action["observation"] is not None and not unadmitted:
                     require(row["observation"] == action["observation"] and row["comment"] is not None
                         and row["reservation"] is not None, "Original REPORT observation differs")
+                    self.journal._claim(identifier, action, self.effect_binding(row, action))
             else:
                 # Keep the existing valid local preadmission states, including
                 # an unadmitted successor of the exact stopped predecessor.
                 predecessor = self.retained_action(self.c, row, observed, logical=logical) if self.c.recoverable() else None
                 require((not actions or selected is not None and predecessor == selected) and row["comment"] is None
-                    and row["after"] is None and row["observation"] is None, "REPORT local intent conflicts with the journal")
+                    and row["after"] is None and row["observation"] is None and self.journal.unclaimed_effect(identifier),
+                    "REPORT local intent conflicts with the journal")
             if row["comment"] is not None:
                 self.validate_comment({**row, "comment": None}, typed(ExternalObservation, row["observation"]), row["comment"])
             if row["after"] is not None:
@@ -253,9 +266,15 @@ class PersonalReport(PersonalProduct):
             raise self.evidence_blocker("REPORT_RECEIPT_UNVERIFIED", observed, selected, actions) from error
         return row
 
+    def unadmitted(self, action):
+        return (action["payload"] == {} and "effect" in action and action["effect"]["permit"] is None
+            and self.guard.settled_action(action))
+
     def evidence_blocker(self, code, observed, identifier, actions, *, cause=None):
-        error = PersonalBlocked(code, "Preserve the original REPORT and accepted completion. Restore the exact "
-            "original receipt if unavailable, then verify or reconcile only the original REPORT. No new REPORT or NEXT.",
+        restore = code.startswith("REPORT_RECEIPT")
+        error = PersonalBlocked(code, ("Preserve the original REPORT and accepted completion. Restore the exact "
+            "original receipt if unavailable, then verify or reconcile only the original REPORT." if restore else
+            "Verify or reconcile only the original REPORT using its exact known evidence. Preserve the accepted completion."),
             cause=cause)
         action = actions.get(identifier)
         facts, accounting = None, "UNKNOWN"
@@ -276,7 +295,7 @@ class PersonalReport(PersonalProduct):
             "effect_evidence": {"delivery": facts["effect"] if facts else native["status"] if native else "UNKNOWN",
                 "attempt_stop": facts["stop"] if facts else "UNKNOWN",
                 "dispatch": facts["dispatch"] if facts else "UNKNOWN",
-                "next_decision": "RESTORE_EXACT_REPORT_EVIDENCE" if code.startswith("REPORT_RECEIPT") else "RECONCILE_ORIGINAL_REPORT"},
+                "next_decision": "RESTORE_EXACT_REPORT_EVIDENCE" if restore else "RECONCILE_ORIGINAL_REPORT"},
             "publication_recording": "RECORDED" if expected is not None and publication == expected else "UNKNOWN",
             "accounting": accounting, "retry": "NOT_AUTHORIZED", "subsequent_operations": "NOT_AUTHORIZED"}
         if native is not None:
@@ -317,6 +336,7 @@ class PersonalReport(PersonalProduct):
             row = self.report_record()
             action = self.journal.effect_row(row["action"]) if row is not None else None
             facts = self.journal.effect_prior(row["action"], self.guard) if action is not None else None
+            acceptance = self.accepted_result()["acceptance"] if facts is not None else None
         except (ADPError, OSError, KeyError, TypeError, ValueError):
             return
         if facts is None or facts["effect"] not in ("UNKNOWN", "CONFLICTING") and facts["stop"] != "UNKNOWN":
@@ -325,7 +345,8 @@ class PersonalReport(PersonalProduct):
             error.causal = (("reason", "EFFECT_UNRECONCILED"), ("phase", "ACCOUNTING"), ("causal_clock", "NONE"))
         if getattr(error, "known_result", None) is None:
             result = {"effect_evidence": {"delivery": facts["effect"], "attempt_stop": facts["stop"],
-                "next_decision": "RECONCILE_ORIGINAL_REPORT"}}
+                "next_decision": "RECONCILE_ORIGINAL_REPORT"}, "action": row["action"],
+                "product_acceptance": acceptance}
             if accounting_unconfirmed:
                 result["task_accounting"] = "UNCONFIRMED"
             error.known_result = result
@@ -438,6 +459,7 @@ class PersonalReport(PersonalProduct):
     def retain_report(self, observed, comment):
         row = self.report_record()
         self.validate_comment(row, observed, comment)
+        self._verified_at = self.clock()
         expected = read_private(self.report_path)
         action = self.journal.inspect()["state"]["execution"]["actions"][row["action"]]
         permit = typed(Permit, row["reservation"])
@@ -456,6 +478,7 @@ class PersonalReport(PersonalProduct):
         require(reconcile_only is True and authorize_memory is True
                 or not reconcile_only and authorized is True and authorize_memory is True and assume_quiescence is True and confirm_rules is True,
                 "Separate exact REPORT, memory, rules and administrative-quiescence approvals required")
+        self._verified_at = None
         returned_refusal = {}
         refusal = None
         def remember(error):
@@ -466,7 +489,7 @@ class PersonalReport(PersonalProduct):
 
         with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory) as lease, \
                 self.c.task_clock_boundary(lease,nested=_lease is not None, refusal=returned_refusal), self.current_admission():
-            self.accepted_result()  # Refuse before opening active work when COMPLETE is absent.
+            acceptance = self.accepted_result()["acceptance"]
             row = self.report_record()
             durable = self.c.recoverable() and DECISION.fullmatch(reviewed or '') is not None
             if row is not None and durable and not reconcile_only:
@@ -483,6 +506,7 @@ class PersonalReport(PersonalProduct):
                 self.active = row
                 bind_consent(row["view"])
                 result = self.reconcile_report(row)
+                result["product_acceptance"] = acceptance
                 if reconcile_only or result['status'] not in ('NETWORK_ATTEMPT_STOPPED','NETWORK_UNADMITTED'):
                     returned_refusal.update(result)
                     return result
@@ -563,6 +587,7 @@ class PersonalReport(PersonalProduct):
             if refusal is not None and result['status'] in ('NETWORK_ATTEMPT_STOPPED', 'NETWORK_UNRESOLVED'):
                 result['cause'] = retain_transport_hazard(refusal, tuple(result.get('cause', {}).items()),
                     fenced=bool(self.service.unconfirmed_contexts()))
+            result["product_acceptance"] = acceptance
             returned_refusal.update(result)
             return result
 
@@ -608,9 +633,10 @@ class PersonalReport(PersonalProduct):
             row = self.report_record()
             action = self.journal.inspect()["state"]["execution"]["actions"][row["action"]]
             permit = typed(Permit, row["reservation"])
-            if 'effect' in action:self.journal.settle_effect(row['action'],self.guard,self.service,self.attempt_proof)
+            facts = self.journal.settle_effect(row['action'],self.guard,self.service,self.attempt_proof) if 'effect' in action else None
             binding = self.effect_binding(row, action)
             receipt = self.journal.response(row["action"], action, binding[1], binding[2], target=self.target, baseline=permit.decision.baseline)
+            evidence = self.comment_evidence(row, observed, comment, facts=facts, receipt=receipt)
             measured, decision = self.account_coordination(row, action, observed, permit, receipt,
                 "personal:report:" + row["action"])
             canonical = self.journal.inspect()["state"]["execution"]
@@ -619,8 +645,8 @@ class PersonalReport(PersonalProduct):
                     and canonical["actions"][row["action"]]["status"] == "OBSERVED"
                     and canonical["publications"].get(row["action"]) == publication
                     and self.c.record()["coordination"] is None):
-                return {"status": "REPORTED" if decision.kind == DecisionKind.ALLOW else "REPORT_PRESENT_GUARD_STOPPED", "reference": observed.reference, "revision": row["view"]["revision"],
-                    "accounting": "ALREADY_RECONCILED", "runtime_qualification": "NOTRUN"}
+                return {"status": "REPORTED" if decision.kind == DecisionKind.ALLOW else "REPORT_PRESENT_GUARD_STOPPED",
+                    **evidence, "accounting": "ALREADY_RECONCILED", "runtime_qualification": "NOTRUN"}
             # Only the selected native Issue identity; no original/dependency discovery.
             from .discovery_schema import contract_digest
             before = typed(Issue, row['before'])
@@ -638,10 +664,21 @@ class PersonalReport(PersonalProduct):
             if measured is not None:
                 reached("effect.settled")
             return {"status": "REPORTED" if decision.kind == DecisionKind.ALLOW else "REPORT_PRESENT_GUARD_STOPPED",
-                "reference": observed.reference, "revision": row["view"]["revision"], "runtime_qualification": "NOTRUN",
+                **evidence, "runtime_qualification": "NOTRUN",
                 "progress_guard": decision.kind, "accounting": "RECORDED" if measured is not None else "UNRESOLVED_TERMINAL",
                 "accounted_outcome": str(measured.outcome) if measured is not None else "UNKNOWN",
                 "accounted_risk": measured.risk if measured is not None else None}
+
+    def comment_evidence(self, row, observed, comment, *, facts=None, receipt=None):
+        source = "GITHUB_COMMENT_READBACK" if self._verified_at is not None else "RETAINED_VERIFIED_COMMENT"
+        dispatch = "DISPATCHED" if receipt and receipt["response"]["acknowledged"] else "UNKNOWN"
+        stop = "STOPPED" if receipt and receipt["stop"]["confirmed"] else "UNKNOWN"
+        return {"action": row["action"], "reference": observed.reference, "revision": observed.revision,
+            "external_observation": "PRESENT",
+            "effect_evidence": {"delivery": "PRESENT", "dispatch": facts["dispatch"] if facts else dispatch,
+                "attempt_stop": facts["stop"] if facts else stop},
+            "native_evidence": {"source": source, "observed_at_utc": self._verified_at,
+                "native_updated_at": comment["updated_at"], "action": row["action"], "verification": "EXACT"}}
 
     @network_operation("product.report_status")
     def report_status(self):
@@ -651,16 +688,30 @@ class PersonalReport(PersonalProduct):
             return {"status": "NOT_DELEGATED", "result": {"report": "NOT_DELEGATED"}}
         execution = subject["state"]["execution"]
         action = execution["actions"].get(row["action"])
-        if action is None:
+        if action is None or self.unadmitted(action):
             return {"status": "REPORT_INTENT_UNADMITTED", "result": {"report": "REPORT_INTENT_UNADMITTED",
+                "action": row["action"], "canonical_status": action["status"] if action else None,
+                "effect_evidence": {"dispatch": "NOT_DISPATCHED", "attempt_stop": "NOT_STARTED", "delivery": "NONE"},
                 "next_decision": "REVIEW_ORIGINAL_REPORT_INTENT", "subsequent_operations": "NOT_AUTHORIZED"}}
+        if action["payload"] == {}:
+            raise self.evidence_blocker("REPORT_ADMISSION_UNVERIFIED", subject, row["action"], execution["actions"])
+        try:
+            accounting, decision = self.effect_state(row, observed=subject)
+            facts = self.journal.effect_prior(row["action"], self.guard) if "effect" in action else None
+        except (ADPError, OSError, KeyError, TypeError, ValueError) as error:
+            raise self.evidence_blocker("REPORT_ACCOUNTING_UNVERIFIED", subject, row["action"],
+                execution["actions"], cause=error) from error
         try:
             observed, comment = self.observed_report(row)  # Read only; never reconcile.
         except (ADPError, OSError, KeyError, TypeError, ValueError) as error:
             raise self.evidence_blocker("REPORT_COMMENT_UNVERIFIED", subject, row["action"],
                 execution["actions"], cause=error) from error
-        self.c.memory._view_boundary(subject)
-        accounting, decision = self.effect_state(row, observed=subject)
+        try:
+            self.c.memory._view_boundary(subject)
+        except (ADPError, OSError) as error:
+            raise self.evidence_blocker("REPORT_OBSERVATION_INCOHERENT", subject, row["action"],
+                execution["actions"], cause=error) from error
+        self._verified_at = self.clock()
         projection = (row["after"] is not None and row["comment"] is not None and row["observation"] == data(observed)
             and action["status"] == "OBSERVED" and action["observation"] == data(observed)
             and execution["publications"].get(row["action"]) == {"action": row["action"],
@@ -669,14 +720,9 @@ class PersonalReport(PersonalProduct):
         status = "REPORTED" if projection and accounting == "RECORDED" and decision == DecisionKind.ALLOW else (
             "REPORT_PRESENT_GUARD_STOPPED" if accounting == "UNRESOLVED_TERMINAL" or accounting == "RECORDED" and decision != DecisionKind.ALLOW
             else "REPORT_OBSERVED_UNACCOUNTED")
-        facts = self.journal.effect_prior(row["action"], self.guard) if "effect" in action else None
-        return {"status": status, "result": {"action": row["action"], "reference": observed.reference, "revision": observed.revision,
-            "external_observation": "PRESENT", "canonical_status": action["status"], "accounting": accounting,
+        return {"status": status, "result": {**self.comment_evidence(row, observed, comment, facts=facts),
+            "canonical_status": action["status"], "accounting": accounting,
             "publication_recording": "RECORDED" if projection else "PENDING", "progress_guard": decision,
-            "effect_evidence": {"delivery": "PRESENT", "dispatch": facts["dispatch"] if facts else "UNKNOWN",
-                "attempt_stop": facts["stop"] if facts else "UNKNOWN"},
-            "native_evidence": {"source": "GITHUB_COMMENT_READBACK", "observed_at_utc": self.clock(),
-                "native_updated_at": comment["updated_at"], "action": row["action"], "verification": "EXACT"},
             "next_decision": "OBSERVE_TRACK_STATUS" if status == "REPORTED" else "RECONCILE_ORIGINAL_REPORT",
             "retry": "NOT_AUTHORIZED", "subsequent_operations": "NOT_AUTHORIZED",
             "product_acceptance": self.accepted_result()["acceptance"]}}

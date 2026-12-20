@@ -78,6 +78,11 @@ class ResultStatusTests(PersonalFixture):
         self.assertIn('WORK_CONTRACT_CHANGED', result['permission']['native_blockers'])
         self.assertEqual(result['permission']['next_action'], 'REASSESS_CURRENT_REQUIREMENTS')
         self.assertEqual(result['permission']['status'], 'NOT_GRANTED_BY_STATUS')
+        summary = controller_result({"status": "OBSERVED", "result": result,
+            "approval": None, "blockers": []}, 0, 0, 0, 0)
+        self.assertEqual((summary['status'], summary['blocker'], summary['next_step']),
+            ('WINDOW_EXPIRED', 'WINDOW_EXPIRED', 'REASSESS_CURRENT_REQUIREMENTS'))
+        self.assertIsNone(summary['action'])
         self.assertEqual(snapshot(self.base), before)
         self.assertEqual((self.c.memory.inspect(), len(self.requests)), (canonical, requests))
 

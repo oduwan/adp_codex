@@ -470,17 +470,17 @@ class PersonalTrack:
         now = memory.inspect()
         require(now["health"] == "SYNCED", "Historical M1 state is not synchronized")
         task_id = personal.task_id if episode else "personal:" + digest({"repository": personal.repository_id, "issue": personal.plan["issue_id"]})
+        git(memory.store, "merge-base", "--is-ancestor", receipt["checkpoint"], now["checkpoint"])
+        state, tasks = memory._read_ref(receipt["checkpoint"])
+        task = tasks[key(task_id)]
         from .personal_report import PersonalReport, canonical_report_actions
-        _, report_actions = canonical_report_actions(now, personal.repository_id, task_id)
+        _, report_actions = canonical_report_actions(now, personal.repository_id, task_id, task=task)
         report = report_intent = None
         if report_actions or (personal.state / "report.json").exists():
             from .personal_product_review import ProductCoordinator
             report = PersonalReport(ProductCoordinator(personal, None, None, runtime=runtime, clock=self.c.clock),
                 transport=transport)
             report_intent = report.report_record(_observed=now)
-        git(memory.store, "merge-base", "--is-ancestor", receipt["checkpoint"], now["checkpoint"])
-        state, tasks = memory._read_ref(receipt["checkpoint"])
-        task = tasks[key(task_id)]
         require(state["generation"] == now["state"]["generation"] and task["source_revision"] == receipt["source"]
                 and now["state"]["owner"] in (None, state["owner"])
                 and now["state"]["progress_guard"]["task_epochs"][key(task_id)] == state["progress_guard"]["task_epochs"][key(task_id)]
@@ -1164,14 +1164,14 @@ class PersonalTrack:
         from .personal_report import PersonalReport
         # A local preflight cannot qualify a native comment. It only catches
         # missing/conflicting evidence before NEXT's existing discovery.
+        if not local_only and self.c.recoverable():
+            PersonalReport(self.c, transport=transport or (product.transport if product is not None else None)).require_settled()
+            return
         original_product = getattr(self.c, "product", None)
         original_ports = self.c.transport, self.c.authority, self.c.guard
         try:
             report = PersonalReport(self.c,transport=transport or (product.transport if product is not None else None))
-            if local_only or not self.c.recoverable():
-                report.report_record()
-                return
-            report.require_settled()
+            report.report_record()
         finally:
             self.c.product = original_product
             self.c.transport, self.c.authority, self.c.guard = original_ports
@@ -1208,6 +1208,7 @@ class PersonalTrack:
                     "snapshot": retained["view"]["snapshot"], "completions": retained["view"]["completions"],
                     "recovery": "Reconnect to the original next directory/window; no new authority or budget."},
                     "approval": None, "setup_approval": None}
+            self.require_report(product, _report_transport, local_only=True)
             require(not self.c.episode or retained["view"]["schema_version"] == 2, "Legacy NEXT is observation-only")
             require(not self.c.episode or self.c.clock() < plan["window"]["expires_at"], "Historical NEXT window expired")
             capture = {} if self.c.episode else None

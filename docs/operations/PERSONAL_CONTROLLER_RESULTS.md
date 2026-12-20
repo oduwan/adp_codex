@@ -29,6 +29,9 @@ unless the operator approved the exact effect through the documented command.
 | Was a comment verified? | `report-status` uses the native verifier. With a matching comment it exposes the original action and comment reference, a verification time and the native comment update time. The verifier matches the approved visible body followed by exactly two newlines and `GitHubForgeBackend.marker(action)`, plus the original action, comment, actor and target. The controller consumes this verification directly. Ignore suffix lengths as evidence and never repost to resolve a mismatch. |
 | Is the native Issue closed? | `track-status` displays each Issue's native state, source and observation time alongside acceptance and track completion. An inventory witness is an opening inventory observation for a subject that may have been intentionally left unhydrated. A detail witness has the existing stability check. Use UNKNOWN when no witness is available. If an accepted Issue is open, `MANUAL_ISSUE_CLOSURE` identifies the operator step. Track COMPLETE does not close an Issue. |
 
+Manual closure is an operator decision. A track summary does not verify REPORT
+or establish that its other applicable prerequisites are settled.
+
 Use the full blocker code and action text, including a supported cause and
 phase if present. `WORK_CONTRACT_CHANGED` establishes a changed contract.
 `REQUIRED_TASK_OBSERVATION_INCOMPLETE` and

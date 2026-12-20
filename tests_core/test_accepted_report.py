@@ -199,14 +199,21 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                     result = self.ok('advance', *options, '--reviewed', advance['approval'],
                         '--authorize-execution', status='REPORTED')
                 self.assertEqual(len(closure_losses), 1)
+                self.assertEqual((result['controller']['dispatch'], result['controller']['stop']), ('DISPATCHED', 'STOPPED'))
+                self.assertEqual(result['effect_evidence']['delivery'], 'PRESENT')
+                self.assertEqual(result['native_evidence']['source'], 'GITHUB_COMMENT_READBACK')
+                self.assertEqual(result['product_acceptance'], 'OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE')
                 self.assertEqual(sum(m == 'POST' for m, _ in calls), 1)
                 report_calls = list(calls); report_seconds = time.monotonic() - started
                 self.assertEqual([m for m, _ in report_calls], ['GET', 'POST', 'GET', 'GET'])
                 self.assertTrue(report_calls[2][1].endswith('/issues/comments/500'))
                 self.ok('report-status', status='REPORTED')
                 before_replay = len(calls)
-                self.ok('report', '--reviewed', proposed['approval'], '--reconcile-only',
+                replay = self.ok('report', '--reviewed', proposed['approval'], '--reconcile-only',
                     '--authorize-memory-write', status='REPORTED')
+                self.assertEqual(replay['result']['action'], result['action'])
+                self.assertEqual(replay['result']['native_evidence']['source'], 'RETAINED_VERIFIED_COMMENT')
+                self.assertEqual(replay['result']['accounting'], 'ALREADY_RECONCILED')
                 self.assertEqual(len(calls), before_replay)
                 print('ACCEPTED_REPORT_HTTP', json.dumps({'calls': report_calls,
                     'total': len(report_calls), 'post': 1, 'wall_seconds': report_seconds}), flush=True)
@@ -264,6 +271,17 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                         path.chmod(0o600)
             self.assertEqual(calls, [])
             self.assertEqual(f.c.memory.inspect(), state)
+            claim = report.forge._claim_path(row['action'])
+            claim_bytes = claim.read_bytes()
+            try:
+                claim.write_bytes(b'{}')
+                blocked, code = self.command('report-status')
+                self.assertEqual((blocked['status'], code), ('BLOCKED', 4))
+                self.assertEqual(blocked['blockers'][0]['code'], 'REPORT_RECEIPT_UNVERIFIED')
+                self.assertEqual(blocked['result']['effect_evidence']['delivery'], 'PRESENT')
+                self.assertEqual(calls, [])
+            finally:
+                claim.write_bytes(claim_bytes)
             verified = self.ok('report-status', status='REPORTED')['result']
             self.assertEqual(verified['native_evidence']['verification'], 'EXACT')
             self.assertEqual(verified['product_acceptance'], 'OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE')
@@ -304,6 +322,11 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         legacy.save_report({'view': view, 'approval': proposal['approval'], 'binding': f.http.credential_binding,
             'action': legacy.report_key(), 'requirement': None, 'reservation': None, 'observation': None,
             'before': data(f.c.contract_issue()), 'after': None, 'comment': None})
+        with patch.object(f.http, 'request', side_effect=AssertionError('Local intent has no native observation')):
+            result, code = self.command('report-status')
+            self.assertEqual((result['status'], code), ('REPORT_INTENT_UNADMITTED', 4))
+            self.assertEqual((result['controller']['dispatch'], result['controller']['stop']), ('NOT_DISPATCHED', 'NOT_STARTED'))
+            self.assertEqual(self.ok('report-preview', status='REPORT_PROPOSED')['approval'], proposal['approval'])
         request = f.http.request
         def stopped(method, path, body, **kwargs):
             if method == 'POST' and path.endswith('/comments'):
@@ -487,7 +510,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                 {'delivery': 'UNKNOWN', 'attempt_stop': 'STOPPED', 'next_decision': 'RECONCILE_ORIGINAL_REPORT'})
         else:
             self.assertEqual((result['result']['status'], result['result']['product_acceptance']),
-                ('NETWORK_UNRESOLVED', 'NOT_ACCEPTED'))
+                ('NETWORK_UNRESOLVED', 'OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE'))
             self.assertEqual(result['result']['facts'], facts)
         self.assertEqual((facts['stop'], facts['effect']), ('STOPPED', 'UNKNOWN'))
         self.assertEqual(action['status'], 'SUBMITTED')

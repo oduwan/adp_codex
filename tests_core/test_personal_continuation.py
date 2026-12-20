@@ -293,14 +293,17 @@ class RetainedPilotTests(AdvanceFixture):
         """The selected REVIEW observes PR detail at apply and may dispatch only with exact evidence."""
         request = self.http.request
         workers, effects = len(self.requests), deepcopy(self.http.effects)
-        with patch.object(self.http, 'request', wraps=request) as transport:
+        with patch.object(self.http, 'request', wraps=request) as transport, \
+                patch.object(self.transport, 'get', wraps=self.transport.get) as discovery:
             proposal, code = command('advance-preview', extra)
             self.assertEqual((code, proposal['status']), (0, 'ADVANCE_PROPOSED'), proposal)
             self.assertEqual(transport.call_count, 13)
             pr_details = lambda: sum(c.args[1] == self.prefix + '/pulls/' + str(self.all_pulls[0]['number'])
                 and c.args[0] == 'GET' for c in transport.call_args_list)
             self.assertEqual(pr_details(), 0)
+            preview_discovery = discovery.call_count
             transport.reset_mock()
+            discovery.reset_mock()
             result, code = command('advance', [*extra, '--reviewed', proposal['approval'], '--authorize-execution'])
             if changed:
                 self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
@@ -313,7 +316,8 @@ class RetainedPilotTests(AdvanceFixture):
                 self.assertEqual(transport.call_count, 68)
             self.assertEqual(len(self.requests) - workers, 0 if changed else 1)
             self.assertEqual(self.http.effects, effects)
-            print('REVIEW_APPLY', result['status'], code, transport.call_count, pr_details(), len(self.requests) - workers)
+            print('REVIEW_APPLY', result['status'], code, transport.call_count, pr_details(), len(self.requests) - workers,
+                'DISCOVERY_READS', preview_discovery, discovery.call_count)
 
     def test_stable_retained_review_dispatches_once_after_matching_preview(self):
         command, _, _, _ = self.retained_cli()
