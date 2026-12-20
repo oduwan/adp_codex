@@ -5,6 +5,7 @@ from dataclasses import replace
 from itertools import count
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from adp.discovery_github import API, _author, _id, _issue_revision, inferred
 from adp.discovery_github import Response
