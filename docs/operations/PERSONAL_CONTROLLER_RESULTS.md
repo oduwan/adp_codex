@@ -53,6 +53,11 @@ evidence cannot be verified. Neither preview nor NEXT is a substitute for
 reconciliation. `REPORT_COMMENT_UNVERIFIED` leaves current comment verification
 unknown and retains any authenticated historical evidence.
 
+An interrupted NEXT apply can retain approvals from before the receipt became
+unavailable. The controller must stop on the original REPORT blocker even if
+it still has those approvals. The retained transfer check is tracked in
+[#192](https://github.com/oduwan/adp_codex/issues/192).
+
 For any preview, retain the exact opaque `approval` value outside summaries and
 timing. After explicit approval, pass the identical string to the specified
 apply command as `--reviewed`. Treat `setup_approval` and nested continuation
@@ -94,8 +99,8 @@ Use the committed `task_charge` from status and
 invocation. Keep MONOTONIC and INTERRUPTED_BOUND separate. An open task interval
 is unsettled. The latter basis is a conservative charge rather than an elapsed
 interval or a stop proof. Use the reset command's `before`, `after` and
-checkpoint to carry the old charge and start the new reset epoch. A newly
-zeroed allowance is an explicit reset, with no negative measured charge.
+checkpoint to carry the old charge and start the new reset epoch. The new
+epoch starts with zero committed charge and the original configured allowance.
 Never subtract UTC from task charge or sum nested spans as task time.
 
 An interactive controller can record a wait across commands in its existing
