@@ -2686,10 +2686,11 @@ class PersonalCoordinator:
                 else "OBSERVE_CURRENT_ACTION_BOUNDARY" if status == phase else "RESOLVE_CURRENT_BLOCKER"}
         task = observed['tasks'].get(key(self.task_id))
         clock = task.get("execution_clock") if task else None
+        last_charge = clock["last"] if clock else None
         charge = ({"committed_ms": clock["charged_ms"], "sequence": clock["sequence"],
             "reset_checkpoint": (clock.get("reset") or {}).get("checkpoint"),
             "interval": "UNSETTLED" if clock["open"] else "NO_OPEN_INTERVAL",
-            "last_basis": (clock["last"] or {}).get("basis")} if clock else None)
+            "last_basis": last_charge.get("basis", "MONOTONIC") if last_charge else None} if clock else None)
         remaining = self.guard.remaining(observed['state'], task) if task is not None else {'task_ms':None, 'task_clock':'NOT_ADMITTED'}
         remaining['checks'] = max(0, self.personal.plan['window']['maximum_check_observations'] - (row['observations'] if row else 0))
         remaining['roles'] = None
