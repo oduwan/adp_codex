@@ -241,6 +241,7 @@ class ProductCoordinator(PersonalCoordinator):
             accepted = self.track.accepted(identity)
             require(accepted is not None or cancelled, "NEXT requires the actual accepted original predecessor")
             if accepted is not None:
+                report = report or PersonalReport(self, transport=http)
                 report.require_settled()
             current, observation, completed = self.track.status(transport=http)
             accepted = completed.get(identity)

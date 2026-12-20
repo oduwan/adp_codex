@@ -25,7 +25,7 @@ from adp.personal_product_review import ProductCoordinator
 from adp.personal_report import PersonalReport
 from adp.personal_result import controller_result
 from adp.personal_runner import AdvanceSelection
-from adp.personal_storage import LIMIT, read_private
+from adp.personal_storage import LIMIT, PersonalBlocked, read_private
 from adp.personal_track import PersonalTrack
 from adp.runtime_limits import DEFAULTS, causal_details, current_budget
 from adp.schema import encode, key
@@ -130,6 +130,21 @@ class ReportAdvanceCorrections(unittest.TestCase):
         return {"view": proposal["result"], "approval": proposal["approval"], "binding": proposal["binding"],
             "action": report.report_key(), "requirement": None, "reservation": None, "observation": None,
             "before": data(self.issue), "after": None, "comment": None}
+
+    def test_accepted_predecessor_with_cancellation_still_requires_original_report(self):
+        report, _ = self.preview()
+        self.calls.clear()
+        self.c.record = lambda: {"disposition": {"kind": "CANCELLED"}}
+        self.c.track = SimpleNamespace(next_record=lambda: None, accepted=Mock(return_value=self.receipt), status=Mock())
+        self.c._advance_native = Mock(return_value=(None, report.transport, report.service))
+        choice = AdvanceSelection(operations=("NEXT",), stop_after="NEXT", authorize_memory=True)
+        with self.assertRaises(PersonalBlocked) as refused:
+            self.c._advance_next_proposal(choice, report.transport)
+        self.assertEqual(refused.exception.reason, "ORIGINAL_REPORT_UNSETTLED")
+        self.assertEqual(refused.exception.known_result["next_decision"], "REVIEW_ORIGINAL_REPORT")
+        self.c.track.accepted.assert_called_once_with(self.issue.identity)
+        self.c.track.status.assert_not_called()
+        self.assertEqual(self.calls, [])
 
     def test_cold_native_fresh_and_retained_preview_use_one_bounded_credential_read_each(self):
         before = copy.deepcopy(self.observed)
