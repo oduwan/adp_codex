@@ -3,6 +3,7 @@ import copy
 from contextlib import nullcontext
 from dataclasses import replace
 from itertools import count
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -129,12 +130,13 @@ class PersonalReportReceiptTests(unittest.TestCase):
 class PersonalReportFlowTests(TrackFixture):
     def test_one_lost_response_report_reconciles_exact_original_without_duplicate_or_budget_reset(self):
         self.enroll_track()
-        # Model time only in the synthetic CI observers. Host Git latency
-        # must not consume the fixture's real 5,000 ms observation limit
-        # before this REPORT control reaches its first assertion.
+        # Model elapsed time while establishing the synthetic accepted Issue.
+        # Host Git latency otherwise exhausted CI and merge deadlines before
+        # this REPORT control could run. Keep the actual limits and restore the
+        # native clock before invoking REPORT.
         ticks = count()
-        observer_clock = SimpleNamespace(time=lambda: self.now, monotonic=lambda: next(ticks) / 1000)
-        with patch("adp.project_validation.time", observer_clock), patch("adp.project_validation_github.time", observer_clock):
+        started = time.monotonic()
+        with patch("time.monotonic", side_effect=lambda: started + next(ticks) / 1000):
             accepted = self.merged()
         report = PersonalReport(self.c, transport=self.http)
         self.http.authorize_write = report.write_authorized
