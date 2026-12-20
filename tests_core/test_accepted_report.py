@@ -59,6 +59,9 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         direct = self.ok('report-preview', status='REPORT_PROPOSED')
         composed = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
         with self.forbid_requalification(), patch.object(f.http, 'request', wraps=f.http.request) as calls:
+            absent = self.ok('report-status', status='NOT_DELEGATED')
+            self.assertEqual(absent['result']['report'], 'NOT_DELEGATED')
+            self.assertIsNone(absent['approval'])
             f.now = window['expires_at']
             recoverable = PersonalCoordinator.recoverable
             for mode in (False, True):
@@ -223,6 +226,57 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(row['observation']['reference'], result['reference'])
         # Ordinary NEXT still performs its existing current-source/policy/acceptance qualification.
         f.synchronize(f.all_pulls[0]['merge_commit_sha'])
+        identity = next(i for i, original in f.c.track.originals.items() if original.issue.number == 1)
+        self.assertEqual(f.c.track.audit_accepted(identity, transport=f.http, runtime=f.runtime), json.loads(accepted_bytes))
+        path = report.report_path
+        retained = path.read_bytes()
+        state = f.c.memory.inspect()
+        calls.clear()
+        with patch.object(f.http, 'request', counted):
+            for content, blocker in ((None, 'REPORT_RECEIPT_MISSING'), (b'{', 'REPORT_RECEIPT_UNVERIFIED'),
+                    (json.dumps({**row, 'action': '0' * 64}).encode(), 'REPORT_RECEIPT_UNVERIFIED')):
+                with self.subTest(blocker=blocker, content_size=len(content or b'')):
+                    if content is None:
+                        path.unlink()
+                    else:
+                        path.write_bytes(content)
+                        path.chmod(0o600)
+                    try:
+                        for verb, operands in (
+                                ('report-status', ()), ('report-preview', ()), ('advance-preview', options),
+                                ('advance', (*options, '--reviewed', advance['approval'], '--authorize-execution')),
+                                ('advance-preview', ('--allow-operation', 'NEXT', '--stop-after', 'NEXT')),
+                                ('next-preview', ('--next-issue', '2', '--path', 'product', '--seconds', '1800'))):
+                            refused, code = self.command(verb, *operands)
+                            self.assertEqual((code, refused['status']), (4, 'BLOCKED'), refused)
+                            self.assertEqual(refused['blockers'][0]['code'], blocker)
+                            self.assertIsNone(refused['approval'])
+                            evidence = refused['result']
+                            self.assertEqual((evidence['action'], evidence['canonical_status'], evidence['accounting']),
+                                (row['action'], 'OBSERVED', 'RECORDED'))
+                            self.assertEqual(evidence['effect_evidence']['delivery'], 'PRESENT')
+                            self.assertEqual(evidence['current_verification'], 'UNKNOWN')
+                            self.assertEqual(refused['controller']['next_step'], 'RESTORE_EXACT_REPORT_EVIDENCE')
+                        with self.assertRaisesRegex(ADPError, 'Restore the exact'):
+                            f.c.track.audit_accepted(identity, transport=f.http, runtime=f.runtime)
+                    finally:
+                        path.write_bytes(retained)
+                        path.chmod(0o600)
+            self.assertEqual(calls, [])
+            self.assertEqual(f.c.memory.inspect(), state)
+            verified = self.ok('report-status', status='REPORTED')['result']
+            self.assertEqual(verified['native_evidence']['verification'], 'EXACT')
+            self.assertEqual(verified['product_acceptance'], 'OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE')
+            self.assertEqual([m for m, _ in calls], ['GET'])
+            with patch.dict(f.all_comments[0], body=row['comment']['body'] + ' extra'):
+                mismatch, code = self.command('report-status')
+                self.assertEqual((mismatch['status'], code), ('BLOCKED', 4))
+                self.assertEqual(mismatch['blockers'][0]['code'], 'REPORT_COMMENT_UNVERIFIED')
+                self.assertEqual(mismatch['controller']['next_step'], 'RECONCILE_ORIGINAL_REPORT')
+                self.assertEqual(mismatch['result']['effect_evidence']['delivery'], 'PRESENT')
+            self.assertEqual([m for m, _ in calls], ['GET', 'GET'])
+        self.assertEqual(receipt.read_bytes(), accepted_bytes)
+        self.assertEqual(len(f.all_comments), 1)
         options = ('--next-issue', '2', '--path', 'product', '--feature-branch', 'work/issue-2',
             '--no-github-ci', '--seconds', '1800')
         next_proposal = self.ok('next-preview', *options, status='NEXT_PROPOSED')

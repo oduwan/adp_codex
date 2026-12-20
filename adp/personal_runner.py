@@ -2543,6 +2543,7 @@ class PersonalCoordinator:
             "last_observed_state": current_issue.state if current_issue else None, "freshness": "NOT_REOBSERVED_BY_STATUS"}
         sources = {}
         workers = []
+        worker_active = False
         for worker in records:
             request, retained = worker["request"], worker["observation"]
             try:
@@ -2564,9 +2565,11 @@ class PersonalCoordinator:
                     verified = True
                 except (ADPError, OSError, ValueError, TypeError, KeyError):
                     pass
-            running = (assigned and bound and actual.status == RuntimeStatus.RUNNING and actual.stopped is False
+            running = (observed["local_owner"] and worker["phase"] == "SUBMITTED"
+                and assigned and bound and actual.status == RuntimeStatus.RUNNING and actual.stopped is False
                 and assignment["status"] == "pending" and assignment["generation"] == observed["state"]["generation"]
                 and task["source_revision"] == request["revision"])
+            worker_active |= running
             policy = worker["context"].get("contract_policy", self.personal.admission_plan.get("contract_policy", {}))
             try:
                 contract = "NOT_REOBSERVED" if current_issue is None else "APPLICABLE_TO_LAST_OBSERVATION" if not contract_changes(
@@ -2675,12 +2678,18 @@ class PersonalCoordinator:
             "next_action": "RECONCILE_ORIGINAL_RESULT" if any(w["projection"].startswith("PENDING") for w in workers)
                 else "REASSESS_CURRENT_REQUIREMENTS" if any(w["applicability"]["contract"] == "DIFFERENT_LAST_OBSERVED_REQUIREMENTS" for w in workers)
                 else "RECONCILE_ORIGINAL_EFFECT" if any(e["settlement"] == "UNSETTLED" for e in effects)
-                else "WAIT_FOR_ORIGINAL_WORKER" if status == "RUNNING"
+                else "WAIT_FOR_ORIGINAL_WORKER" if worker_active
+                else "OBSERVE_ORIGINAL_REPORT" if any(e["operation"] == "REPORT" for e in effects)
                 else "SETTLE_OR_CANCEL_OWNING_ATTEMPT" if any(b in native_blockers for b in ("CURRENT_TASK_CLOSED", "CURRENT_TASK_REMOVED_FROM_SELECTION"))
                 else "PROPOSE_CURRENT_NEXT" if status in ('CANCELLED', 'SUPERSEDED') and self.track is not None
                 else "RETAIN_STOPPED_WORK; OPERATOR_DECISION_REQUIRED" if status in ('CANCELLED', 'SUPERSEDED')
                 else "OBSERVE_CURRENT_ACTION_BOUNDARY" if status == phase else "RESOLVE_CURRENT_BLOCKER"}
         task = observed['tasks'].get(key(self.task_id))
+        clock = task.get("execution_clock") if task else None
+        charge = ({"committed_ms": clock["charged_ms"], "sequence": clock["sequence"],
+            "reset_checkpoint": (clock.get("reset") or {}).get("checkpoint"),
+            "interval": "UNSETTLED" if clock["open"] else "NO_OPEN_INTERVAL",
+            "last_basis": (clock["last"] or {}).get("basis")} if clock else None)
         remaining = self.guard.remaining(observed['state'], task) if task is not None else {'task_ms':None, 'task_clock':'NOT_ADMITTED'}
         remaining['checks'] = max(0, self.personal.plan['window']['maximum_check_observations'] - (row['observations'] if row else 0))
         remaining['roles'] = None
@@ -2689,13 +2698,14 @@ class PersonalCoordinator:
             remaining['roles'] = {name:max(0,self.personal.plan['window'][name] - used) for name,used in usage.items()}
         self.memory._view_boundary(observed)  # Close after every original-fact read.
         return {"mode": "PERSONAL", "status": status, "phase": phase, "progress_guard": decisions, "guard_observations": guards,
+            "foreground": "WORKER_ACTIVE" if worker_active else "UNKNOWN",
             "code_review": code_review, "remote_scope": "NOT_REOBSERVED_BY_STATUS",
             "repository_id": self.personal.repository_id, "issue": self.personal.plan["issue"],
             "local_owner": observed["local_owner"], "generation": observed["state"]["generation"],
             "memory_health": observed["health"], "revision": self.revision(),
             "memory_checkpoint": observed["checkpoint"], "observation_scope": "COHERENT_COMMITTED_M1_NOT_REMOTE_READINESS",
             "workers": workers, "effects": effects, "work_contract": current_work, "permission": permission,
-            "remaining": remaining,
+            "remaining": remaining, "task_charge": charge,
             "status_authority": "OBSERVATION_ONLY_NO_REPLACEMENT_OR_CANCELLATION",
             "check_policy": {"admitted_ci": "REQUIRED" if github_ci_required(self.personal.plan) else "NOT_REQUIRED",
                 "required_names": self.personal.plan["required_check_names"], "current_native": "NOT_REOBSERVED_BY_STATUS"},

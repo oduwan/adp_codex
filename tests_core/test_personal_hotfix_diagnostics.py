@@ -573,7 +573,7 @@ class DiagnosticRetentionTests(unittest.TestCase):
                             with operation_scope(port.runtime_settings, name='product.proposed'):
                                 for _ in range(first_root if index == 0 else 1):
                                     port.get('/repos/fixture/project/issues/1')
-                _retain_measurements(SimpleNamespace(state=Path(root)), capture, 1, command='advance')
+                public = _retain_measurements(SimpleNamespace(state=Path(root)), capture, 1, command='advance')
                 document = json.loads((Path(root)/'runtime-diagnostics.json').read_bytes())
                 self.assertEqual(document['operation_summaries_dropped'], 1)
                 self.assertEqual(sum(r['transport_calls'] for r in document['operation_summaries']), 64)
@@ -583,6 +583,27 @@ class DiagnosticRetentionTests(unittest.TestCase):
                 self.assertEqual(accounting['summary_omitted']['transport_calls'], first_root)
                 self.assertEqual(accounting['detail']['outside']['transport_calls'] +
                     accounting['detail']['retained']['transport_calls'], port.entries)
+                timing = public['timing']
+                self.assertEqual(timing['completed_request_counts']['transport_calls'], port.entries)
+                self.assertEqual(timing['roots_omitted'], 57)
+                self.assertEqual(timing['coverage'], 'PARTIAL')
+
+    def test_controller_reconciles_overlapping_intervals_and_keeps_unassigned_time(self):
+        """Nested children and overlapping roots count once, with incomplete evidence left open."""
+        from adp.personal_result import invocation_timing
+        root = {"root": 1, "name": "network", "invocation_offset_seconds": 1, "wall_seconds": 6,
+            "transport_calls": 2, "span_records_dropped": 0, "spans": [
+                {"span": 2, "parent": 1, "started_offset_seconds": 2, "parent_offset_seconds": 1, "wall_seconds": 4}]}
+        roots = [root, {**root, "root": 2, "invocation_offset_seconds": 5, "wall_seconds": 4, "spans": None},
+            {**root, "root": 3, "invocation_offset_seconds": None, "wall_seconds": None, "spans": None}]
+        projection = {"completed": {"completed_roots": 4, "request_attempts": 5, "transport_calls": 4, "adapter_only_records": 1},
+            "observed_task_charge": {"INTERRUPTED_BOUND": {"milliseconds": 18000, "settlements": 1}}}
+        timing = invocation_timing(11, roots, projection, {"dropped": 1, "errors": 0, "accounting_errors": 0})
+        self.assertEqual((timing['covered_seconds'], timing['unassigned_seconds']), (8, 3))
+        self.assertEqual((timing['coverage'], timing['roots_omitted']), ('PARTIAL', 1))
+        self.assertEqual(timing['roots'][0]['children'][0]['parent_offset_seconds'], 1)
+        self.assertIsNone(timing['roots'][2]['elapsed_seconds'])
+        self.assertEqual(timing['observed_task_charge'], projection['observed_task_charge'])
 
     def test_request_and_event_tails_keep_stage_counts_and_nested_links(self):
         from adp.runtime_limits import http_request, reached

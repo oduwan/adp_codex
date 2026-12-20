@@ -190,11 +190,10 @@ class GrantTests(PersonalFixture):
 
 
 class RetainedPilotTests(AdvanceFixture):
-    def test_actual_cli_post_pr_reconnect_doctor_and_preview_preserve_continuation(self):
+    def retained_cli(self):
         from adp.cli import parser
         from adp.discovery_github import Response
         from adp.personal_cli import run
-        import json
 
         selected = self.start()
         self.http.conclusion = 'stale'
@@ -231,7 +230,12 @@ class RetainedPilotTests(AdvanceFixture):
         self.assertEqual(self.personal.plan['check_requirements'], 'NOT_REQUIRED')
         self.assertEqual(self.c.memory.inspect()['state']['progress_guard'], before_grant['state']['progress_guard'])
         self.assertEqual(self.c.memory.inspect()['tasks'], before_grant['tasks'])
+        return command, pull, workers, gate
 
+    def test_actual_cli_post_pr_reconnect_doctor_and_preview_preserve_continuation(self):
+        """Changed Issue requirements and unavailable Issue or linked PR are different observations."""
+        from adp.discovery_github import Response
+        command, pull, workers, gate = self.retained_cli()
         before = self.c.memory.inspect()
         effects, requests = deepcopy(self.http.effects), len(self.requests)
         retained = {path: path.read_bytes() for path in (
@@ -257,31 +261,63 @@ class RetainedPilotTests(AdvanceFixture):
             self.assertEqual((code, result['status']), (0, 'ADVANCE_PROPOSED'), result)
             self.assertEqual(result['result']['selection']['operations'], ['REVIEW'])
             unchanged()
-            issue = self.transport.api.responses[self.prefix + '/issues/1'].body
-            for subject, field, changed in ((issue, 'body', 'Unapproved unrelated requirement'),
-                    (pull, 'node_id', 'PR_UNVERIFIED_OTHER_IDENTITY')):
-                old = subject[field]
-                subject[field] = changed
-                try:
-                    for verb in ('reconnect', 'doctor'):
-                        refused, code = command(verb)
-                        self.assertEqual((code, refused['status']), (4, 'BLOCKED'), refused)
-                        self.assertEqual(refused['blockers'][0]['code'], 'ORIGINAL_ISSUE_UNVERIFIED')
-                        self.assertIsNone(refused.get('approval'))
-                        unchanged()
-                    refused, code = command('advance-preview', extra)
+            route = self.prefix + '/issues/1'
+            responses = self.transport.api.responses
+            original = responses[route]
+            for change, reconnect, preview in (
+                    (patch.dict(original.body, body='Unapproved unrelated requirement'),
+                     'WORK_CONTRACT_CHANGED', 'WORK_CONTRACT_CHANGED'),
+                    (patch.dict(responses, {route: Response(404, {})}),
+                     'REQUIRED_TASK_OBSERVATION_INCOMPLETE', 'REQUIRED_ISSUE_OBSERVATION_UNVERIFIED')):
+                with change:
+                    for verb, operands, blocker in (('reconnect', (), reconnect), ('doctor', (), reconnect),
+                            ('advance-preview', extra, preview)):
+                        with self.subTest(verb=verb, blocker=blocker):
+                            refused, code = command(verb, operands)
+                            self.assertEqual((code, refused['status']), (4, 'BLOCKED'), refused)
+                            self.assertEqual(refused['blockers'][0]['code'], blocker)
+                            self.assertIsNone(refused.get('approval'))
+                            unchanged()
+            with patch.dict(pull, node_id='PR_UNVERIFIED_OTHER_IDENTITY'):
+                for verb in ('reconnect', 'doctor'):
+                    refused, code = command(verb)
                     self.assertEqual((code, refused['status']), (4, 'BLOCKED'), refused)
-                    self.assertIsNone(refused.get('approval'))
+                    self.assertEqual(refused['blockers'][0]['code'], 'REQUIRED_TASK_OBSERVATION_INCOMPLETE')
+                    self.assertIsNone(refused['approval'])
                     unchanged()
-                finally:
-                    subject[field] = old
+                self.review_only(command, extra, changed=True)
         self.assertEqual(self.c.product.record()['gates'], [gate])
         self.assertEqual(self.c.record()['observations'], 2)
-        print('ACTUAL_CLI_CONTINUATION', json.dumps({'workers': requests, 'old_ci': gate['status'],
-            'ci_policy': self.personal.plan['check_requirements'], 'checkpoint': before['checkpoint'],
-            'grant_expires_at': self.personal.grant['expires_at'], 'effects_replayed': 0,
-            'reconnect': 'RECONNECTED', 'doctor': 'ENROLLED', 'advance_preview': 'ADVANCE_PROPOSED',
-            'negative_scope_and_pr_identity': 'REFUSED', 'accounting_unchanged': True}, sort_keys=True), flush=True)
+
+    def review_only(self, command, extra, *, changed):
+        """The selected REVIEW observes PR detail at apply and may dispatch only with exact evidence."""
+        request = self.http.request
+        workers, effects = len(self.requests), deepcopy(self.http.effects)
+        with patch.object(self.http, 'request', wraps=request) as transport:
+            proposal, code = command('advance-preview', extra)
+            self.assertEqual((code, proposal['status']), (0, 'ADVANCE_PROPOSED'), proposal)
+            self.assertEqual(transport.call_count, 13)
+            pr_details = lambda: sum(c.args[1] == self.prefix + '/pulls/' + str(self.all_pulls[0]['number'])
+                and c.args[0] == 'GET' for c in transport.call_args_list)
+            self.assertEqual(pr_details(), 0)
+            transport.reset_mock()
+            result, code = command('advance', [*extra, '--reviewed', proposal['approval'], '--authorize-execution'])
+            if changed:
+                self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+                self.assertEqual(result['blockers'][0]['code'], 'REQUIRED_PR_OBSERVATION_UNVERIFIED')
+                self.assertEqual(result['controller']['next_step'], 'VERIFY_ORIGINAL_PULL_REQUEST')
+                self.assertIsNone(result['approval'])
+                self.assertEqual((transport.call_count, pr_details()), (26, 1))
+            else:
+                self.assertEqual((code, result['status']), (0, 'PRODUCT_REVIEWED'), result)
+                self.assertEqual(transport.call_count, 68)
+            self.assertEqual(len(self.requests) - workers, 0 if changed else 1)
+            self.assertEqual(self.http.effects, effects)
+            print('REVIEW_APPLY', result['status'], code, transport.call_count, pr_details(), len(self.requests) - workers)
+
+    def test_stable_retained_review_dispatches_once_after_matching_preview(self):
+        command, _, _, _ = self.retained_cli()
+        self.review_only(command, ['--allow-operation', 'REVIEW', '--stop-after', 'REVIEW'], changed=False)
 
     def test_first_original_reviewer_after_expiry_uses_current_grant_and_original_admission(self):
         self.start();self.assertIsNone(self.c.record())

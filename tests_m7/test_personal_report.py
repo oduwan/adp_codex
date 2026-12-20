@@ -73,7 +73,10 @@ class PersonalReportReceiptTests(unittest.TestCase):
             dict(comment, user={"id": 92, "node_id": "U_foreign"}), dict(comment, node_id=False),
             dict(comment, html_url="https://github.com/personal/project/issues/3#issuecomment-500"),
             dict(comment, issue_url=API + "/repos/foreign/project/issues/2"), dict(comment, created_at=None),
-            dict(comment, body="Different body")]
+            dict(comment, body="Different body"),
+            dict(comment, body=row["view"]["body"] + "\n\n" + GitHubForgeBackend.marker("c" * 64)),
+            dict(comment, body=comment["body"] + " arbitrary trailing data"),
+            dict(comment, body=comment["body"].replace("\n\n", "\n"))]
         for changed in controls:
             inventory = [changed]
             with self.subTest(fields=sorted(changed)), self.assertRaises((ADPError, ValueError)):
@@ -150,6 +153,39 @@ class PersonalReportFlowTests(TrackFixture):
         self.assertNotIn("SYNTHETIC", self.all_comments[0]["body"])
         self.assertEqual(self.c.track.status(transport=self.http)[0]["next_issue"], 2)
         identity = next(i for i, original in self.c.track.originals.items() if original.issue.number == 1)
+        from adp.cli import parser
+        from adp.personal_cli import run
+        state = self.c.memory.inspect()
+        receipt = self.c.track.completion_path(identity).read_bytes()
+        def cli(verb):
+            args = parser().parse_args(["personal", verb, "--repo", str(self.a), "--remote", "forge",
+                "--directory", str(self.personal.directory)])
+            return run(args, transport=self.transport, runtime=self.runtime, clock=lambda: self.now,
+                publication_transport=self.http)
+        with patch.object(self.http, "request", wraps=self.http.request) as requests:
+            intact, code = cli("report-status")
+            self.assertEqual((intact["status"], code), ("REPORTED", 0))
+            self.assertEqual(requests.call_count, 1)
+            requests.reset_mock()
+            withheld = report.report_path.with_suffix(".missing")
+            report.report_path.rename(withheld)
+            try:
+                for verb in ("report-status", "report-preview"):
+                    blocked, code = cli(verb)
+                    self.assertEqual((blocked["status"], code), ("BLOCKED", 4))
+                    self.assertEqual(blocked["blockers"][0]["code"], "REPORT_RECEIPT_MISSING")
+                    self.assertEqual(blocked["result"]["effect_evidence"]["delivery"], "PRESENT")
+                    self.assertEqual(blocked["result"]["publication_recording"], "RECORDED")
+                    self.assertIsNone(blocked["approval"])
+                with self.assertRaisesRegex(ADPError, "Restore the exact"):
+                    self.c.track.audit_accepted(identity, transport=self.http, runtime=self.runtime)
+                requests.assert_not_called()
+            finally:
+                withheld.rename(report.report_path)
+            self.assertEqual(cli("report-status")[0]["status"], "REPORTED")
+        self.assertEqual(self.c.track.completion_path(identity).read_bytes(), receipt)
+        self.assertEqual(self.c.memory.inspect(), state)
+        self.assertEqual(len(self.all_comments), 1)
         with self.assertRaises(ADPError):
             self.c.track.original_issue(identity, replace(self.c.track.originals[identity].issue,
                 body='Changed original acceptance requirements after publication'))

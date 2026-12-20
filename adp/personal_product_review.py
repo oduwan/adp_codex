@@ -239,9 +239,7 @@ class ProductCoordinator(PersonalCoordinator):
             accepted = self.track.accepted(identity)
             require(accepted is not None or cancelled, "NEXT requires the actual accepted original predecessor")
             if accepted is not None:
-                report = report or PersonalReport(self, transport=http)
-                reported = report.report_status()
-                require(reported["status"] == "REPORTED", "NEXT requires the settled original REPORT")
+                report.require_settled()
             current, observation, completed = self.track.status(transport=http)
             accepted = completed.get(identity)
             disposition = (self.record() or {}).get("disposition")
@@ -508,7 +506,12 @@ class ProductCoordinator(PersonalCoordinator):
         def permitted(stage):
             return stage in choices.operations and stages.index(stage) <= through
         def reached_stage(stage, result):
-            history.append({"stage": stage, "status": result["status"], "revision": self.revision()})
+            evidence = {k: result[k] for k in ("accounting", "stopped", "external_observation", "product_acceptance")
+                if k in result}
+            verdict = result.get("verdict")
+            if isinstance(verdict, dict):
+                evidence["verdict"] = {k: verdict[k] for k in ("outcome", "approved") if k in verdict}
+            history.append({"stage": stage, "status": result["status"], "revision": self.revision(), **evidence})
         observed = self.live()
         from .personal_storage import read_private
         actions = observed["state"]["execution"]["actions"]
@@ -752,9 +755,9 @@ class ProductCoordinator(PersonalCoordinator):
                     return stop("RECONCILIATION_REQUIRED", result)
             if through == 7:
                 return stop(result["status"], result)
-            track, _, _ = self.track.status(transport=transport)
+            track, observation, completed = self.track.status(transport=transport)
             if track["status"] != "NEXT_SCOPE_REQUIRED" or choices.next_choices is None:
-                return stop(track["status"], track)
+                return stop(track["status"], self.track.present_status(track, observation.snapshot, completed))
             proposal = self.track.next_preview(report, choices.next_choices, approved=choices.setup_approved)
             return stop("NEXT_PROPOSED", proposal)
         return stop("CORRECTION_CAPACITY_EXHAUSTED")

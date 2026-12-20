@@ -232,15 +232,15 @@ def retained(args, *, resolve=True):
 
 
 def run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, publication_transport=None):
+    started_at = time.time_ns() // 1_000_000
     with capture_measurements() as capture:
-        return _measured_run(args, capture, transport=transport, ci_transport=ci_transport, runtime=runtime,
+        return _measured_run(args, capture, started_at=started_at, transport=transport, ci_transport=ci_transport, runtime=runtime,
             clock=clock, publication_transport=publication_transport)
 
 
-def _measured_run(args, capture, *, transport, ci_transport, runtime, clock, publication_transport):
+def _measured_run(args, capture, *, started_at, transport, ci_transport, runtime, clock, publication_transport):
     from .personal_history_track import READ_TRANSPORT, cli_port
     port, personal = None, None
-    started = time.monotonic()
     # Existing ordinary commands already admit native project reads. Resolve
     # their historical read route before effective() can need it. Archival
     # observation must never initialize credentials or a network adapter.
@@ -258,11 +258,15 @@ def _measured_run(args, capture, *, transport, ci_transport, runtime, clock, pub
     finally:
         if binding is not None:
             READ_TRANSPORT.reset(binding)
-        diagnostic = _retain_measurements(personal, capture, time.monotonic() - started, command=args.enroll_command)
+        measured = time.monotonic() - capture["started"]
+        diagnostic = _retain_measurements(personal, capture, measured, command=args.enroll_command)
         # Diagnostics cannot change the ordinary result/exit code or authorize
         # anything. Unexpected product exceptions still propagate unchanged.
-        if "result" in locals() and args.enroll_command in PUBLICATION + PRODUCT + TRACK + ADVANCE + STATUSES:
+        if "result" in locals():
+            from .personal_result import controller_result
             result[0]["runtime_diagnostics"] = diagnostic
+            result[0]["controller"] = controller_result(result[0], result[1], started_at,
+                time.time_ns() // 1_000_000, time.monotonic() - capture["started"])
 
 
 DIAGNOSTIC_RECORD_LIMIT = 16  # Same small tail as request/refusal diagnostics, not runtime policy.
@@ -578,6 +582,9 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
                 "requests_remaining", "operation_remaining_seconds")}
             result["last_operation"]["stop_observations"] = {k: last["boundaries"].get(k, 0)
                 for k in ("transport.stop_confirmed", "transport.stop_unconfirmed")}
+        if accounting is not None:
+            from .personal_result import invocation_timing
+            result["timing"] = invocation_timing(elapsed, records, projection, capture)
         return result
     except Exception:
         # Only this diagnostic projection is best effort; never catch or
@@ -597,7 +604,7 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
         result = getattr(error, "known_result", None)
         if isinstance(result, dict):
             return result
-        if c is not None and not c.episode:
+        if c is not None and not c.episode and action not in STATUSES:
             try:
                 return c.status()  # Ordinary local facts only; no historical native requalification.
             except (ADPError, OSError, ValueError, TypeError, KeyError):

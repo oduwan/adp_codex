@@ -79,6 +79,9 @@ class PersonalClockWaitTests(unittest.TestCase):
         revision = self.c.revision()
         allowance = self.clock()['allowance_ms']
         token = self.propose()
+        # These are the controller's actual ask/answer boundary samples in
+        # the same monotonic domain. CLI process time cannot supply either.
+        asked_at = time.monotonic()
         paused = self.c.memory.observation()
         self.assertEqual(self.clock()['charged_ms'], known)
         self.assertIsNone(self.clock()['open'])
@@ -99,8 +102,13 @@ class PersonalClockWaitTests(unittest.TestCase):
                 self.at += phase['seconds']; self.f.now += phase['seconds']; phase['advanced'] = True
             return read(path)
         with patch.object(self.f.transport, 'get', side_effect=active_read):
+            answered_at = time.monotonic()
             result, code = self.command('resume', '--reviewed', token, '--authorize-execution')
         self.assertEqual((code, result['status']), (0, 'CONTINUATION_AUTHORIZED'), result)
+        self.assertEqual(answered_at - asked_at, 20000)
+        self.assertEqual(result['controller']['invocation']['elapsed_monotonic_seconds'], 2)
+        self.assertEqual(result['runtime_diagnostics']['timing']['observed_task_charge']['MONOTONIC']['milliseconds'], 2000)
+        self.assertNotIn(token, json.dumps(result['controller']))
         self.assertGreater(len(self.f.transport.calls), calls)
         self.assertIn('/user', self.f.transport.calls[calls:])
         self.reopen(); self.c.live()
