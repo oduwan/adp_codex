@@ -1153,11 +1153,11 @@ class PersonalTrack:
         return child, False
 
     def require_report(self,product,transport=None, *, local_only=False):
-        if (self.c.record() or {}).get('disposition') is not None:return
         from .personal_report import PersonalReport
         # A local preflight cannot qualify a native comment. It only catches
         # missing/conflicting evidence before NEXT's existing discovery.
-        if not local_only and self.c.recoverable():
+        cancelled = (self.c.record() or {}).get('disposition') is not None
+        if not local_only and not cancelled and self.c.recoverable():
             PersonalReport(self.c, transport=transport or (product.transport if product is not None else None)).require_settled()
             return
         original_product = getattr(self.c, "product", None)

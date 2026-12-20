@@ -135,15 +135,37 @@ class ReportAdvanceCorrections(unittest.TestCase):
         report, _ = self.preview()
         self.calls.clear()
         self.c.record = lambda: {"disposition": {"kind": "CANCELLED"}}
-        self.c.track = SimpleNamespace(next_record=lambda: None, accepted=Mock(return_value=self.receipt), status=Mock())
+        track = self.c.track = object.__new__(PersonalTrack)
+        track.c = self.c
+        track.next_record = Mock(return_value=None)
+        track.accepted = Mock(return_value=self.receipt)
+        track.status = Mock()
         self.c._advance_native = Mock(return_value=(None, report.transport, report.service))
         choice = AdvanceSelection(operations=("NEXT",), stop_after="NEXT", authorize_memory=True)
         with self.assertRaises(PersonalBlocked) as refused:
             self.c._advance_next_proposal(choice, report.transport)
         self.assertEqual(refused.exception.reason, "ORIGINAL_REPORT_UNSETTLED")
         self.assertEqual(refused.exception.known_result["next_decision"], "REVIEW_ORIGINAL_REPORT")
-        self.c.track.accepted.assert_called_once_with(self.issue.identity)
-        self.c.track.status.assert_not_called()
+        track.accepted.assert_called_once_with(self.issue.identity)
+        track.require_report(None, report.transport, local_only=True)  # Genuine absence is safe for cancellation.
+
+        action = report.report_key()
+        self.observed["state"]["execution"].update(publications={}, actions={action: {
+            "task_key": key(self.c.task_id), "operation": "REPORT", "status": "OBSERVED",
+            "observation": {"status": "PRESENT", "reference": "comment:original", "body_digest": "d" * 64,
+                "revision": self.c.revision()}}})
+        with self.assertRaises(PersonalBlocked) as direct:
+            track.require_report(None, report.transport, local_only=True)
+        self.assertEqual(direct.exception.reason, "REPORT_RECEIPT_MISSING")
+        view = {"plan": {"effects": {"directory": "/original-successor"}}}
+        track.next_record.return_value = {"view": view, "approval": "next", "setup": "setup"}
+        track.successor = Mock(return_value=(None, False))
+        with self.assertRaises(PersonalBlocked) as retained:
+            self.c._advance_next_proposal(choice, report.transport)
+        self.assertEqual(retained.exception.reason, "REPORT_RECEIPT_MISSING")
+        self.assertEqual(retained.exception.known_result["action"], action)
+        track.successor.assert_called_once_with(view)
+        track.status.assert_not_called()
         self.assertEqual(self.calls, [])
 
     def test_cold_native_fresh_and_retained_preview_use_one_bounded_credential_read_each(self):

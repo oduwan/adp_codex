@@ -220,8 +220,11 @@ class ProductCoordinator(PersonalCoordinator):
                 result = self.track.next_preview(report, choices.next_choices, approved=choices.setup_approved)
             else:
                 child, complete = self.track.successor(retained["view"])
-                if not complete and report is not None:
-                    report.report_record()
+                if not complete:
+                    if report is None:
+                        self.track.require_report(None, http, local_only=True)
+                    else:
+                        report.report_record()
                 result = {"status": "NEXT_ALREADY_ENROLLED" if complete else "RECONCILIATION_REQUIRED",
                     "result": {"directory": retained["view"]["plan"]["effects"]["directory"],
                         "approval": retained["approval"], "setup_approval": retained["setup"],
