@@ -51,7 +51,10 @@ Status receipts remain `OBSERVED_NOT_PERSISTED`: their digest describes the
 returned observation, not an archived record. Status creates no diagnostic
 archive, replaces no latest file, and evicts nothing. Failure and reconciliation
 records independently identify their command and actual scope outcome. RETURNED
-means the scope returned; it does not mean that publication succeeded.
+describes the scope outcome. The public `last_operation` carries the safe
+summary of the invocation's final root even if the private size limit removes
+every detailed root. If recording that final summary fails, the receipt omits
+`last_operation` and the private projection reports the recording error.
 
 An original settled effect result explicitly reports
 `factual_settlement: RECORDED` after canonical factual accounting returns.
@@ -206,3 +209,68 @@ may still be unresolved. Response promotion never sets the live
 `transport_stopped` control flag, clears a hazard or renews an original deadline.
 No new cause is reconstructed for A2, A3 or Pilot B. Unknown ordinal, stage or
 bounds are not filled from a different request, current clock or recent event.
+
+## Request accounting across bounded detail (#186)
+
+The private `request_accounting` projection counts completed root Budgets once,
+including when a summary cannot be recorded or the 64-root ring evicts it.
+`completed.transport_calls` counts entries at the original Budget transport
+boundary. `transport.invoked` records invocation after that boundary and any
+original pre-invocation gate. `request_attempts`, admission, registration,
+transport invocation, child launch, native client entry, response receipt,
+decoding, validation, stop, acknowledgements, ref effect and settlement are
+separate observations. Stage totals can overlap. A request can reach several
+stages. Per-target stage counts count each request once at a given stage.
+
+`summary_omitted` counts what the summary ring lost. `detail.outside` counts
+completed root evidence outside the detailed roots that fit the encoded limit.
+`detail.omitted_inside` counts transport calls, request records and event
+records omitted within those roots. `detail.retained.transport_calls`
+requires a retained request record that reached the Budget transport
+boundary. The original 16-request and 16-event tails apply before the encoded
+131072-byte limit. A retained request can have lost some event rows and still
+show the reached stages. Discovery adapter entries that never reach a decorated
+or CAS request boundary have their own bounded evidence. These entries do not
+establish native HTTP, Budget admission or on-wire delivery. Pre-existing reports
+without accounting or optional fields supply unknowns. A captured zero is an
+observation for the stated boundary.
+
+Target and page identifiers compare operands within one invocation. A random
+in-memory key and repository namespace scope the opaque values. Tokens change
+on a new invocation and do not grant reuse. REST filters and GraphQL operands
+distinguish reads on the same route. Response versions and check roles describe
+what happened to a target during a particular observation. A valid JSON
+envelope can carry an object that fails binding to the requested target.
+Ref versions require the expected repository and exact ref in the response.
+
+The Product source/base read and the independent policy recheck retain their
+own purposes even when they use the same GraphQL query. For a bound default
+branch, `observed_base_version` compares the base revision separately from
+the requested feature's `REF_OID`. For original Issue reads,
+`ISSUE_OPENING_READ` and `ISSUE_STABILITY_CHECK` mark the two reads on either
+side of the existing context reads. A bound response carries an opaque
+`ISSUE_REVISION` derived from the semantic revision used by the stability
+comparison. Missing, invalid or unrelated responses leave that version
+unknown. `authorization_fence` retains the enclosing final authorization
+when the request has a more specific purpose.
+
+Client entry follows
+positive native evidence at the HTTP call boundary. An authenticated child
+launch or a stopped child alone leaves client entry unknown. A response
+observed by the native child can still fail validation. No timestamp or
+wire delivery is inferred from these milestones. The bound supervisor strips
+the fixed markers from its existing captured output before hashing the
+original response. Unbound native calls sample the same markers from the
+existing pipe. If the original boundary supplies no markers or positive
+nonlaunch evidence, client entry remains unknown. The first refusal retains
+its original request, stage and deadline.
+
+At most 32 target/page combinations contribute individual stage counts per
+invocation. Further combinations contribute to `target_overflow`. Unsupported
+operands contribute to `unknown_target`. These counts survive eviction of their
+detailed row and carry no raw target mapping. Request, span and root offsets are
+relative to their recorded parent on the invocation's monotonic clock. CPU
+samples cover the current process. The optional task-charge projection covers
+observed commits of existing task settlements, with measured monotonic usage
+and interruption bounds separately labeled. Inclusive wall spans can overlap
+and cannot be summed as task charge, exclusive wall time or service latency.

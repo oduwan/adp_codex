@@ -1,13 +1,12 @@
 """Issue77 F1: actual admission scopes and the existing bounded projection."""
-import ast
+from contextlib import nullcontext
 import hashlib
-import inspect
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from textwrap import dedent
 import unittest
+from unittest.mock import patch
 
 from adp.network_git import NetworkUncertain
 from adp.personal_cli import STATUSES, _retain_measurements
@@ -41,10 +40,14 @@ class LocalDiscoveryDiagnosticTests(unittest.TestCase):
         helper = LocalDiscoveryTests(methodName="runTest")
         self.addCleanup(helper.doCleanups)
         f, _, permit = helper.validation()
+        entries = []
+
         class Read:
             runtime_settings = limits.settings_for(f.transport)
+
             @limits.http_request
             def get(self, path, *, seconds=None):
+                entries.append(path)
                 return f.transport.get(path)
         f.c.transport = Read()  # Real Budget/capture; synthetic API only.
         before, run, workers = f.c.memory.inspect(), f.c.record(), len(f.requests)
@@ -53,7 +56,10 @@ class LocalDiscoveryDiagnosticTests(unittest.TestCase):
         self.assertEqual(len(capture["rows"]), 1)
         _, body = self.retained(f.personal, capture, NAMES[0])
         operation = body["operations"][0]
-        self.assertEqual((operation["request_attempts"], operation["transport_calls"], operation["requests_remaining"]), (13, 13, 115))
+        self.assertEqual(len(entries), 12)
+        self.assertEqual((operation["request_attempts"], operation["transport_calls"]), (len(entries), len(entries)))
+        self.assertEqual(operation["requests_remaining"], operation["request_limit"] - len(entries))
+        self.assertEqual(body["request_accounting"]["completed"]["transport_calls"], len(entries))
         self.assertEqual(operation["outcome"], "RETURNED")
         self.assertEqual(f.c.memory.inspect(), before)
         self.assertEqual(f.c.record(), run)
@@ -63,36 +69,55 @@ class LocalDiscoveryDiagnosticTests(unittest.TestCase):
         from adp.network_git import GitHubCAS
         from adp.personal_product_review import ProductCoordinator
         from test_personal_network import PersonalNetworkTests
-        # Static coupling to the actual caller; dynamic coverage below is the
-        # production service/scope protocol, not fresh REVIEW authority proof.
-        source = ast.parse(dedent(inspect.getsource(ProductCoordinator.resume_product_review)))
-        scopes = [n for n in ast.walk(source) if isinstance(n, ast.Call)
-                  and ast.unparse(n.func) == "self.product.service.bounded"]
-        self.assertEqual(len(scopes), 1)
-        self.assertEqual({k.arg: ast.literal_eval(k.value) if k.arg == "name" else ast.unparse(k.value)
-                          for k in scopes[0].keywords}, {"name": NAMES[1], "seconds": "remaining"})
+
+        class AdmissionObserved(Exception):
+            pass
+
+        def stop_after_admission():
+            raise AdmissionObserved
+
         f = PersonalNetworkTests(methodName="runTest"); f.setUp(); self.addCleanup(f.doCleanups)
         service = GitHubCAS(f.target, f.http)
+        coordinator = ProductCoordinator.__new__(ProductCoordinator)
+        coordinator.recoverable = lambda: False
+        coordinator.requirement = lambda _: "original"
+        coordinator.task_id = "fixture"
+        coordinator.guard = SimpleNamespace(_snapshot=lambda *_: (None, None,
+            {"active": {"deadline": 120, "started": 90}, "mode": "running"}))
+        coordinator.clock = lambda: 100
+        coordinator.live = coordinator.local = lambda: None
+        coordinator.workers = SimpleNamespace(fence=lambda: None)
+        coordinator.original_approval = stop_after_admission
         for status in (200, 403):
             f.status = status
             for parent_name in (None, "publication.publish"):
                 with self.subTest(status=status, parent=parent_name), TemporaryDirectory() as directory:
                     personal = SimpleNamespace(state=Path(directory)); personal.state.chmod(0o700)
                     caught = None
-                    with limits.capture_measurements() as capture:
+                    with patch("time.monotonic", return_value=100), limits.capture_measurements() as capture:
                         try:
-                            with limits.operation_scope(limits.RuntimeSettings(), name=parent_name) if parent_name else service.bounded(name=NAMES[1], seconds=20) as parent:
-                                deadline, request_limit = parent.end, parent.maximum_calls
-                                with service.bounded(name=NAMES[1], seconds=20) as nested:
-                                    self.assertIs(nested, parent)
-                                    self.assertLessEqual(nested.end, deadline)
-                                    self.assertEqual(nested.maximum_calls, request_limit)
-                                    service.request("GET", "/user")  # Real adapters, synthetic supervision only.
+                            scope = limits.operation_scope(limits.RuntimeSettings(), name=parent_name) if parent_name else nullcontext()
+                            with scope as parent:
+                                def original():
+                                    actual = limits.current_budget()
+                                    if parent is not None:
+                                        self.assertIs(actual, parent)
+                                    self.assertEqual(actual.end - limits.time.monotonic(), 20)
+                                    return service.request("GET", "/user")
+                                coordinator.product = SimpleNamespace(service=service, original=original)
+                                try:
+                                    coordinator.resume_product_review({"view": {"expires_at": 140}})
+                                except AdmissionObserved:
+                                    pass  # The actual recovery owner completed its scoped read.
                         except NetworkUncertain as error:
                             caught = error
                     self.assertEqual(len(capture["rows"]), 1)
                     result, body = self.retained(personal, capture, parent_name or NAMES[1])
                     last = result["last_operation"]
+                    spans = body["operations"][0]["spans"]
+                    admission = next(span for span in spans if span["name"] == NAMES[1])
+                    self.assertEqual(admission["parent_offset_seconds"] is not None, parent_name is not None)
+                    self.assertEqual(body["request_accounting"]["completed"]["completed_roots"], 1)
                     self.assertEqual((last["request_attempts"], last["transport_calls"], last["requests_remaining"]), (1, 1, 127))
                     self.assertEqual(body["operations"][0]["outcome"], "RETURNED" if status == 200 else "ERROR")
                     if status == 403:

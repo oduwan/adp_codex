@@ -21,7 +21,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from adp.discovery_github import ENROLLMENT_PATH, PATH
-from adp.network_http_child import MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, MAX_RESPONSE_BYTES, validate_request
+from adp.network_http_child import MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, MAX_RESPONSE_BYTES, http_milestone, validate_request
 from urllib.parse import quote, unquote
 
 
@@ -163,10 +163,12 @@ def exchange_http(value, validator=validate_personal):
         raise ValueError("Invalid private credential")
     connection = http.client.HTTPSConnection("api.github.com", 443, timeout=value["seconds"], context=ssl.create_default_context())
     try:
+        http_milestone(b"\x01")
         connection.request(value["method"], value["path"], body=body if value["method"] != "GET" else None,
             headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
                 "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json", "User-Agent": "adp-personal-publication"})
         response = connection.getresponse()
+        http_milestone(b"\x02")
         if not 100 <= response.status <= 599 or 300 <= response.status <= 399:
             raise ValueError("Redirects unsupported")
         headers = response.getheaders()

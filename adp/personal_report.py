@@ -22,7 +22,7 @@ from .personal_track import immutable
 from .network_git import GitHubTarget
 from .schema import encode, fields, key, require
 from .storage import atomic
-from .runtime_limits import (BudgetRefusal, bind_consent, causal_details, causal_require, network_operation,
+from .runtime_limits import (check_observation, BudgetRefusal, bind_consent, causal_details, causal_require, network_operation,
     reached, retain_transport_hazard)
 
 
@@ -266,6 +266,7 @@ class PersonalReport(PersonalProduct):
             return {"status": "REPORT_PROPOSED", "result": view, "approval": self.token(view, binding,durable=durable),
                 "binding": binding}
 
+    @check_observation("REPORT_AUTHORIZATION", final=True)
     def final_boundary(self):
         self.live()
 

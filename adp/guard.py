@@ -71,10 +71,13 @@ class ProgressGuard:
         with self.memory.transaction():
             head, state, tasks = self.memory._start()
             task = self.memory._task(tasks, task_id)
+            previous = task.get("execution_clock")
             updated = self._clock_update(head, state, task, operation, operands, evidence)
-            if task.get("execution_clock") != updated:
+            if previous != updated:
                 task["execution_clock"] = updated
                 self.memory._checkpoint(head, state, tasks)
+                from .runtime_limits import observe_task_charge
+                observe_task_charge(previous, updated)
             return copy.deepcopy(updated)
 
     def _clock_update(self, head, state, task, operation, operands, evidence):

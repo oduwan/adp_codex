@@ -27,7 +27,7 @@ from .personal_network_child import context, head_inventory, validate_personal
 from .schema import decode, fields, require
 from .github_rules import checked, retained_error
 from .runtime_limits import (AuthorizationPredicate, BudgetRefusal, causal_details, current_request, reached, request_allowance,
-    request_remaining, settings_for, http_request, authorization_require)
+    request_remaining, settings_for, http_request, authorization_require, observation_stage, observe_etag)
 from .personal_storage import PersonalBlocked
 from .personal_rules import PERSONAL_REF_QUERY
 
@@ -112,6 +112,7 @@ class PersonalGitHubTransport:
 
     def _credential(self, seconds):
         deadline = time.monotonic() + seconds
+        observation_stage("credential.requested")
         actor = self._actor()
         require(self._context in (None, actor), "Selected gh account/configuration/executable changed")
         if self._token is None:
@@ -137,6 +138,8 @@ class PersonalGitHubTransport:
             self._context, self._token = actor, token
             self._version = reply["version"]
             reached("credential.response_validated")
+        else:
+            observation_stage("credential.reused")
         return self._token
 
     @property
@@ -219,11 +222,12 @@ class PersonalGitHubTransport:
             raw = base64.b64decode(reply["body_base64"], validate=True)
             require(len(raw) <= 1048576 and self._actor() == self._context, "Response or gh execution context changed")
             headers = tuple((k.lower(), v) for k, v in headers)
+            observation_stage("response.decoded")
             native = ReadResponse(reply["status"], None, headers)
             ordinary_read = method == "GET" and (path == "/user" or bool(PATH.fullmatch(path)
                 or ENROLLMENT_PATH.fullmatch(path)) and "/rules/branches/" not in path)
             validated = checked(SimpleNamespace(get=lambda _: native), name,
-                path, retain_final_response=ordinary_read)
+                path, retain_final_response=ordinary_read, observe_transport=False)
             reason = "GITHUB_CONTROL_UNVERIFIED"
             require(validated.status == reply["status"], "Unknown native control headers or exhausted rate budget")
             require(not (method == "GET" and reply["status"] == 200 and "/rules/branches/" in path
@@ -232,6 +236,7 @@ class PersonalGitHubTransport:
                 validate_forge_page(path, Response(reply["status"], raw), validated.headers)
             # Rejected responses cannot be resurfaced through the read adapter.
             self.last_response = (reply["status"], raw, headers)
+            observe_etag(headers)
             reached("http.response_validated")
             return Response(reply["status"], raw)
         except UnconfirmedValidation:

@@ -22,7 +22,7 @@ from .policy_types import (Operation, Plan, ProjectCheck, ProjectQualifications,
 from .project_validation import observation_subject, policy_subject
 from .project_validation_types import EvidencePolicy, ObservationQuery, Phase, ProjectObservation, RequiredCheck
 from .schema import require, fields, key
-from .runtime_limits import causal_details, causal_require, current_budget
+from .runtime_limits import check_observation, causal_details, causal_require, current_budget
 
 
 class ProductCoordinator(PersonalCoordinator):
@@ -894,6 +894,7 @@ class ProductCoordinator(PersonalCoordinator):
         return self.workers.execute("product", context, self.personal.feature,
             **({"execution": entry["approval"]} if not self.episode else {}))
 
+    @check_observation("REVIEW_AUTHORIZATION", final=True)
     def authorize_worker(self, row, *, _dispatch_fence=None):
         if row["purpose"] == "product":
             require(row["context"] == self.product.review_context(_worker=row), "Product review context/CI changed before dispatch")

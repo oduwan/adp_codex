@@ -14,7 +14,7 @@ from .config import Config
 from .errors import ADPError
 from .git import value
 from .schema import integer, require, string
-from .runtime_limits import BudgetRefusal, causal_details, http_request, read_operation, settings_for
+from .runtime_limits import BudgetRefusal, adapter_read, causal_details, http_request, observation_check, read_operation, settings_for
 from .discovery_schema import (MAX_ITEMS, NAME, digest, json_value, key, text,
     validate_snapshot, pull_operands_complete)
 from .discovery_types import (Coverage, Identity, Issue, PullRequest, Relation,
@@ -131,6 +131,27 @@ def _issue_revision(item: dict) -> str:
         "author": _author(item)})
 
 
+def _observed_issue_revision(path, item, expected_issue_id):
+    """Only attach a semantic revision to an available, bound Issue response."""
+    try:
+        target = _target(item)
+        author = _author(item)
+        if (item["url"].lower() != (API + path).lower() or "pull_request" in item
+                or expected_issue_id is not None and expected_issue_id != target.issue_id
+                or item.get("state") not in ("open", "closed") or author == "UNKNOWN"):
+            return None
+        text(item["title"], 1024)
+        text("" if item["body"] is None else item["body"])
+        reason = item.get("state_reason")
+        if reason is not None:
+            string(reason, 128)
+        string(author, 128)
+        string(item.get("updated_at"), 64)
+        return _issue_revision(item)
+    except (ADPError, KeyError, TypeError, ValueError):
+        return None
+
+
 def _document_identity(item):
     target = _target(item)
     return {"id": target.issue_id, "url": item["url"].lower(), "number": target.number}
@@ -243,39 +264,52 @@ class GitHubDiscoveryAdapter:
         self.clock = clock or (lambda: int(time.time()))
         self.per_page, self.max_pages, self.max_requests = per_page, max_pages, max_requests
 
-    def _get(self, path):
+    def _get(self, path, *, observe_transport=True, issue_check=None):
         if self._halt or self._requests >= self.max_requests:
             return Response(-1, None)
         self._requests += 1
         try:
-            response = self.transport.get(path)
-            require(type(response) is Response and type(response.status) is int
-                    and type(response.headers) is tuple, "Malformed GitHub transport response")
-            require(len(response.headers) <= 128, "Too many HTTP headers")
-            headers, controls = [], {}
-            for name, value in response.headers:
-                string(name, 128)
-                require(HEADER_NAME.fullmatch(name), "Malformed HTTP header name")
-                name = name.lower()
-                require(isinstance(value, str), "Malformed HTTP header value")
-                # Empty benign metadata is valid; shared portable strings and
-                # control values retain their existing nonempty validation.
-                if value or name in SINGLETON_HEADERS:
-                    string(value, 4096)
-                if name in SINGLETON_HEADERS:
-                    require(name not in controls, "Duplicate HTTP control header")
-                    controls[name] = value
-                # Preserve benign repetitions without coalescing their values.
-                # Only unique controls can affect discovery decisions below.
-                headers.append((name, value))
-            # Bound even injected responses; credentials and error bodies are
-            # never included in the observation or diagnostics.
-            if response.status == 200:
-                from .schema import encode
-                encode(response.body, MAX_RESPONSE)
-            if response.status in (401, 403, 429) or controls.get("x-ratelimit-remaining") == "0":
-                self._halt = True
-            return Response(response.status, response.body, tuple(headers), response.causal)
+            scope = observation_check(issue_check[0]) if issue_check is not None else nullcontext()
+            with scope, adapter_read(self.name, path, enabled=observe_transport) as observed:
+                if observed is not None and issue_check is not None:
+                    observed["issue_revision"] = None
+                response = self.transport.get(path)
+                if observed is not None:
+                    observed["returned"] = True
+                require(type(response) is Response and type(response.status) is int
+                        and type(response.headers) is tuple, "Malformed GitHub transport response")
+                require(len(response.headers) <= 128, "Too many HTTP headers")
+                headers, controls = [], {}
+                for name, value in response.headers:
+                    string(name, 128)
+                    require(HEADER_NAME.fullmatch(name), "Malformed HTTP header name")
+                    name = name.lower()
+                    require(isinstance(value, str), "Malformed HTTP header value")
+                    # Empty benign metadata is valid; shared portable strings and
+                    # control values retain their existing nonempty validation.
+                    if value or name in SINGLETON_HEADERS:
+                        string(value, 4096)
+                    if name in SINGLETON_HEADERS:
+                        require(name not in controls, "Duplicate HTTP control header")
+                        controls[name] = value
+                    # Preserve benign repetitions without coalescing their values.
+                    # Only unique controls can affect discovery decisions below.
+                    headers.append((name, value))
+                # Bound even injected responses; credentials and error bodies are
+                # never included in the observation or diagnostics.
+                if response.status == 200:
+                    from .schema import encode
+                    encode(response.body, MAX_RESPONSE)
+                if response.status in (401, 403, 429) or controls.get("x-ratelimit-remaining") == "0":
+                    self._halt = True
+                if observed is not None:
+                    etags = [value for name, value in headers if name == "etag"]
+                    if len(etags) == 1:
+                        observed["etag"] = etags[0]
+                    if issue_check is not None and response.status == 200:
+                        observed["issue_revision"] = _observed_issue_revision(path, response.body, issue_check[1])
+                    observed["validated"] = True
+                return Response(response.status, response.body, tuple(headers), response.causal)
         except BudgetRefusal:
             raise
         except (ADPError, OSError, ValueError, TypeError) as error:
@@ -507,8 +541,8 @@ class GitHubDiscoveryAdapter:
                 values = None
             self._check_bound_observation(path, values, names)
 
-    def _one(self, path, name, *, required_cause=False, require_body=False):
-        response = self._get(path)
+    def _one(self, path, name, *, required_cause=False, require_body=False, issue_check=None):
+        response = self._get(path, issue_check=issue_check) if issue_check is not None else self._get(path)
         row = response.body if response.status == 200 and type(response.body) is dict else None
         for route in {path} | (self._document_routes(row) if row is not None else set()):
             self._observe_document(route, row)
@@ -709,7 +743,8 @@ class GitHubDiscoveryAdapter:
             for comment in comments:
                 if comment.source in seen and '#issuecomment-' in comment.source:
                     relations.extend(inferred(comment.body, repo.name, comment.source))
-            current = read(self._one, base, label + ":current", required_cause=required_cause)
+            current = read(self._one, base, label + ":current", required_cause=required_cause,
+                issue_check=("ISSUE_STABILITY_CHECK", iid.issue_id))
             if current is None or _issue_revision(current) != _issue_revision(row):
                 self._coverage(label + ":stable", base, "CHANGED", None, 0, "Issue changed or became inaccessible during observation")
             else:

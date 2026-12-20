@@ -415,9 +415,13 @@ def _clock_apply(c, *, reviewed, seconds=None, github_ci=None, _lease=None):
             view, token = c.invocation("resume", _decision=reviewed)
             operands = _wait_operands(c, token.removeprefix("personal-run:"), {**choice, "operation": "resume"})
             proof = c.authority.task_clock("wait", operands)
-            tasks[key(c.task_id)]["execution_clock"] = c.guard._clock_update(head, state, tasks[key(c.task_id)], "wait", operands, proof)
+            task = tasks[key(c.task_id)]
+            previous = task["execution_clock"]
+            task["execution_clock"] = c.guard._clock_update(head, state, task, "wait", operands, proof)
             state["execution"]["personal_grant"] = {**current_grant, "approval": reviewed}
             c.memory._checkpoint(head, state, tasks, _fence=lambda: attempt_remaining(bound))
+            from .runtime_limits import observe_task_charge
+            observe_task_charge(previous, task["execution_clock"])
     except (ADPError, OSError):
         _park_refusal(c, reviewed[4:], choice)
         raise

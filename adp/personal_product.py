@@ -40,7 +40,7 @@ from .project_validation_github import GitHubEvidenceSource
 from .project_validation_types import EvidenceGate, EvidencePolicy, Phase, PullIdentity, RequiredCheck
 from .schema import encode, fields, key, require, string
 from .storage import atomic
-from .runtime_limits import BudgetRefusal, bind_consent, consent_limits, consent_scope, current_budget, measured, network_operation, reached
+from .runtime_limits import check_observation, BudgetRefusal, bind_consent, consent_limits, consent_scope, current_budget, measured, network_operation, reached
 
 TOKEN = re.compile(r"product[12]\.([0-9]{1,12})\.([0-9]{1,12})\.([0-9a-f]{32})\.([0-9a-f]{64})\Z")
 DECISION = re.compile(r"product3\.[0-9a-f]{64}\Z")
@@ -1148,6 +1148,7 @@ class PersonalProduct:
         return Authorization(self.proof("policy/operation", provider.authorization_subject(plan, qualifications), "operation",
             {"plan": data(plan), "qualifications": data(qualifications)}), qualifications)
 
+    @check_observation("PRODUCT_AUTHORIZATION", final=True)
     def final_boundary(self, *, _original=None):
         self.predecessors(current=(self.active["action"], typed(Permit, self.active["reservation"])))
         v = self.live()
