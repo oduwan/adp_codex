@@ -753,7 +753,6 @@ class PersonalReport(PersonalProduct):
     def require_settled(self):
         result = self.report_status()
         if result["status"] != "REPORTED":
-            blocker = PersonalBlocked("ORIGINAL_REPORT_UNSETTLED",
-                "Verify and settle the original REPORT before considering a successor.")
-            blocker.known_result = result["result"]
+            blocker = PersonalBlocked("ORIGINAL_REPORT_UNSETTLED", "NEXT requires the settled original REPORT")
+            blocker.known_result = {"next_decision": "REVIEW_ORIGINAL_REPORT", **result["result"]}
             raise blocker
