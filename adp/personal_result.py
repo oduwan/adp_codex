@@ -31,6 +31,9 @@ _NEXT = {
     "ACCEPTED_COMPLETION": "REVIEW_ORIGINAL_REPORT",
     "REPORTED": "OBSERVE_TRACK_STATUS",
     "NEXT_SCOPE_REQUIRED": "REVIEW_SUCCESSOR_SCOPE",
+    "NEXT_PROPOSED": "REVIEW_SUCCESSOR_SCOPE",
+    "NEXT_PROPOSED_RETAINED": "REVIEW_SUCCESSOR_SCOPE",
+    "NEXT_ALREADY_ENROLLED": "RECONNECT_ORIGINAL_SUCCESSOR",
     "PRODUCT_REVIEWED": "ASSESS_EXACT_MERGE",
     "MERGED_EXTERNALLY_VERIFIED": "REVIEW_PROJECT_ACCEPTANCE",
     "MERGED_DELEGATED_VERIFIED": "REVIEW_PROJECT_ACCEPTANCE",
@@ -62,6 +65,12 @@ def controller_result(report, exit_code, started_at, ended_at, elapsed) -> Contr
     blocker = (report["blockers"][0]["code"] if report["blockers"] else
         permission.get("blocker") or next_blocker.get("reason"))
     proposal = exit_code == 0 and report["approval"] is not None
+    if status in ("NEXT_PROPOSED", "NEXT_PROPOSED_RETAINED"):
+        proposal |= result.get("approval") is not None and result.get("setup_approval") is not None
+    if status == "AWAITING_ACCEPTANCE":
+        proposal |= result.get("approval") is not None
+    if status == "CONTINUATION_AUTHORIZED":
+        proposal |= (result.get("execution_preview") or {}).get("approval") is not None
     foreground = result.get("foreground", "UNKNOWN")
     stop = attempt.get("attempt_stop") or attempt.get("stop")
     if stop is None and (result.get("stopped") is True or last.get("stopped") is True):
@@ -71,7 +80,7 @@ def controller_result(report, exit_code, started_at, ended_at, elapsed) -> Contr
     elif blocker:
         step = attempt.get("next_decision") or result.get("next_decision") or permission.get("next_action") or "RESOLVE_BLOCKER"
     elif proposal:
-        step = "REVIEW_EXACT_PROPOSAL"
+        step = _NEXT.get(status, "REVIEW_EXACT_PROPOSAL")
     elif status == "COMPLETE" and any(row["native_issue"].get("next_decision") == "MANUAL_ISSUE_CLOSURE"
             for row in result.get("issues", ()) if "native_issue" in row):
         step = "MANUAL_ISSUE_CLOSURE"

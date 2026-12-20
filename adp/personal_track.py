@@ -526,16 +526,9 @@ class PersonalTrack:
                 # E permits a lost acknowledgement after authentic stopped
                 # presence. The protected claim and canonical settlement above
                 # remain mandatory; an existing response must still be exact.
-                response = read_private(report.journal._response_path(intent['action']), optional=True)
-                if response is not None:
-                    report.journal._validate_response(response)
-                    binding = report.effect_binding(intent, action)
-                    require(response['action'] == intent['action']
-                        and response['subject'] == report.journal.effect_subject(action)
-                        and response['repository'] == personal.repository_id and response['owner'] == digest(state['owner'])
-                        and response['context'] == report.guard._context(state, task)
-                        and response['claim'] == digest(binding[2]) and response['stop']['confirmed'],
-                        'Completed REPORT original response/stop differs')
+                response = report.retained_response(intent, action, {"state": state, "tasks": tasks})
+                require(response is None or response['stop']['confirmed'],
+                    'Completed REPORT original response/stop differs')
                 completed_report = True
             # The exact authorized REPORT overlay may advance B's task usage;
             # source/assignments and the accepted product evidence stay exact.

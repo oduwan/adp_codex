@@ -272,16 +272,19 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
             self.assertEqual(calls, [])
             self.assertEqual(f.c.memory.inspect(), state)
             claim = report.forge._claim_path(row['action'])
-            claim_bytes = claim.read_bytes()
-            try:
-                claim.write_bytes(b'{}')
-                blocked, code = self.command('report-status')
-                self.assertEqual((blocked['status'], code), ('BLOCKED', 4))
-                self.assertEqual(blocked['blockers'][0]['code'], 'REPORT_RECEIPT_UNVERIFIED')
-                self.assertEqual(blocked['result']['effect_evidence']['delivery'], 'PRESENT')
-                self.assertEqual(calls, [])
-            finally:
-                claim.write_bytes(claim_bytes)
+            response = report.journal._response_path(row['action'])
+            for witness, conflict in ((claim, b'{}'), (response, json.dumps(
+                    {**json.loads(response.read_bytes()), 'action': '0' * 64}).encode())):
+                original_witness = witness.read_bytes()
+                try:
+                    witness.write_bytes(conflict)
+                    blocked, code = self.command('report-status')
+                    self.assertEqual((blocked['status'], code), ('BLOCKED', 4))
+                    self.assertEqual(blocked['blockers'][0]['code'], 'REPORT_RECEIPT_UNVERIFIED')
+                    self.assertEqual(blocked['result']['effect_evidence']['delivery'], 'PRESENT')
+                    self.assertEqual(calls, [])
+                finally:
+                    witness.write_bytes(original_witness)
             verified = self.ok('report-status', status='REPORTED')['result']
             self.assertEqual(verified['native_evidence']['verification'], 'EXACT')
             self.assertEqual(verified['product_acceptance'], 'OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE')

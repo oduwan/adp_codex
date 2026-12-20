@@ -23,6 +23,7 @@ from adp.network_git import NetworkUncertain
 from adp.personal_network import PersonalGitHubTransport
 from adp.personal_product_review import ProductCoordinator
 from adp.personal_report import PersonalReport
+from adp.personal_result import controller_result
 from adp.personal_runner import AdvanceSelection
 from adp.personal_storage import LIMIT, read_private
 from adp.personal_track import PersonalTrack
@@ -349,13 +350,20 @@ class ReportAdvanceCorrections(unittest.TestCase):
                     status=Mock(return_value=({"status": next_status, "issues": []},
                         SimpleNamespace(snapshot=SimpleNamespace(issues=(), coverage=())), {})),
                     present_status=PersonalTrack.present_status,
-                    next_preview=Mock(return_value={"status": "NEXT_PROPOSED"}))
+                    next_preview=Mock(return_value={"status": "NEXT_PROPOSED", "approval": "exact-next",
+                        "setup_approval": "exact-setup"}))
                 selected = replace(choices, stop_after=stop_after, next_choices=SimpleNamespace())
                 with patch("adp.personal_product.PersonalProduct", return_value=product) as upstream, \
                         patch.object(PersonalReport, "report", autospec=True, side_effect=admitted_report):
                     upstream.retained_record.return_value = {"intents": [], "execution": []}
                     result = self.c._advance_selected(selected, view, http.credential_binding, "lease", http)
                 self.assertEqual(result["status"], expected)
+                if expected == "NEXT_PROPOSED":
+                    summary = controller_result({**result, "approval": None, "blockers": []}, 0, 0, 0, 0)
+                    self.assertTrue(summary["proposal"])
+                    self.assertEqual(summary["next_step"], "REVIEW_SUCCESSOR_SCOPE")
+                    self.assertNotIn("exact-next", str(summary))
+                    self.assertNotIn("exact-setup", str(summary))
                 self.assertEqual([r["stage"] for r in result["stages"]], ["COMPLETE", "REPORT"])
                 track.accept_completion.assert_called_once()
                 self.assertEqual(track.next_preview.call_count, int(stop_after == "NEXT" and next_status == "NEXT_SCOPE_REQUIRED"))

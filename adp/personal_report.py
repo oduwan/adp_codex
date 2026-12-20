@@ -235,6 +235,7 @@ class PersonalReport(PersonalProduct):
                     require(row["observation"] == action["observation"] and row["comment"] is not None
                         and row["reservation"] is not None, "Original REPORT observation differs")
                     self.journal._claim(identifier, action, self.effect_binding(row, action))
+                    self.retained_response(row, action, observed)
             else:
                 # Keep the existing valid local preadmission states, including
                 # an unadmitted successor of the exact stopped predecessor.
@@ -269,6 +270,28 @@ class PersonalReport(PersonalProduct):
     def unadmitted(self, action):
         return (action["payload"] == {} and "effect" in action and action["effect"]["permit"] is None
             and self.guard.settled_action(action))
+
+    def retained_response(self, row, action, observed):
+        """Bind an existing acknowledgement to the original action and context."""
+        identifier = row["action"]
+        response = read_private(self.journal._response_path(identifier), optional=True)
+        if response is None:
+            return None  # Canonical stopped presence can survive lost acknowledgement.
+        self.journal._validate_response(response)
+        state = observed["state"]
+        owner = state["owner"]
+        if owner is None:
+            original, _ = self.c.memory._read_ref(row["view"]["checkpoint"])
+            owner = original["owner"]
+        _, _, claim = self.effect_binding(row, action)
+        require(response["action"] == identifier and response["subject"] == self.journal.effect_subject(action)
+            and response["repository"] == self.personal.repository_id and owner is not None
+            and response["owner"] == digest(owner)
+            and response["context"] == self.guard._context(state, observed["tasks"][action["task_key"]])
+            and response["claim"] == digest(claim)
+            and (response["guard"] is None or response["guard"]["token"] == row["reservation"]["token"]),
+            "Retained REPORT response belongs to another action, owner, context or claim")
+        return response
 
     def evidence_blocker(self, code, observed, identifier, actions, *, cause=None):
         restore = code.startswith("REPORT_RECEIPT")
