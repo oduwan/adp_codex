@@ -63,6 +63,8 @@ class CurrentNextCLITests(TrackFixture):
         witness = self.personal.intent
         proposed, code = self.cli('next-preview', required=required)
         self.assertEqual((code, proposed['status']), (0, 'NEXT_PROPOSED'))
+        self.assertEqual((proposed['controller']['proposal'], proposed['controller']['next_step']),
+            (True, 'REVIEW_SUCCESSOR_SCOPE'))
         self.assertEqual(proposed['result']['plan']['issue'], 4)
         self.assertEqual(proposed['result']['plan']['check_requirements'], 'PRESENT' if required else 'NOT_REQUIRED')
         setup = proposed['setup_approval']
@@ -91,6 +93,8 @@ class CurrentNextCLITests(TrackFixture):
         enrolled, code = self.cli('next', required=required, reviewed=proposed['approval'], setup=setup,
             authorize=True, family='codex')
         self.assertEqual((code, enrolled['status']), (0, 'NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED'))
+        self.assertEqual((enrolled['controller']['proposal'], enrolled['controller']['next_step']),
+            (False, 'REVIEW_RUN_PREVIEW'))
         child = load_state(Path(enrolled['result']['directory']))
         self.assertEqual(child.plan['check_requirements'], 'PRESENT' if required else 'NOT_REQUIRED')
         self.assertTrue(child.memory().inspect()['local_owner'])

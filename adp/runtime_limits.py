@@ -692,10 +692,12 @@ class Budget:
         if row is not None:
             row["ordinal"] = self.calls
         self.check()
-        allowance = self.request_seconds if seconds is None else min(self.request_seconds, request_allowance(seconds))
-        deadline = min(self.end, time.monotonic() + allowance)
+        deadline = min(self.end, time.monotonic() + self.request_cap(seconds))
         reached("request.admitted", deadline=deadline)
         return deadline
+
+    def request_cap(self, seconds=None):
+        return self.request_seconds if seconds is None else min(self.request_seconds, request_allowance(seconds))
 
     def tighten(self, limits=None, seconds=None):
         from .schema import require

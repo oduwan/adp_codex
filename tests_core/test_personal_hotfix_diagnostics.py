@@ -815,6 +815,37 @@ class DiagnosticRetentionTests(unittest.TestCase):
         self.assertEqual(causal_details(error)['reason'], 'PROGRESS_GUARD_STOPPED')
         self.assertNotIn('PRIVATE_SECRET', json.dumps(causal_details(error)))
 
+    def test_cas_transport_allowance_respects_caps_at_fractional_origins(self):
+        """The actual transport receives the smallest cap and the same fixed deadline."""
+        from adp.network_git import GitHubCAS
+        from adp.network_http import Response
+        from adp.runtime_limits import current_request
+
+        target = GitHubTarget("7", "R_fixture", 7, "fixture", "project", "work/task")
+        settings = RuntimeSettings()
+        now = 0.0
+        transport = SimpleNamespace(runtime_settings=settings, bind_repository=lambda *args: None)
+        observed = []
+
+        def request(method, path, body, *, seconds):
+            observed.append((seconds, current_request()["deadline_seconds"]))
+            return Response(200, b'{}')
+
+        transport.request = request
+        for origin, caller, operation, allowance in (
+                (2040.8, None, 60, 10), (1988.8 + 20 * 2.6, None, 60, 10), (2050.0, None, 60, 10),
+                (2040.8, 0.2, 60, 0.2), (2040.8, 0.2, 0.125, 0.125)):
+            with self.subTest(origin=origin, caller=caller, operation=operation), patch('time.monotonic', lambda: now):
+                now = origin
+                client = GitHubCAS(target, transport)
+                with capture_measurements(), client.bounded(seconds=operation) as budget:
+                    end = budget.end
+                    client.request('GET', target.api, seconds=caller)
+                    self.assertEqual(budget.end, end)
+                dispatched, deadline_seconds = observed.pop()
+                self.assertEqual(dispatched, allowance)
+                self.assertEqual(deadline_seconds, min(end, origin + (caller or 10)) - origin)
+
     def test_shorter_request_deadline_and_stale_refusal_are_bound_to_actual_request(self):
         """A shorter effective bound expires first, and its error cannot report a later request."""
         from adp.runtime_limits import BudgetRefusal, request_observation, request_remaining

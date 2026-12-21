@@ -110,6 +110,7 @@ class PersonalClockWaitTests(unittest.TestCase):
         self.assertEqual(answered_at - asked_at, 20000)
         self.assertEqual(result['controller']['invocation']['elapsed_monotonic_seconds'], 2)
         self.assertEqual(result['runtime_diagnostics']['timing']['observed_task_charge']['MONOTONIC']['milliseconds'], 2000)
+        self.assertTrue(result['controller']['proposal'])
         self.assertEqual(result['controller']['next_step'], 'REVIEW_EXECUTION_PREVIEW')
         self.assertNotIn(token, json.dumps(result['controller']))
         self.assertGreater(len(self.f.transport.calls), calls)
@@ -138,6 +139,8 @@ class PersonalClockWaitTests(unittest.TestCase):
         dispatch.assert_not_called()
         result, code = self.answer(token)
         self.assertEqual((code, result['status']), (0, 'CONTINUATION_RETAINED'), result)
+        self.assertEqual(result['result']['execution_preview']['approval'], execution)
+        self.assertTrue(result['controller']['proposal'])
         self.assertEqual(self.c.memory.observation(), before)  # No renewed grant on replay.
         phase.update(seconds=3, advanced=False)
         with patch.object(self.f.transport, 'get', side_effect=active_read):

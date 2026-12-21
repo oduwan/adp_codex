@@ -237,22 +237,38 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(f.c.track.audit_accepted(identity, transport=f.http, runtime=f.runtime), json.loads(accepted_bytes))
         path = report.report_path
         retained = path.read_bytes()
+        response = report.journal._response_path(row['action'])
+        response_bytes = response.read_bytes()
+        conflicting_response = json.loads(response_bytes)
+        conflicting_response['stop'].update(confirmed=False, request_timely=False, operation_timely=False)
         state = f.c.memory.inspect()
         calls.clear()
         with patch.object(f.http, 'request', counted):
-            for content, blocker in ((None, 'REPORT_RECEIPT_MISSING'), (b'{', 'REPORT_RECEIPT_UNVERIFIED'),
-                    (json.dumps({**row, 'action': '0' * 64}).encode(), 'REPORT_RECEIPT_UNVERIFIED')):
+            for witness, original, content, blocker in (
+                    (path, retained, None, 'REPORT_RECEIPT_MISSING'),
+                    (path, retained, b'{', 'REPORT_RECEIPT_UNVERIFIED'),
+                    (path, retained, json.dumps({**row, 'action': '0' * 64}).encode(), 'REPORT_RECEIPT_UNVERIFIED'),
+                    (response, response_bytes, json.dumps(conflicting_response).encode(), 'REPORT_RECEIPT_UNVERIFIED')):
                 with self.subTest(blocker=blocker, content_size=len(content or b'')):
                     if content is None:
-                        path.unlink()
+                        witness.unlink()
                     else:
-                        path.write_bytes(content)
-                        path.chmod(0o600)
+                        witness.write_bytes(content)
+                        witness.chmod(0o600)
                     try:
+                        if witness == response:
+                            # The target witness can precede its publication checkpoint.
+                            pending = deepcopy(state)
+                            del pending['state']['execution']['publications'][row['action']]
+                            self.assertEqual(report.report_record(_observed=pending)['action'], row['action'])
+                        discovery_calls = len(f.transport.calls)
                         for verb, operands in (
                                 ('report-status', ()), ('report-preview', ()), ('advance-preview', options),
+                                ('report', ('--reviewed', proposed['approval'], '--authorize-report', *self.effect)),
                                 ('advance', (*options, '--reviewed', advance['approval'], '--authorize-execution')),
                                 ('advance-preview', ('--allow-operation', 'NEXT', '--stop-after', 'NEXT')),
+                                ('advance-preview', ('--allow-operation', 'NEXT', '--stop-after', 'NEXT',
+                                    '--next-issue', '2', '--path', 'product', '--next-seconds', '1800')),
                                 ('next-preview', ('--next-issue', '2', '--path', 'product', '--seconds', '1800'))):
                             refused, code = self.command(verb, *operands)
                             self.assertEqual((code, refused['status']), (4, 'BLOCKED'), refused)
@@ -262,19 +278,23 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                             self.assertEqual((evidence['action'], evidence['canonical_status'], evidence['accounting']),
                                 (row['action'], 'OBSERVED', 'RECORDED'))
                             self.assertEqual(evidence['effect_evidence']['delivery'], 'PRESENT')
+                            self.assertEqual((refused['controller']['dispatch'], refused['controller']['stop']),
+                                ('DISPATCHED', 'STOPPED'))
+                            self.assertFalse(refused['controller']['proposal'])
+                            self.assertEqual(evidence['product_acceptance'], 'OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE')
                             self.assertEqual(evidence['current_verification'], 'UNKNOWN')
                             self.assertEqual(refused['controller']['next_step'], 'RESTORE_EXACT_REPORT_EVIDENCE')
+                        self.assertEqual(len(f.transport.calls), discovery_calls)
                         with self.assertRaisesRegex(ADPError, 'Restore the exact'):
                             f.c.track.audit_accepted(identity, transport=f.http, runtime=f.runtime)
                     finally:
-                        path.write_bytes(retained)
-                        path.chmod(0o600)
+                        witness.write_bytes(original)
+                        witness.chmod(0o600)
             self.assertEqual(calls, [])
             self.assertEqual(f.c.memory.inspect(), state)
             claim = report.forge._claim_path(row['action'])
-            response = report.journal._response_path(row['action'])
             for witness, conflict in ((claim, b'{}'), (response, json.dumps(
-                    {**json.loads(response.read_bytes()), 'action': '0' * 64}).encode())):
+                    {**json.loads(response_bytes), 'owner': '0' * 64}).encode())):
                 original_witness = witness.read_bytes()
                 try:
                     witness.write_bytes(conflict)
@@ -285,6 +305,17 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                     self.assertEqual(calls, [])
                 finally:
                     witness.write_bytes(original_witness)
+            response.unlink()
+            try:
+                self.assertEqual(f.c.track.audit_accepted(identity, transport=f.http, runtime=f.runtime), json.loads(accepted_bytes))
+                calls.clear()
+                missing = self.ok('report-status', status='REPORTED')['result']
+                self.assertEqual(missing['effect_evidence']['attempt_stop'], 'STOPPED')
+                self.assertEqual([m for m, _ in calls], ['GET'])
+            finally:
+                response.write_bytes(response_bytes)
+                response.chmod(0o600)
+            calls.clear()
             verified = self.ok('report-status', status='REPORTED')['result']
             self.assertEqual(verified['native_evidence']['verification'], 'EXACT')
             self.assertEqual(verified['product_acceptance'], 'OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE')
@@ -301,9 +332,11 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         options = ('--next-issue', '2', '--path', 'product', '--feature-branch', 'work/issue-2',
             '--no-github-ci', '--seconds', '1800')
         next_proposal = self.ok('next-preview', *options, status='NEXT_PROPOSED')
-        self.ok('next', *options, '--reviewed', next_proposal['approval'],
+        enrolled = self.ok('next', *options, '--reviewed', next_proposal['approval'],
             '--setup-approved', next_proposal['setup_approval'], '--authorize-memory-write',
             status='NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
+        self.assertEqual((enrolled['controller']['proposal'], enrolled['controller']['next_step']),
+            (False, 'REVIEW_RUN_PREVIEW'))
 
     def test_legacy_settled_failed_report_keeps_material_and_admits_one_successor(self):
         self.accepted(); f = self.f

@@ -28,12 +28,15 @@ class ControllerResult(TypedDict):
 
 _NEXT = {
     "CONTINUATION_AUTHORIZED": "REVIEW_EXECUTION_PREVIEW",
+    "CONTINUATION_RETAINED": "REVIEW_EXECUTION_PREVIEW",
     "ACCEPTED_COMPLETION": "REVIEW_ORIGINAL_REPORT",
     "REPORTED": "OBSERVE_TRACK_STATUS",
     "NEXT_SCOPE_REQUIRED": "REVIEW_SUCCESSOR_SCOPE",
     "NEXT_PROPOSED": "REVIEW_SUCCESSOR_SCOPE",
     "NEXT_PROPOSED_RETAINED": "REVIEW_SUCCESSOR_SCOPE",
     "NEXT_ALREADY_ENROLLED": "RECONNECT_ORIGINAL_SUCCESSOR",
+    "NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED": "REVIEW_RUN_PREVIEW",
+    "NOT_REQUIRED": "REVIEW_PRODUCT_PREVIEW",
     "PRODUCT_REVIEWED": "ASSESS_EXACT_MERGE",
     "MERGED_EXTERNALLY_VERIFIED": "REVIEW_PROJECT_ACCEPTANCE",
     "MERGED_DELEGATED_VERIFIED": "REVIEW_PROJECT_ACCEPTANCE",
@@ -64,13 +67,17 @@ def controller_result(report, exit_code, started_at, ended_at, elapsed) -> Contr
     next_blocker = next_blocker if isinstance(next_blocker, dict) else {}
     blocker = (report["blockers"][0]["code"] if report["blockers"] else
         permission.get("blocker") or next_blocker.get("reason"))
-    proposal = exit_code == 0 and report["approval"] is not None
-    if status in ("NEXT_PROPOSED", "NEXT_PROPOSED_RETAINED"):
-        proposal |= result.get("approval") is not None and result.get("setup_approval") is not None
-    if status == "AWAITING_ACCEPTANCE":
-        proposal |= result.get("approval") is not None
-    if status == "CONTINUATION_AUTHORIZED":
-        proposal |= (result.get("execution_preview") or {}).get("approval") is not None
+    proposal = False
+    if exit_code == 0:
+        if status in ("NEXT_PROPOSED", "NEXT_PROPOSED_RETAINED"):
+            proposal = any(view.get("approval") is not None and view.get("setup_approval") is not None
+                for view in (report, result))
+        elif status == "AWAITING_ACCEPTANCE":
+            proposal = result.get("approval") is not None
+        elif status in ("CONTINUATION_AUTHORIZED", "CONTINUATION_RETAINED"):
+            proposal = (result.get("execution_preview") or {}).get("approval") is not None
+        elif status in ("PROPOSED", "PREVIEW") or status.endswith("_PROPOSED"):
+            proposal = report["approval"] is not None
     foreground = result.get("foreground", "UNKNOWN")
     stop = attempt.get("attempt_stop") or attempt.get("stop")
     if stop is None and (result.get("stopped") is True or last.get("stopped") is True):
@@ -81,6 +88,8 @@ def controller_result(report, exit_code, started_at, ended_at, elapsed) -> Contr
         step = attempt.get("next_decision") or result.get("next_decision") or permission.get("next_action") or "RESOLVE_BLOCKER"
     elif proposal:
         step = _NEXT.get(status, "REVIEW_EXACT_PROPOSAL")
+    elif status == "ENROLLED" and report.get("command") == "apply":
+        step = "REVIEW_RUN_PREVIEW"
     elif status == "COMPLETE" and any(row["native_issue"].get("next_decision") == "MANUAL_ISSUE_CLOSURE"
             for row in result.get("issues", ()) if "native_issue" in row):
         step = "MANUAL_ISSUE_CLOSURE"

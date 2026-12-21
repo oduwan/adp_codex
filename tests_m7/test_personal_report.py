@@ -3,6 +3,7 @@ import copy
 from contextlib import nullcontext
 from dataclasses import replace
 from itertools import count
+import json
 import time
 from types import SimpleNamespace
 import unittest
@@ -16,6 +17,7 @@ from adp.errors import ADPError
 from adp.execution_github import GitHubForgeBackend
 from adp.execution_types import ExternalObservation
 from adp.personal_report import PersonalReport, report_target_witness
+from adp.personal_storage import PersonalBlocked
 from adp.personal_report_child import validate_report
 from personal_track_fixtures import TrackFixture
 
@@ -128,7 +130,7 @@ class PersonalReportReceiptTests(unittest.TestCase):
 
 
 class PersonalReportFlowTests(TrackFixture):
-    def test_one_lost_response_report_reconciles_exact_original_without_duplicate_or_budget_reset(self):
+    def accepted_for_report(self):
         self.enroll_track()
         # Model elapsed time while establishing the synthetic accepted Issue.
         # Host Git latency otherwise exhausted CI and merge deadlines before
@@ -137,7 +139,83 @@ class PersonalReportFlowTests(TrackFixture):
         ticks = count()
         started = time.monotonic()
         with patch("time.monotonic", side_effect=lambda: started + next(ticks) / 1000):
-            accepted = self.merged()
+            return self.merged()
+
+    def test_acknowledged_legacy_report_status_preserves_original_dispatch_and_stop(self):
+        from adp.cli import parser
+        from adp.personal_cli import run
+
+        self.accepted_for_report()
+        initialize = PersonalReport.__init__
+
+        def bind_writer(owner, *args, **kwargs):
+            initialize(owner, *args, **kwargs)
+            owner.transport.authorize_write = owner.write_authorized
+
+        self.enterContext(patch.object(PersonalReport, '__init__', bind_writer))
+        report = PersonalReport(self.c, transport=self.http)
+
+        def cli(verb, *extra):
+            args = parser().parse_args(["personal", verb, "--repo", str(self.a), "--remote", "forge",
+                "--directory", str(self.personal.directory), *extra])
+            return run(args, transport=self.transport, runtime=self.runtime, clock=lambda: self.now,
+                publication_transport=self.http)
+
+        proposed, _ = cli("report-preview")
+        with patch.object(self.http, "request", wraps=self.http.request) as requests:
+            wrote, code = cli("report", "--reviewed", proposed["approval"], "--authorize-report", "--authorize-memory-write",
+                "--assume-administrative-quiescence", "--confirm-project-rules")
+            self.assertEqual((wrote["status"], code), ("REPORTED", 0))
+            self.assertEqual([call.args[0] for call in requests.call_args_list], ["GET", "POST", "GET", "GET"])
+            row = report.report_record()
+            self.assertNotIn("effect", report.journal.inspect()["state"]["execution"]["actions"][row["action"]])
+            response = report.journal._response_path(row["action"])
+            original = response.read_bytes()
+            body = json.loads(original)
+            self.assertTrue(body["response"]["acknowledged"])
+            self.assertTrue(body["stop"]["confirmed"])
+            state = self.c.memory.inspect()
+            identifier = next(i for i, original in self.c.track.originals.items() if original.issue.number == 1)
+            completion = self.c.track.completion_path(identifier)
+            accepted_bytes = completion.read_bytes()
+            requests.reset_mock()
+            verified, code = cli("report-status")
+            self.assertEqual((verified["status"], code), ("REPORTED", 0))
+            self.assertEqual((verified["controller"]["dispatch"], verified["controller"]["stop"]), ("DISPATCHED", "STOPPED"))
+            result = verified["result"]
+            self.assertEqual((result["action"], result["accounting"], result["native_evidence"]["source"]),
+                (wrote["result"]["action"], "RECORDED", "GITHUB_COMMENT_READBACK"))
+            self.assertEqual(result["native_evidence"]["observed_at_utc"], self.now)
+            self.assertEqual([call.args[0] for call in requests.call_args_list], ["GET"])
+            requests.reset_mock()
+            try:
+                body["stop"].update(confirmed=False, request_timely=False, operation_timely=False)
+                response.write_text(json.dumps(body))
+                with self.assertRaises(PersonalBlocked) as audit:
+                    self.c.track.audit_accepted(identifier, transport=self.http, runtime=self.runtime)
+                self.assertEqual(audit.exception.reason, "REPORT_RECEIPT_UNVERIFIED")
+                for verb in ("report-status", "report-preview"):
+                    blocked, code = cli(verb)
+                    self.assertEqual((blocked["status"], code), ("BLOCKED", 4))
+                    self.assertEqual(blocked["blockers"][0]["code"], "REPORT_RECEIPT_UNVERIFIED")
+                    self.assertIsNone(blocked["approval"])
+                    self.assertEqual(blocked["result"]["accounting"], "RECORDED")
+                    self.assertEqual(blocked["result"]["current_verification"], "UNKNOWN")
+                requests.assert_not_called()
+                response.unlink()
+                verified, code = cli("report-status")
+                self.assertEqual((verified["status"], code), ("REPORTED", 0))
+                self.assertEqual((verified["controller"]["dispatch"], verified["controller"]["stop"]), ("UNKNOWN", "UNKNOWN"))
+                self.assertEqual([call.args[0] for call in requests.call_args_list], ["GET"])
+            finally:
+                response.write_bytes(original)
+                response.chmod(0o600)
+            self.assertEqual(len(self.all_comments), 1)
+            self.assertEqual(self.c.memory.inspect(), state)
+            self.assertEqual(completion.read_bytes(), accepted_bytes)
+
+    def test_one_lost_response_report_reconciles_exact_original_without_duplicate_or_budget_reset(self):
+        accepted = self.accepted_for_report()
         report = PersonalReport(self.c, transport=self.http)
         self.http.authorize_write = report.write_authorized
         proposed = report.report_preview()

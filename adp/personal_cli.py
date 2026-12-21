@@ -174,6 +174,9 @@ def advance_dispatch(args, personal, *, transport, ci_transport, runtime, clock,
     reporting = (args.stop_after == 'REPORT' and 'REPORT' in args.allow_operation
         and (personal.state / 'track-link.json').exists() and PersonalReport.completion_path(personal).exists())
     c = ProductCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock, _track=not reporting)
+    if (args.stop_after == "NEXT" and "NEXT" in args.allow_operation
+            and c.track is not None and c.track.next_record() is None):
+        c.track.require_report(None, publication_transport, local_only=True)
     successor = None
     require(args.next_issue is not None or args.github_ci is None, "CI policy changes require a separately approved successor scope")
     if args.next_issue is not None:

@@ -32,6 +32,14 @@ unless the operator approved the exact effect through the documented command.
 Manual closure is an operator decision. A track summary does not verify REPORT
 or establish that its other applicable prerequisites are settled.
 
+After `apply` returns `ENROLLED`, the echoed setup approval is the consumed
+approval. `controller.proposal` is false. `REVIEW_RUN_PREVIEW` directs the
+controller to obtain the separate ordinary run preview. The same step applies
+to the new subject after `NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED`. When `check-ci`
+returns `NOT_REQUIRED`, `REVIEW_PRODUCT_PREVIEW` directs the controller to the
+separate Product REVIEW decision. These results establish their own boundaries
+and do not approve later operations.
+
 Use the full blocker code and action text, including a supported cause and
 phase if present. `WORK_CONTRACT_CHANGED` establishes a changed contract.
 `REQUIRED_TASK_OBSERVATION_INCOMPLETE` and
@@ -52,6 +60,13 @@ reconciliation is applicable, use the original exact approval with
 evidence cannot be verified. Neither preview nor NEXT is a substitute for
 reconciliation. `REPORT_COMMENT_UNVERIFIED` leaves current comment verification
 unknown and retains any authenticated historical evidence.
+
+A present response that conflicts with authenticated REPORT settlement also
+returns `REPORT_RECEIPT_UNVERIFIED` before a native read. A missing acknowledgement
+can be compatible with independently authenticated settlement. For a legacy
+action without canonical attempt facts, a bound retained response can establish
+historical dispatch and stop. The native comment GET establishes current
+presence and verification only. Unsupported historical fields remain unknown.
 
 An interrupted NEXT apply can retain approvals from before the receipt became
 unavailable. The controller must stop on the original REPORT blocker even if

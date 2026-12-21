@@ -167,6 +167,10 @@ class PersonalReport(PersonalProduct):
         return self.transport.credential_binding
 
     def report_record(self, *, _observed=None):
+        row, _ = self._report_evidence(_observed=_observed)
+        return row
+
+    def _report_evidence(self, *, _observed=None):
         observed = self.c.memory.observation() if _observed is None else _observed
         require(observed["health"] == "SYNCED", "Original REPORT journal is unavailable")
         logical, actions = canonical_report_actions(observed, self.personal.repository_id, self.c.task_id)
@@ -189,12 +193,13 @@ class PersonalReport(PersonalProduct):
                 if successor in actions and actions[successor].get("effect", {}).get("predecessor") == token:
                     tips.discard(identifier)
         selected = next(iter(tips)) if logical in actions and len(tips) == 1 else None
+        response = None
         try:
             row = read_private(self.report_path, optional=True)
             if row is None:
                 if actions:
                     raise self.evidence_blocker("REPORT_RECEIPT_MISSING", observed, selected, actions)
-                return None
+                return None, None
             fields(row, "view approval binding action requirement reservation observation before after comment")
             view, identifier = row["view"], row["action"]
             require(view["operation"] == "REPORT" and row["approval"] == self.token(view, row["binding"],
@@ -235,7 +240,7 @@ class PersonalReport(PersonalProduct):
                     require(row["observation"] == action["observation"] and row["comment"] is not None
                         and row["reservation"] is not None, "Original REPORT observation differs")
                     self.journal._claim(identifier, action, self.effect_binding(row, action))
-                    self.retained_response(row, action, observed)
+                    response = self.retained_response(row, action, observed)
             else:
                 # Keep the existing valid local preadmission states, including
                 # an unadmitted successor of the exact stopped predecessor.
@@ -261,11 +266,32 @@ class PersonalReport(PersonalProduct):
                     after = typed(Issue, after)
                     require((after.identity, after.number, after.url) == (before.identity, before.number, before.url),
                         "Historical REPORT target differs")
+                # Transport facts can settle before the original REPORT projection.
+                if (response is not None and action["status"] == "OBSERVED" and action["observation"]["status"] == "PRESENT"
+                        and observed["state"]["execution"]["publications"].get(identifier) == {
+                            "action": identifier, "body_digest": digest(view["body"]),
+                            "reference": action["observation"]["reference"]}):
+                    self._check_retained_stop(row, action, response["stop"], observed, actions)
         except PersonalBlocked:
             raise
         except (ADPError, OSError, KeyError, TypeError, ValueError) as error:
             raise self.evidence_blocker("REPORT_RECEIPT_UNVERIFIED", observed, selected, actions) from error
-        return row
+        return row, response
+
+    def _check_retained_stop(self, row, action, stop, observed, actions):
+        identifier = row["action"]
+        if "effect" in action:
+            if not stop["confirmed"]:
+                facts = self.journal.effect_prior(identifier, self.guard)
+                require(facts is None or facts["stop"] != "STOPPED" or facts["effect"] != "PRESENT",
+                    "Retained REPORT response contradicts canonical stop")
+        elif not all(stop[k] for k in ("confirmed", "request_timely", "operation_timely")):
+            # The original legacy Guard PASS required a confirmed, timely response.
+            accounting, _ = self.journal.effect_accounting(identifier, self.guard, typed(Permit, row["reservation"]),
+                "personal:report:" + identifier, observed=observed)
+            if accounting == "RECORDED":
+                raise self.evidence_blocker("REPORT_RECEIPT_UNVERIFIED", observed, identifier, actions,
+                    accounting=accounting)
 
     def unadmitted(self, action):
         return (action["payload"] == {} and "effect" in action and action["effect"]["permit"] is None
@@ -293,14 +319,14 @@ class PersonalReport(PersonalProduct):
             "Retained REPORT response belongs to another action, owner, context or claim")
         return response
 
-    def evidence_blocker(self, code, observed, identifier, actions, *, cause=None):
+    def evidence_blocker(self, code, observed, identifier, actions, *, cause=None, accounting="UNKNOWN"):
         restore = code.startswith("REPORT_RECEIPT")
         error = PersonalBlocked(code, ("Preserve the original REPORT and accepted completion. Restore the exact "
             "original receipt if unavailable, then verify or reconcile only the original REPORT." if restore else
             "Verify or reconcile only the original REPORT using its exact known evidence. Preserve the accepted completion."),
             cause=cause)
         action = actions.get(identifier)
-        facts, accounting = None, "UNKNOWN"
+        facts = None
         if action is not None and "effect" in action:
             try:
                 facts = self.journal.effect_prior(identifier, self.guard)
@@ -706,7 +732,7 @@ class PersonalReport(PersonalProduct):
     @network_operation("product.report_status")
     def report_status(self):
         subject = self.journal.inspect()
-        row = self.report_record(_observed=subject)
+        row, response = self._report_evidence(_observed=subject)
         if row is None:
             return {"status": "NOT_DELEGATED", "result": {"report": "NOT_DELEGATED"}}
         execution = subject["state"]["execution"]
@@ -743,7 +769,7 @@ class PersonalReport(PersonalProduct):
         status = "REPORTED" if projection and accounting == "RECORDED" and decision == DecisionKind.ALLOW else (
             "REPORT_PRESENT_GUARD_STOPPED" if accounting == "UNRESOLVED_TERMINAL" or accounting == "RECORDED" and decision != DecisionKind.ALLOW
             else "REPORT_OBSERVED_UNACCOUNTED")
-        return {"status": status, "result": {**self.comment_evidence(row, observed, comment, facts=facts),
+        return {"status": status, "result": {**self.comment_evidence(row, observed, comment, facts=facts, receipt=response),
             "canonical_status": action["status"], "accounting": accounting,
             "publication_recording": "RECORDED" if projection else "PENDING", "progress_guard": decision,
             "next_decision": "OBSERVE_TRACK_STATUS" if status == "REPORTED" else "RECONCILE_ORIGINAL_REPORT",
