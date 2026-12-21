@@ -1963,7 +1963,23 @@ class PersonalCoordinator:
         row["phase"] = "DEVELOP"
         self.save(row)
 
-    def _run(self, *, _work=None, replan_code=None, resolve_development=None, _scope_retry=None):
+    def scope_context(self):
+        """Use the original logical SCOPE after a proved nonlaunch of the selected task."""
+        predecessor = None
+        if self.recoverable() and self.track is not None and self.track.link['parent'] is not None:
+            original = data(getattr(self, 'admission_issue', self.contract_issue()))
+            revision = self.revision()
+            lineage = [w for w in self.workers.records() if w['purpose'] == 'original'
+                and w['request']['revision'] == revision and w['context']['original'] == original]
+            tail = self.workers.physical_tail(lineage)
+            if tail is not None and tail['phase'] == 'SETTLED' and self.workers.settled_attempt(tail)['dispatch'] == 'NOT_DISPATCHED':
+                predecessor = tail
+        context = self.context('original', _worker=predecessor)
+        require(predecessor is None or context == predecessor['context'],
+                'Current SCOPE material differs from the original nonlaunch')
+        return context
+
+    def _run(self, *, _work=None, replan_code=None, resolve_development=None):
         require(self.record() is None or "disposition" not in self.record(), "The owning attempt is explicitly cancelled/superseded; no new dispatch")
         self.workers.fence()
         if self.recoverable_local():self.reconcile_local()
@@ -1995,12 +2011,7 @@ class PersonalCoordinator:
         if self.recoverable():self.open_task_clock()
         scope_admission = row["phase"] == "SCOPE"
         if scope_admission:
-            predecessor = self.worker(_scope_retry) if _scope_retry is not None else None
-            context = self.context('original', _worker=predecessor)
-            if predecessor is not None:
-                require(predecessor['purpose'] == 'original' and context == predecessor['context'],
-                        'Current SCOPE material differs from the original nonlaunch')
-            review = self.workers.execute("original", context, Path(self.personal.plan["checkout"]["path"]))
+            review = self.workers.execute("original", self.scope_context(), Path(self.personal.plan["checkout"]["path"]))
             self.workers.actual(review, approval=True, accounted=True)
             row = self.record()
             row.update(original_review=review["request"]["id"], phase=("CODE" if row["developer"] is not None else "DEVELOP")
@@ -2453,8 +2464,7 @@ class PersonalCoordinator:
         return binding
 
     @historical_operation
-    def run(self, *, reviewed, authorized, operation="run", _lease=None, _work=None, replan_code=None, resolve_development=None,
-            _scope_retry=None):
+    def run(self, *, reviewed, authorized, operation="run", _lease=None, _work=None, replan_code=None, resolve_development=None):
         try:
             require(authorized, "Separately approve the exact finite personal invocation")
             if _lease is None:
@@ -2522,8 +2532,7 @@ class PersonalCoordinator:
                         self.close_task_clock()
                         self.memory.handoff()
                         return {"status": "HANDED_OFF", "execution": "STOPPED", "authority": "REVOKED"}
-                    return self._run(_work=_work, replan_code=replan_code, resolve_development=resolve_development,
-                        _scope_retry=_scope_retry)
+                    return self._run(_work=_work, replan_code=replan_code, resolve_development=resolve_development)
                 finally:
                     self.stop_workers()
 

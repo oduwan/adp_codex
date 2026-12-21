@@ -686,15 +686,13 @@ def next_run(c, *, reviewed, authorized, seconds=None, github_ci=None):
                 current = next_run_state(c)
                 if current is None or _next_run_projection(c, current)[1] != reviewed:
                     raise PersonalBlocked('PERSONAL_INVOCATION_CHANGED', 'The reviewed first RUN changed during admission.')
-                predecessor = c.workers.physical_tail(current[2])
                 machine_admission(c, subject, bound, initial=choice)
                 c.track.personal = c.personal
                 _, machine_token = c.invocation("run")
                 attempt_remaining(bound)
                 from .discovery_schema import work_contract
                 work = work_contract(c.contract_issue(), **c.personal.plan["contract_policy"])
-                return c.run(reviewed=machine_token, authorized=True, operation="run", _lease=lease, _work=work,
-                    _scope_retry=predecessor['request']['id'] if predecessor is not None else None)
+                return c.run(reviewed=machine_token, authorized=True, operation="run", _lease=lease, _work=work)
             except (ADPError, OSError):
                 _park_refusal(c, decision, choice, _lease=lease, _preparation=preparation)
                 raise

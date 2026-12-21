@@ -213,7 +213,11 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         """After commitment expiry retains ordinal 1 and allows just its linked SCOPE successor."""
         self.first_scope_expiry(admitted=True)
 
-    def first_scope_expiry(self, *, admitted):
+    def test_next_scope_nonlaunch_retries_through_shorter_ordinary_authority(self):
+        """An explicit continuation duration keeps the existing SCOPE lineage."""
+        self.first_scope_expiry(admitted=True, ordinary=True)
+
+    def first_scope_expiry(self, *, admitted, ordinary=False):
         from adp.memory import Memory
 
         _, directory = self.delayed_next_child()
@@ -294,12 +298,36 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         f.now += 716  # Reobserve the same selected material at a different native UTC sample.
         child = self.child_owner(directory)
         self.assertEqual(self.ok('preview', '--for-operation', 'run', status='PREVIEW')['approval'], proposed['approval'])
-        with patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
-            self.ok('run', *command, status='LOCAL_DRAFT_CODE_REVIEWED')
+        operation = 'run'
+        if ordinary:
+            terms = ('--seconds', '60', '--no-github-ci')
+            continuation = self.ok('status', '--for-operation', 'resume', *terms, status='CONTINUATION_PROPOSED')
+            consent = self.ok('resume', '--reviewed', continuation['approval'], *terms, '--authorize-execution',
+                status='CONTINUATION_AUTHORIZED')
+            self.child_owner(directory)
+            operation = 'resume'
+            command = ('--reviewed', consent['result']['execution_preview']['approval'], '--authorize-execution')
+        observed_at = []
+        scope_context = PersonalCoordinator.scope_context
+
+        def capture_scope(owner):
+            observed_at.append(owner.current_observation.snapshot.observed_at)
+            return scope_context(owner)
+
+        with patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches, \
+                patch.object(PersonalCoordinator, 'scope_context', capture_scope):
+            self.ok(operation, *command, status='LOCAL_DRAFT_CODE_REVIEWED')
         self.assertEqual(launches.call_count, 4)
         child = self.child_owner(directory)
         scope, = [w for w in child.workers.records() if w['purpose'] == 'original' and w['phase'] == 'ACCOUNTED']
         self.assertEqual(scope['attempt']['predecessor'], failed['request']['id'] if admitted else None)
+        if admitted:
+            fresh_observation, = observed_at
+            old_observation = failed['context']['track_preparation']['snapshot']['observed_at']
+            self.assertGreater(fresh_observation, old_observation)
+            self.assertEqual(scope['context'], failed['context'])
+        if ordinary:
+            self.assertEqual(child.personal.grant['expires_at'] - child.personal.grant['issued_at'], 60)
         _, _, guard = child.guard._snapshot(child.task_id, scope['requirement'])
         self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], 2 if admitted else 1)
         self.assertEqual(scope['attempt']['facts']['stop'], 'STOPPED')
