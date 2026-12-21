@@ -267,6 +267,23 @@ interruption or expiry retain actual confirmed-stop/accounting evidence; process
 exit alone is not proof of confirmed stop. Unknown delivery/stops require the
 existing exact observation/reconciliation path, never a new intent or token.
 
+Interpret either Personal command family using the
+[Personal controller result and timing guide](../../docs/operations/PERSONAL_CONTROLLER_RESULTS.md).
+Use the compact `controller` summary and its blocker, then use the returned
+owner evidence for the actual stage, attempt stop, delivery, accounting, Worker
+and Product verdicts, merge, explicit acceptance, REPORT and native Issue state.
+Keep CI policy, check results and runtime qualification distinct. An accepted
+open Issue shows manual closure through track status. A known REPORT action
+with missing or conflicting evidence blocks fresh REPORT and NEXT. Preserve
+the action and restore the exact original evidence or use existing
+original-only reconciliation when supported.
+
+Record decisions and waits at their observed request and answer boundaries
+using the same controller monotonic clock. Use operation intervals and
+committed task charge independently. Show unassigned gaps and unavailable
+observations explicitly. Keep approvals opaque and out of summaries and timing.
+Use authoritative provider metrics for any model time, token or cost claims.
+
 Stop for pending/unknown CI only when required, native approvals, Draft/manual readiness,
 changed base/policy/source, authority or Guard/resource refusal. There is no
 PR-ready operation or automatic base fetch/synchronization. Corrections require

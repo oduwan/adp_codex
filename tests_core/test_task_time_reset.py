@@ -201,6 +201,13 @@ class TaskTimeResetTests(unittest.TestCase):
         reset, code = command(f, 'reset-task-time', '--reviewed', preview['approval'],
             '--authorize-memory-write', family='personal')
         self.assertEqual((code, reset['status']), (0, 'TASK_TIME_RESET'), reset)
+        self.assertTrue(preview['controller']['proposal'])
+        self.assertNotIn(preview['approval'], str(preview['controller']))
+        self.assertEqual(reset['result']['after']['reset']['checkpoint'], reset['result']['before_checkpoint'])
+        self.assertEqual(reset['result']['after']['charged_ms'], 0)
+        self.assertEqual(reset['result']['timer'], 'STOPPED')
+        self.assertEqual(reset['controller']['invocation']['status'], 'RETURNED')
+        self.assertGreaterEqual(reset['controller']['invocation']['elapsed_monotonic_seconds'], 0)
 
 
 class RetainedPilotResetTests(unittest.TestCase):

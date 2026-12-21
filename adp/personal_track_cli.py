@@ -79,7 +79,8 @@ def dispatch(args, personal, *, transport=None, ci_transport=None, publication_t
             return {"status": "TRACK_ENROLLED", "result": {"original_issues": sorted(o.issue.number for o in track.originals.values()),
                 "execution": "NOT_STARTED", "next_admission": "NOT_AUTHORIZED"}}
         require(c.track is not None, "Register the bounded current personal track first")
-        result = c.track.status(transport=publication_transport)[0]
+        result, observation, completed = c.track.status(transport=publication_transport)
+        result = c.track.present_status(result, observation.snapshot, completed)
         return {"status": result["status"], "result": result}
     reporting = action.startswith('report')
     c = ProductCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock, _track=not reporting)
@@ -107,6 +108,8 @@ def dispatch(args, personal, *, transport=None, ci_transport=None, publication_t
     if action == "report-status":
         return f.report_status()
     require(action in ("next-preview", "next"), "Unsupported track command")
+    if c.track.next_record() is None:
+        c.track.require_report(None, publication_transport, local_only=True)
     choices = next_choices(args, personal, c.track, seconds=args.seconds)
     c.ci_transport = ci_transport or (f.read if f is not None else c.transport)
     if action == "next-preview":

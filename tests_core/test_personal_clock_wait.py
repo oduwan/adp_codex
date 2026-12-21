@@ -58,7 +58,9 @@ class PersonalClockWaitTests(unittest.TestCase):
         self.timer = patch('time.monotonic', side_effect=lambda: self.at)
         self.timer.start(); self.addCleanup(self.timer.stop)
         clock = self.clock()
-        return clock['charged_ms'] + int(self.at * 1000) - clock['open']['started_ms']
+        self.assertIsNone(clock['open'])  # The foreground return commits stopped work.
+        self.assertEqual(clock['last'].get('basis', 'MONOTONIC'), 'MONOTONIC')
+        return clock['charged_ms']
 
     def propose(self, seconds=300):
         view, code = self.command('status', '--for-operation', 'resume', '--seconds', str(seconds))
@@ -79,6 +81,9 @@ class PersonalClockWaitTests(unittest.TestCase):
         revision = self.c.revision()
         allowance = self.clock()['allowance_ms']
         token = self.propose()
+        # These are the controller's actual ask/answer boundary samples in
+        # the same monotonic domain. CLI process time cannot supply either.
+        asked_at = time.monotonic()
         paused = self.c.memory.observation()
         self.assertEqual(self.clock()['charged_ms'], known)
         self.assertIsNone(self.clock()['open'])
@@ -99,8 +104,15 @@ class PersonalClockWaitTests(unittest.TestCase):
                 self.at += phase['seconds']; self.f.now += phase['seconds']; phase['advanced'] = True
             return read(path)
         with patch.object(self.f.transport, 'get', side_effect=active_read):
+            answered_at = time.monotonic()
             result, code = self.command('resume', '--reviewed', token, '--authorize-execution')
         self.assertEqual((code, result['status']), (0, 'CONTINUATION_AUTHORIZED'), result)
+        self.assertEqual(answered_at - asked_at, 20000)
+        self.assertEqual(result['controller']['invocation']['elapsed_monotonic_seconds'], 2)
+        self.assertEqual(result['runtime_diagnostics']['timing']['observed_task_charge']['MONOTONIC']['milliseconds'], 2000)
+        self.assertTrue(result['controller']['proposal'])
+        self.assertEqual(result['controller']['next_step'], 'REVIEW_EXECUTION_PREVIEW')
+        self.assertNotIn(token, json.dumps(result['controller']))
         self.assertGreater(len(self.f.transport.calls), calls)
         self.assertIn('/user', self.f.transport.calls[calls:])
         self.reopen(); self.c.live()
@@ -127,6 +139,8 @@ class PersonalClockWaitTests(unittest.TestCase):
         dispatch.assert_not_called()
         result, code = self.answer(token)
         self.assertEqual((code, result['status']), (0, 'CONTINUATION_RETAINED'), result)
+        self.assertEqual(result['result']['execution_preview']['approval'], execution)
+        self.assertTrue(result['controller']['proposal'])
         self.assertEqual(self.c.memory.observation(), before)  # No renewed grant on replay.
         phase.update(seconds=3, advanced=False)
         with patch.object(self.f.transport, 'get', side_effect=active_read):
@@ -137,7 +151,8 @@ class PersonalClockWaitTests(unittest.TestCase):
         self.assertEqual(self.c.workers.records(), workers)
         self.assertEqual(self.c.revision(), revision)
         self.assertEqual(self.clock()['allowance_ms'], allowance)
-        self.assertEqual(self.clock()['charged_ms'], known + 2000)
+        self.assertIsNone(self.clock()['open'])
+        self.assertEqual(self.clock()['charged_ms'], known + 5000)
         self.assertEqual(self.c.guard._task_remaining({'execution_clock': self.clock()}), allowance - known - 5000)
         self.assertEqual(self.personal.grant['approval'], token)
         self.assertEqual(self.personal.grant['issued_at'], self.f.now)
@@ -201,11 +216,13 @@ class PersonalClockWaitTests(unittest.TestCase):
         self.assertEqual((code, result['status']), (0, 'LOCAL_DRAFT_CODE_REVIEWED'), result)
         dispatch.assert_not_called()
         self.reopen()
-        self.assertNotEqual(self.clock()['open']['id'], failed['id'])  # Fresh preparation, original charge retained.
+        self.assertIsNone(self.clock()['open'])
+        self.assertNotEqual(self.clock()['last']['id'], failed['id'])  # Fresh preparation, original charge retained.
+        self.assertEqual(self.clock()['charged_ms'], known + 5000)
         self.assertEqual(self.c.workers.records(), workers)
         self.assertEqual(self.c.guard._task_remaining({'execution_clock': self.clock()}), allowance - known - 5000)
         print('R1_RETRY_PROOF', json.dumps({'retained_workers': len(workers), 'worker_dispatches': dispatch.call_count,
-            'failed_preparation_ms': failed['elapsed_ms'], 'new_preparation_identity': self.clock()['open']['id'] != failed['id'],
+            'failed_preparation_ms': failed['elapsed_ms'], 'new_preparation_identity': self.clock()['last']['id'] != failed['id'],
             'allowance_ms': allowance, 'known_usage_ms': known, 'remaining_ms': allowance - known - 5000}, sort_keys=True), flush=True)
 
     def test_owning_transport_unknown_stop_fences_continuation_without_another_marker(self):
@@ -358,7 +375,8 @@ class PersonalClockWaitTests(unittest.TestCase):
         self.assertEqual((code, result['status']), (0, 'LOCAL_DRAFT_CODE_REVIEWED'), result)
         dispatch.assert_not_called()
         self.reopen()
-        self.assertNotEqual(self.clock()['open']['id'], failed['id'])
+        self.assertIsNone(self.clock()['open'])
+        self.assertNotEqual(self.clock()['last']['id'], failed['id'])
         self.assertEqual(self.c.workers.records(), workers)
         self.assertEqual(self.clock()['charged_ms'], known + 2000)
 

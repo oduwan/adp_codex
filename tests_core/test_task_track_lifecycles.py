@@ -223,6 +223,18 @@ class TaskTrackLifecycleTests(LifecycleCLI, unittest.TestCase):
                 self.assertEqual(len(own), 1)
                 self.assertEqual(own[0].confirmed_dependencies, (previous,))
         self.assertEqual(f.c.track.status(transport=f.http)[0]['status'], 'COMPLETE')
+        # The track can finish while the most recent accepted Issue is still open.
+        from adp.cli import parser
+        from adp.personal_cli import run
+        args = parser().parse_args(['personal', 'track-status', '--repo', str(f.a), '--remote', 'forge',
+            '--directory', str(f.personal.directory)])
+        public, code = run(args, transport=f.transport, clock=lambda: f.now, runtime=f.runtime, publication_transport=f.http)
+        self.assertEqual((public['status'], code), ('COMPLETE', 0), public)
+        issue = next(row for row in public['result']['issues'] if row['issue'] == f.personal.plan['issue'])
+        self.assertEqual(issue['completion'], 'ACCEPTED_COMPLETION_FACT')
+        self.assertEqual(issue['native_issue']['state'], 'open')
+        self.assertEqual(issue['native_issue']['source'], 'GITHUB_ISSUE_INVENTORY')
+        self.assertEqual(public['controller']['next_step'], 'MANUAL_ISSUE_CLOSURE')
         self.assertEqual([n for n, _ in counts], [0, 1, 2])
         self.assertEqual(len({p['requests'] for p in previews}), 1, previews)
         print(json.dumps({'synthetic_publication_preview_cost': previews, 'task_requests': counts}), flush=True)

@@ -469,12 +469,18 @@ class PersonalTrack:
         memory = personal.memory()
         now = memory.inspect()
         require(now["health"] == "SYNCED", "Historical M1 state is not synchronized")
-        if any(action["operation"] == "REPORT" for action in now["state"]["execution"]["actions"].values()):
-            require((personal.state / "report.json").exists(), "Retain the private receipt for the known canonical report effect")
+        task_id = personal.task_id if episode else "personal:" + digest({"repository": personal.repository_id, "issue": personal.plan["issue_id"]})
         git(memory.store, "merge-base", "--is-ancestor", receipt["checkpoint"], now["checkpoint"])
         state, tasks = memory._read_ref(receipt["checkpoint"])
-        task_id = personal.task_id if episode else "personal:" + digest({"repository": personal.repository_id, "issue": personal.plan["issue_id"]})
         task = tasks[key(task_id)]
+        from .personal_report import PersonalReport, canonical_report_actions
+        _, report_actions = canonical_report_actions(now, personal.repository_id, task_id, task=task)
+        report = report_intent = None
+        if report_actions or (personal.state / "report.json").exists():
+            from .personal_product_review import ProductCoordinator
+            report = PersonalReport(ProductCoordinator(personal, None, None, runtime=runtime, clock=self.c.clock),
+                transport=transport)
+            report_intent = report.report_record(_observed=now)
         require(state["generation"] == now["state"]["generation"] and task["source_revision"] == receipt["source"]
                 and now["state"]["owner"] in (None, state["owner"])
                 and now["state"]["progress_guard"]["task_epochs"][key(task_id)] == state["progress_guard"]["task_epochs"][key(task_id)]
@@ -492,16 +498,11 @@ class PersonalTrack:
         current_task=now['tasks'][key(task_id)]
         if task != current_task:
             completed_report = False
-            report_intent = read_private(personal.state / 'report.json',optional=True)
             if (not episode and report_intent is not None
                     and (report_intent['after'] is not None or report_intent['comment'] is not None)):
                 # REPORT follows acceptance. Authenticate its original completed
                 # effect even when this reader belongs to the NEXT child.
-                from .personal_product_review import ProductCoordinator
-                from .personal_report import PersonalReport
-                report = PersonalReport(ProductCoordinator(personal, None, None, runtime=runtime, clock=self.c.clock),
-                    transport=transport)
-                intent = report.report_record(_observed=now)
+                intent = report_intent
                 view = intent['view'];action = now['state']['execution']['actions'].get(intent['action'])
                 require(view['completion'] == digest(receipt) and view['setup'] == personal.intent['approval']
                     and view['revision'] == receipt['source'] and view['source_tree'] == receipt['tree']
@@ -525,16 +526,9 @@ class PersonalTrack:
                 # E permits a lost acknowledgement after authentic stopped
                 # presence. The protected claim and canonical settlement above
                 # remain mandatory; an existing response must still be exact.
-                response = read_private(report.journal._response_path(intent['action']), optional=True)
-                if response is not None:
-                    report.journal._validate_response(response)
-                    binding = report.effect_binding(intent, action)
-                    require(response['action'] == intent['action']
-                        and response['subject'] == report.journal.effect_subject(action)
-                        and response['repository'] == personal.repository_id and response['owner'] == digest(state['owner'])
-                        and response['context'] == report.guard._context(state, task)
-                        and response['claim'] == digest(binding[2]) and response['stop']['confirmed'],
-                        'Completed REPORT original response/stop differs')
+                response = report.retained_response(intent, action, {"state": state, "tasks": tasks})
+                require(response is None or response['stop']['confirmed'],
+                    'Completed REPORT original response/stop differs')
                 completed_report = True
             # The exact authorized REPORT overlay may advance B's task usage;
             # source/assignments and the accepted product evidence stay exact.
@@ -1031,6 +1025,30 @@ class PersonalTrack:
             "genuine_runtime_qualification": "NOTRUN"}, observation, completed
 
     @staticmethod
+    def present_status(result, snapshot, completed):
+        """Attach display-only native state from the already observed snapshot."""
+        from .discovery_schema import key as issue_key
+        issues = {i.identity: i for i in snapshot.issues}
+        coverage = {c.name: c.status for c in snapshot.coverage}
+        rows = []
+        for row in result["issues"]:
+            identity = typed(Identity, row["identity"])
+            issue = issues.get(identity)
+            prefix = "issue:" + issue_key(identity) + ":"
+            source = None
+            if issue is not None and coverage.get(prefix + "stable") == "COMPLETE":
+                source = "GITHUB_ISSUE_DETAIL"
+            elif issue is not None and prefix + "context" in coverage:
+                # Accepted Issues may have only the opening inventory witness.
+                source = "GITHUB_ISSUE_INVENTORY"
+            native = {"state": issue.state if source else "UNKNOWN", "source": source,
+                "observed_at_utc": snapshot.observed_at if source else None}
+            if identity in completed and native["state"] == "open":
+                native["next_decision"] = "MANUAL_ISSUE_CLOSURE"
+            rows.append({**row, "native_issue": native})
+        return {**result, "issues": rows}
+
+    @staticmethod
     def review_claims(reviews):
         return sorted(({k: v for k, v in data(r).items() if k not in ("evidence", "observed_at", "expires_at")} for r in reviews),
             key=lambda row: digest(row["identity"]))
@@ -1134,11 +1152,22 @@ class PersonalTrack:
             return child, True
         return child, False
 
-    def require_report(self,product,transport=None):
-        if not self.c.recoverable() or (self.c.record() or {}).get('disposition') is not None:return
+    def require_report(self,product,transport=None, *, local_only=False):
         from .personal_report import PersonalReport
-        report = PersonalReport(self.c,transport=transport or (product.transport if product is not None else None))
-        require(report.report_status()['status'] == 'REPORTED','NEXT requires the settled original REPORT')
+        # A local preflight cannot qualify a native comment. It only catches
+        # missing/conflicting evidence before NEXT's existing discovery.
+        cancelled = (self.c.record() or {}).get('disposition') is not None
+        if not local_only and not cancelled and self.c.recoverable():
+            PersonalReport(self.c, transport=transport or (product.transport if product is not None else None)).require_settled()
+            return
+        original_product = getattr(self.c, "product", None)
+        original_ports = self.c.transport, self.c.authority, self.c.guard
+        try:
+            report = PersonalReport(self.c,transport=transport or (product.transport if product is not None else None))
+            report.report_record()
+        finally:
+            self.c.product = original_product
+            self.c.transport, self.c.authority, self.c.guard = original_ports
 
     @read_operation("track.next_preview", transport=lambda self, product, choices, **k: self.c.transport)
     @with_reads
@@ -1172,6 +1201,7 @@ class PersonalTrack:
                     "snapshot": retained["view"]["snapshot"], "completions": retained["view"]["completions"],
                     "recovery": "Reconnect to the original next directory/window; no new authority or budget."},
                     "approval": None, "setup_approval": None}
+            self.require_report(product, _report_transport, local_only=True)
             require(not self.c.episode or retained["view"]["schema_version"] == 2, "Legacy NEXT is observation-only")
             require(not self.c.episode or self.c.clock() < plan["window"]["expires_at"], "Historical NEXT window expired")
             capture = {} if self.c.episode else None

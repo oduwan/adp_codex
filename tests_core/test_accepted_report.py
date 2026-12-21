@@ -59,6 +59,9 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         direct = self.ok('report-preview', status='REPORT_PROPOSED')
         composed = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
         with self.forbid_requalification(), patch.object(f.http, 'request', wraps=f.http.request) as calls:
+            absent = self.ok('report-status', status='NOT_DELEGATED')
+            self.assertEqual(absent['result']['report'], 'NOT_DELEGATED')
+            self.assertIsNone(absent['approval'])
             f.now = window['expires_at']
             recoverable = PersonalCoordinator.recoverable
             for mode in (False, True):
@@ -196,14 +199,21 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                     result = self.ok('advance', *options, '--reviewed', advance['approval'],
                         '--authorize-execution', status='REPORTED')
                 self.assertEqual(len(closure_losses), 1)
+                self.assertEqual((result['controller']['dispatch'], result['controller']['stop']), ('DISPATCHED', 'STOPPED'))
+                self.assertEqual(result['effect_evidence']['delivery'], 'PRESENT')
+                self.assertEqual(result['native_evidence']['source'], 'GITHUB_COMMENT_READBACK')
+                self.assertEqual(result['product_acceptance'], 'OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE')
                 self.assertEqual(sum(m == 'POST' for m, _ in calls), 1)
                 report_calls = list(calls); report_seconds = time.monotonic() - started
                 self.assertEqual([m for m, _ in report_calls], ['GET', 'POST', 'GET', 'GET'])
                 self.assertTrue(report_calls[2][1].endswith('/issues/comments/500'))
                 self.ok('report-status', status='REPORTED')
                 before_replay = len(calls)
-                self.ok('report', '--reviewed', proposed['approval'], '--reconcile-only',
+                replay = self.ok('report', '--reviewed', proposed['approval'], '--reconcile-only',
                     '--authorize-memory-write', status='REPORTED')
+                self.assertEqual(replay['result']['action'], result['action'])
+                self.assertEqual(replay['result']['native_evidence']['source'], 'RETAINED_VERIFIED_COMMENT')
+                self.assertEqual(replay['result']['accounting'], 'ALREADY_RECONCILED')
                 self.assertEqual(len(calls), before_replay)
                 print('ACCEPTED_REPORT_HTTP', json.dumps({'calls': report_calls,
                     'total': len(report_calls), 'post': 1, 'wall_seconds': report_seconds}), flush=True)
@@ -223,12 +233,165 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(row['observation']['reference'], result['reference'])
         # Ordinary NEXT still performs its existing current-source/policy/acceptance qualification.
         f.synchronize(f.all_pulls[0]['merge_commit_sha'])
+        identity = next(i for i, original in f.c.track.originals.items() if original.issue.number == 1)
+        self.assertEqual(f.c.track.audit_accepted(identity, transport=f.http, runtime=f.runtime), json.loads(accepted_bytes))
+        path = report.report_path
+        retained = path.read_bytes()
+        response = report.journal._response_path(row['action'])
+        response_bytes = response.read_bytes()
+        claim = report.forge._claim_path(row['action'])
+        claim_bytes = claim.read_bytes()
+        conflicting_response = json.loads(response_bytes)
+        self.assertTrue(conflicting_response['response']['acknowledged'])
+        self.assertTrue(conflicting_response['stop']['confirmed'])
+        conflicting_response['stop'].update(confirmed=False, request_timely=False, operation_timely=False)
+        conflicting_stop = json.dumps(conflicting_response).encode()
+        missing_after = json.dumps({**row, 'after': None}).encode()
+        self.assertIsNotNone(row['after'])
+        state = f.c.memory.inspect()
+        execution = state['state']['execution']
+        action = execution['actions'][row['action']]
+        self.assertEqual((action['status'], action['observation']['status']), ('OBSERVED', 'PRESENT'))
+        self.assertEqual(execution['publications'][row['action']], {'action': row['action'],
+            'body_digest': digest(row['view']['body']), 'reference': action['observation']['reference']})
+        self.assertIsNone(f.c.track.next_record())
+        effects = deepcopy(f.http.effects)
+        witnesses = {path: retained, response: response_bytes, claim: claim_bytes, receipt: accepted_bytes}
+        next_scope = ('--next-issue', '2', '--path', 'product', '--feature-branch', 'work/issue-2', '--no-github-ci')
+        calls.clear()
+        with patch.object(f.http, 'request', counted):
+            for label, changes, blocker in (
+                    ('missing receipt', {path: None}, 'REPORT_RECEIPT_MISSING'),
+                    ('malformed receipt', {path: b'{'}, 'REPORT_RECEIPT_UNVERIFIED'),
+                    ('foreign action', {path: json.dumps({**row, 'action': '0' * 64}).encode()}, 'REPORT_RECEIPT_UNVERIFIED'),
+                    ('conflicting stop', {response: conflicting_stop}, 'REPORT_RECEIPT_UNVERIFIED'),
+                    ('missing target', {path: missing_after}, 'REPORT_RECEIPT_UNVERIFIED'),
+                    ('missing target and conflicting stop', {path: missing_after, response: conflicting_stop},
+                        'REPORT_RECEIPT_UNVERIFIED')):
+                with self.subTest(damage=label):
+                    try:
+                        for witness, content in changes.items():
+                            if content is None:
+                                witness.unlink()
+                            else:
+                                witness.write_bytes(content)
+                                witness.chmod(0o600)
+                        if response in changes or changes.get(path) == missing_after:
+                            # Before canonical publication, the original projection can still be pending.
+                            pending = deepcopy(state)
+                            del pending['state']['execution']['publications'][row['action']]
+                            pending_row = report.report_record(_observed=pending)
+                            self.assertEqual(pending_row['action'], row['action'])
+                            if changes.get(path) == missing_after:
+                                self.assertIsNone(pending_row['after'])
+                        discovery_calls = len(f.transport.calls)
+                        for verb, operands in (
+                                ('report-status', ()), ('report-preview', ()), ('advance-preview', options),
+                                ('report', ('--reviewed', proposed['approval'], '--authorize-report', *self.effect)),
+                                ('advance', (*options, '--reviewed', advance['approval'], '--authorize-execution')),
+                                ('advance-preview', ('--allow-operation', 'NEXT', '--stop-after', 'NEXT')),
+                                ('advance-preview', ('--allow-operation', 'NEXT', '--stop-after', 'NEXT',
+                                    '--authorize-memory-write', *next_scope, '--next-seconds', '3600')),
+                                ('next-preview', (*next_scope, '--seconds', '3600'))):
+                            refused, code = self.command(verb, *operands)
+                            self.assertEqual((code, refused['status']), (4, 'BLOCKED'), refused)
+                            self.assertEqual(refused['blockers'][0]['code'], blocker)
+                            self.assertIsNone(refused['approval'])
+                            self.assertIsNone(refused.get('setup_approval'))
+                            evidence = refused['result']
+                            self.assertEqual((evidence['action'], evidence['canonical_status'], evidence['accounting']),
+                                (row['action'], 'OBSERVED', 'RECORDED'))
+                            self.assertEqual(evidence['effect_evidence']['delivery'], 'PRESENT')
+                            self.assertEqual(evidence['publication_recording'], 'RECORDED')
+                            self.assertEqual((evidence['retry'], evidence['subsequent_operations']),
+                                ('NOT_AUTHORIZED', 'NOT_AUTHORIZED'))
+                            self.assertEqual((refused['controller']['dispatch'], refused['controller']['stop']),
+                                ('DISPATCHED', 'STOPPED'))
+                            self.assertFalse(refused['controller']['proposal'])
+                            self.assertEqual(evidence['product_acceptance'], 'OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE')
+                            self.assertEqual(evidence['current_verification'], 'UNKNOWN')
+                            self.assertEqual(refused['controller']['next_step'], 'RESTORE_EXACT_REPORT_EVIDENCE')
+                        self.assertEqual(len(f.transport.calls), discovery_calls)
+                        with self.assertRaisesRegex(ADPError, 'Restore the exact'):
+                            f.c.track.audit_accepted(identity, transport=f.http, runtime=f.runtime)
+                        self.assertIsNone(f.c.track.next_record())
+                        for witness, content in {**witnesses, **changes}.items():
+                            self.assertEqual(witness.read_bytes() if witness.exists() else None, content)
+                    finally:
+                        for witness in changes:
+                            witness.write_bytes(witnesses[witness])
+                            witness.chmod(0o600)
+            self.assertEqual(calls, [])
+            self.assertEqual(f.c.memory.inspect(), state)
+            for witness, conflict in ((claim, b'{}'), (response, json.dumps(
+                    {**json.loads(response_bytes), 'owner': '0' * 64}).encode())):
+                original_witness = witness.read_bytes()
+                try:
+                    witness.write_bytes(conflict)
+                    blocked, code = self.command('report-status')
+                    self.assertEqual((blocked['status'], code), ('BLOCKED', 4))
+                    self.assertEqual(blocked['blockers'][0]['code'], 'REPORT_RECEIPT_UNVERIFIED')
+                    self.assertEqual(blocked['result']['effect_evidence']['delivery'], 'PRESENT')
+                    self.assertEqual(calls, [])
+                finally:
+                    witness.write_bytes(original_witness)
+            response.unlink()
+            try:
+                self.assertEqual(f.c.track.audit_accepted(identity, transport=f.http, runtime=f.runtime), json.loads(accepted_bytes))
+                calls.clear()
+                missing = self.ok('report-status', status='REPORTED')['result']
+                self.assertEqual(missing['effect_evidence']['attempt_stop'], 'STOPPED')
+                self.assertEqual([m for m, _ in calls], ['GET'])
+            finally:
+                response.write_bytes(response_bytes)
+                response.chmod(0o600)
+            calls.clear()
+            verified = self.ok('report-status', status='REPORTED')['result']
+            self.assertEqual(verified['native_evidence']['verification'], 'EXACT')
+            self.assertEqual(verified['product_acceptance'], 'OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE')
+            self.assertEqual([m for m, _ in calls], ['GET'])
+            calls.clear()
+            discovery_calls = len(f.transport.calls)
+            with patch.dict(f.all_comments[0], body=f.all_comments[0]['body'] + ' extra'):
+                mismatch, code = self.command('report-status')
+                self.assertEqual((mismatch['status'], code), ('BLOCKED', 4))
+                self.assertEqual(mismatch['blockers'][0]['code'], 'REPORT_COMMENT_UNVERIFIED')
+                self.assertEqual(mismatch['controller']['next_step'], 'RECONCILE_ORIGINAL_REPORT')
+                self.assertFalse(mismatch['controller']['proposal'])
+                self.assertIsNone(mismatch['approval'])
+                self.assertEqual((mismatch['controller']['dispatch'], mismatch['controller']['stop']), ('DISPATCHED', 'STOPPED'))
+                refused = mismatch['result']
+                self.assertEqual((refused['action'], refused['accounting'], refused['publication_recording'],
+                    refused['current_verification']), (row['action'], 'RECORDED', 'RECORDED', 'UNKNOWN'))
+                self.assertEqual(refused['effect_evidence']['delivery'], 'PRESENT')
+                self.assertEqual(calls, [('GET', f.prefix + '/issues/comments/500')])
+                self.assertEqual(len(f.transport.calls), discovery_calls)
+                self.assertEqual({witness: witness.read_bytes() for witness in witnesses}, witnesses)
+                self.assertEqual(f.c.memory.inspect(), state)
+            calls.clear()
+            restored = self.ok('report-status', status='REPORTED')['result']
+            self.assertEqual(restored, verified)
+            self.assertEqual(f.c.memory.inspect(), state)
+            restored_preview = self.ok('report-preview', status='REPORT_PROPOSED')
+            self.assertEqual(restored_preview['approval'], proposed['approval'])
+            self.assertEqual([m for m, _ in calls], ['GET'])
+        self.assertEqual({witness: witness.read_bytes() for witness in witnesses}, witnesses)
+        # A valid recoverable preview accounts for its own bounded preparation.
+        after_preview = f.c.memory.inspect()['state']
+        self.assertEqual(after_preview['execution'], execution)
+        self.assertEqual(after_preview['progress_guard'], state['state']['progress_guard'])
+        self.assertEqual(f.http.effects, effects)
+        self.assertIsNone(f.c.track.next_record())
+        self.assertEqual(receipt.read_bytes(), accepted_bytes)
+        self.assertEqual(len(f.all_comments), 1)
         options = ('--next-issue', '2', '--path', 'product', '--feature-branch', 'work/issue-2',
             '--no-github-ci', '--seconds', '1800')
         next_proposal = self.ok('next-preview', *options, status='NEXT_PROPOSED')
-        self.ok('next', *options, '--reviewed', next_proposal['approval'],
+        enrolled = self.ok('next', *options, '--reviewed', next_proposal['approval'],
             '--setup-approved', next_proposal['setup_approval'], '--authorize-memory-write',
             status='NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
+        self.assertEqual((enrolled['controller']['proposal'], enrolled['controller']['next_step']),
+            (False, 'REVIEW_RUN_PREVIEW'))
 
     def test_legacy_settled_failed_report_keeps_material_and_admits_one_successor(self):
         self.accepted(); f = self.f
@@ -250,6 +413,11 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         legacy.save_report({'view': view, 'approval': proposal['approval'], 'binding': f.http.credential_binding,
             'action': legacy.report_key(), 'requirement': None, 'reservation': None, 'observation': None,
             'before': data(f.c.contract_issue()), 'after': None, 'comment': None})
+        with patch.object(f.http, 'request', side_effect=AssertionError('Local intent has no native observation')):
+            result, code = self.command('report-status')
+            self.assertEqual((result['status'], code), ('REPORT_INTENT_UNADMITTED', 4))
+            self.assertEqual((result['controller']['dispatch'], result['controller']['stop']), ('NOT_DISPATCHED', 'NOT_STARTED'))
+            self.assertEqual(self.ok('report-preview', status='REPORT_PROPOSED')['approval'], proposal['approval'])
         request = f.http.request
         def stopped(method, path, body, **kwargs):
             if method == 'POST' and path.endswith('/comments'):
@@ -433,7 +601,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                 {'delivery': 'UNKNOWN', 'attempt_stop': 'STOPPED', 'next_decision': 'RECONCILE_ORIGINAL_REPORT'})
         else:
             self.assertEqual((result['result']['status'], result['result']['product_acceptance']),
-                ('NETWORK_UNRESOLVED', 'NOT_ACCEPTED'))
+                ('NETWORK_UNRESOLVED', 'OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE'))
             self.assertEqual(result['result']['facts'], facts)
         self.assertEqual((facts['stop'], facts['effect']), ('STOPPED', 'UNKNOWN'))
         self.assertEqual(action['status'], 'SUBMITTED')

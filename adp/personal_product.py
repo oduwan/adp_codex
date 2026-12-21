@@ -795,9 +795,14 @@ class PersonalProduct:
         item = self.forge.pull({k: identity[k] for k in ("id", "number", "repository_id", "url")},
             revision=published_revision or self.c.revision(), source_ref=self.target.ref,
             base_ref="refs/heads/" + self.personal.plan["repository"]["default_branch"], expected_base=expected_base)
-        require(item is not None and item.get("node_id") == identity["node_id"]
-                and (item["state"] == "open" and not item["merged"] or allow_merged and item["merged"]),
-                "PR identity, source, base or disposition changed")
+        if (item is None or item.get("node_id") != identity["node_id"]
+                or not (item["state"] == "open" and not item["merged"] or allow_merged and item["merged"])):
+            blocker = PersonalBlocked("REQUIRED_PR_OBSERVATION_UNVERIFIED",
+                "Verify the original linked pull request, source, base and disposition in GitHub before proceeding. "
+                "Preserve the original publication and review evidence.")
+            blocker.known_result = {"pull": identity, "current_pr_verification": "UNKNOWN",
+                "next_decision": "VERIFY_ORIGINAL_PULL_REQUEST"}
+            raise blocker
         original = self.pr_intent(row)
         require(item.get("title") == original["view"]["title"]
                 and item.get("body") == original["view"]["body"] + "\n\n" + self.forge.marker(original["action"]),

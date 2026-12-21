@@ -67,7 +67,11 @@ class PersonalAttemptRecoveryTests(unittest.TestCase):
         state = self.c.memory.observation()
         task = state["tasks"][key(self.c.task_id)]
         self.assertEqual(task["execution_clock"]["allowance_ms"], 1800000)
-        self.assertIsNotNone(task["execution_clock"]["open"])
+        self.assertIsNone(task["execution_clock"]["open"])
+        status = self.c.status()
+        self.assertEqual(status["task_charge"]["interval"], "NO_OPEN_INTERVAL")
+        self.assertEqual(status["task_charge"]["last_basis"], "MONOTONIC")
+        self.assertEqual(status["task_charge"]["committed_ms"], task["execution_clock"]["charged_ms"])
 
     def test_stopped_developer_failure_retains_owned_output_without_product_failure(self):
         self.participant(fail_developer=True)

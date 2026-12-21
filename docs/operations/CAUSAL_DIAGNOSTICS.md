@@ -124,6 +124,11 @@ and last-operation summary. Status commands return `OBSERVED_NOT_PERSISTED`
 diagnostics and never replace the private diagnostic file or perform effect
 reconciliation. No output is used to authorize another operation.
 
+The bounded public timing view exposes root and child intervals, D2 request
+counts, observed task charge and the unassigned part of the measured prefix.
+See the [Personal controller result and timing guide](PERSONAL_CONTROLLER_RESULTS.md)
+for the field types, coverage rules and cross-command decision and wait examples.
+
 ## Status and foreground work
 
 The unchanged Guard can return FORENSIC_REQUIRED for an active normal reservation

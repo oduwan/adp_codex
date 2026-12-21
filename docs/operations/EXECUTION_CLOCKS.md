@@ -20,6 +20,10 @@ External provider/CI expiry, rate limits, credentials and policy validity keep
 their real meanings. This change adds no Issue-wide request cap, per-GET
 checkpoint, background scheduler, retry ledger or per-command protocol.
 
+The [Personal controller result and timing guide](PERSONAL_CONTROLLER_RESULTS.md)
+describes the separate UTC, invocation elapsed and committed task charge output,
+including reset epochs, observed decision waits and unassigned time.
+
 ## Ordinary foreground decision
 
 A new personal plan can explicitly select `--recoverable-execution`. The

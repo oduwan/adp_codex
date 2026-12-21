@@ -1,8 +1,11 @@
 """Read-only result views use actual runtime/M1 facts, never future permission."""
 from copy import deepcopy
+from dataclasses import replace
 from unittest.mock import patch
 
 from adp.guard_types import Outcome
+from adp.execution_types import RuntimeStatus
+from adp.personal_result import controller_result
 from adp.personal_runner import PersonalCoordinator
 from adp.personal_storage import PersonalBlocked
 from adp.schema import encode
@@ -16,6 +19,29 @@ class ResultStatusTests(PersonalFixture):
     enroll = projection.ResultProjectionTests.enroll
     dispatch = projection.ResultProjectionTests.dispatch
     interrupted = projection.ResultProjectionTests.interrupted
+
+    def test_controller_distinguishes_bound_active_worker_from_mismatched_runtime(self):
+        """A current submitted Worker can be active; a foreign runtime receipt leaves stop unknown."""
+        self.purpose, self.outcome = 'develop', Outcome.PASS
+        self.enroll()
+        dispatch = self.runtime.dispatch
+        observed = []
+        def capture(request, **kwargs):
+            completed = dispatch(request, **kwargs)
+            if not observed:
+                running = replace(completed, status=RuntimeStatus.RUNNING, result=None, stopped=False)
+                for actual in (running, replace(running, request_digest='f' * 64)):
+                    self.observed[request.id] = actual
+                    result = self.c.status()
+                    observed.append(controller_result({"status": "OBSERVED", "result": result,
+                        "approval": None, "blockers": []}, 0, 0, 0, 0))
+                self.observed[request.id] = completed
+            return completed
+        with patch.object(self.runtime, 'dispatch', side_effect=capture):
+            _, approved = self.c.invocation()
+            self.assertEqual(self.c.run(reviewed=approved, authorized=True)['status'], 'LOCAL_DRAFT_CODE_REVIEWED')
+        self.assertEqual((observed[0]['foreground'], observed[0]['next_step']), ('WORKER_ACTIVE', 'WAIT_FOR_SAME_INVOCATION'))
+        self.assertEqual((observed[1]['foreground'], observed[1]['stop']), ('UNKNOWN', 'UNKNOWN'))
 
     def test_pending_expired_and_changed_contract_preserve_actual_result_without_writes(self):
         worker = self.interrupted()
@@ -52,6 +78,11 @@ class ResultStatusTests(PersonalFixture):
         self.assertIn('WORK_CONTRACT_CHANGED', result['permission']['native_blockers'])
         self.assertEqual(result['permission']['next_action'], 'REASSESS_CURRENT_REQUIREMENTS')
         self.assertEqual(result['permission']['status'], 'NOT_GRANTED_BY_STATUS')
+        summary = controller_result({"status": "OBSERVED", "result": result,
+            "approval": None, "blockers": []}, 0, 0, 0, 0)
+        self.assertEqual((summary['status'], summary['blocker'], summary['next_step']),
+            ('WINDOW_EXPIRED', 'WINDOW_EXPIRED', 'REASSESS_CURRENT_REQUIREMENTS'))
+        self.assertIsNone(summary['action'])
         self.assertEqual(snapshot(self.base), before)
         self.assertEqual((self.c.memory.inspect(), len(self.requests)), (canonical, requests))
 

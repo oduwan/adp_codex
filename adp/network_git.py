@@ -479,7 +479,8 @@ class GitHubCAS:
         transports = budget.transport_calls
         try:
             now = time.monotonic()
-            remaining = deadline - now
+            # Subtraction at a nonzero monotonic origin can exceed the exact cap.
+            remaining = min(deadline - now, budget.request_cap(seconds))
             budget.check_request(deadline, now=now)
             budget.transport_calls += 1
             reached("transport.entered")

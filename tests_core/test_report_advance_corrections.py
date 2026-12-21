@@ -23,8 +23,10 @@ from adp.network_git import NetworkUncertain
 from adp.personal_network import PersonalGitHubTransport
 from adp.personal_product_review import ProductCoordinator
 from adp.personal_report import PersonalReport
+from adp.personal_result import controller_result
 from adp.personal_runner import AdvanceSelection
-from adp.personal_storage import LIMIT, read_private
+from adp.personal_storage import LIMIT, PersonalBlocked, read_private
+from adp.personal_track import PersonalTrack
 from adp.runtime_limits import DEFAULTS, causal_details, current_budget
 from adp.schema import encode, key
 from adp.storage import atomic
@@ -63,7 +65,7 @@ class ReportAdvanceCorrections(unittest.TestCase):
         self.c.runtime = None
         self.observed = {"checkpoint": "c" * 40, "health": "SYNCED", "local_owner": True, "state": {"schema_version": 3, "generation": 1,
             "execution": {"actions": {}}, "progress_guard": {"requirements": {}}},
-            "tasks": {key(self.c.task_id): {"iteration": 1, "execution_clock": {
+            "tasks": {key(self.c.task_id): {"key": key(self.c.task_id), "iteration": 1, "execution_clock": {
                 "allowance_ms": 3600000, "charged_ms": 123456, "open": None, "waiting": None}}}}
         self.c.memory = SimpleNamespace(control=root / "control", repository_id="17",
             observation=lambda: copy.deepcopy(self.observed), inspect=lambda: copy.deepcopy(self.observed))
@@ -129,6 +131,43 @@ class ReportAdvanceCorrections(unittest.TestCase):
             "action": report.report_key(), "requirement": None, "reservation": None, "observation": None,
             "before": data(self.issue), "after": None, "comment": None}
 
+    def test_accepted_predecessor_with_cancellation_still_requires_original_report(self):
+        report, _ = self.preview()
+        self.calls.clear()
+        self.c.record = lambda: {"disposition": {"kind": "CANCELLED"}}
+        track = self.c.track = object.__new__(PersonalTrack)
+        track.c = self.c
+        track.next_record = Mock(return_value=None)
+        track.accepted = Mock(return_value=self.receipt)
+        track.status = Mock()
+        self.c._advance_native = Mock(return_value=(None, report.transport, report.service))
+        choice = AdvanceSelection(operations=("NEXT",), stop_after="NEXT", authorize_memory=True)
+        with self.assertRaises(PersonalBlocked) as refused:
+            self.c._advance_next_proposal(choice, report.transport)
+        self.assertEqual(refused.exception.reason, "ORIGINAL_REPORT_UNSETTLED")
+        self.assertEqual(refused.exception.known_result["next_decision"], "REVIEW_ORIGINAL_REPORT")
+        track.accepted.assert_called_once_with(self.issue.identity)
+        track.require_report(None, report.transport, local_only=True)  # Genuine absence is safe for cancellation.
+
+        action = report.report_key()
+        self.observed["state"]["execution"].update(publications={}, actions={action: {
+            "task_key": key(self.c.task_id), "operation": "REPORT", "status": "OBSERVED",
+            "observation": {"status": "PRESENT", "reference": "comment:original", "body_digest": "d" * 64,
+                "revision": self.c.revision()}}})
+        with self.assertRaises(PersonalBlocked) as direct:
+            track.require_report(None, report.transport, local_only=True)
+        self.assertEqual(direct.exception.reason, "REPORT_RECEIPT_MISSING")
+        view = {"plan": {"effects": {"directory": "/original-successor"}}}
+        track.next_record.return_value = {"view": view, "approval": "next", "setup": "setup"}
+        track.successor = Mock(return_value=(None, False))
+        with self.assertRaises(PersonalBlocked) as retained:
+            self.c._advance_next_proposal(choice, report.transport)
+        self.assertEqual(retained.exception.reason, "REPORT_RECEIPT_MISSING")
+        self.assertEqual(retained.exception.known_result["action"], action)
+        track.successor.assert_called_once_with(view)
+        track.status.assert_not_called()
+        self.assertEqual(self.calls, [])
+
     def test_cold_native_fresh_and_retained_preview_use_one_bounded_credential_read_each(self):
         before = copy.deepcopy(self.observed)
         report, proposal = self.preview()
@@ -151,9 +190,25 @@ class ReportAdvanceCorrections(unittest.TestCase):
         row["view"]["facts"] = {"historical": "unchanged"}
         row["approval"] = report.token(row["view"], row["binding"])
         report.save_report(row)
-        original = {"status": "SUBMITTED", "effect": {"logical_step": report.report_key(),
+        view = row["view"]
+        original = {"task_key": key(self.c.task_id), "operation": "REPORT", "generation": view["generation"],
+            "revision": view["revision"], "source_ref": view["source_ref"], "target": view["target"],
+            "payload": {name: view[name] for name in ("target", "body", "revision")}, "plan_digest": digest(view),
+            "status": "SUBMITTED", "observation": None, "effect": {"logical_step": report.report_key(),
             "permit": {"token": "old-permit"}, "settlement": "SETTLED", "outcome": "ABSENT"}}
-        self.observed["state"]["execution"]["actions"][row["action"]] = original
+        actions = self.observed["state"]["execution"]["actions"]
+        actions[row["action"]] = {**original, "status": "OBSERVED", "payload": {}, "target": view["source_ref"],
+            "effect": {**original["effect"], "permit": None},
+            "observation": {"status": "UNKNOWN", "reference": "network:unadmitted",
+                "revision": view["revision"], "body_digest": None}}
+        self.calls.clear()
+        with patch.object(report.guard, "settled_action", return_value=True) as guard:
+            unadmitted = report.report_status()
+            self.assertEqual(unadmitted["status"], "REPORT_INTENT_UNADMITTED")
+            self.assertEqual(unadmitted["result"]["effect_evidence"]["dispatch"], "NOT_DISPATCHED")
+            guard.assert_called_with(actions[row["action"]])
+        self.assertEqual(self.calls, [])
+        actions[row["action"]] = original
         before = copy.deepcopy(self.observed)
         self.calls.clear()
         cold = PersonalReport(self.c)
@@ -329,14 +384,26 @@ class ReportAdvanceCorrections(unittest.TestCase):
                 track = self.c.track = SimpleNamespace(accepted=Mock(return_value=None),
                     completion_preview=Mock(return_value={"approval": "completion-token"}),
                     accept_completion=Mock(return_value={"status": "ACCEPTED_COMPLETION"}),
-                    status=Mock(return_value=({"status": next_status}, None, None)),
-                    next_preview=Mock(return_value={"status": "NEXT_PROPOSED"}))
+                    status=Mock(return_value=({"status": next_status, "issues": []},
+                        SimpleNamespace(snapshot=SimpleNamespace(issues=(), coverage=())), {})),
+                    present_status=PersonalTrack.present_status,
+                    next_preview=Mock(return_value={"status": "NEXT_PROPOSED", "approval": "exact-next",
+                        "setup_approval": "exact-setup"}))
                 selected = replace(choices, stop_after=stop_after, next_choices=SimpleNamespace())
                 with patch("adp.personal_product.PersonalProduct", return_value=product) as upstream, \
                         patch.object(PersonalReport, "report", autospec=True, side_effect=admitted_report):
                     upstream.retained_record.return_value = {"intents": [], "execution": []}
                     result = self.c._advance_selected(selected, view, http.credential_binding, "lease", http)
                 self.assertEqual(result["status"], expected)
+                if expected == "NEXT_PROPOSED":
+                    fresh = {**result, "approval": None}
+                    retained = {**result["result"], "status": "NEXT_PROPOSED_RETAINED", "result": {}}
+                    for returned, code in ((fresh, 0), (retained, 4)):
+                        summary = controller_result({**returned, "blockers": []}, code, 0, 0, 0)
+                        self.assertTrue(summary["proposal"])
+                        self.assertEqual((summary["exit_code"], summary["next_step"]), (code, "REVIEW_SUCCESSOR_SCOPE"))
+                        self.assertNotIn("exact-next", str(summary))
+                        self.assertNotIn("exact-setup", str(summary))
                 self.assertEqual([r["stage"] for r in result["stages"]], ["COMPLETE", "REPORT"])
                 track.accept_completion.assert_called_once()
                 self.assertEqual(track.next_preview.call_count, int(stop_after == "NEXT" and next_status == "NEXT_SCOPE_REQUIRED"))
