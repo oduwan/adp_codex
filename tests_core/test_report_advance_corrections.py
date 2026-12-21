@@ -396,11 +396,14 @@ class ReportAdvanceCorrections(unittest.TestCase):
                     result = self.c._advance_selected(selected, view, http.credential_binding, "lease", http)
                 self.assertEqual(result["status"], expected)
                 if expected == "NEXT_PROPOSED":
-                    summary = controller_result({**result, "approval": None, "blockers": []}, 0, 0, 0, 0)
-                    self.assertTrue(summary["proposal"])
-                    self.assertEqual(summary["next_step"], "REVIEW_SUCCESSOR_SCOPE")
-                    self.assertNotIn("exact-next", str(summary))
-                    self.assertNotIn("exact-setup", str(summary))
+                    fresh = {**result, "approval": None}
+                    retained = {**result["result"], "status": "NEXT_PROPOSED_RETAINED", "result": {}}
+                    for returned, code in ((fresh, 0), (retained, 4)):
+                        summary = controller_result({**returned, "blockers": []}, code, 0, 0, 0)
+                        self.assertTrue(summary["proposal"])
+                        self.assertEqual((summary["exit_code"], summary["next_step"]), (code, "REVIEW_SUCCESSOR_SCOPE"))
+                        self.assertNotIn("exact-next", str(summary))
+                        self.assertNotIn("exact-setup", str(summary))
                 self.assertEqual([r["stage"] for r in result["stages"]], ["COMPLETE", "REPORT"])
                 track.accept_completion.assert_called_once()
                 self.assertEqual(track.next_preview.call_count, int(stop_after == "NEXT" and next_status == "NEXT_SCOPE_REQUIRED"))

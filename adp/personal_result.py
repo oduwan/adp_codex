@@ -68,11 +68,12 @@ def controller_result(report, exit_code, started_at, ended_at, elapsed) -> Contr
     blocker = (report["blockers"][0]["code"] if report["blockers"] else
         permission.get("blocker") or next_blocker.get("reason"))
     proposal = False
-    if exit_code == 0:
-        if status in ("NEXT_PROPOSED", "NEXT_PROPOSED_RETAINED"):
-            proposal = any(view.get("approval") is not None and view.get("setup_approval") is not None
-                for view in (report, result))
-        elif status == "AWAITING_ACCEPTANCE":
+    if status in ("NEXT_PROPOSED", "NEXT_PROPOSED_RETAINED"):
+        # Composed retained NEXT can return exit 4 with its original decision pair.
+        proposal = any(view.get("approval") is not None and view.get("setup_approval") is not None
+            for view in (report, result))
+    elif exit_code == 0:
+        if status == "AWAITING_ACCEPTANCE":
             proposal = result.get("approval") is not None
         elif status in ("CONTINUATION_AUTHORIZED", "CONTINUATION_RETAINED"):
             proposal = (result.get("execution_preview") or {}).get("approval") is not None
