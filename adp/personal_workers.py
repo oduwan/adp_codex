@@ -1066,9 +1066,8 @@ class PersonalWorkers:
         _, task, item = self.c.guard._snapshot(self.c.task_id, row['requirement'])
         if item['active'] is not None or any(a['worker'] == 'worker:' + request for a in task['assignments'].values()):
             return
-        actual = self.c.runtime.observe(request)
-        require(actual.status == RuntimeStatus.NOT_STARTED and actual.request_digest is None
-                and row == self.record(request) and row['phase'] == 'SEED' and row['permit'] is None,
+        self._not_started(row)
+        require(row == self.record(request) and row['phase'] == 'SEED' and row['permit'] is None,
                 "Original REVIEW seed cannot be shown unallocated")
         flow = self.c.product
         entry = flow.record()['execution'][-1]

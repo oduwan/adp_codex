@@ -341,14 +341,24 @@ class PersonalProduct:
         cold_seed = None
         if discard is None:
             view = entry['view']
-            if (not c.recoverable() or view['operation'] != 'REVIEW' or entry['phase'] != 'PREPARED'
+            if (not c.recoverable() or c.personal.plan['execution_semantics']['version'] != 3
+                    or view['operation'] != 'REVIEW' or entry['phase'] != 'PREPARED'
                     or c.clock() < view['expires_at']):
                 return
             bound = entry['reservation']
             workers = c.workers.records(_observation_only=True)
             if bound is not None:
-                matches = [w for w in workers if w['phase'] == 'SEED' and w['purpose'] == 'product'
-                    and PersonalProduct.review_binding(w) == bound]
+                selected = next((w for w in workers if PersonalProduct.review_binding(w) == bound), None)
+                if selected is not None and selected['phase'] == 'SETTLED':
+                    matches = [w for w in workers if w['phase'] == 'SEED' and w['purpose'] == 'product'
+                        and w.get('attempt', {}).get('predecessor') == selected['request']['id']
+                        and w['attempt']['logical_step'] == selected['attempt']['logical_step']
+                        and w['context'] == selected['context']]
+                    if matches:
+                        require(c.workers.settled(selected) and c.guard.retryable(selected['attempt']['facts']),
+                                'The unallocated REVIEW successor has no eligible original predecessor')
+                else:
+                    matches = [selected] if selected is not None and selected['phase'] == 'SEED' else []
             else:
                 matches = [w for w in workers if w['phase'] == 'SEED' and w['purpose'] == 'product'
                     and w['attempt']['predecessor'] is None and w['context']['pull'] == view['pull']
@@ -356,11 +366,23 @@ class PersonalProduct:
                     and w['context'].get('reassessment') == view.get('reassessment')
                     and digest([r for r in workers if r != w]) == view['workers']]
             if not matches:
+                if (bound is None and digest(workers) == view['workers']
+                        and digest({**product, 'execution': product['execution'][:-1]}) == view['journal']):
+                    factual = c.factual()
+                    task = factual['tasks'][key(c.task_id)]
+                    if c.workers.mapped(workers, task) and all(g['active'] is None
+                            for g in factual['state']['progress_guard']['requirements'].values()):
+                        entry.update(phase='INTERRUPTED', result=PersonalProduct.unallocated_review_result(entry))
+                        PersonalProduct.save_record(c, product)
                 return
             require(len(matches) == 1, 'Original unallocated REVIEW seed is ambiguous')
             cold_seed = matches[0]
-            require((cold_seed['request']['revision'], cold_seed['request']['generation']) ==
-                    (view['revision'], view['generation']), 'Original unallocated REVIEW seed subject changed')
+            require(cold_seed['purpose'] == 'product'
+                    and (cold_seed['request']['revision'], cold_seed['request']['generation']) ==
+                    (view['revision'], view['generation']) and cold_seed['context']['pull'] == view['pull']
+                    and cold_seed['context']['validation_binding'] == view['validation']
+                    and cold_seed['context'].get('reassessment') == view.get('reassessment'),
+                    'Original unallocated REVIEW seed subject changed')
             discard = {'request': cold_seed['request']['id'], 'worker': digest(cold_seed),
                 'requirement': cold_seed['requirement'], 'reason': 'CONSENT_EXPIRED'}
         observed = c.factual()
@@ -379,6 +401,7 @@ class PersonalProduct:
             seed, = matches
             require(seed['phase'] == 'SEED' and seed['permit'] is None and digest(seed) == discard['worker'],
                     "Original unallocated REVIEW seed changed")
+            c.workers._not_started(seed)
             if cold_seed is not None:
                 predecessor = seed['attempt']['predecessor']
                 entry['reservation'] = PersonalProduct.review_binding(c.worker(predecessor)) if predecessor is not None else None
