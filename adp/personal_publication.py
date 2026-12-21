@@ -228,10 +228,7 @@ class PersonalPublication:
             self._current = None
 
     def admitted_window(self):
-        window = self._current
-        if window is not None and window['issued_at'] >= self.personal.plan['window']['expires_at']:
-            return window
-        return None
+        return self._current
 
     def window(self, row):
         # A current invocation never rewrites the original human/effect identity.

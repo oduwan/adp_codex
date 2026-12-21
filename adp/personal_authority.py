@@ -253,8 +253,12 @@ class PersonalAuthority:
                     and subject == self.c.guard.clock_subject(self.c.task_id, operation, operands),
                     "Current prospective clock admission differs")
             if operation == "admit":
-                from .personal_continuation import next_run_state
-                if next_run_state(self.c) is None:
+                from .personal_continuation import next_run_origin
+                if next_run_origin(self.c):
+                    # Admit the original allowance on the attached task. This
+                    # factual clock transition grants no execution authority.
+                    self.c.track.require_attachment()
+                else:
                     self.c.live()
                 require(operands == {"allowance_ms": self.c.personal.admission_plan["execution_semantics"]["task_ms"]},
                         "Task clock differs from approved original cumulative allowance")

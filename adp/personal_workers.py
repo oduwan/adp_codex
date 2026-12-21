@@ -899,8 +899,12 @@ class PersonalWorkers:
 
     def settle_dispatch_refusal(self, row, error):
         from .runtime_limits import causal_details
+        native = self.c.runtime.observe(row["request"]["id"])
+        if (native.status != RuntimeStatus.NOT_STARTED or
+                (native.stopped is not True and not (row["phase"] == "PREPARED" and native.request_digest is None))):
+            return  # Keep the original reservation until its stop can be proved.
         self.settle_failure(row)
-        if (row["purpose"] == "product" and row["attempt"]["facts"]["dispatch"] == "NOT_DISPATCHED"
+        if (row["attempt"]["facts"]["dispatch"] == "NOT_DISPATCHED"
                 and getattr(error, "known_result", None) is None and causal_details(error) is not None):
             # The owning call just authenticated and persisted this settlement.
             error.known_result = {"workers": [{"role": row["purpose"], "phase": row["phase"],
@@ -1060,15 +1064,18 @@ class PersonalWorkers:
         require(source_seal(workspace) == predecessor["result_source"] and admin_seal(workspace) == predecessor["result_admin"],
                 "Retained partial output changed; never overwrite user edits")
 
-    def discard_unallocated_review_seed(self, execution, row, reason):
-        """Restore the original entry after a seed that never obtained admission."""
+    def discard_unallocated_seed(self, row, reason, *, execution=None):
+        """Remove a proved nonadmission and retain any owning REVIEW disposition."""
         request = row['request']['id']
         _, task, item = self.c.guard._snapshot(self.c.task_id, row['requirement'])
         if item['active'] is not None or any(a['worker'] == 'worker:' + request for a in task['assignments'].values()):
             return
         self._not_started(row)
         require(row == self.record(request) and row['phase'] == 'SEED' and row['permit'] is None,
-                "Original REVIEW seed cannot be shown unallocated")
+                "Original Worker seed cannot be shown unallocated")
+        if execution is None:
+            self.remove_unallocated_seed(request)
+            return
         flow = self.c.product
         entry = flow.record()['execution'][-1]
         binding = flow.review_binding(row)
@@ -1080,7 +1087,7 @@ class PersonalWorkers:
         flow.save_execution(entry)
         flow.finish_review_seed_discard(self.c)
 
-    def remove_unallocated_review_seed(self, request):
+    def remove_unallocated_seed(self, request):
         (self.directory / (request + '.json')).unlink()
         sync_directory(self.directory)
         if (scope := self._scope()) is not None:
@@ -1089,8 +1096,10 @@ class PersonalWorkers:
     def execute(self, purpose, context, workspace, *, deadline=None, execution=None, _dispatch_fence=None,
                 _dispatch_window=None):
         from .runtime_limits import causal_details, causal_require, check_consent_window
-        new_review_seed = None
+        unallocated_seed = None
         timed_review = purpose == 'product' and deadline is not None and not self.c.episode
+        prospective = self.c.recoverable()
+        fenced = prospective or timed_review
         try:
             self.c.live()
             require(purpose in ROLES and type(self.c.runtime) is CodexExecRuntime, "Unsupported personal worker/runtime")
@@ -1185,24 +1194,23 @@ class PersonalWorkers:
                         "predecessor": predecessor["request"]["id"] if predecessor else None, "dispatch_clock": None, "facts": None, "checkpoint": None}
                 if _dispatch_fence is not None:
                     _dispatch_fence(row)
-                if recoverable:
+                if fenced:
                     window_at_use("allocation")
                 self.save(row)  # Count the request before M1/M2 allocation or launch.
                 if execution is not None:
                     self.c.product.bind_review_execution(execution, row)
-                    if _dispatch_fence is not None or timed_review:
-                        new_review_seed = deepcopy(row)
             request = typed(WorkerRequest, row["request"])
             require(request.workspace == str(workspace) and request.generation == self.c.memory.observation()["state"]["generation"],
                     "Worker workspace/generation changed")
             if row["phase"] == "SEED":
-                if "attempt" in row or timed_review:
+                if fenced:
+                    unallocated_seed = deepcopy(row)
                     window_at_use("allocation")
                 observed = self.c.memory.observation()
                 existing = [(identifier, a) for identifier, a in observed["tasks"][key(self.c.task_id)]["assignments"].items()
                             if a["worker"] == "worker:" + request.id]
                 require(len(existing) <= 1, "Ambiguous M1 worker assignment")
-                joint = not existing and (_dispatch_fence is not None or timed_review)
+                joint = not existing and fenced
                 if not existing and not joint:
                     row["assignment"] = self.c.assign_worker(row)
                 elif existing:
@@ -1221,7 +1229,7 @@ class PersonalWorkers:
                     action = configure(row, action)
                 if item["active"] is None:
                     authority = {}
-                    if _dispatch_fence is not None or timed_review:
+                    if fenced:
                         authority["_allocation_fence"] = lambda: window_at_use("allocation")
                         if joint:
                             authority["_assign_worker"] = "worker:" + request.id
@@ -1253,6 +1261,7 @@ class PersonalWorkers:
                 require("attempt" in row or request.deadline <= item["active"]["deadline"], "Worker deadline exceeds M2")
                 row.update(permit=data(permit), guard_context=item["active"]["context"], phase="PREPARED")
                 self.save(row)
+                unallocated_seed = None
             actual = self.c.runtime.observe(request.id)
             require(actual.host == row["host"] == self.c.runtime.host, "Runtime execution context changed")
             if "attempt" in row and actual.status == RuntimeStatus.NOT_STARTED and row["phase"] == "SUBMITTED" and actual.request_digest is None:
@@ -1268,41 +1277,35 @@ class PersonalWorkers:
                         and source_seal(workspace) == row["source"] and admin_seal(workspace) == row["admin"],
                         "Source or containment changed before worker dispatch")
                 try:
+                    if fenced:
+                        window_at_use("launch")
                     if _dispatch_fence is None:
                         self.c.authorize_worker(row)
                     else:
                         self.c.authorize_worker(row, _dispatch_fence=_dispatch_fence)
+                    prepared = None
+                    if "attempt" in row:
+                        require(self.c.personal.plan["execution_semantics"]["version"] == 3,
+                            "Historical Worker dispatch keeps its original contract; operator disposition required")
+                        permit = typed(Permit, row["permit"])
+                        subject = self.c.guard.dispatch_clock_subject(self.c.task_id, row["requirement"], permit, "WORKER", request.seconds)
+                        proof = self.c.authority.worker_attempt("dispatch-clock", subject, {"request_id": request.id})
+                        bound = self.c.guard.bind_dispatch_clock(self.c.task_id, row["requirement"], permit, "WORKER", request.seconds, proof)
+                        row["attempt"]["dispatch_clock"] = bound
+                        self.save(row)
+                        owned_paths = tuple(self.c.personal.plan["paths"]) if purpose == "develop" else ()
+                        prepared = self.c.runtime.prepare_dispatch(request, bound, owned_paths=owned_paths)
+                        require(prepared is not None, "Original native preparation needs factual settlement")
+                    if _dispatch_fence is not None:
+                        _dispatch_fence(row)
+                        require(source_seal(workspace) == row["source"] and admin_seal(workspace) == row["admin"],
+                                "Product source or containment changed during native preparation")
+                    if fenced:
+                        window_at_use("launch")
                 except ADPError as error:
                     if "attempt" in row:self.settle_dispatch_refusal(row, error)
                     else:self.retire(row)
                     raise
-                prepared = None
-                if "attempt" in row:
-                    require(self.c.personal.plan["execution_semantics"]["version"] == 3,
-                        "Historical Worker dispatch keeps its original contract; operator disposition required")
-                    permit = typed(Permit, row["permit"])
-                    subject = self.c.guard.dispatch_clock_subject(self.c.task_id, row["requirement"], permit, "WORKER", request.seconds)
-                    proof = self.c.authority.worker_attempt("dispatch-clock", subject, {"request_id": request.id})
-                    bound = self.c.guard.bind_dispatch_clock(self.c.task_id, row["requirement"], permit, "WORKER", request.seconds, proof)
-                    row["attempt"]["dispatch_clock"] = bound
-                    self.save(row)
-                    owned_paths = tuple(self.c.personal.plan["paths"]) if purpose == "develop" else ()
-                    prepared = self.c.runtime.prepare_dispatch(request, bound, owned_paths=owned_paths)
-                    require(prepared is not None, "Original native preparation needs factual settlement")
-                if _dispatch_fence is not None:
-                    try:
-                        _dispatch_fence(row)
-                        require(source_seal(workspace) == row["source"] and admin_seal(workspace) == row["admin"],
-                                "Product source or containment changed during native preparation")
-                    except ADPError as error:
-                        self.settle_dispatch_refusal(row, error)
-                        raise
-                if timed_review:
-                    try:
-                        window_at_use("launch")
-                    except ADPError:
-                        self.retire(row)
-                        raise
                 row["phase"] = "SUBMITTED"
                 self.save(row)
                 try:
@@ -1311,9 +1314,7 @@ class PersonalWorkers:
                         if "attempt" in row else self.c.runtime.dispatch(request))
                 except ADPError as error:
                     if "attempt" in row:
-                        stopped = self.c.runtime.observe(request.id)
-                        if stopped.status == RuntimeStatus.NOT_STARTED and stopped.stopped is True:
-                            self.settle_dispatch_refusal(row, error)
+                        self.settle_dispatch_refusal(row, error)
                     raise
             if actual.status == RuntimeStatus.RUNNING:
                 actual = self.c.runtime.wait(request.id)
@@ -1378,8 +1379,8 @@ class PersonalWorkers:
         except BaseException as error:
             try:
                 reason = (causal_details(error) or {}).get('reason')
-                if new_review_seed is not None and reason in ('CONSENT_EXPIRED', 'TASK_TIME_EXHAUSTED'):
-                    self.discard_unallocated_review_seed(execution, new_review_seed, reason)
+                if unallocated_seed is not None and reason in ('CONSENT_EXPIRED', 'TASK_TIME_EXHAUSTED'):
+                    self.discard_unallocated_seed(unallocated_seed, reason, execution=execution)
             finally:
                 self._invalidate()
             raise

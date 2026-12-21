@@ -82,10 +82,9 @@ human consent. Its approved body and preceding-consent identity are preserved;
 the prior machine grant remains immutable in M1 Git history. The existing
 executor consumes its current short-lived invocation token immediately under the
 same invocation lock. No additional human question or operation authority is
-inferred from elapsed time. Product/default invocation projections are unchanged;
-their remaining adapter integration is separately owned. The shared Guard also
-refuses new legacy action admission while this task has a pending clock decision;
-those callers cannot borrow the ordinary operation's waiting consent.
+inferred from elapsed time. A parked ordinary answer must be resolved before a
+different operation can admit work. A separate durable effect can use an
+invocation-local permit under an already retained `pc2` when no answer is parked.
 
 Crash before/after wait persistence uses ordinary M1 exact recovery. A response
 admission crash retains the same active preparation interval; reentry cannot
@@ -119,17 +118,26 @@ Applying the exact answer starts bounded preparation on the original child
 allowance and validates current access, selected Issue, base and governance
 before recording a current machine grant. NEXT setup itself creates zero tasks
 and dispatches zero Workers. Failed RUN preparation charges its actual active
-time. A cold retry needs the same decision on the existing clock. The ordinary
-initial enrollment path and legacy `pc1` approvals retain their original windows.
+time. A cold retry needs the same decision on the existing clock. A specified
+duration or CI choice must match the initial proposal. Use ordinary continuation
+to review changed terms. The duration is a bounded operating interval. A stated
+deadline on historical timed authority still limits that authority.
 
-Product REVIEW checks its exact current permit before Worker allocation, after
-native preparation, and at native launch. An expired unallocated REVIEW records
-the interruption without consuming an assignment or ordinal. Positive
-nonlaunch after allocation retains the ordinal and incomplete assignment,
-closes the reservation and costs no reviewer role. A later valid approval can
-select the existing eligible successor. An unresolved stop still fences
-successors. The prior accounted UNKNOWN remains the exact subject of any
-explicit reassessment.
+Prospective Personal Workers admit the M1 assignment and Guard ordinal in one
+checkpoint, with the current grant and cumulative task limit checked immediately
+before recording the pending transaction. Worker launch still checks the current
+grant. Product REVIEW also checks its exact operation permit and selector before
+allocation and after native preparation, and its permit at native launch.
+An expired unallocated Worker spends no assignment or ordinal. An allocated
+Worker's positive nonlaunch retains its ordinal and incomplete assignment,
+closes the reservation and costs no role. A later valid approval can select the
+eligible linked successor. An unresolved stop still fences successors. The prior
+accounted UNKNOWN remains the exact subject of any explicit reassessment.
+
+A bound REVIEW seed has a private Worker file and a separate Product reservation
+projection. The existing journal records the discard before unlinking the proved
+unallocated seed. After a restart it can finish that exact discard before or
+after the unlink, while any admitted or uncertain attempt remains fenced.
 
 An unchanged durable PUSH, PR, delegated MERGE or accepted REPORT answer can
 outlive the enclosing prospective machine window. The existing operation owner

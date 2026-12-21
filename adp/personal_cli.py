@@ -523,8 +523,9 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
             "truncated": truncated, "operations_dropped": number(capture["dropped"]), "recording_errors": number(capture["errors"]),
             "qualification": "NOT_CLAIMED",
             "coverage": "EXISTING_OPERATION_SCOPES_AND_DISCOVERY_ADAPTER", "latency_basis": "CAS_SETUP_THROUGH_TRANSPORT_OR_DECORATED_HTTP"}
-        if capture["permit_checks"]:
-            body["permit_checks"] = capture["permit_checks"]
+        permit_checks = capture.get("permit_checks")
+        if permit_checks:
+            body["permit_checks"] = permit_checks
         accounting = capture.get("accounting")
         # Public terminal evidence belongs to the final operation even if
         # the private encoder drops every detailed row.
@@ -581,8 +582,8 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
             _retain_diagnostic(personal.state, payload)
         result = {"status": "OBSERVED_NOT_PERSISTED" if command in STATUSES else "RETAINED", "sha256": hashlib.sha256(payload).hexdigest(),
             "operations": len(records), "truncated": body["truncated"]}
-        if capture["permit_checks"]:
-            result["permit_checks"] = capture["permit_checks"]
+        if permit_checks:
+            result["permit_checks"] = permit_checks
         if last is not None:
             result["last_operation"] = {k: last[k] for k in ("name", "outcome", "final_refusal", "terminal_cause", "observed_refusals",
                 "terminal_request_ordinal", "terminal_last_reached_stage", "request_attempts", "transport_calls",
@@ -763,14 +764,16 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                 PersonalProduct(c, transport=publication_transport)
             else:
                 c = PersonalCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock)
-            from .personal_continuation import next_run, next_run_decision, next_run_preview
+            from .personal_continuation import next_run, next_run_preview
             if action in ("run", "resume", "handoff", "cancel", "supersede"):
-                if action == "resume" and (args.reviewed or "").startswith(("pc1.", "pc2.")):
+                initial = (next_run(c, reviewed=args.reviewed, authorized=args.authorize_execution,
+                    seconds=args.seconds, github_ci=args.github_ci) if action == "run" else None)
+                if initial is not None:
+                    report["result"] = initial
+                elif action == "resume" and (args.reviewed or "").startswith(("pc1.", "pc2.")):
                     from .personal_continuation import apply
                     report["result"] = apply(c, reviewed=args.reviewed, authorized=args.authorize_execution,
                         seconds=args.seconds, github_ci=args.github_ci)
-                elif action == "run" and args.reviewed and next_run_decision(c, reviewed=args.reviewed):
-                    report["result"] = next_run(c, reviewed=args.reviewed, authorized=args.authorize_execution)
                 elif action in ("run", "resume") and c.recoverable() and c.personal.grant is not None and c.personal.grant["approval"].startswith("pc2."):
                     from .personal_continuation import execute
                     report["result"] = execute(c, reviewed=args.reviewed, authorized=args.authorize_execution, operation=action)
@@ -791,8 +794,9 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                         return report, 0
                     report["mode"] = "READ_ONLY"
                 operation = getattr(args, "for_operation", None) or "run"
-                if operation == "run" and next_run_decision(c):
-                    view, token = next_run_preview(c)
+                initial = next_run_preview(c, seconds=args.seconds, github_ci=args.github_ci) if operation == "run" else None
+                if initial is not None:
+                    view, token = initial
                 elif operation in ("run", "resume") and c.recoverable() and c.personal.grant is not None and c.personal.grant["approval"].startswith("pc2."):
                     from .personal_continuation import execution_preview
                     report["mode"] = "MUTATING"  # Actual operation approval also waits durably.

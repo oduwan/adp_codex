@@ -85,8 +85,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(f.c.workers.records(), workers)
         self.assertEqual(f.personal.grant, grant)
 
-    def test_next_setup_and_first_run_survive_independent_delays(self):
-        """Expired NEXT setup time leaves a cold first RUN with its full original allowance."""
+    def delayed_next_child(self):
         self.accepted()
         f = self.f
         report = self.ok('report-preview', status='REPORT_PROPOSED')
@@ -114,23 +113,80 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
             "purpose=context['purpose']", "purpose=context['purpose'];assert context['original']['number']==2"))
         f.personal = child
         f.runtime = CodexExecRuntime(child.state / 'runtime', executable=str(f.command))
+        return setup, directory
+
+    def child_owner(self, directory):
+        f = self.f
+        f.personal = load_state(directory)
+        return PersonalCoordinator(f.personal, f.transport, None, runtime=f.runtime, clock=lambda: f.now)
+
+    def test_next_setup_and_first_run_survive_independent_delays(self):
+        """The cold child refuses changed terms and source before executing the exact first RUN."""
+        setup, directory = self.delayed_next_child()
+        f = self.f
+        child = f.personal
+        terms = ('--seconds', '3600', '--no-github-ci')
         proposal = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+        self.assertEqual(self.ok('preview', '--for-operation', 'run', *terms, status='PREVIEW')['approval'],
+            proposal['approval'])
         self.assertFalse(child.memory().observation()['tasks'])
         self.assertIsNone(load_state(directory).grant)
         f.now += 86400
         f.personal = load_state(directory)
         f.runtime = CodexExecRuntime(child.state / 'runtime', executable=str(f.command))
         command = ('--reviewed', proposal['approval'], '--authorize-execution')
-        current = f.transport.api.responses[f.prefix + '/issues/2'].body
-        with patch.dict(current, body=current['body'] + '\nChanged while waiting'):
-            denied, code = self.command('run', *command)
-        self.assertEqual((code, denied['blockers'][0]['code']), (4, 'WORK_CONTRACT_CHANGED'), denied)
-        self.assertIsNone(load_state(directory).grant)
+        for override in (('--seconds', '60'), ('--github-ci',)):
+            with self.subTest(override=override), patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+                for verb, options in (('preview', ('--for-operation', 'run')), ('run', command)):
+                    denied, code = self.command(verb, *options, *override)
+                    self.assertEqual((code, denied['blockers'][0]['code']), (4, 'FIRST_RUN_TERMS_CHANGED'), denied)
+                launches.assert_not_called()
+            self.assertFalse(load_state(directory).memory().observation()['tasks'])
+            self.assertIsNone(load_state(directory).grant)
+        from adp.discovery_github import Response
+        responses = f.transport.api.responses
+        current = responses[f.prefix + '/issues/2'].body
+        base = responses[f.prefix + '/branches/trunk'].body
+        blocker = f.prefix + '/issues/2/dependencies/blocked_by?per_page=100&page=1'
+        extras = [*responses[blocker].body, responses[f.prefix + '/issues/3'].body]
+        for label, change, reasons, message in (
+                ('account', patch.dict(f.transport.account.body, id=92), ('PERSONAL_OWNER_REQUIRED',), None),
+                ('permission', patch.dict(responses[f.prefix].body['permissions'], push=False),
+                    ('CURRENT_OWNER_OR_ACCESS_CHANGED',), None),
+                ('base', patch.dict(base, commit={'sha': '1' * 40}), (), 'native base differs'),
+                ('issue', patch.dict(current, body=current['body'] + '\nChanged while waiting'), ('WORK_CONTRACT_CHANGED',), None),
+                ('closed', patch.dict(current, state='closed'), ('CURRENT_TASK_CLOSED', 'CURRENT_TASK_REMOVED_FROM_SELECTION'), None),
+                ('policy', patch.dict(responses, {f.prefix + '/rules/branches/trunk': Response(200, [{'type': 'deletion'}])}),
+                    (), 'Branch requirements changed'),
+                ('direct blocker', patch.dict(responses, {blocker: Response(200, extras)}), ('WORK_CONTRACT_CHANGED',), None)):
+            with self.subTest(drift=label), change, patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+                denied, code = self.command('run', *command)
+                self.assertEqual(code, 4, denied)
+                if message is None:
+                    self.assertIn(denied['blockers'][0]['code'], reasons, denied)
+                else:
+                    self.assertIn(message, self.rejections[-1][2], denied)
+                launches.assert_not_called()
+                child_owner = self.child_owner(directory)
+                task = child_owner.memory.observation()['tasks'][key(child_owner.task_id)]
+                self.assertIsNone(child_owner.personal.grant)
+                self.assertIsNone(task['execution_clock']['open'])
+                self.assertFalse(task['assignments'])
         self.assertFalse(list(f.runtime.directory.glob('*.stop.json')))
+        root = child.feature if child.feature.exists() else Path(child.plan['checkout']['path'])
+        product = root / 'product'
+        material = product.read_bytes()
+        try:
+            product.write_bytes(material + b'Changed after first RUN preview\n')
+            denied, code = self.command('run', *command)
+            self.assertEqual((code, denied['blockers'][0]['code']), (4, 'PERSONAL_INVOCATION_CHANGED'), denied)
+            self.assertIsNone(load_state(directory).grant)
+        finally:
+            product.write_bytes(material)
 
         f.personal = load_state(directory)
         with patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
-            self.ok('run', *command, status='LOCAL_DRAFT_CODE_REVIEWED')
+            self.ok('run', *command, *terms, status='LOCAL_DRAFT_CODE_REVIEWED')
         self.assertEqual(launches.call_count, 4)
         child = load_state(directory)
         owner = PersonalCoordinator(child, f.transport, None, runtime=f.runtime, clock=lambda: f.now)
@@ -146,6 +202,133 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.assertTrue(all(w['phase'] == 'ACCOUNTED' and w['attempt']['facts']['stop'] == 'STOPPED'
             for w in owner.workers.records()))
         self.assertEqual(len(f.all_comments), 1)
+
+    def test_next_first_scope_expiry_before_joint_admission(self):
+        """At the joint candidate fence expiry consumes neither M1 assignment nor Guard ordinal."""
+        self.first_scope_expiry(admitted=False)
+
+    def test_next_first_scope_expiry_after_joint_admission(self):
+        """After commitment expiry retains ordinal 1 and allows just its linked SCOPE successor."""
+        self.first_scope_expiry(admitted=True)
+
+    def first_scope_expiry(self, *, admitted):
+        from adp.memory import Memory
+
+        _, directory = self.delayed_next_child()
+        f = self.f
+        proposed = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+        f.now += 86400
+        child = self.child_owner(directory)
+        candidate, checkpoint = Memory._candidate, Memory._checkpoint
+        committed = []
+        assignment_only = []
+
+        def expire(memory, state, tasks):
+            if committed or memory.control != child.memory.control or state['assignment_sequence'] != 1:
+                return
+            task = tasks[key(child.task_id)]
+            pending = [a for a in task['assignments'].values() if a['status'] == 'pending']
+            if len(pending) != 1:
+                return
+            requirements = state['progress_guard']['requirements']
+            active = [g['active'] for g in requirements.values() if g['active'] is not None]
+            if not active:
+                assignment_only.append(True)
+                return
+            permit, = [a for a in active if a['action']['hypothesis'] == pending[0]['worker']]
+            self.assertEqual(permit['lineage']['ordinal'], 1)
+            self.assertGreater(task['execution_clock']['open']['limit_ms'], 0)
+            f.now = state['execution']['personal_grant']['expires_at']
+            committed.append(True)
+
+        def before_commit(memory, base, state, tasks, *args, **kwargs):
+            prepared = candidate(memory, base, state, tasks, *args, **kwargs)
+            expire(memory, state, tasks)
+            return prepared
+
+        def after_commit(memory, base, state, tasks, **kwargs):
+            saved = checkpoint(memory, base, state, tasks, **kwargs)
+            if saved is not None:
+                expire(memory, state, tasks)
+            return saved
+
+        fault = patch.object(Memory, '_checkpoint', after_commit) if admitted else patch.object(Memory, '_candidate', before_commit)
+        command = ('--reviewed', proposed['approval'], '--authorize-execution')
+        with fault, patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+            blocked, code = self.command('run', *command)
+        self.assertEqual((code, blocked['blockers'][0]['code']), (4, 'CONSENT_EXPIRED'), blocked)
+        self.assertEqual(committed, [True])
+        self.assertFalse(assignment_only)
+        launches.assert_not_called()
+        boundary = 'worker_grant_launch' if admitted else 'worker_grant_allocation'
+        self.assertEqual(blocked['runtime_diagnostics']['permit_checks'][boundary]['remaining_seconds'], 0)
+        child = self.child_owner(directory)
+        observed = child.memory.observation()
+        task = observed['tasks'][key(child.task_id)]
+        self.assertEqual(task['execution_clock']['allowance_ms'], 3600000)
+        self.assertIsNone(task['execution_clock']['open'])
+        self.assertGreater(task['execution_clock']['charged_ms'], 0)
+        self.assertTrue(child.quiescent())
+        self.assertEqual(child.workers.role_usage()['scope_reviewers'], 0)
+        self.assertEqual(observed['state']['assignment_sequence'], int(admitted))
+        self.assertTrue(all(g['active'] is None for g in observed['state']['progress_guard']['requirements'].values()))
+        records = child.workers.records()
+        if admitted:
+            failed, = records
+            self.assertEqual(failed['phase'], 'SETTLED')
+            _, _, guard = child.guard._snapshot(child.task_id, failed['requirement'])
+            self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], 1)
+            self.assertEqual(task['assignments'][failed['assignment']['assignment_id']]['status'], 'incomplete')
+            self.assertEqual(child.workers.settled_attempt(failed), dict(dispatch='NOT_DISPATCHED',
+                stop='NOT_STARTED', effect='NONE', outcome='NOTRUN', verdict=None))
+            self.assertIsNone(f.runtime.observe(failed['request']['id']).request_digest)
+        else:
+            self.assertEqual((task['assignments'], records), ({}, []))
+            self.assertFalse(list(f.runtime.directory.glob('*.json')))
+
+        self.assertEqual(self.ok('preview', '--for-operation', 'run', status='PREVIEW')['approval'], proposed['approval'])
+        with patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+            self.ok('run', *command, status='LOCAL_DRAFT_CODE_REVIEWED')
+        self.assertEqual(launches.call_count, 4)
+        child = self.child_owner(directory)
+        scope, = [w for w in child.workers.records() if w['purpose'] == 'original' and w['phase'] == 'ACCOUNTED']
+        self.assertEqual(scope['attempt']['predecessor'], failed['request']['id'] if admitted else None)
+        _, _, guard = child.guard._snapshot(child.task_id, scope['requirement'])
+        self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], 2 if admitted else 1)
+        self.assertEqual(scope['attempt']['facts']['stop'], 'STOPPED')
+
+    def test_next_first_run_preserves_exhaustion_and_cancellation(self):
+        """Cold refusal reports the exhausted interval and then the explicit disposition."""
+        from adp.execution_memory import invocation_lock
+
+        _, directory = self.delayed_next_child()
+        f = self.f
+        proposed = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+        f.now += 86400
+        child = self.child_owner(directory)
+        at = time.monotonic()
+        with invocation_lock(child.memory.control, memory=child.memory), patch('time.monotonic', return_value=at) as now:
+            child.initialize_run(_factual=True)
+            child.open_task_clock()
+            now.return_value = at + 3601
+            child.close_task_clock()
+        child = self.child_owner(directory)
+        clock = child.memory.observation()['tasks'][key(child.task_id)]['execution_clock']
+        self.assertEqual((clock['charged_ms'], clock['allowance_ms']), (3601000, 3600000))
+        self.assertIsNone(clock['open'])
+        command = ('--reviewed', proposed['approval'], '--authorize-execution')
+        with patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+            for verb, operands in (('preview', ('--for-operation', 'run')), ('run', command)):
+                denied, code = self.command(verb, *operands)
+                self.assertEqual((code, denied['blockers'][0]['code']), (4, 'TASK_TIME_EXHAUSTED'), denied)
+            cancel = self.ok('preview', '--for-operation', 'cancel', status='PREVIEW')
+            self.ok('cancel', '--reviewed', cancel['approval'], '--authorize-execution', status='CANCELLED')
+            denied, code = self.command('run', *command)
+            self.assertEqual((code, denied['blockers'][0]['code']), (4, 'CANCELLED'), denied)
+        launches.assert_not_called()
+        child = self.child_owner(directory)
+        self.assertIsNone(child.personal.grant)
+        self.assertEqual(child.memory.observation()['tasks'][key(child.task_id)]['execution_clock'], clock)
 
     def forbid_requalification(self):
         stack = ExitStack()
@@ -196,6 +379,31 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(f.c.memory.observation()['state']['execution']['actions'], actions)
         self.assertFalse((f.personal.state / 'report.json').exists())
         self.assertEqual(f.all_comments, [])
+
+    def test_retained_timed_report_answer_keeps_its_inner_deadline(self):
+        """The real recoverable owner still authenticates and enforces a timed REPORT answer."""
+        self.accepted()
+        f = self.f
+        report = PersonalReport(f.c, transport=f.http)
+        proposed = report.report_preview()
+        timed = report.token(proposed['result'], proposed['binding'])
+        self.assertEqual(report.report_preview(approved=timed)['approval'], timed)
+        options = ('--allow-operation', 'REPORT', '--stop-after', 'REPORT', *self.effect)
+        composed = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
+        carried = 'personal-advance:' + digest({'selection': composed['result']['selection'], 'report': timed}) + ':' + timed
+        self.assertGreater(f.personal.plan['window']['expires_at'], proposed['result']['expires_at'])
+        f.now = proposed['result']['expires_at']
+        self.reopen()
+        actions = deepcopy(f.c.memory.observation()['state']['execution']['actions'])
+        with patch.object(f.http, 'request', wraps=f.http.request) as calls:
+            for operation, operands, token in (('report', ('--authorize-report', *self.effect), timed),
+                    ('advance', (*options, '--authorize-execution'), carried)):
+                result, code = self.command(operation, *operands, '--reviewed', token)
+                self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+            calls.assert_not_called()
+        self.assertEqual(f.c.memory.observation()['state']['execution']['actions'], actions)
+        self.assertEqual(f.all_comments, [])
+        self.assertIsNone(self.clock()['open'])
 
     def assert_window_refusal(self, window, verb, *extra):
         report, code = self.command(verb, *extra)

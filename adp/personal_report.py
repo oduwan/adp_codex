@@ -159,10 +159,7 @@ class PersonalReport(PersonalProduct):
         return view
 
     def admitted_window(self):
-        window = self._current
-        if window is not None and window['issued_at'] >= self.personal.plan['window']['expires_at'] and self.active is not None:
-            return window
-        return None
+        return self._current if self.active is not None else None
 
     def credential_binding(self):
         # A new command has a cold native port. Use the existing supervised,

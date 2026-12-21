@@ -530,27 +530,43 @@ def execution_preview(c, operation, *, _lease=None):
         return view, token
 
 
-def next_run_state(c):
-    """Authenticate an attached, still unstarted recoverable NEXT successor."""
+def next_run_origin(c):
+    """Recognize the original NEXT setup and its own prospective grant."""
     p = c.personal.admission_plan
     if (not c.recoverable() or p['execution_semantics']['version'] != 3 or c.track is None
             or c.track.link['parent'] is None):
-        return None
+        return False
     grant = c.personal.grant
-    if grant is not None and (not grant['approval'].startswith('pc2.')
-            or grant['previous'] != digest(c.personal.intent['approval'])
-            or grant['selection']['policy'] != digest(p)
-            or grant['expires_at'] - grant['issued_at'] != p['window']['expires_at'] - p['window']['issued_at']):
+    return grant is None or (grant['approval'].startswith('pc2.')
+        and grant['previous'] == digest(c.personal.intent['approval'])
+        and grant['selection']['policy'] == digest(p)
+        and grant['expires_at'] - grant['issued_at'] == p['window']['expires_at'] - p['window']['issued_at'])
+
+
+def next_run_state(c):
+    """Read the exact first-RUN subject under its owning invocation."""
+    from .personal_storage import PersonalBlocked
+    if not next_run_origin(c):
         return None
     row = c.record()
+    if row is not None and 'disposition' in row:
+        c.factual()
+        raise PersonalBlocked(row['disposition']['kind'], 'The original task was explicitly disposed of.')
     if row is not None and (row['phase'] != 'SCOPE' or row['actions'] or row['coordination'] is not None
-            or row['original_review'] is not None or 'disposition' in row):
+            or row['original_review'] is not None):
         return None
+    p = c.personal.admission_plan
     observed = c.factual()
     task = observed['tasks'].get(key(c.task_id))
-    if (task is not None and task['assignments'] or c.workers.records()
-            or observed['state']['execution']['actions']):
-        return None
+    workers = c.workers.records()
+    if workers or task is not None and task['assignments']:
+        require(c.personal.grant is not None and task is not None and c.workers.mapped(workers, task)
+                and len(workers) == len(task['assignments']) and all(
+                    worker['purpose'] == 'original' and worker['phase'] == 'SETTLED'
+                    and c.workers.settled_attempt(worker)['dispatch'] == 'NOT_DISPATCHED'
+                    and c.workers.settled(worker, _observed=observed) for worker in workers),
+                'Reconcile the original SCOPE Worker before another first RUN')
+    require(not observed['state']['execution']['actions'], 'Reconcile the original task effects before another first RUN')
     c.track.require_attachment()
     require(c.personal.intent['phase'] == 'ENROLLED' and c.track.next_record() is None,
             "Original NEXT attachment is incomplete or superseded")
@@ -559,71 +575,102 @@ def next_run_state(c):
     if row is not None:
         require(row['revision'] == p['checkout']['head'] and row['contract'] == c.personal.intent['original'],
                 "Initial NEXT RUN material changed")
-    return observed
+    return observed, row, workers
 
 
-def next_run_preview(c):
+def _next_run_projection(c, initial):
+    observed, _, _ = initial
+    view, timed = c.invocation('run', _initial=initial)
+    window = c.personal.admission_plan['window']
+    view.pop('checkpoint')
+    view.pop('expires_at')
+    # The first decision starts with no Worker result. An authenticated SCOPE
+    # nonlaunch remains in the physical journal without changing those terms.
+    view.update(journal=digest(None), worker_inventory=digest([]), owner=digest(observed['state']['owner']),
+        seconds=window['expires_at'] - window['issued_at'], admission='NEXT')
+    task = observed['tasks'].get(key(c.task_id), {})
+    reset = task.get('execution_clock', {}).get('reset')
+    if reset is not None:
+        view['task_time_reset'] = reset
+    return view, 'personal-run:' + digest(view), timed
+
+
+def _next_run_choice(c, view, seconds, github_ci):
+    from .personal_ci import github_ci_required
+    from .personal_storage import PersonalBlocked
+    duration = view['seconds']
+    ci = github_ci_required(c.personal.admission_plan)
+    if (seconds is not None and seconds != duration) or (github_ci is not None and github_ci is not ci):
+        raise PersonalBlocked('FIRST_RUN_TERMS_CHANGED',
+            'Use the reviewed first RUN duration and CI choice, or review the changed terms through ordinary continuation.')
+    return {'operation': 'run', 'seconds': duration, 'github_ci': ci}
+
+
+def next_run_preview(c, *, seconds=None, github_ci=None):
     from .execution_memory import invocation_lock
+    if not next_run_origin(c):
+        return None
     with invocation_lock(c.memory.control, memory=c.memory):
-        view, token = c.invocation("run", _initial=True)
-        task = c.memory.observation()["tasks"].get(key(c.task_id))
-        if task is not None and "execution_clock" in task:
-            c.preparation_ms(task["execution_clock"])
+        initial = next_run_state(c)
+        if initial is None:
+            return None
+        view, token, _ = _next_run_projection(c, initial)
+        _next_run_choice(c, view, seconds, github_ci)
+        task = initial[0]['tasks'].get(key(c.task_id))
+        if task is not None and 'execution_clock' in task:
+            c.preparation_ms(task['execution_clock'])
         return view, token
 
 
-def next_run_decision(c, *, reviewed=None):
-    observed = next_run_state(c)
-    if observed is None:
-        return False
-    _, token = c.invocation("run", _initial=True)
-    if reviewed is not None:
-        return token == reviewed
-    if c.personal.grant is None:
-        return True
-    clock = observed["tasks"][key(c.task_id)]["execution_clock"]
-    if clock.get("reset") is not None and clock["open"] is clock["last"] is clock["waiting"] is None:
-        return True
-    witness = clock["waiting"] or (clock["open"] or clock["last"] or {}).get("decision")
-    return witness is not None and witness["decision"] == token.removeprefix("personal-run:")
-
-
-def next_run(c, *, reviewed, authorized):
+def next_run(c, *, reviewed, authorized, seconds=None, github_ci=None):
     """Admit the separate first RUN into the ordinary clock and grant owners."""
     from .execution_memory import invocation_lock
-    from .personal_ci import github_ci_required
+    from .personal_storage import PersonalBlocked
     from .runtime_limits import attempt_remaining
-    require(authorized is True, "Explicit ordinary execution approval required")
-    with invocation_lock(c.memory.control, memory=c.memory) as lease, c.task_clock_boundary(lease):
-        view, token = c.invocation("run", _initial=True)
-        require(reviewed == token, "Initial RUN material changed")
-        choice = {"operation": "run", "seconds": view["seconds"], "github_ci": github_ci_required(c.personal.admission_plan)}
-        decision = token.removeprefix("personal-run:")
-        c.initialize_run(_factual=True)
-        clock = c.admit_task_clock()
-        stopped = clock["open"] is clock["last"] is clock["waiting"] is None
-        unopened = clock["sequence"] == 0 and c.personal.grant is None
-        reset = clock.get("reset")
-        if stopped and (unopened or reset is not None and view.get("task_time_reset") == reset):
-            clock = _park(c, decision, choice)
-        witness = clock["waiting"] or (clock["open"] or clock["last"] or {}).get("decision")
-        require(witness is not None and witness.get("choice") == choice,
-                "Original first RUN choice changed")
-        bound = _revalidate(c, decision, choice)
-        preparation = c.memory.observation()["tasks"][key(c.task_id)]["execution_clock"]["open"]["id"]
-        try:
-            _, subject = _subject(c, _fence=False)
-            require(c.invocation("run", _initial=True)[1] == reviewed, "Initial RUN material changed during admission")
-            machine_admission(c, subject, bound, initial=choice)
-            c.track.personal = c.personal
-            _, machine_token = c.invocation("run")
-            attempt_remaining(bound)
-            from .discovery_schema import work_contract
-            work = work_contract(c.contract_issue(), **c.personal.plan["contract_policy"])
-            return c.run(reviewed=machine_token, authorized=True, operation="run", _lease=lease, _work=work)
-        except (ADPError, OSError):
-            _park_refusal(c, decision, choice, _lease=lease, _preparation=preparation)
-            raise
+    if not next_run_origin(c):
+        return None
+    with invocation_lock(c.memory.control, memory=c.memory) as lease:
+        initial = next_run_state(c)
+        if initial is None:
+            return None
+        require(authorized is True, "Explicit ordinary execution approval required")
+        view, token, timed = _next_run_projection(c, initial)
+        choice = _next_run_choice(c, view, seconds, github_ci)
+        if reviewed == timed and c.personal.grant is None:
+            with c.task_clock_boundary(lease):
+                return c.run(reviewed=reviewed, authorized=authorized, operation='run', _lease=lease)
+        if reviewed != token:
+            raise PersonalBlocked('PERSONAL_INVOCATION_CHANGED', 'The reviewed first RUN differs from the current local material.')
+        with c.task_clock_boundary(lease):
+            decision = token.removeprefix("personal-run:")
+            c.initialize_run(_factual=True)
+            clock = c.admit_task_clock()
+            c.preparation_ms(clock)
+            stopped = clock["open"] is clock["last"] is clock["waiting"] is None
+            unopened = clock["sequence"] == 0 and c.personal.grant is None
+            reset = clock.get("reset")
+            if stopped and (unopened or reset is not None and view.get("task_time_reset") == reset):
+                clock = _park(c, decision, choice)
+            witness = clock["waiting"] or (clock["open"] or clock["last"] or {}).get("decision")
+            require(witness is not None and witness.get("choice") == choice,
+                    "Original first RUN choice changed")
+            bound = _revalidate(c, decision, choice)
+            preparation = c.memory.observation()["tasks"][key(c.task_id)]["execution_clock"]["open"]["id"]
+            try:
+                _, subject = _subject(c, _fence=False)
+                current = next_run_state(c)
+                if current is None or _next_run_projection(c, current)[1] != reviewed:
+                    raise PersonalBlocked('PERSONAL_INVOCATION_CHANGED', 'The reviewed first RUN changed during admission.')
+                machine_admission(c, subject, bound, initial=choice)
+                c.track.personal = c.personal
+                _, machine_token = c.invocation("run")
+                attempt_remaining(bound)
+                from .discovery_schema import work_contract
+                work = work_contract(c.contract_issue(), **c.personal.plan["contract_policy"])
+                return c.run(reviewed=machine_token, authorized=True, operation="run", _lease=lease, _work=work)
+            except (ADPError, OSError):
+                _park_refusal(c, decision, choice, _lease=lease, _preparation=preparation)
+                raise
 
 
 def machine_admission(c, subject, bound, *, current_decision=False, initial=None):
@@ -658,6 +705,7 @@ def machine_admission(c, subject, bound, *, current_decision=False, initial=None
                 # The finite operation proposal explicitly includes this exact
                 # current subject. Its answer advances consent through pc2.
                 refreshed['previous'] = identity(c.personal)
+            if current_decision or initial is not None:
                 refreshed['approval'] = decision_token(refreshed)
             validate(refreshed)
             state['execution']['personal_grant'] = refreshed

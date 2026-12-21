@@ -3,7 +3,7 @@
 No live model, target, pilot, installation or authority is exercised here.
 """
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 import hashlib
 import json
@@ -424,7 +424,15 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         """Expiry during Guard proof preparation leaves the journal and M1 unallocated."""
         self.fresh_review_expiry(reassess=False, after_preparation=False, during_guard=True)
 
-    def fresh_review_expiry(self, *, reassess, after_preparation, during_guard=False):
+    def test_expired_review_seed_discard_recovers_before_unlink(self):
+        """Cold REVIEW can unlink the exact proved nonadmission from its recorded discard."""
+        self.fresh_review_expiry(reassess=False, after_preparation=False, during_guard=True, discard_gap='before')
+
+    def test_expired_review_seed_discard_recovers_after_unlink(self):
+        """Cold REVIEW can finish the recorded discard after the seed is already absent."""
+        self.fresh_review_expiry(reassess=False, after_preparation=False, during_guard=True, discard_gap='after')
+
+    def fresh_review_expiry(self, *, reassess, after_preparation, during_guard=False, discard_gap=None):
         f = self.f
         if reassess:
             marker = "print(json.dumps({'type':'item.completed'"
@@ -512,13 +520,33 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             fault = patch.object(CodexExecRuntime, 'prepare_dispatch', after_prepare)
         else:
             fault = patch.object(PersonalWorkers, 'execute', before_seed)
-        with fault:
+        unlink = PersonalWorkers.remove_unallocated_seed
+        def interrupted_unlink(owner, request):
+            if discard_gap == 'after':
+                unlink(owner, request)
+            raise OSError('Controlled interruption at the unallocated REVIEW unlink')
+
+        interruption = (patch.object(PersonalWorkers, 'remove_unallocated_seed', interrupted_unlink)
+            if discard_gap is not None else nullcontext())
+        with fault, interruption:
             refused, code = self.command(apply, *options, *args)
         if during_guard:
             self.assertEqual(guard_expiries, 1)
-        self.assertEqual((code, refused['blockers'][0]['code']), (4, 'CONSENT_EXPIRED'), refused)
+        self.assertEqual(code, 4, refused)
+        if discard_gap is None:
+            self.assertEqual(refused['blockers'][0]['code'], 'CONSENT_EXPIRED', refused)
         self.assertIn(0, [v['remaining_seconds'] for v in refused['runtime_diagnostics']['permit_checks'].values()])
         self.reopen()
+        if discard_gap is not None:
+            entry = f.product.record()['execution'][-1]
+            self.assertIsNone(entry['reservation'])
+            self.assertEqual(entry['phase'], 'PREPARED')
+            discard = entry['seed_discard']
+            self.assertEqual(discard['reason'], 'CONSENT_EXPIRED')
+            self.assertEqual((f.c.workers.directory / (discard['request'] + '.json')).exists(), discard_gap == 'before')
+            self.ok('product-preview', '--for-operation', 'review', status='ADVANCE_PROPOSED')
+            self.reopen()
+            self.assertNotIn('seed_discard', f.product.record()['execution'][-1])
         record = f.product.record()
         self.assertEqual((record['execution'][:-1], record['review']), (previous_journal, prior_review))
         self.assertEqual(len(f.requests), launches)

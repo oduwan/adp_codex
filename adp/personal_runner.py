@@ -405,12 +405,14 @@ class PersonalCoordinator:
     def execution_window(self):
         if self.operation_preparation is not None:
             return self.operation_preparation
+        enclosing = self.personal.plan["window"]
         if self.renewable_operation():
             for owner in (getattr(self, "product", None), getattr(self, "publication", None)):
                 admitted = getattr(owner, "admitted_window", None)
-                if admitted is not None and (window := admitted()) is not None:
+                if (admitted is not None and (window := admitted()) is not None
+                        and window["issued_at"] >= enclosing["expires_at"]):
                     return window
-        return self.personal.plan["window"]
+        return enclosing
 
     def record(self):
         row = read_private(self.path, optional=True)
@@ -2281,14 +2283,12 @@ class PersonalCoordinator:
             and row['coordination'] is not None and row['coordination']['label'].startswith('checks:')
             and row['coordination']['check_state'] in ('SUBMITTED','RETURNED'))
 
-    def invocation(self, operation="run", *, replan_code=None, resolve_development=None, _decision=None, _initial=False):
+    def invocation(self, operation="run", *, replan_code=None, resolve_development=None, _decision=None, _initial=None):
         require(operation in ("run", "resume", "handoff", "cancel", "supersede"), "Unsupported personal invocation")
-        if _initial:
+        if _initial is not None:
             require(operation == "run" and _decision is None and not replan_code and not resolve_development,
                     "Initial NEXT-backed approval belongs to RUN")
-            from .personal_continuation import next_run_state
-            state = next_run_state(self)
-            require(state is not None, "Original unstarted NEXT successor required")
+            state, row, workers = _initial
         elif _decision is not None:
             require(self.recoverable() and operation in ("run", "resume") and _decision.startswith("pc2."),
                     "Durable invocation requires the original prospective consent")
@@ -2301,13 +2301,13 @@ class PersonalCoordinator:
             self.factual()  # Original observation settlement, no new query/dispatch.
         else:
             self.local()  # Descriptive consent; _run admits remotely under the lease.
-        row = self.record()
-        state = self.memory.observation()
+        if _initial is None:
+            row, state, workers = self.record(), self.memory.observation(), self.workers.records()
         root = self.personal.feature if self.personal.feature.exists() else Path(self.personal.plan["checkout"]["path"])
         view = {"mode": "PERSONAL", "operation": operation, "approval": self.personal.intent["approval"],
             "development_protocol": 2,
             "checkpoint": state["checkpoint"], "generation": state["state"]["generation"],
-            "journal": digest(row), "worker_inventory": digest(self.workers.records()),
+            "journal": digest(row), "worker_inventory": digest(workers),
             "workspace": str(self.personal.feature), "revision": self.revision(),
             "maximum_tasks": 1, "maximum_rounds": 1, "maximum_parallel": 1,
             "actual_checkout": {"ref": value(root, "symbolic-ref", "HEAD"), "sha": value(root, "rev-parse", "HEAD"),
@@ -2318,16 +2318,6 @@ class PersonalCoordinator:
             view.pop("checkpoint")
             view.pop("expires_at")
             view.update(continuation=_decision, owner=digest(state["state"]["owner"]))
-        elif _initial:
-            view.pop("checkpoint")
-            view.pop("expires_at")
-            window = self.personal.admission_plan["window"]
-            view.update(journal=digest(None), owner=digest(state["state"]["owner"]),
-                seconds=window["expires_at"] - window["issued_at"], admission="NEXT")
-            task = state["tasks"].get(key(self.task_id), {})
-            reset = task.get("execution_clock", {}).get("reset")
-            if reset is not None:
-                view["task_time_reset"] = reset
         if replan_code is not None:
             require(operation in ("run", "resume"), "Code replan only belongs to a local execution invocation")
             view["replan_code"] = self.code_replan(replan_code)
@@ -2460,8 +2450,9 @@ class PersonalCoordinator:
     def run(self, *, reviewed, authorized, operation="run", _lease=None, _work=None, replan_code=None, resolve_development=None):
         try:
             require(authorized, "Separately approve the exact finite personal invocation")
-            _, initial_token = self.invocation(operation, replan_code=replan_code, resolve_development=resolve_development)
-            require(reviewed == initial_token, "Personal invocation changed; review it again without renewing the enrollment")
+            if _lease is None:
+                _, initial_token = self.invocation(operation, replan_code=replan_code, resolve_development=resolve_development)
+                require(reviewed == initial_token, "Personal invocation changed; review it again without renewing the enrollment")
             with invocation_lock(self.memory.control, lease=_lease, memory=self.memory) as lease, \
                     self.task_clock_boundary(lease, nested=_lease is not None or operation not in ("run", "resume")):
                 _, token = self.invocation(operation, replan_code=replan_code, resolve_development=resolve_development)

@@ -407,7 +407,7 @@ class PersonalProduct:
                 entry['reservation'] = PersonalProduct.review_binding(c.worker(predecessor)) if predecessor is not None else None
                 entry['seed_discard'] = discard
                 PersonalProduct.save_record(c, product)
-            c.workers.remove_unallocated_review_seed(request)
+            c.workers.remove_unallocated_seed(request)
         del entry['seed_discard']
         if entry['reservation'] is None:
             entry.update(phase='INTERRUPTED', result=PersonalProduct.unallocated_review_result(entry, discard['reason']))
