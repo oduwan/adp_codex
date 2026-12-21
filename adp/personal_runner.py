@@ -1974,8 +1974,10 @@ class PersonalCoordinator:
             tail = self.workers.physical_tail(lineage)
             if tail is not None and tail['phase'] == 'SETTLED' and self.workers.settled_attempt(tail)['dispatch'] == 'NOT_DISPATCHED':
                 predecessor = tail
+        if predecessor is None:
+            return self.context('original')
         context = self.context('original', _worker=predecessor)
-        require(predecessor is None or context == predecessor['context'],
+        require(context == predecessor['context'],
                 'Current SCOPE material differs from the original nonlaunch')
         return context
 
