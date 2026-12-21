@@ -484,12 +484,18 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
                 self.assertEqual((code, denied['status']), (4, 'BLOCKED'), denied)
             self.reopen()
             self.assertEqual((f.c.workers.records(), f.product.record()['execution']), (workers, previous_journal))
+        guard_expiries = 0
         if during_guard:
             from adp.memory import Memory
             candidate = Memory._candidate
 
             def expire_after_candidate(memory, base, state, tasks, *args, **kwargs):
+                nonlocal guard_expiries
                 prepared = candidate(memory, base, state, tasks, *args, **kwargs)
+                # The refusal invalidates the old owning view. A later clock
+                # checkpoint uses a fresh view and must not consult that owner.
+                if guard_expiries:
+                    return prepared
                 owner = next(o for o in reversed(self.owners) if isinstance(o, PersonalProduct))
                 entries = owner.record()['execution']
                 entry = entries[-1] if entries else None
@@ -498,6 +504,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
                         'worker:' + entry['reservation']['request_id']
                         for item in state['progress_guard']['requirements'].values()):
                     expire(owner)
+                    guard_expiries += 1
                 return prepared
 
             fault = patch.object(Memory, '_candidate', expire_after_candidate)
@@ -507,6 +514,8 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             fault = patch.object(PersonalWorkers, 'execute', before_seed)
         with fault:
             refused, code = self.command(apply, *options, *args)
+        if during_guard:
+            self.assertEqual(guard_expiries, 1)
         self.assertEqual((code, refused['blockers'][0]['code']), (4, 'CONSENT_EXPIRED'), refused)
         self.assertIn(0, [v['remaining_seconds'] for v in refused['runtime_diagnostics']['permit_checks'].values()])
         self.reopen()
