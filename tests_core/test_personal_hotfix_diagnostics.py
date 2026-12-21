@@ -89,7 +89,7 @@ class DiagnosticRetentionTests(unittest.TestCase):
             service.bind_control(Path(name))
             with (patch.object(native, '_credential', side_effect=credential),
                   patch('adp.personal_network._supported', return_value=True),
-                  patch('adp.personal_network.supervised_output', side_effect=AssertionError('HTTP must not launch')),
+                  patch('adp.network_http.subprocess.Popen', side_effect=AssertionError('HTTP must not launch')),
                   capture_measurements() as measured, service.bounded(seconds=10),
                   self.assertRaises(NetworkUncertain) as stopped):
                 service.request('POST', target.api + '/issues/1/comments', {'body': 'Controlled effect'}, seconds=10)

@@ -361,7 +361,7 @@ class ProgressGuard:
         return self._decision(identifier, *self._snapshot(task_id, identifier))
 
     def _change(self, task_id: str, identifier: str,
-                transition: Callable[[dict, dict, dict], T], *, _admission=False) -> tuple[T, Decision]:
+                transition: Callable[[dict, dict, dict], T], *, _admission=False, _admission_check=None) -> tuple[T, Decision]:
         with self.memory.transaction():
             head, state, tasks = self.memory._start()
             task = self.memory._task(tasks, task_id)
@@ -378,6 +378,9 @@ class ProgressGuard:
                 relation = entry(state)
                 if _admission and value is not None and relation is not None and task["key"] == relation["child_task"]:
                     self.memory._checkpoint(head, state, tasks, _fence=self._accounting_fence)
+                elif _admission_check is not None and value is not None:
+                    if self.memory._checkpoint(head, state, tasks, _admission_check=_admission_check) is None:
+                        value = None
                 else:
                     self.memory._checkpoint(head, state, tasks)
             return value, self._decision(identifier, state, task, item)
@@ -553,8 +556,16 @@ class ProgressGuard:
         require(preparation <= PARAMETERS["operation_timeout_seconds"].maximum, "Preparation exceeds configured safety ceiling")
         refusal = None
 
-        def transition(state: dict, task: dict, item: dict) -> str | None:
+        def admission_check():
             nonlocal refusal
+            try:
+                _allocation_fence()
+            except ADPError as error:
+                refusal = error
+                return False
+            return True
+
+        def transition(state: dict, task: dict, item: dict) -> str | None:
             original = copy.deepcopy(item) if _allocation_fence is not None else None
             decision = self._decision(identifier, state, task, item)
             if _forensic is not None:
@@ -649,14 +660,10 @@ class ProgressGuard:
                 self._threshold(item)
                 if item["mode"] != "normal":
                     return None
-            if _allocation_fence is not None:
-                try:
-                    _allocation_fence()
-                except ADPError as error:
-                    item.clear()
-                    item.update(original)
-                    refusal = error
-                    return None
+            if _allocation_fence is not None and not admission_check():
+                item.clear()
+                item.update(original)
+                return None
             if _assign_worker is not None:
                 require(_allocation_fence is not None, "A joint Worker assignment requires its allocation fence")
                 self.memory._assign(state, {task["key"]: task}, task_id, _assign_worker)
@@ -680,7 +687,8 @@ class ProgressGuard:
             if bounded or followup:
                 item["mode"] = "running"
             return token
-        token, decision = self._change(task_id, identifier, transition, _admission=True)
+        token, decision = self._change(task_id, identifier, transition, _admission=True,
+            _admission_check=admission_check if _allocation_fence is not None else None)
         if refusal is not None:
             raise refusal
         if token is None:

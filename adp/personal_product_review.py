@@ -316,6 +316,9 @@ class ProductCoordinator(PersonalCoordinator):
             from .execution_memory import invocation_lock
             from .personal_continuation import _resume_decision, _park, _park_refusal, _subject
             with invocation_lock(self.memory.control, memory=self.memory) as lease:
+                if 'REVIEW' in choices.operations:
+                    from .personal_product import PersonalProduct
+                    PersonalProduct.finish_review_seed_discard(self)
                 _subject(self, _fence=False, _clock=True)
                 clock = self.memory.observation()['tasks'][key(self.task_id)]['execution_clock']
                 pending = clock['waiting']
@@ -393,6 +396,9 @@ class ProductCoordinator(PersonalCoordinator):
                 # Read-only original handoff/reconnect, no released-owner lease.
                 return self.advance_preview(choices, transport=transport)
             with invocation_lock(self.memory.control, memory=self.memory) as lease, self.task_clock_boundary(lease):
+                if 'REVIEW' in choices.operations:
+                    from .personal_product import PersonalProduct
+                    PersonalProduct.finish_review_seed_discard(self)
                 if choices.resolve_development is not None:
                     pending = self.memory.observation()['tasks'][key(self.task_id)]['execution_clock']['waiting']
                     require(pending is None or pending['choice'].get('operation') == 'advance',
@@ -969,7 +975,7 @@ class ProductAuthority(PersonalAuthority):
         require(entry["phase"] == "SUBMITTED" and entry["approval"] == flow.token(v, entry["binding"])
                 and entry["binding"] == flow.transport.credential_binding
                 and v["setup"] == self.c.personal.intent["approval"]
-                and (neutral or v["issued_at"] <= self.c.clock() < v["expires_at"] <= self.c.personal.plan["window"]["expires_at"])
+                and (neutral or v["issued_at"] <= self.c.clock() < v["expires_at"] <= self.c.execution_window()["expires_at"])
                 and v["generation"] == state["generation"] and v["revision"] == task["source_revision"] == self.c.revision()
                 and v["source_ref"] == flow.target.ref == "refs/heads/" + self.c.personal.plan["feature"]["branch"]
                 and v["pull"] == row["pull"] and result is not None and row["gates"][-1] == result,

@@ -112,7 +112,15 @@ class PersonalProduct:
                     "Exact product plan-disabled rules warrant is missing")
             if c.recoverable():PersonalProduct.retained_action(c,intent,observed)
         for execution in row["execution"]:
-            fields(execution, "view approval binding phase checks result reservation")
+            fields(execution, "view approval binding phase checks result reservation" +
+                (" seed_discard" if "seed_discard" in execution else ""))
+            if (discard := execution.get('seed_discard')) is not None:
+                fields(discard, "request worker requirement")
+                for name in ('request', 'worker', 'requirement'):
+                    fingerprint(discard[name])
+                require(not c.episode and execution['phase'] == 'PREPARED'
+                        and execution['view']['operation'] == 'REVIEW' and execution is row['execution'][-1],
+                        "Original unallocated REVIEW discard changed")
             require(execution["view"]["operation"] in ("CI", "REVIEW", "CORRECT")
                     and execution["approval"] == PersonalProduct.token(execution["view"], execution["binding"])
                     and execution["phase"] in ("PREPARED", "SUBMITTED", "COMPLETE", "INTERRUPTED")
@@ -319,6 +327,38 @@ class PersonalProduct:
                 and reassessment == context.get('reassessment')
                 and (reassessment is None or row['review'] == reassessment['request_id']),
                 'Original Product review permit subject or selection changed')
+
+    @staticmethod
+    def finish_review_seed_discard(c):
+        """Finish the positively proved, unallocated seed discard after a cold gap."""
+        product = PersonalProduct.retained_record(c)
+        if not product or not product['execution']:
+            return
+        entry = product['execution'][-1]
+        discard = entry.get('seed_discard')
+        if discard is None:
+            return
+        observed = c.factual()
+        task = observed['tasks'][key(c.task_id)]
+        require(discard['requirement'] == c.requirement('product')
+                and entry['view']['generation'] == observed['state']['generation'],
+                "Original unallocated REVIEW task or owner changed")
+        item = c.guard._get(observed['state'], task, discard['requirement'])
+        request = discard['request']
+        actual = c.runtime.observe(request)
+        require(item['active'] is None and not any(a['worker'] == 'worker:' + request for a in task['assignments'].values())
+                and actual.status == 'NOT_STARTED' and actual.request_digest is None,
+                "Original REVIEW seed cannot be shown unallocated")
+        matches = [w for w in c.workers.records(_observation_only=True) if w['request']['id'] == request]
+        if matches:
+            seed, = matches
+            require(seed['phase'] == 'SEED' and seed['permit'] is None and digest(seed) == discard['worker'],
+                    "Original unallocated REVIEW seed changed")
+            c.workers.remove_unallocated_review_seed(request)
+        del entry['seed_discard']
+        if entry['reservation'] is None:
+            entry.update(phase='INTERRUPTED', result=PersonalProduct.unallocated_review_result(entry))
+        PersonalProduct.save_record(c, product)
 
     @staticmethod
     def save_record(c, row):
@@ -1706,6 +1746,8 @@ class PersonalProduct:
 
         with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory) as lease, \
                 self.c.task_clock_boundary(lease,nested=_lease is not None):
+            if operation == 'REVIEW':
+                self.finish_review_seed_discard(self.c)
             row = self.record()
             require(row is not None and row["pull"] is not None, "Original PR required")
             if proposal is not None:

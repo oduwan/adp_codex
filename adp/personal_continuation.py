@@ -536,6 +536,12 @@ def next_run_state(c):
     if (not c.recoverable() or p['execution_semantics']['version'] != 3 or c.track is None
             or c.track.link['parent'] is None):
         return None
+    grant = c.personal.grant
+    if grant is not None and (not grant['approval'].startswith('pc2.')
+            or grant['previous'] != digest(c.personal.intent['approval'])
+            or grant['selection']['policy'] != digest(p)
+            or grant['expires_at'] - grant['issued_at'] != p['window']['expires_at'] - p['window']['issued_at']):
+        return None
     row = c.record()
     if row is not None and (row['phase'] != 'SCOPE' or row['actions'] or row['coordination'] is not None
             or row['original_review'] is not None or 'disposition' in row):

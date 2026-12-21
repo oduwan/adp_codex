@@ -136,8 +136,11 @@ outlive the enclosing prospective machine window. The existing operation owner
 qualifies its exact source or acceptance, current target, owner and credential
 before admitting the answer. The current permit applies within that invocation
 and leaves the broader grant and cumulative allowance intact. The changing
-HTTP request checks the same UTC permit after credential preparation. Historical
-timed approvals retain their deadlines.
+HTTP request checks the same UTC permit after credential preparation and before
+starting the native supervisor. Renewal uses the retained prospective pc2
+authority. An original timed setup or legacy continuation still needs its
+existing current-authority admission. Historical timed operation approvals
+retain their deadlines.
 
 ## Explicit local operator reset (#151)
 

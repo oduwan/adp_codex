@@ -1075,9 +1075,13 @@ class PersonalWorkers:
         binding = flow.review_binding(row)
         require(entry['approval'] == execution and entry['phase'] == 'PREPARED' and entry['reservation'] == binding,
                 "Original unallocated REVIEW selection changed")
-        previous = row['attempt']['predecessor']
+        previous = row.get('attempt', {}).get('predecessor')
         entry['reservation'] = flow.review_binding(self.record(previous)) if previous is not None else None
+        entry['seed_discard'] = {'request': request, 'worker': digest(row), 'requirement': row['requirement']}
         flow.save_execution(entry)
+        flow.finish_review_seed_discard(self.c)
+
+    def remove_unallocated_review_seed(self, request):
         (self.directory / (request + '.json')).unlink()
         sync_directory(self.directory)
         if (scope := self._scope()) is not None:
@@ -1085,8 +1089,9 @@ class PersonalWorkers:
 
     def execute(self, purpose, context, workspace, *, deadline=None, execution=None, _dispatch_fence=None,
                 _dispatch_window=None):
-        from .runtime_limits import causal_details, check_consent_window
+        from .runtime_limits import causal_details, causal_require, check_consent_window
         new_review_seed = None
+        timed_review = purpose == 'product' and deadline is not None and not self.c.episode
         try:
             self.c.live()
             require(purpose in ROLES and type(self.c.runtime) is CodexExecRuntime, "Unsupported personal worker/runtime")
@@ -1099,6 +1104,9 @@ class PersonalWorkers:
                 check_consent_window(self.c.personal.plan["window"], now, boundary="worker_grant_" + boundary)
                 if _dispatch_window is not None:
                     check_consent_window(_dispatch_window, now, boundary="review_" + boundary)
+                if timed_review:
+                    causal_require(now < deadline, "Original REVIEW permit expired", reason="CONSENT_EXPIRED",
+                        phase="ADMISSION", clock="CONSENT_UTC", invariant="CONSENT_VALIDITY", expires_at_utc=deadline)
             message = prompt(purpose, context)
             if len(message.encode()) > 32768:
                 raise PersonalBlocked("REQUIRED_CONTEXT_EXCEEDS_WORKER_BOUND", "Narrow the actual task or explicitly required references within the original context allowance; do not truncate requirements or raise the bound.")
@@ -1183,19 +1191,19 @@ class PersonalWorkers:
                 self.save(row)  # Count the request before M1/M2 allocation or launch.
                 if execution is not None:
                     self.c.product.bind_review_execution(execution, row)
-                    if _dispatch_fence is not None:
+                    if _dispatch_fence is not None or timed_review:
                         new_review_seed = deepcopy(row)
             request = typed(WorkerRequest, row["request"])
             require(request.workspace == str(workspace) and request.generation == self.c.memory.observation()["state"]["generation"],
                     "Worker workspace/generation changed")
             if row["phase"] == "SEED":
-                if "attempt" in row:
+                if "attempt" in row or timed_review:
                     window_at_use("allocation")
                 observed = self.c.memory.observation()
                 existing = [(identifier, a) for identifier, a in observed["tasks"][key(self.c.task_id)]["assignments"].items()
                             if a["worker"] == "worker:" + request.id]
                 require(len(existing) <= 1, "Ambiguous M1 worker assignment")
-                joint = not existing and _dispatch_fence is not None
+                joint = not existing and (_dispatch_fence is not None or timed_review)
                 if not existing and not joint:
                     row["assignment"] = self.c.assign_worker(row)
                 elif existing:
@@ -1214,7 +1222,7 @@ class PersonalWorkers:
                     action = configure(row, action)
                 if item["active"] is None:
                     authority = {}
-                    if _dispatch_fence is not None:
+                    if _dispatch_fence is not None or timed_review:
                         authority["_allocation_fence"] = lambda: window_at_use("allocation")
                         if joint:
                             authority["_assign_worker"] = "worker:" + request.id
@@ -1230,7 +1238,7 @@ class PersonalWorkers:
                             permit = self.c.guard.begin(self.c.task_id, row["requirement"], action,
                                 logical_step=row["attempt"]["logical_step"], stage_evidence=proof, **authority)
                     else:
-                        permit = self.c.guard.begin(self.c.task_id, row["requirement"], action)
+                        permit = self.c.guard.begin(self.c.task_id, row["requirement"], action, **authority)
                 else:
                     require(item["active"]["action"] == data(action), "Unrelated guard reservation cannot be adopted")
                     permit = Permit(item["active"]["id"], self.c.guard.inspect(self.c.task_id, row["requirement"]))
@@ -1289,6 +1297,12 @@ class PersonalWorkers:
                                 "Product source or containment changed during native preparation")
                     except ADPError as error:
                         self.settle_dispatch_refusal(row, error)
+                        raise
+                if timed_review:
+                    try:
+                        window_at_use("launch")
+                    except ADPError:
+                        self.retire(row)
                         raise
                 row["phase"] = "SUBMITTED"
                 self.save(row)

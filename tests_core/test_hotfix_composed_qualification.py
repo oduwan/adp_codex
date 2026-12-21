@@ -484,16 +484,22 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             self.reopen()
             self.assertEqual((f.c.workers.records(), f.product.record()['execution']), (workers, previous_journal))
         if during_guard:
-            from adp.personal_authority import PersonalAuthority
-            proof = PersonalAuthority.worker_attempt
+            from adp.memory import Memory
+            candidate = Memory._candidate
 
-            def expire_after_proof(owner, purpose, subject, payload):
-                evidence = proof(owner, purpose, subject, payload)
-                self.assertEqual(purpose, 'logical-stage')
-                expire(owner.c.product)
-                return evidence
+            def expire_after_candidate(memory, base, state, tasks, *args, **kwargs):
+                prepared = candidate(memory, base, state, tasks, *args, **kwargs)
+                owner = next(o for o in reversed(self.owners) if isinstance(o, PersonalProduct))
+                entries = owner.record()['execution']
+                entry = entries[-1] if entries else None
+                if entry is not None and entry['reservation'] is not None and any(
+                        item['active'] is not None and item['active']['action']['hypothesis'] ==
+                        'worker:' + entry['reservation']['request_id']
+                        for item in state['progress_guard']['requirements'].values()):
+                    expire(owner)
+                return prepared
 
-            fault = patch.object(PersonalAuthority, 'worker_attempt', expire_after_proof)
+            fault = patch.object(Memory, '_candidate', expire_after_candidate)
         elif after_preparation:
             fault = patch.object(CodexExecRuntime, 'prepare_dispatch', after_prepare)
         else:

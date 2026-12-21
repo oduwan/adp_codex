@@ -413,7 +413,7 @@ class Memory:
         self._sync_objects(metadata["objects"])
         return candidate, actual_state, actual_tasks, metadata["blobs"]
 
-    def _checkpoint(self, head, state, tasks, *, _fence=None, _purpose=None):
+    def _checkpoint(self, head, state, tasks, *, _fence=None, _purpose=None, _admission_check=None):
         from .personal_read_frame import forbid_writes
         forbid_writes()
         view = self._view.get()
@@ -445,6 +445,11 @@ class Memory:
             pending = {"base": head, "candidate": candidate, "purpose": copy.deepcopy(_purpose)}
             if _fence is not None:
                 _fence()
+            # Candidate Git objects alone admit nothing. Once the protected
+            # pending transaction is recorded, recovery may finish the exact
+            # admission. Its native launch still needs current authority.
+            if _admission_check is not None and not _admission_check():
+                return None
             if qualified is not None:
                 qualified["transition"] = True
             try:
