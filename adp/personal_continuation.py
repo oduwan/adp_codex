@@ -516,16 +516,28 @@ def _revalidate(c, decision, choice):
     return bound
 
 
-def execution_preview(c, operation, *, _lease=None):
+def _execution_choice(operation, duration, ci, *, seconds, github_ci, first_run=False):
+    from .personal_storage import PersonalBlocked
+    if (seconds is not None and seconds != duration) or (github_ci is not None and github_ci is not ci):
+        if first_run:
+            raise PersonalBlocked('FIRST_RUN_TERMS_CHANGED',
+                'Use the reviewed first RUN duration and CI choice, or review the changed terms through ordinary continuation.')
+        raise PersonalBlocked('EXECUTION_TERMS_CHANGED',
+            'Use the reviewed execution duration and CI choice, or review the changed terms through ordinary continuation.')
+    return {'operation': operation, 'seconds': duration, 'github_ci': ci}
+
+
+def execution_preview(c, operation, *, seconds=None, github_ci=None, _lease=None):
     """Retain the existing personal-run decision while genuinely quiescent."""
     from .execution_memory import invocation_lock
     with invocation_lock(c.memory.control, memory=c.memory, lease=_lease):
         grant = c.personal.grant
         require(grant is not None and grant["approval"].startswith("pc2."), "Original prospective consent required")
+        choice = _execution_choice(operation, grant['expires_at'] - grant['issued_at'], grant['ci'],
+            seconds=seconds, github_ci=github_ci)
         c.preparation_ms(c.memory.observation()["tasks"][key(c.task_id)]["execution_clock"])
         view, token = c.invocation(operation, _decision=grant["approval"])
-        _park(c, token.removeprefix("personal-run:"), {"seconds": grant["expires_at"] - grant["issued_at"],
-            "github_ci": grant["ci"], "operation": operation})
+        _park(c, token.removeprefix("personal-run:"), choice)
         c.preparation_ms(c.memory.observation()["tasks"][key(c.task_id)]["execution_clock"])
         return view, token
 
@@ -606,13 +618,8 @@ def _next_run_projection(c, initial):
 
 def _next_run_choice(c, view, seconds, github_ci):
     from .personal_ci import github_ci_required
-    from .personal_storage import PersonalBlocked
-    duration = view['seconds']
-    ci = github_ci_required(c.personal.admission_plan)
-    if (seconds is not None and seconds != duration) or (github_ci is not None and github_ci is not ci):
-        raise PersonalBlocked('FIRST_RUN_TERMS_CHANGED',
-            'Use the reviewed first RUN duration and CI choice, or review the changed terms through ordinary continuation.')
-    return {'operation': 'run', 'seconds': duration, 'github_ci': ci}
+    return _execution_choice('run', view['seconds'], github_ci_required(c.personal.admission_plan),
+        seconds=seconds, github_ci=github_ci, first_run=True)
 
 
 def _ordinary_run_is_parked(c, initial, first_token):
@@ -741,7 +748,7 @@ def machine_admission(c, subject, bound, *, current_decision=False, initial=None
     c.personal = load_state(c.personal.directory)
 
 
-def execute(c, *, reviewed, authorized, operation):
+def execute(c, *, reviewed, authorized, operation, seconds=None, github_ci=None):
     """Admit an unchanged existing operation, then immediately enter its owner."""
     from .execution_memory import invocation_lock
     from .personal_storage import load_state
@@ -750,9 +757,10 @@ def execute(c, *, reviewed, authorized, operation):
     with invocation_lock(c.memory.control, memory=c.memory) as lease:
         grant = c.personal.grant
         require(grant is not None and grant["approval"].startswith("pc2."), "Original prospective consent required")
+        choice = _execution_choice(operation, grant['expires_at'] - grant['issued_at'], grant['ci'],
+            seconds=seconds, github_ci=github_ci)
         _, token = c.invocation(operation, _decision=grant["approval"])
         require(reviewed == token, "Personal invocation material changed; review its current proposal")
-        choice = {"seconds": grant["expires_at"] - grant["issued_at"], "github_ci": grant["ci"], "operation": operation}
         decision = token.removeprefix("personal-run:")
         bound = _revalidate(c, decision, choice)
         preparation = c.memory.observation()["tasks"][key(c.task_id)]["execution_clock"]["open"]["id"]

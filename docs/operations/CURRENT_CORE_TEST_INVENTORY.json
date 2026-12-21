@@ -7,6 +7,7 @@
   "test_accepted_report.AcceptedReportTests.test_next_first_scope_expiry_after_joint_admission",
   "test_accepted_report.AcceptedReportTests.test_next_first_scope_expiry_before_joint_admission",
   "test_accepted_report.AcceptedReportTests.test_next_ordinary_continuation_preserves_its_run_route",
+  "test_accepted_report.AcceptedReportTests.test_next_ordinary_resume_preserves_its_reviewed_terms",
   "test_accepted_report.AcceptedReportTests.test_next_retains_timed_run_with_an_existing_scope_attempt",
   "test_accepted_report.AcceptedReportTests.test_next_scope_nonlaunch_retries_through_shorter_ordinary_authority",
   "test_accepted_report.AcceptedReportTests.test_next_setup_and_first_run_survive_independent_delays",

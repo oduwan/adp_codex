@@ -14,6 +14,7 @@ sys.path.extend((str(Path(__file__).resolve().parents[1] / 'tests'),
 from adp.codex_runtime import CodexExecRuntime
 from adp.discovery_schema import digest
 from adp.errors import ADPError
+from adp.guard_types import data
 from adp.network_http import native_request_facts
 from adp.personal_product import PersonalProduct
 from adp.personal_report import PersonalReport, PersonalReportTransport
@@ -306,7 +307,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                 status='CONTINUATION_AUTHORIZED')
             self.child_owner(directory)
             operation = 'resume'
-            command = ('--reviewed', consent['result']['execution_preview']['approval'], '--authorize-execution')
+            command = ('--reviewed', consent['result']['execution_preview']['approval'], '--authorize-execution', *terms)
         observed_at = []
         scope_context = PersonalCoordinator.scope_context
 
@@ -332,31 +333,88 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], 2 if admitted else 1)
         self.assertEqual(scope['attempt']['facts']['stop'], 'STOPPED')
 
-    def test_next_ordinary_continuation_preserves_its_run_route(self):
-        """An ordinary pc2 with the same terms retains its own reviewed RUN response."""
+    def ordinary_next_child(self):
         _, directory = self.delayed_next_child()
         f = self.f
         initial = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
         f.now += 86400
-        child = self.child_owner(directory)
+        self.child_owner(directory)
         current = f.transport.api.responses[f.prefix + '/issues/2'].body
-        with patch.dict(current, body=current['body'] + '\nChanged before the first approval'):
+        with patch.dict(current, body=current['body'] + '\nChanged before the first approval'), \
+                patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
             denied, code = self.command('run', '--reviewed', initial['approval'], '--authorize-execution')
         self.assertEqual((code, denied['blockers'][0]['code']), (4, 'WORK_CONTRACT_CHANGED'), denied)
+        launches.assert_not_called()
         terms = ('--seconds', '3600', '--no-github-ci')
         consent = self.ok('status', '--for-operation', 'resume', *terms, status='CONTINUATION_PROPOSED')
-        self.ok('resume', '--reviewed', consent['approval'], '--authorize-execution', *terms, status='CONTINUATION_AUTHORIZED')
+        authorized = self.ok('resume', '--reviewed', consent['approval'], '--authorize-execution', *terms,
+            status='CONTINUATION_AUTHORIZED')
         child = self.child_owner(directory)
+        pending = child.memory.observation()['tasks'][key(child.task_id)]['execution_clock']
+        self.assertEqual(pending['waiting']['choice'], {'operation': 'resume', 'seconds': 3600, 'github_ci': False})
+        self.assertIsNone(pending['open'])
+        self.assertFalse(child.workers.records())
+        ordinary = authorized['result']['execution_preview']['approval']
+        self.assertNotEqual(ordinary, initial['approval'])
+        return directory, initial['approval'], ordinary, terms
+
+    def assert_ordinary_terms_refused(self, directory, verb, *operands):
+        child = self.child_owner(directory)
+        original = child.memory.observation()
+        workers = child.workers.records()
+        runtime = self.f.runtime
+        for override in (('--seconds', '60'), ('--github-ci',)):
+            with self.subTest(verb=verb, override=override), patch.object(runtime, 'dispatch', wraps=runtime.dispatch) as launches:
+                denied, code = self.command(verb, *operands, *override)
+                self.assertEqual((code, denied['blockers'][0]['code']), (4, 'EXECUTION_TERMS_CHANGED'), denied)
+                self.assertIsNone(denied['approval'])
+                launches.assert_not_called()
+                child = self.child_owner(directory)
+                self.assertEqual(child.memory.observation(), original)
+                self.assertEqual(child.workers.records(), workers)
+
+    def test_next_ordinary_continuation_preserves_its_run_route(self):
+        """Conflicting previews cannot replace a parked RESUME or change an ordinary RUN."""
+        directory, initial, _, terms = self.ordinary_next_child()
+        self.assert_ordinary_terms_refused(directory, 'preview', '--for-operation', 'run')
         ordinary = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+        child = self.child_owner(directory)
         self.assertEqual(ordinary['result']['continuation'], child.personal.grant['approval'])
-        self.assertNotEqual(ordinary['approval'], initial['approval'])
-        with patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
-            self.ok('run', '--reviewed', ordinary['approval'], '--authorize-execution', status='LOCAL_DRAFT_CODE_REVIEWED')
+        self.assertNotEqual(ordinary['approval'], initial)
+        waiting = child.memory.observation()['tasks'][key(child.task_id)]['execution_clock']['waiting']
+        self.assertEqual(waiting['choice'], {'operation': 'run', 'seconds': 3600, 'github_ci': False})
+        self.assertEqual(self.ok('preview', '--for-operation', 'run', *terms, status='PREVIEW')['approval'], ordinary['approval'])
+        self.assert_ordinary_terms_refused(directory, 'preview', '--for-operation', 'run')
+        operands = ('--reviewed', ordinary['approval'], '--authorize-execution')
+        self.assert_ordinary_terms_refused(directory, 'run', *operands)
+        with patch.object(self.f.runtime, 'dispatch', wraps=self.f.runtime.dispatch) as launches:
+            self.ok('run', *operands, status='LOCAL_DRAFT_CODE_REVIEWED')
         self.assertEqual(launches.call_count, 4)
+        self.assert_ordinary_execution(directory)
+
+    def test_next_ordinary_resume_preserves_its_reviewed_terms(self):
+        """The parked ordinary execution answer keeps its own duration and CI choices."""
+        directory, _, answer, terms = self.ordinary_next_child()
+        operands = ('--reviewed', answer, '--authorize-execution')
+        self.assert_ordinary_terms_refused(directory, 'resume', *operands)
+        with patch.object(self.f.runtime, 'dispatch', wraps=self.f.runtime.dispatch) as launches:
+            self.ok('resume', *operands, *terms, status='LOCAL_DRAFT_CODE_REVIEWED')
+        self.assertEqual(launches.call_count, 4)
+        self.assert_ordinary_execution(directory)
+
+    def assert_ordinary_execution(self, directory):
+        child = self.child_owner(directory)
+        grant = child.personal.grant
+        self.assertEqual((grant['expires_at'] - grant['issued_at'], grant['ci']), (3600, False))
+        workers = child.workers.records()
+        self.assertCountEqual([(w['purpose'], w['phase']) for w in workers],
+            [(purpose, 'ACCOUNTED') for purpose in ('original', 'develop', 'candidate', 'code')])
 
     def test_next_first_run_preserves_exhaustion_and_cancellation(self):
         """Cold refusal reports the exhausted interval and then the explicit disposition."""
+        from adp.cli import parser
         from adp.execution_memory import invocation_lock
+        from adp.personal_cli import run
 
         _, directory = self.delayed_next_child()
         f = self.f
@@ -374,12 +432,20 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual((clock['charged_ms'], clock['allowance_ms']), (3601000, 3600000))
         self.assertIsNone(clock['open'])
         command = ('--reviewed', proposed['approval'], '--authorize-execution')
+
+        def cancellation(verb, *operands):
+            args = parser().parse_args(['personal', verb, '--repo', str(f.a), '--remote', 'forge',
+                '--directory', str(directory), *operands])
+            return run(args, transport=f.transport, runtime=f.runtime, clock=lambda: f.now, publication_transport=f.http)
+
         with patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
             for verb, operands in (('preview', ('--for-operation', 'run')), ('run', command)):
                 denied, code = self.command(verb, *operands)
                 self.assertEqual((code, denied['blockers'][0]['code']), (4, 'TASK_TIME_EXHAUSTED'), denied)
-            cancel = self.ok('preview', '--for-operation', 'cancel', status='PREVIEW')
-            self.ok('cancel', '--reviewed', cancel['approval'], '--authorize-execution', status='CANCELLED')
+            cancel, code = cancellation('preview', '--for-operation', 'cancel')
+            self.assertEqual((code, cancel['status']), (0, 'PREVIEW'), cancel)
+            result, code = cancellation('cancel', '--reviewed', cancel['approval'], '--authorize-execution')
+            self.assertEqual((code, result['status']), (0, 'CANCELLED'), result)
             denied, code = self.command('run', *command)
             self.assertEqual((code, denied['blockers'][0]['code']), (4, 'CANCELLED'), denied)
         launches.assert_not_called()
@@ -816,7 +882,6 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.accepted(); f = self.f
         # Retain the pre-H8 view shape using real accepted Product operands.
         # No Git history dependency: shallow/archived qualification uses the same legacy schema.
-        from adp.guard_types import data
         from adp.personal_product import ASSENT, ENVELOPE
         from adp.personal_publication import WARRANT
         product = f.product

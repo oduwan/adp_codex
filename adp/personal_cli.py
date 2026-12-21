@@ -776,7 +776,8 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                         seconds=args.seconds, github_ci=args.github_ci)
                 elif action in ("run", "resume") and c.recoverable() and c.personal.grant is not None and c.personal.grant["approval"].startswith("pc2."):
                     from .personal_continuation import execute
-                    report["result"] = execute(c, reviewed=args.reviewed, authorized=args.authorize_execution, operation=action)
+                    report["result"] = execute(c, reviewed=args.reviewed, authorized=args.authorize_execution,
+                        operation=action, seconds=args.seconds, github_ci=args.github_ci)
                 else:
                     report["result"] = c.run(reviewed=args.reviewed, authorized=args.authorize_execution, operation=action)
                 report["status"] = report["result"]["status"]
@@ -800,7 +801,7 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                 elif operation in ("run", "resume") and c.recoverable() and c.personal.grant is not None and c.personal.grant["approval"].startswith("pc2."):
                     from .personal_continuation import execution_preview
                     report["mode"] = "MUTATING"  # Actual operation approval also waits durably.
-                    view, token = execution_preview(c, operation)
+                    view, token = execution_preview(c, operation, seconds=args.seconds, github_ci=args.github_ci)
                 else:
                     view, token = c.invocation(operation)
                 report.update(status="PREVIEW", result=view, approval=token)
