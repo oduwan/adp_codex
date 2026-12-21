@@ -162,7 +162,16 @@ class PublicationConsentTests(unittest.TestCase):
             self.assertGreater(f.now,grant['expires_at'])
             f.reopen(); before=deepcopy(f.clock())
             self.assertIsNone(before['waiting'])
-            published,code=f.invoke(proposal['approval'])
+            at=[int(time.monotonic())+1]; proposed=PersonalPublication.proposed
+
+            def prepare(owner, *args, **kwargs):
+                self.assertIsNotNone(f.clock()['open'])
+                at[0]+=2
+                return proposed(owner, *args, **kwargs)
+
+            # Model two seconds of preparation independently of fixture host load.
+            with patch('time.monotonic',side_effect=lambda:at[0]), patch.object(PersonalPublication,'proposed',prepare):
+                published,code=f.invoke(proposal['approval'])
         self.assertEqual((code,published['status']),(0,'PUBLISHED_UNACCEPTED'),published)
         pub=f.reopen(); self.assertEqual(f.c.workers.records(),workers); self.assertEqual(f.c.revision(),sha)
         self.assertEqual(value(f.personal.feature,'rev-parse','HEAD^{tree}'),tree)
@@ -174,7 +183,7 @@ class PublicationConsentTests(unittest.TestCase):
         self.assertLessEqual(action['effect']['clock']['limit_ms'],pub.service.limits.operation_timeout_seconds*1000)
         clock=f.clock()
         self.assertEqual(clock['allowance_ms'],parked['allowance_ms'])
-        self.assertGreater(clock['charged_ms'],before['charged_ms'])
+        self.assertEqual(clock['charged_ms'],before['charged_ms']+2000)
         self.assertLess(clock['charged_ms'],parked['allowance_ms'])
         self.assertIsNone(clock['open'])
         self.assertEqual(sum(kind=='ref' for kind,_ in f.http.server.mutations),1)
