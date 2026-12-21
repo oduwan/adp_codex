@@ -1060,12 +1060,21 @@ class PersonalWorkers:
         require(source_seal(workspace) == predecessor["result_source"] and admin_seal(workspace) == predecessor["result_admin"],
                 "Retained partial output changed; never overwrite user edits")
 
-    def execute(self, purpose, context, workspace, *, deadline=None, execution=None, _dispatch_fence=None):
+    def execute(self, purpose, context, workspace, *, deadline=None, execution=None, _dispatch_fence=None,
+                _dispatch_window=None):
         try:
+            from .runtime_limits import check_consent_window
             self.c.live()
             require(purpose in ROLES and type(self.c.runtime) is CodexExecRuntime, "Unsupported personal worker/runtime")
-            require(_dispatch_fence is None or purpose == 'product' and execution is not None and self.c.recoverable(),
-                    'Product recovery dispatch needs its original attempt')
+            require((_dispatch_fence is None) == (_dispatch_window is None)
+                    and (_dispatch_fence is None or purpose == 'product' and execution is not None and self.c.recoverable()),
+                    'Product dispatch needs its exact operation permit')
+
+            def window_at_use(boundary):
+                now = self.c.clock()
+                check_consent_window(self.c.personal.plan["window"], now, boundary="worker_grant_" + boundary)
+                if _dispatch_window is not None:
+                    check_consent_window(_dispatch_window, now, boundary="review_" + boundary)
             message = prompt(purpose, context)
             if len(message.encode()) > 32768:
                 raise PersonalBlocked("REQUIRED_CONTEXT_EXCEEDS_WORKER_BOUND", "Narrow the actual task or explicitly required references within the original context allowance; do not truncate requirements or raise the bound.")
@@ -1141,6 +1150,8 @@ class PersonalWorkers:
                         "predecessor": predecessor["request"]["id"] if predecessor else None, "dispatch_clock": None, "facts": None, "checkpoint": None}
                 if _dispatch_fence is not None:
                     _dispatch_fence(row)
+                if recoverable:
+                    window_at_use("allocation")
                 self.save(row)  # Count the request before M1/M2 allocation or launch.
                 if execution is not None:
                     self.c.product.bind_review_execution(execution, row)
@@ -1148,6 +1159,8 @@ class PersonalWorkers:
             require(request.workspace == str(workspace) and request.generation == self.c.memory.observation()["state"]["generation"],
                     "Worker workspace/generation changed")
             if row["phase"] == "SEED":
+                if "attempt" in row:
+                    window_at_use("allocation")
                 observed = self.c.memory.observation()
                 existing = [(identifier, a) for identifier, a in observed["tasks"][key(self.c.task_id)]["assignments"].items()
                             if a["worker"] == "worker:" + request.id]
@@ -1229,13 +1242,23 @@ class PersonalWorkers:
                 if _dispatch_fence is not None:
                     try:
                         _dispatch_fence(row)
+                        require(source_seal(workspace) == row["source"] and admin_seal(workspace) == row["admin"],
+                                "Product source or containment changed during native preparation")
                     except ADPError as error:
                         self.settle_dispatch_refusal(row, error)
                         raise
                 row["phase"] = "SUBMITTED"
                 self.save(row)
-                actual = (self.c.runtime.dispatch(request, dispatch_clock=row["attempt"]["dispatch_clock"], prepared=prepared, owned_paths=owned_paths)
-                    if "attempt" in row else self.c.runtime.dispatch(request))
+                try:
+                    actual = (self.c.runtime.dispatch(request, dispatch_clock=row["attempt"]["dispatch_clock"],
+                        prepared=prepared, owned_paths=owned_paths, _launch_fence=lambda: window_at_use("launch"))
+                        if "attempt" in row else self.c.runtime.dispatch(request))
+                except ADPError as error:
+                    if "attempt" in row:
+                        stopped = self.c.runtime.observe(request.id)
+                        if stopped.status == RuntimeStatus.NOT_STARTED and stopped.stopped is True:
+                            self.settle_dispatch_refusal(row, error)
+                    raise
             if actual.status == RuntimeStatus.RUNNING:
                 actual = self.c.runtime.wait(request.id)
             if "attempt" in row and (actual.status != RuntimeStatus.COMPLETED or actual.stopped is not True):

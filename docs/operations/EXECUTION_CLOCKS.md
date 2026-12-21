@@ -112,10 +112,30 @@ If the failed executor invalidates its M1 observation, a cold existing coordinat
 qualifies factual settlement under the same held invocation lease. The revoked
 cache is not revived; no unlocked gap can replace another foreground decision.
 
-The prospective path requires an already admitted Task/clock. Initial setup
-before that boundary and legacy `pc1` continuations keep their existing strict
-expiry semantics; broader setup/lifecycle composition remains separately owned.
-Original enrollment, grants, receipts, budgets and outcomes are never rewritten.
+Ordinary continuation requires an admitted Task/clock. A recoverable NEXT
+successor can preview its separate first RUN after the setup window has elapsed.
+The preview binds the attached enrollment, owner, source and RUN operands.
+Applying the exact answer starts bounded preparation on the original child
+allowance and validates current access, selected Issue, base and governance
+before recording a current machine grant. NEXT setup itself creates zero tasks
+and dispatches zero Workers. Failed RUN preparation charges its actual active
+time. A cold retry needs the same decision on the existing clock. The ordinary
+initial enrollment path and legacy `pc1` approvals retain their original windows.
+
+Product REVIEW checks its exact current permit before Worker allocation, after
+native preparation, and at native launch. An expired unallocated REVIEW records
+the interruption without consuming an assignment or ordinal. Positive
+nonlaunch after allocation retains the ordinal and incomplete assignment,
+closes the reservation and costs no reviewer role. A later valid approval can
+select the existing eligible successor. An unresolved stop still fences
+successors. The prior accounted UNKNOWN remains the exact subject of any
+explicit reassessment.
+
+An accepted REPORT can use its unchanged durable answer after the enclosing
+prospective machine window expires. The exact acceptance, target, owner and
+credential supply the current REPORT checks. The invocation-local permit
+covers that REPORT only and leaves the broader grant and cumulative task
+allowance intact. Historical timed REPORT approvals retain their deadlines.
 
 ## Explicit local operator reset (#151)
 

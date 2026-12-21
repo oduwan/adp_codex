@@ -186,10 +186,11 @@ class PersonalCoordinator:
                         "directory": str(self.personal.directory), "approval": self.personal.intent["approval"]},
                     "Personal consent changed or expired", phase="ADMISSION", invariant="PRIVATE_INTENT")
             now = self.clock()  # Original late time predicate, after authentic operands.
-            causal_require(p["window"]["issued_at"] <= now < p["window"]["expires_at"], "Personal consent changed or expired",
-                    reason="CONSENT_EXPIRED" if now >= p["window"]["expires_at"] else "AUTHORIZATION_UNVERIFIED",
+            window = self.execution_window()
+            causal_require(window["issued_at"] <= now < window["expires_at"], "Personal consent changed or expired",
+                    reason="CONSENT_EXPIRED" if now >= window["expires_at"] else "AUTHORIZATION_UNVERIFIED",
                     phase="ADMISSION", clock="CONSENT_UTC", invariant="CONSENT_VALIDITY",
-                    expires_at_utc=p["window"]["expires_at"])
+                    expires_at_utc=window["expires_at"])
         observed = self.memory.observation()
         if not self.episode:
             require(observed["state"]["execution"].get("personal_grant") == self.personal.grant,
@@ -247,14 +248,17 @@ class PersonalCoordinator:
     def recoverable_local(self):
         return self.recoverable() and self.personal.plan['execution_semantics']['version'] in (2, 3)
 
-    def open_task_clock(self):
-        """One original cumulative interval, reused across nested owners."""
+    def admit_task_clock(self):
         require(self.recoverable(), "Explicit prospective active-task contract required")
         task = self.memory.observation()["tasks"][key(self.task_id)]
         if "execution_clock" not in task:
             operands = {"allowance_ms": self.personal.plan["execution_semantics"]["task_ms"]}
             self.guard.task_clock(self.task_id, "admit", operands, self.authority.task_clock("admit", operands))
-        clock = self.memory.observation()["tasks"][key(self.task_id)]["execution_clock"]
+        return self.memory.observation()["tasks"][key(self.task_id)]["execution_clock"]
+
+    def open_task_clock(self):
+        """One original cumulative interval, reused across nested owners."""
+        clock = self.admit_task_clock()
         require(clock["waiting"] is None, "Resume the exact pending material decision before active work")
         from .runtime_limits import clock_domain
         if clock["open"] is not None and clock["open"]["domain"] != clock_domain():
@@ -371,7 +375,15 @@ class PersonalCoordinator:
 
     def seconds_left(self):
         self.live()
-        return self.personal.plan["window"]["expires_at"] - self.clock()
+        return self.execution_window()["expires_at"] - self.clock()
+
+    def execution_window(self):
+        report = getattr(self, "product", None)
+        if callable(getattr(report, "accepted_result", None)):
+            window = report.admitted_window()
+            if window is not None:
+                return window
+        return self.personal.plan["window"]
 
     def record(self):
         row = read_private(self.path, optional=True)
@@ -2242,9 +2254,15 @@ class PersonalCoordinator:
             and row['coordination'] is not None and row['coordination']['label'].startswith('checks:')
             and row['coordination']['check_state'] in ('SUBMITTED','RETURNED'))
 
-    def invocation(self, operation="run", *, replan_code=None, resolve_development=None, _decision=None):
+    def invocation(self, operation="run", *, replan_code=None, resolve_development=None, _decision=None, _initial=False):
         require(operation in ("run", "resume", "handoff", "cancel", "supersede"), "Unsupported personal invocation")
-        if _decision is not None:
+        if _initial:
+            require(operation == "run" and _decision is None and not replan_code and not resolve_development,
+                    "Initial NEXT-backed approval belongs to RUN")
+            from .personal_continuation import next_run_state
+            state = next_run_state(self)
+            require(state is not None, "Original unstarted NEXT successor required")
+        elif _decision is not None:
             require(self.recoverable() and operation in ("run", "resume") and _decision.startswith("pc2."),
                     "Durable invocation requires the original prospective consent")
             self.factual()  # Material observation, never an expired dispatch grant.
@@ -2273,6 +2291,12 @@ class PersonalCoordinator:
             view.pop("checkpoint")
             view.pop("expires_at")
             view.update(continuation=_decision, owner=digest(state["state"]["owner"]))
+        elif _initial:
+            view.pop("checkpoint")
+            view.pop("expires_at")
+            window = self.personal.admission_plan["window"]
+            view.update(journal=digest(None), owner=digest(state["state"]["owner"]),
+                seconds=window["expires_at"] - window["issued_at"], admission="NEXT")
         if replan_code is not None:
             require(operation in ("run", "resume"), "Code replan only belongs to a local execution invocation")
             view["replan_code"] = self.code_replan(replan_code)

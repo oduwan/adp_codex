@@ -348,6 +348,7 @@ class PersonalClockWaitTests(unittest.TestCase):
         self.assertGreater(self.clock()['last']['elapsed_ms'], original['recovery_ms'])
 
     def test_executor_revalidation_refusal_parks_same_decision_for_supported_retry(self):
+        """A stopped executor refusal retains its exact RUN choice through cold retry."""
         known = self.retained_work()
         workers = deepcopy(self.c.workers.records())
         consent = self.propose()
@@ -368,8 +369,12 @@ class PersonalClockWaitTests(unittest.TestCase):
         self.assertIsNone(self.clock()['open'])
         self.assertEqual(failed['elapsed_ms'], 2000)
         self.assertEqual(self.clock()['charged_ms'], known + 2000)
-        self.assertEqual(self.clock()['waiting']['decision'], execution.removeprefix('personal-run:'))
+        self.assertIsNone(self.clock()['waiting'])
+        self.assertEqual(failed['decision']['decision'], execution.removeprefix('personal-run:'))
+        self.assertEqual(failed['decision']['choice'], {'seconds': 300, 'github_ci': False, 'operation': 'resume'})
         self.at += 20000; self.f.now += 20000
+        self.reopen()
+        self.assertEqual(self.clock()['last'], failed)
         with patch.object(self.runtime, 'dispatch', wraps=self.runtime.dispatch) as dispatch:
             result, code = self.command('resume', '--reviewed', execution, '--authorize-execution')
         self.assertEqual((code, result['status']), (0, 'LOCAL_DRAFT_CODE_REVIEWED'), result)

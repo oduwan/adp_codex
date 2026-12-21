@@ -33,7 +33,8 @@ from .policy import PolicyProvider
 from .policy_types import Authorization, Effect, Operation, Permission, Plan, Protection, Qualifications, RepositorySnapshot, Request, Rules, SourceClaim, SourceKind, Task
 from .schema import encode, fields, key, require
 from .storage import atomic
-from .runtime_limits import (check_observation, BudgetRefusal, bind_consent, causal_details, consent_limits, measured, network_operation, reached,
+from .runtime_limits import (authorize_consent_window, check_consent_window, check_observation, BudgetRefusal,
+    bind_consent, causal_details, consent_limits, measured, network_operation, reached,
     authorization_require, authorization_phase, retain_transport_hazard)
 from .github_rules import PLAN_ASSENT
 from .personal_rules import enrollment_rules
@@ -555,9 +556,9 @@ class PersonalPublication:
                 self.guard._task_remaining(task,require_active=True)) / 1000
             budget.tighten(seconds=remaining)
         window = self.window(row)
-        authorization_require(('lineage' in active or active["started"] <= now < active["deadline"])
-                and window["issued_at"] <= now < window["expires_at"],
-                "Publication consent or permit expired", "CONSENT_VALIDITY", clock="CONSENT_UTC")
+        authorize_consent_window(window, now, "publication_write")
+        authorization_require('lineage' in active or active["started"] <= now < active["deadline"],
+                "Publication permit expired", "CONSENT_VALIDITY", clock="CONSENT_UTC")
         budget.check()
         return True
 
@@ -999,6 +1000,7 @@ class PersonalPublication:
                         action = self.journal.declare_effect(row['action_id'], action, self.guard, self.c.task_id,
                             row['requirement'], digest({'personal-publication':row['view']}),
                             typed(Action,row['reservation']['action']), predecessor=predecessor)
+                    check_consent_window(self.window(row), self.clock(), boundary="publication_allocation")
                     permit = self.journal.reserve_effect(row['action_id'], self.guard, self.attempt_proof)
                     row = self.record();row['reservation']['permit'] = data(permit);self.save(row)
                 provider, plan, authorization = self.provider(permit)

@@ -79,7 +79,7 @@ class PersonalAuthority:
         body = {"schema_version": 1, "purpose": purpose, "subject": subject, "kind": kind,
             "payload": payload, "principal": principal, "approval": self.c.personal.intent["approval"],
             "generation": observed["state"]["generation"],
-            "expires_at": self.c.personal.plan["window"]["expires_at"]}
+            "expires_at": self.c.execution_window()["expires_at"]}
         if not self.c.episode and self.c.personal.grant is not None:
             from .personal_continuation import identity
             body["grant"] = identity(self.c.personal)
@@ -142,7 +142,7 @@ class PersonalAuthority:
         if not self.c.episode:
             from .personal_continuation import identity
             current = identity(self.c.personal) if self.c.personal.grant is not None else None
-            if body.get("grant") == current and self.c.clock() < body["expires_at"] == self.c.personal.plan["window"]["expires_at"]:
+            if body.get("grant") == current and self.c.clock() < body["expires_at"] == self.c.execution_window()["expires_at"]:
                 return True
             if body["kind"] == "progress":
                 row = self.c.worker(body["payload"]["request_id"])

@@ -530,7 +530,94 @@ def execution_preview(c, operation, *, _lease=None):
         return view, token
 
 
-def machine_admission(c, subject, bound, *, current_decision=False):
+def next_run_state(c):
+    """Authenticate an attached, still unstarted recoverable NEXT successor."""
+    p = c.personal.admission_plan
+    if (not c.recoverable() or p['execution_semantics']['version'] != 3 or c.track is None
+            or c.track.link['parent'] is None):
+        return None
+    row = c.record()
+    if row is not None and (row['phase'] != 'SCOPE' or row['actions'] or row['coordination'] is not None
+            or row['original_review'] is not None or 'disposition' in row):
+        return None
+    observed = c.factual()
+    task = observed['tasks'].get(key(c.task_id))
+    if (task is not None and task['assignments'] or c.workers.records()
+            or observed['state']['execution']['actions']):
+        return None
+    c.track.require_attachment()
+    require(c.personal.intent['phase'] == 'ENROLLED' and c.track.next_record() is None,
+            "Original NEXT attachment is incomplete or superseded")
+    require(p['window']['issued_at'] <= c.clock(), "Original NEXT setup is not yet valid")
+    c.check_administration(row)
+    if row is not None:
+        require(row['revision'] == p['checkout']['head'] and row['contract'] == c.personal.intent['original'],
+                "Initial NEXT RUN material changed")
+    return observed
+
+
+def next_run_preview(c):
+    from .execution_memory import invocation_lock
+    with invocation_lock(c.memory.control, memory=c.memory):
+        view, token = c.invocation("run", _initial=True)
+        task = c.memory.observation()["tasks"].get(key(c.task_id))
+        if task is not None and "execution_clock" in task:
+            c.preparation_ms(task["execution_clock"])
+        return view, token
+
+
+def next_run_decision(c, *, reviewed=None):
+    observed = next_run_state(c)
+    if observed is None:
+        return False
+    _, token = c.invocation("run", _initial=True)
+    if reviewed is not None:
+        return token == reviewed
+    if c.personal.grant is None:
+        return True
+    clock = observed["tasks"][key(c.task_id)]["execution_clock"]
+    witness = clock["waiting"] or (clock["open"] or clock["last"] or {}).get("decision")
+    return witness is not None and witness["decision"] == token.removeprefix("personal-run:")
+
+
+def next_run(c, *, reviewed, authorized):
+    """Admit the separate first RUN into the ordinary clock and grant owners."""
+    from .execution_memory import invocation_lock
+    from .personal_ci import github_ci_required
+    from .runtime_limits import attempt_remaining
+    require(authorized is True, "Explicit ordinary execution approval required")
+    with invocation_lock(c.memory.control, memory=c.memory) as lease, c.task_clock_boundary(lease):
+        view, token = c.invocation("run", _initial=True)
+        require(reviewed == token, "Initial RUN material changed")
+        choice = {"operation": "run", "seconds": view["seconds"], "github_ci": github_ci_required(c.personal.admission_plan)}
+        decision = token.removeprefix("personal-run:")
+        c.initialize_run(_factual=True)
+        clock = c.admit_task_clock()
+        unopened = clock["sequence"] == 0 and clock["open"] is clock["last"] is clock["waiting"] is None
+        if unopened:
+            require(c.personal.grant is None, "Initial RUN preparation already changed")
+            clock = _park(c, decision, choice)
+        witness = clock["waiting"] or (clock["open"] or clock["last"] or {}).get("decision")
+        require(witness is not None and witness.get("choice") == choice,
+                "Original first RUN choice changed")
+        bound = _revalidate(c, decision, choice)
+        preparation = c.memory.observation()["tasks"][key(c.task_id)]["execution_clock"]["open"]["id"]
+        try:
+            _, subject = _subject(c, _fence=False)
+            require(c.invocation("run", _initial=True)[1] == reviewed, "Initial RUN material changed during admission")
+            machine_admission(c, subject, bound, initial=choice)
+            c.track.personal = c.personal
+            _, machine_token = c.invocation("run")
+            attempt_remaining(bound)
+            from .discovery_schema import work_contract
+            work = work_contract(c.contract_issue(), **c.personal.plan["contract_policy"])
+            return c.run(reviewed=machine_token, authorized=True, operation="run", _lease=lease, _work=work)
+        except (ADPError, OSError):
+            _park_refusal(c, decision, choice, _lease=lease, _preparation=preparation)
+            raise
+
+
+def machine_admission(c, subject, bound, *, current_decision=False, initial=None):
     """Existing grant projection after a verified answer; no allowance renewal."""
     from .personal_storage import load_state
     from .runtime_limits import attempt_remaining
@@ -539,9 +626,21 @@ def machine_admission(c, subject, bound, *, current_decision=False):
         head, state, tasks = c.memory._start()
         clock = tasks[key(c.task_id)]['execution_clock']
         c.guard._task_remaining(tasks[key(c.task_id)], require_active=True)
-        _, original = c.memory._read_ref(grant['checkpoint'])
-        admitted = original[key(c.task_id)].get('execution_clock', {}).get('open')
-        if admitted is None or admitted['id'] != clock['open']['id']:
+        if grant is None:
+            require(initial is not None and c.personal.grant is None, "Original prospective consent required")
+            now = c.clock()
+            refreshed = {"task": c.task_id, "setup": c.personal.intent["approval"], "previous": identity(c.personal),
+                "checkpoint": head, "generation": state["generation"], "issued_at": now,
+                "expires_at": now + initial["seconds"], "nonce": secrets.token_hex(16),
+                "ci": initial["github_ci"], "selection": selection(c.personal), "subject": {**subject, "checkpoint": head}}
+            refreshed["approval"] = decision_token(refreshed)
+            validate(refreshed)
+            state["execution"]["personal_grant"] = refreshed
+            c.memory._checkpoint(head, state, tasks, _fence=lambda: attempt_remaining(bound))
+        else:
+            _, original = c.memory._read_ref(grant['checkpoint'])
+            admitted = original[key(c.task_id)].get('execution_clock', {}).get('open')
+        if grant is not None and (admitted is None or admitted['id'] != clock['open']['id']):
             now = c.clock()
             refreshed = {**grant, 'checkpoint': head, 'subject': {**subject, 'checkpoint': head},
                 'issued_at': now, 'expires_at': now + grant['expires_at'] - grant['issued_at'],
@@ -554,7 +653,7 @@ def machine_admission(c, subject, bound, *, current_decision=False):
             validate(refreshed)
             state['execution']['personal_grant'] = refreshed
             c.memory._checkpoint(head, state, tasks, _fence=lambda: attempt_remaining(bound))
-        else:
+        elif grant is not None:
             require({k:v for k,v in grant['subject'].items() if k != 'checkpoint'} ==
                     {k:v for k,v in subject.items() if k != 'checkpoint'}, 'Admitted machine subject changed')
     c.personal = load_state(c.personal.directory)

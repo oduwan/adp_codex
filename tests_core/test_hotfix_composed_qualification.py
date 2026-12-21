@@ -404,6 +404,127 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
     def test_composed_review_time_exhaustion_preserves_attempt_for_explicit_recovery(self):
         self.recover_first_review(expire_recovery=False)
 
+    def test_fresh_composed_review_expiry_precedes_seed_allocation(self):
+        """Exact REVIEW expiry while the outer grant is live allocates no Worker."""
+        self.fresh_review_expiry(reassess=False, after_preparation=False)
+
+    def test_fresh_composed_review_expiry_settles_after_native_preparation(self):
+        """A consumed REVIEW ordinal is settled as nonlaunch before a native start."""
+        self.fresh_review_expiry(reassess=False, after_preparation=True)
+
+    def test_fresh_explicit_reassessment_expiry_precedes_seed_allocation(self):
+        """Selecting the exact accounted UNKNOWN still requires a current permit to allocate."""
+        self.fresh_review_expiry(reassess=True, after_preparation=False)
+
+    def test_fresh_explicit_reassessment_expiry_settles_after_native_preparation(self):
+        """Expiry after preparation retains the original UNKNOWN and permits one linked successor."""
+        self.fresh_review_expiry(reassess=True, after_preparation=True)
+
+    def fresh_review_expiry(self, *, reassess, after_preparation):
+        f = self.f
+        if reassess:
+            marker = "print(json.dumps({'type':'item.completed'"
+            script = f.command.read_text()
+            self.assertEqual(script.count(marker), 1)
+            f.command.write_text(script.replace(marker,
+                "if purpose=='product' and 'reassessment' not in context:"
+                "result.update(approved=False,outcome='UNKNOWN',criteria=[])\n" + marker))
+        self.published_pr()
+        if reassess:
+            options = ('--for-operation', 'review')
+            preview, apply = 'product-preview', 'product-resume'
+            initial = self.ok(preview, *options, status='ADVANCE_PROPOSED')
+            self.ok(apply, *options, '--reviewed', initial['approval'], '--authorize-execution', status='UNKNOWN')
+            self.reopen()
+            prior = self.ok('product-status', status='PR_DRAFT')['result']['product_review']
+            self.assertEqual((prior['accounting'], prior['verdict']['outcome']), ('ACCOUNTED', 'UNKNOWN'))
+            options += ('--reassess-review', prior['request_id'])
+        else:
+            options = ('--allow-operation', 'REVIEW', '--stop-after', 'REVIEW')
+            preview, apply = 'advance-preview', 'advance'
+        proposal = self.ok(preview, *options, status='ADVANCE_PROPOSED')
+        self.reopen()
+        workers = deepcopy(f.c.workers.records())
+        prior_review = f.product.record()['review']
+        previous_journal = deepcopy(f.product.record()['execution'])
+        assignments = deepcopy(f.c.memory.observation()['tasks'][key(f.c.task_id)]['assignments'])
+        launches, roles = len(f.requests), f.c.workers.role_usage()
+        effects = deepcopy((f.http.effects, f.http.server.mutations))
+        execute, prepare = PersonalWorkers.execute, CodexExecRuntime.prepare_dispatch
+
+        def expire(owner):
+            entry = owner.record()['execution'][-1]
+            self.assertEqual(entry['view']['expires_at'] - f.now, 300)
+            f.now = entry['view']['expires_at']
+            self.assertEqual(owner.personal.plan['window']['expires_at'] - f.now, 3300)
+
+        def before_seed(owner, purpose, workspace_context, workspace, **kwargs):
+            self.assertEqual(purpose, 'product')
+            expire(owner.c.product)
+            return execute(owner, purpose, workspace_context, workspace, **kwargs)
+
+        def after_prepare(runtime, request, bound, **kwargs):
+            capability = prepare(runtime, request, bound, **kwargs)
+            self.assertIsNotNone(capability)
+            owner = next(o for o in reversed(self.owners) if isinstance(o, PersonalProduct))
+            expire(owner)
+            return capability
+
+        args = ('--reviewed', proposal['approval'], '--authorize-execution')
+        if reassess:
+            for selection in ((), ('--reassess-review', '0' * 64)):
+                denied, code = self.command(apply, *options[:2], *selection, *args)
+                self.assertEqual((code, denied['status']), (4, 'BLOCKED'), denied)
+            self.reopen()
+            self.assertEqual((f.c.workers.records(), f.product.record()['execution']), (workers, previous_journal))
+        fault = (patch.object(CodexExecRuntime, 'prepare_dispatch', after_prepare) if after_preparation
+            else patch.object(PersonalWorkers, 'execute', before_seed))
+        with fault:
+            refused, code = self.command(apply, *options, *args)
+        self.assertEqual((code, refused['blockers'][0]['code']), (4, 'CONSENT_EXPIRED'), refused)
+        self.assertIn(0, [v['remaining_seconds'] for v in refused['runtime_diagnostics']['permit_checks'].values()])
+        self.reopen()
+        record = f.product.record()
+        self.assertEqual((record['execution'][:-1], record['review']), (previous_journal, prior_review))
+        self.assertEqual(len(f.requests), launches)
+        self.assertEqual(f.c.workers.role_usage(), roles)
+        self.assertEqual((f.http.effects, f.http.server.mutations), effects)
+        self.assertIsNone(self.clock()['open'])
+        self.assertTrue(f.c.quiescent())
+        current = f.c.memory.observation()['tasks'][key(f.c.task_id)]['assignments']
+        if after_preparation:
+            failed, = [w for w in f.c.workers.records() if w not in workers]
+            self.assert_review_nonlaunch(failed, ordinal=1)
+            rid = failed['request']['id']
+            self.assertTrue(all(not (f.runtime.directory / (rid + '.' + stage + '.json')).exists()
+                for stage in ('start', 'stop')))
+            self.assertEqual({k: a for k, a in current.items() if k != failed['assignment']['assignment_id']}, assignments)
+            recovery_options = ('--for-operation', 'review')
+            if reassess:
+                recovery_options += ('--reassess-review', prior_review)
+            recovery = self.ok('product-preview', *recovery_options, status='ADVANCE_PROPOSED')
+            self.assertEqual(recovery['result']['product_recovery']['request_id'], rid)
+            recovery_args = (*recovery_options, '--reviewed', recovery['approval'], '--authorize-execution')
+            self.reopen()
+            self.ok('product-resume', *recovery_args, status='PRODUCT_REVIEWED')
+            self.reopen()
+            successor, = [w for w in f.c.workers.records() if w['attempt']['predecessor'] == rid]
+            self.assertEqual(successor['attempt']['logical_step'], failed['attempt']['logical_step'])
+            self.assertEqual((successor['phase'], successor['attempt']['facts']['stop']), ('ACCOUNTED', 'STOPPED'))
+            self.assertEqual((len(f.requests), f.c.workers.role_usage()['code_reviewers']),
+                (launches + 1, roles['code_reviewers'] + 1))
+            self.assertEqual(f.product.record()['execution'][:-1], previous_journal)
+            self.assertCountEqual(f.c.workers.records(), [*workers, failed, successor])
+            _, code = self.command('product-resume', *recovery_args)
+            self.assertEqual(code, 4)
+            self.assertEqual(len(f.requests), launches + 1)
+            self.assertEqual((f.http.effects, f.http.server.mutations), effects)
+        else:
+            self.assertEqual(record['execution'][-1]['phase'], 'INTERRUPTED')
+            self.assertEqual(record['execution'][-1]['reservation'], None)
+            self.assertEqual(f.c.workers.records(), workers)
+            self.assertEqual(current, assignments)
+
     def test_first_review_recovery_fences_expiry_before_and_after_allocation(self):
         self.recover_first_review(expire_recovery=True)
 

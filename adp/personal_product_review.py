@@ -823,7 +823,7 @@ class ProductCoordinator(PersonalCoordinator):
                 and safety.approval == safety.guard.baseline == self.guard._baseline(requirement, state, task, item),
                 "Current original M1/M2 canonical approval required")
 
-    def resume_product_review(self, entry, *, _dispatch_fence=None):
+    def resume_product_review(self, entry, *, _dispatch_fence=None, _dispatch_window=None):
         if self.recoverable() and entry['reservation'] is not None:
             # The physical owner reconciles the original attempt and admits
             # an eligible successor. Its expired request watchdog is never
@@ -851,8 +851,12 @@ class ProductCoordinator(PersonalCoordinator):
             context = self.product.review_context(_worker=worker)
             require(context == worker['context'] and context.get('reassessment') == view.get('reassessment'),
                 'Original Product review context/selection changed')
+            if _dispatch_fence is None and self.personal.plan['execution_semantics']['version'] == 3:
+                _dispatch_fence = lambda selected: self.product.review_dispatch_fence(entry, selected, original=worker)
+                _dispatch_window = view
             return self.workers.execute('product',context,self.personal.feature,
-                **({'_dispatch_fence': _dispatch_fence} if _dispatch_fence is not None else {}),
+                **({'_dispatch_fence': _dispatch_fence, '_dispatch_window': _dispatch_window}
+                    if _dispatch_fence is not None else {}),
                 **({'execution':entry['approval']} if not self.episode else {}))
         requirement = self.requirement("product")
         state, task, item = self.guard._snapshot(self.task_id, requirement)

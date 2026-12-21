@@ -468,13 +468,14 @@ CAUSAL_CLOCKS = frozenset({"OPERATION_MONOTONIC", "TASK_ACTIVE", "ATTEMPT_MONOTO
 
 class AuthorizationPredicate(ADPError):
     """One fixed synchronous predicate; the HTTP owner proves nonlaunch separately."""
-    def __init__(self, message, invariant, *, clock="NONE", phase="WRITE_AUTHORIZATION"):
+    def __init__(self, message, invariant, *, clock="NONE", phase="WRITE_AUTHORIZATION", expires_at_utc=None):
         require_label = invariant in AUTHORIZATION_INVARIANTS and clock in CAUSAL_CLOCKS and phase in CAUSAL_PHASES
         if not require_label:raise ValueError("Unsupported authorization classification")
         super().__init__(message)
-        self.reason = "AUTHORIZATION_UNVERIFIED"
+        self.reason = "AUTHORIZATION_UNVERIFIED" if expires_at_utc is None else "CONSENT_EXPIRED"
         self.boundary = request_boundary()
-        self.causal = (("reason", self.reason), ("invariant", invariant), ("phase", phase), ("causal_clock", clock))
+        self.causal = (("reason", self.reason), ("invariant", invariant), ("phase", phase), ("causal_clock", clock),
+                       ("expires_at_utc", expires_at_utc))
 
 
 def causal_require(condition, message, *, reason="AUTHORIZATION_UNVERIFIED", phase="PROOF", clock="NONE",
@@ -1094,7 +1095,7 @@ def capture_measurements():
     """
     capture = {"rows": deque(maxlen=64), "dropped": 0, "errors": 0, "accounting_errors": 0,
         "started": time.monotonic(), "accounting": RequestAccounting(), "roots_started": 0,
-        "adapter_reads": deque(maxlen=_EVIDENCE_TAIL)}
+        "adapter_reads": deque(maxlen=_EVIDENCE_TAIL), "permit_checks": {}}
     token = _MEASUREMENTS.set(capture)
     try:
         yield capture
@@ -1279,6 +1280,34 @@ def bind_consent(view, now=None):
             _refuse(current, "CONSENT_EXPIRED", "Original runtime allowance is expired", expires_at_utc=view["expires_at"])
         current.tighten(profile, view["expires_at"] - now if now is not None else None)
     return profile
+
+
+def observe_consent_window(window, now, boundary):
+    capture = _MEASUREMENTS.get()
+    if capture is not None:
+        capture["permit_checks"][boundary] = {
+            "age_seconds": min(10**12, max(-10**12, now - window["issued_at"])),
+            "remaining_seconds": min(10**12, max(-10**12, window["expires_at"] - now)),
+        }
+
+
+def check_consent_window(window, now, *, boundary, phase="ADMISSION"):
+    """Check a UTC permit without replacing any running watchdog."""
+    issued, expires = window["issued_at"], window["expires_at"]
+    observe_consent_window(window, now, boundary)
+    causal_require(issued <= now < expires, "Current technical permit is outside its validity interval",
+        reason="CONSENT_EXPIRED" if now >= expires else "AUTHORIZATION_UNVERIFIED",
+        phase=phase, clock="CONSENT_UTC", invariant="CONSENT_VALIDITY", expires_at_utc=expires)
+
+
+def authorize_consent_window(window, now, boundary):
+    """A completed synchronous final predicate allows native nonlaunch proof."""
+    observe_consent_window(window, now, boundary)
+    if now >= window["expires_at"]:
+        raise AuthorizationPredicate("Technical permit expired before write", "CONSENT_VALIDITY",
+            clock="CONSENT_UTC", expires_at_utc=window["expires_at"])
+    authorization_require(window["issued_at"] <= now, "Technical permit is not yet valid",
+        "CONSENT_VALIDITY", clock="CONSENT_UTC")
 
 
 @contextmanager

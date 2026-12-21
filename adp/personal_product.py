@@ -40,7 +40,8 @@ from .project_validation_github import GitHubEvidenceSource
 from .project_validation_types import EvidenceGate, EvidencePolicy, Phase, PullIdentity, RequiredCheck
 from .schema import encode, fields, key, require, string
 from .storage import atomic
-from .runtime_limits import check_observation, BudgetRefusal, bind_consent, consent_limits, consent_scope, current_budget, measured, network_operation, reached
+from .runtime_limits import (authorize_consent_window, check_consent_window, check_observation, BudgetRefusal,
+    bind_consent, causal_details, consent_limits, consent_scope, current_budget, measured, network_operation, reached)
 
 TOKEN = re.compile(r"product[12]\.([0-9]{1,12})\.([0-9]{1,12})\.([0-9a-f]{32})\.([0-9a-f]{64})\Z")
 DECISION = re.compile(r"product3\.[0-9a-f]{64}\Z")
@@ -117,8 +118,12 @@ class PersonalProduct:
             for check in execution["checks"]:
                 typed(RequiredCheck, check)
             if execution["phase"] == "INTERRUPTED":
-                worker = c.worker(execution["reservation"]["request_id"])
-                require(execution["result"] == PersonalProduct.nonexecution_result(c, worker, execution, row),
+                if execution["reservation"] is None:
+                    expected = PersonalProduct.unallocated_review_result(execution)
+                else:
+                    worker = c.worker(execution["reservation"]["request_id"])
+                    expected = PersonalProduct.nonexecution_result(c, worker, execution, row)
+                require(execution["result"] == expected,
                         "Retained interrupted execution differs")
         for publication in row["publications"]:
             fields(publication, "revision action legacy")
@@ -235,17 +240,15 @@ class PersonalProduct:
                     and view['issued_at'] <= self.clock() < view['expires_at'], 'Product recovery proposal changed or expired')
 
             reassessment = view.get('reassessment')
-            predecessor = self.c.worker(subject['request_id']) if reassessment is not None else None
+            predecessor = self.c.worker(subject['request_id'])
 
             def dispatch_fence(worker):
-                from .runtime_limits import causal_require
                 observed = self.c.live()
-                now = self.clock()
-                causal_require(view['issued_at'] <= now < view['expires_at'], 'Current Product recovery consent expired',
-                    reason='CONSENT_EXPIRED', phase='ADMISSION', clock='CONSENT_UTC', invariant='CONSENT_VALIDITY')
+                check_consent_window(view, self.clock(), boundary='review_' +
+                    ('allocation' if worker['phase'] == 'SEED' else 'dispatch'))
                 require(proposal['binding'] == self.transport.credential_binding, 'Current Product recovery credential changed')
-                if predecessor is None:
-                    return
+                if worker['phase'] == 'PREPARED' and github_ci_required(self.personal.plan):
+                    require(self.validation_binding() == view['validation'], 'Current Product recovery CI binding changed')
                 attempt = worker['attempt']
                 require(worker['purpose'] == 'product' and worker['phase'] in ('SEED', 'PREPARED')
                         and worker['requirement'] == predecessor['requirement']
@@ -254,7 +257,7 @@ class PersonalProduct:
                         and worker['request']['generation'] == view['generation']
                         and attempt['predecessor'] == subject['request_id']
                         and attempt['logical_step'] == subject['logical_step'],
-                        'Current approval requires the exact Product reassessment successor')
+                        'Current approval requires the exact Product successor')
                 reservation = entry['reservation']
                 if worker['phase'] == 'PREPARED':
                     state, task = observed['state'], observed['tasks'][key(self.c.task_id)]
@@ -263,15 +266,57 @@ class PersonalProduct:
                     require(active['action']['hypothesis'] == 'worker:' + worker['request']['id']
                             and active['lineage'] == {'logical_step': subject['logical_step'],
                                 'predecessor': predecessor['permit']['token'], 'ordinal': subject['attempt'] + 1},
-                            'Current Product reassessment reservation changed')
+                            'Current Product successor reservation changed')
                     reservation = self.review_binding(worker)
                 retained = self.record(_observed=observed)
                 require(retained['execution'][-1] == {**entry, 'reservation': reservation}
-                        and retained['review'] == reassessment['request_id'],
-                        'Original Product reassessment approval or prior verdict changed')
+                        and (reassessment is None or retained['review'] == reassessment['request_id']),
+                        'Original Product approval or prior verdict changed')
 
             with consent_scope(view):
-                return self._execute_selected('REVIEW', entry, entry['approval'], _dispatch_fence=dispatch_fence)
+                return self._execute_selected('REVIEW', entry, entry['approval'],
+                    _dispatch_fence=dispatch_fence, _dispatch_window=view)
+
+    @staticmethod
+    def unallocated_review_result(entry):
+        require(entry['view']['operation'] == 'REVIEW' and entry['reservation'] is None and not entry['checks'],
+                'Only an unallocated REVIEW can retain this admission refusal')
+        return {'status': 'CONSENT_EXPIRED', 'execution_completion': 'INTERRUPTED',
+                'revision': entry['view']['revision'], 'accounting': 'NO_ATTEMPT_ALLOCATED'}
+
+    def review_dispatch_fence(self, entry, worker, *, original=None):
+        view = entry['view']
+        observed = self.c.live()
+        check_consent_window(view, self.clock(), boundary='review_' +
+            ('allocation' if worker['phase'] == 'SEED' else 'dispatch'))
+        row = self.record(_observed=observed)
+        retained = row['execution'][-1]
+        context, request = worker['context'], worker['request']
+        binding = self.review_binding(worker)
+        reassessment = view.get('reassessment')
+        if worker['phase'] == 'PREPARED' and github_ci_required(self.personal.plan):
+            require(self.validation_binding() == view['validation'], 'Current Product review CI binding changed')
+        before = entry['reservation']
+        allowed = (before, binding) if worker['phase'] == 'SEED' else (binding,)
+        if original is None:
+            require(worker['attempt']['predecessor'] is None, 'Fresh REVIEW cannot adopt a physical successor')
+        elif original['phase'] == 'SETTLED':
+            require(worker['attempt']['predecessor'] == original['request']['id']
+                    and worker['attempt']['logical_step'] == original['attempt']['logical_step']
+                    and context == original['context'], 'Original REVIEW successor changed')
+        else:
+            require(binding == before, 'Original prepared REVIEW request changed')
+        require(entry['phase'] == 'PREPARED' and retained == {**entry, 'reservation': retained['reservation']}
+                and retained['reservation'] in allowed
+                and entry['binding'] == self.transport.credential_binding
+                and view['setup'] == self.personal.intent['approval']
+                and view['revision'] == request['revision'] == self.c.revision()
+                and view['generation'] == request['generation'] == observed['state']['generation']
+                and view['pull'] == context['pull'] == row['pull']
+                and view['validation'] == context['validation_binding']
+                and reassessment == context.get('reassessment')
+                and (reassessment is None or row['review'] == reassessment['request_id']),
+                'Original Product review permit subject or selection changed')
 
     @staticmethod
     def save_record(c, row):
@@ -973,7 +1018,9 @@ class PersonalProduct:
             require(_CURRENT.get() is not None and _CURRENT.get()["c"] is self.c, "No active historical invocation")
         require(self.active is not None, "Exact operation consent required")
         view = self.window()
-        bind_consent(view, self.clock())
+        now = self.clock()
+        authorize_consent_window(view, now, "product_write")
+        bind_consent(view, now)
         require(type(self._writing) is tuple and len(self._writing) == 3
                 and self._writing[0] == self.active["action"], "Fresh one-use product dispatch required")
         identifier, expected, subject = self._writing
@@ -1013,8 +1060,9 @@ class PersonalProduct:
         if self.c.episode:
             self.c.episode_fence()
         now = self.clock()
-        require(item["mode"] in ("normal", "running") and view["issued_at"] <= now < view["expires_at"],
-            "Effect consent interval/stop changed")
+        authorize_consent_window(view, now, "product_write")
+        bind_consent(view, now)
+        require(item["mode"] in ("normal", "running"), "Effect stop changed")
         if 'lineage' in active:
             remaining = min(self.guard._attempt_remaining(active['dispatch_clock'] or active['preparation_clock']),
                 self.guard._task_remaining(task,require_active=True)) / 1000
@@ -1059,6 +1107,7 @@ class PersonalProduct:
                 expected_target=None, payload={}, status='PREPARED', observation=None, plan_digest=digest(view))
             self.journal.declare_effect(intent['action'],stub,self.guard,self.c.task_id,requirement,logical,proposal,
                 predecessor=predecessor)
+        check_consent_window(self.window(intent), self.clock(), boundary="product_allocation")
         permit = self.journal.reserve_effect(intent['action'],self.guard,self.attempt_proof)
         intent['requirement'] = requirement
         intent['reservation'] = data(permit)
@@ -1692,7 +1741,7 @@ class PersonalProduct:
             with consent_scope(entry["view"]):
                 return self._execute_selected(operation, entry, reviewed, _admitted=admitted)
 
-    def _execute_selected(self, operation, entry, reviewed, *, _admitted=False, _dispatch_fence=None):
+    def _execute_selected(self, operation, entry, reviewed, *, _admitted=False, _dispatch_fence=None, _dispatch_window=None):
         if operation == "CI":
             if entry["phase"] == "PREPARED" and not _admitted:
                 self.local()
@@ -1710,7 +1759,7 @@ class PersonalProduct:
                         self.pull(expected_base=entry["view"]["facts"]["base_sha"])
                     require(self.validation_binding() == entry["view"]["validation"], "Approved CI binding changed")
                     worker = (self.c.resume_product_review(entry) if _dispatch_fence is None else
-                        self.c.resume_product_review(entry, _dispatch_fence=_dispatch_fence))
+                        self.c.resume_product_review(entry, _dispatch_fence=_dispatch_fence, _dispatch_window=_dispatch_window))
                     if worker is None:
                         if not _admitted:
                             with self.service.bounded():
@@ -1725,8 +1774,13 @@ class PersonalProduct:
                                     and retained["context"] == context, "Original reassessment evidence changed")
                             # Default REVIEW may retain this exact prior request;
                             # it cannot authorize a fresh reassessment dispatch.
-                        worker = self.c.workers.execute("product", context, self.personal.feature,
-                            **({"execution": reviewed} if not self.c.episode else {}))
+                        authority = {"execution": reviewed} if not self.c.episode else {}
+                        if self.c.recoverable() and self.personal.plan['execution_semantics']['version'] == 3:
+                            authority.update(_dispatch_fence=lambda worker: self.review_dispatch_fence(entry, worker),
+                                _dispatch_window=entry['view'])
+                        elif not self.c.recoverable():
+                            authority['deadline'] = entry['view']['expires_at']
+                        worker = self.c.workers.execute("product", context, self.personal.feature, **authority)
                     if self.c.episode:
                         # Preserve the existing historical episode execution
                         # contract; this repair qualifies ordinary current work.
@@ -1749,6 +1803,13 @@ class PersonalProduct:
                     result = self.correct(entry)
             except (ADPError, OSError) as error:
                 original_failure = error
+                cause = causal_details(error)
+                if (operation == 'REVIEW' and _admitted and cause is not None and cause['reason'] == 'CONSENT_EXPIRED'
+                        and self.c.recoverable() and self.personal.plan['execution_semantics']['version'] == 3):
+                    retained = self.record()['execution'][-1]
+                    if retained == entry and retained['reservation'] is None and digest(self.c.workers.records()) == entry['view']['workers']:
+                        retained.update(phase='INTERRUPTED', result=self.unallocated_review_result(entry))
+                        self.save_execution(retained)
                 raise
             finally:
                 try:

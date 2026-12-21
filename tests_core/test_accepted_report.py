@@ -18,6 +18,7 @@ from adp.network_http import native_request_facts
 from adp.personal_product import PersonalProduct
 from adp.personal_report import PersonalReport, PersonalReportTransport
 from adp.personal_runner import PersonalCoordinator
+from adp.personal_storage import load_state
 from adp.personal_track import PersonalTrack
 from adp.personal_workers import PersonalWorkers
 from adp.runtime_limits import current_budget, current_request
@@ -29,6 +30,123 @@ from test_personal_hotfix_lifecycle import LifecycleCLI
 
 
 class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
+    def test_delayed_report_answer_checks_exact_expiry_at_transport_write(self):
+        """A delayed durable answer can authorize REPORT and an expired admitted permit cannot send it."""
+        from adp.network_http import RequestNotLaunched
+        from adp.runtime_limits import AuthorizationPredicate
+        self.accepted()
+        f = self.f
+        accepted = self.receipt().read_bytes()
+        workers = deepcopy(f.c.workers.records())
+        proposal = self.ok('report-preview', status='REPORT_PROPOSED')
+        f.now += 8 * 86400
+        self.reopen()
+        grant = deepcopy(f.personal.grant)
+        self.assertGreater(f.now, grant['expires_at'])
+        native_request = f.http.request
+        calls = []
+
+        def request(method, path, body, **kwargs):
+            calls.append(method)
+            if method == 'POST':
+                report = next(o for o in reversed(self.owners) if isinstance(o, PersonalReport) and o._writing)
+                self.assertEqual(report.window()['expires_at'] - f.now, 300)
+                f.now = report.window()['expires_at']
+            try:
+                return native_request(method, path, body, **kwargs)
+            except AuthorizationPredicate as predicate:
+                raise RequestNotLaunched(predicate) from None
+
+        operands = ('--reviewed', proposal['approval'], '--authorize-report', *self.effect)
+        with patch.object(f.http, 'request', request):
+            blocked, code = self.command('report', *operands)
+        self.assertEqual(code, 4)
+        self.assertIn('GET', calls)
+        self.assertEqual(calls.count('POST'), 1)
+        self.assertEqual(f.all_comments, [])
+        self.assertEqual(blocked['runtime_diagnostics']['permit_checks']['product_write']['remaining_seconds'], 0)
+        self.reopen()
+        report = PersonalReport(f.c, transport=f.http)
+        row = report.report_record()
+        original = report.journal.effect_row(row['action'])
+        facts = report.journal.effect_prior(row['action'], report.guard)
+        self.assertEqual((facts['dispatch'], facts['stop'], facts['effect']), ('DISPATCHED', 'STOPPED', 'ABSENT'))
+        self.assertEqual(report.service._effect_record(row['action'])['final_request']['status'], 'NOT_LAUNCHED')
+        self.assertIsNone(self.clock()['open'])
+
+        self.ok('report', *operands, status='REPORTED')
+        self.reopen()
+        report = PersonalReport(f.c, transport=f.http)
+        successor = report.journal.effect_row(report.report_record()['action'])
+        self.assertEqual(successor['effect']['predecessor'], original['effect']['permit']['token'])
+        self.assertEqual(report.journal.effect_row(row['action']), original)
+        self.assertEqual(len(f.all_comments), 1)
+        self.assertEqual(self.receipt().read_bytes(), accepted)
+        self.assertEqual(f.c.workers.records(), workers)
+        self.assertEqual(f.personal.grant, grant)
+
+    def test_next_setup_and_first_run_survive_independent_delays(self):
+        """Expired NEXT setup time leaves a cold first RUN with its full original allowance."""
+        self.accepted()
+        f = self.f
+        report = self.ok('report-preview', status='REPORT_PROPOSED')
+        self.ok('report', '--reviewed', report['approval'], '--authorize-report', *self.effect, status='REPORTED')
+        self.reopen()
+        f.synchronize(f.all_pulls[0]['merge_commit_sha'])
+        options = ('--next-issue', '2', '--path', 'product', '--feature-branch', 'work/issue-2', '--no-github-ci',
+            '--seconds', '3600')
+        setup = self.ok('next-preview', *options, status='NEXT_PROPOSED')
+        f.now += 8 * 86400
+        self.reopen()
+        parent_launches = len(f.requests)
+        next_result = self.ok('next', *options, '--reviewed', setup['approval'], '--setup-approved', setup['setup_approval'],
+            '--authorize-memory-write', status='NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
+        directory = Path(next_result['result']['directory'])
+        child = load_state(directory)
+        self.assertEqual(child.admission_plan, setup['result']['plan'])
+        self.assertEqual(child.plan['window']['expires_at'] - f.now, -687600)
+        self.assertFalse(child.memory().observation()['tasks'])
+        self.assertEqual(len(f.requests), parent_launches)
+
+        script = f.command.read_text()
+        self.assertEqual(script.count('original ticket implemented'), 1)
+        f.command.write_text(script.replace('original ticket implemented', 'controlled Issue 2 change').replace(
+            "purpose=context['purpose']", "purpose=context['purpose'];assert context['original']['number']==2"))
+        f.personal = child
+        f.runtime = CodexExecRuntime(child.state / 'runtime', executable=str(f.command))
+        proposal = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+        self.assertFalse(child.memory().observation()['tasks'])
+        self.assertIsNone(load_state(directory).grant)
+        f.now += 86400
+        f.personal = load_state(directory)
+        f.runtime = CodexExecRuntime(child.state / 'runtime', executable=str(f.command))
+        command = ('--reviewed', proposal['approval'], '--authorize-execution')
+        current = f.transport.api.responses[f.prefix + '/issues/2'].body
+        with patch.dict(current, body=current['body'] + '\nChanged while waiting'):
+            denied, code = self.command('run', *command)
+        self.assertEqual((code, denied['blockers'][0]['code']), (4, 'WORK_CONTRACT_CHANGED'), denied)
+        self.assertIsNone(load_state(directory).grant)
+        self.assertFalse(list(f.runtime.directory.glob('*.stop.json')))
+
+        f.personal = load_state(directory)
+        with patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+            self.ok('run', *command, status='LOCAL_DRAFT_CODE_REVIEWED')
+        self.assertEqual(launches.call_count, 4)
+        child = load_state(directory)
+        owner = PersonalCoordinator(child, f.transport, None, runtime=f.runtime, clock=lambda: f.now)
+        clock = child.memory().observation()['tasks'][key(owner.task_id)]['execution_clock']
+        self.assertEqual(clock['allowance_ms'], 3600000)
+        self.assertLess(clock['charged_ms'], clock['allowance_ms'])
+        self.assertIsNone(clock['open'])
+        self.assertIsNone(clock['waiting'])
+        self.assertEqual(child.admission_plan, setup['result']['plan'])
+        self.assertEqual((child.grant['issued_at'], child.grant['expires_at']), (f.now, f.now + 3600))
+        self.assertEqual((child.feature / 'product').read_text(), 'controlled Issue 2 change\n')
+        self.assertEqual({w['purpose'] for w in owner.workers.records()}, {'original', 'develop', 'candidate', 'code'})
+        self.assertTrue(all(w['phase'] == 'ACCOUNTED' and w['attempt']['facts']['stop'] == 'STOPPED'
+            for w in owner.workers.records()))
+        self.assertEqual(len(f.all_comments), 1)
+
     def forbid_requalification(self):
         stack = ExitStack()
         for owner, names in ((PersonalTrack, ('__init__', 'accepted')),
@@ -45,7 +163,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         return self.f.c.track.completion_path(identity)
 
     def test_expired_short_window_refuses_both_cli_routes_without_report_action(self):
-        """Exact expiry and a 902 s delayed answer both keep the accepted task untouched."""
+        """A historical timed approval keeps its original deadline on both CLI routes."""
         self.enterContext(patch.object(self, 'current_authority',
             lambda: LifecycleCLI.current_authority(self, seconds=600)))
         self.accepted()
@@ -56,19 +174,17 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         workers = deepcopy(f.c.workers.records())
         actions = deepcopy(f.c.memory.observation()['state']['execution']['actions'])
         options = ('--allow-operation', 'REPORT', '--stop-after', 'REPORT', *self.effect)
-        direct = self.ok('report-preview', status='REPORT_PROPOSED')
-        composed = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
-        with self.forbid_requalification(), patch.object(f.http, 'request', wraps=f.http.request) as calls:
+        with patch.object(PersonalCoordinator, 'recoverable', return_value=False), self.forbid_requalification(), \
+                patch.object(f.http, 'request', wraps=f.http.request) as calls:
+            direct = self.ok('report-preview', status='REPORT_PROPOSED')
+            composed = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
             absent = self.ok('report-status', status='NOT_DELEGATED')
             self.assertEqual(absent['result']['report'], 'NOT_DELEGATED')
             self.assertIsNone(absent['approval'])
             f.now = window['expires_at']
-            recoverable = PersonalCoordinator.recoverable
-            for mode in (False, True):
-                with patch.object(PersonalCoordinator, 'recoverable', recoverable if mode else lambda _: False):
-                    for verb, extra in (('report-preview', ()), ('advance-preview', options)):
-                        with self.subTest(mode=mode, command=verb):
-                            self.assert_window_refusal(window, verb, *extra)
+            for verb, extra in (('report-preview', ()), ('advance-preview', options)):
+                with self.subTest(command=verb):
+                    self.assert_window_refusal(window, verb, *extra)
             f.now = window['issued_at'] + 902
             self.assert_window_refusal(window, 'report', '--reviewed', direct['approval'],
                 '--authorize-report', *self.effect)
