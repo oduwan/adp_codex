@@ -302,35 +302,49 @@ class PersonalClockWaitTests(unittest.TestCase):
         self.assertEqual(apply(self.c, reviewed=consent, authorized=True)['status'], 'CONTINUATION_RETAINED')
         self.assertEqual(self.c.memory.observation(), before)
 
+    def lose_machine_admission_response(self, execution):
+        import adp.personal_continuation as continuation
+        admit = continuation.machine_admission
+
+        def parent_lost(*args, **kwargs):
+            admit(*args, **kwargs)
+            # Loss after durable admission and before the executor's foreground
+            # return boundary. An exception in run would legitimately settle it.
+            raise RuntimeError('Controlled parent loss before executor entry')
+
+        with patch.object(continuation, 'machine_admission', side_effect=parent_lost), \
+                patch.object(self.c, 'run') as executor:
+            with self.assertRaisesRegex(RuntimeError, 'parent loss'):
+                continuation.execute(self.c, reviewed=execution, authorized=True, operation='resume')
+        executor.assert_not_called()
+        self.assertIsNotNone(self.clock()['open'])
+
     def test_lost_current_machine_admission_reuses_same_preparation_and_grant(self):
-        from adp.personal_continuation import execute
+        """Cold replay after loss of an applied grant uses the original preparation ID and expiry."""
         consent = self.propose()
         proposed, _ = self.answer(consent)
         execution = proposed['result']['execution_preview']['approval']
         self.reopen()
-        with patch.object(self.c, 'run', side_effect=RuntimeError('Controlled parent loss before executor')):
-            with self.assertRaisesRegex(RuntimeError, 'parent loss'):
-                execute(self.c, reviewed=execution, authorized=True, operation='resume')
+        self.lose_machine_admission_response(execution)
         before = self.c.memory.observation()
         grant = deepcopy(self.c.personal.grant)
         self.at += 1
-        with patch.object(self.c, 'run', side_effect=RuntimeError('Controlled executor boundary')):
-            with self.assertRaisesRegex(RuntimeError, 'executor boundary'):
-                execute(self.c, reviewed=execution, authorized=True, operation='resume')
+        self.reopen()
+        self.lose_machine_admission_response(execution)
         self.assertEqual(self.c.memory.observation(), before)
         self.assertEqual(self.c.personal.grant, grant)
 
     def test_cached_admission_cannot_enter_executor_after_original_preparation_expires(self):
+        """A recovered grant cannot enter the executor after its original preparation watchdog expires."""
         from adp.personal_continuation import execute
         import adp.personal_continuation as continuation
         consent = self.propose()
         proposed, _ = self.answer(consent)
         execution = proposed['result']['execution_preview']['approval']
         self.reopen()
-        with patch.object(self.c, 'run', side_effect=RuntimeError('Controlled parent loss')):
-            with self.assertRaisesRegex(RuntimeError, 'parent loss'):
-                execute(self.c, reviewed=execution, authorized=True, operation='resume')
+        self.lose_machine_admission_response(execution)
         original = deepcopy(self.clock()['open'])
+        self.reopen()
         subject = continuation._subject
         delayed = []
         def late(*args, **kwargs):
