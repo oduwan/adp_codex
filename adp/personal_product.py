@@ -41,7 +41,8 @@ from .project_validation_types import EvidenceGate, EvidencePolicy, Phase, PullI
 from .schema import encode, fields, key, require, string
 from .storage import atomic
 from .runtime_limits import (authorize_consent_window, check_consent_window, check_observation, BudgetRefusal,
-    bind_consent, causal_details, consent_limits, consent_scope, current_budget, measured, network_operation, reached)
+    bind_consent, causal_details, consent_limits, consent_scope, current_budget, measured, network_operation,
+    reached, retain_transport_hazard)
 
 TOKEN = re.compile(r"product[12]\.([0-9]{1,12})\.([0-9]{1,12})\.([0-9a-f]{32})\.([0-9a-f]{64})\Z")
 DECISION = re.compile(r"product3\.[0-9a-f]{64}\Z")
@@ -59,6 +60,7 @@ class PersonalProduct:
         self._writing = None
         self.active = None
         self._current = None
+        self._admitted = None
         self.transport = transport or PersonalProductTransport(self.target,
             protected_roots=(self.personal.feature, Path(self.personal.plan["checkout"]["path"]),
                 self.personal.directory, Path(__file__).resolve().parents[1]), authorize_write=self.write_authorized)
@@ -557,6 +559,9 @@ class PersonalProduct:
             return {"status": "NOT_RECORDED"}
         entry = entries[-1]
         if entry["reservation"] is None:
+            if entry["phase"] == "INTERRUPTED":
+                return {**self.unallocated_review_result(entry), "review_pointer": row["review"],
+                        "permission_to_continue": "NOT_GRANTED_BY_RESULT"}
             return {"status": "HISTORICAL_UNBOUND_EXECUTION", "phase": entry["phase"], "review_pointer": row["review"],
                 "permission_to_continue": "NOT_GRANTED_BY_RESULT"}
         worker = self.c.worker(entry["reservation"]["request_id"])
@@ -889,16 +894,17 @@ class PersonalProduct:
         self.predecessors(current=current)
         now = self.clock()
         durable = self.c.recoverable() and (approved is None or DECISION.fullmatch(approved or '') is not None)
+        renewed = durable and self.c.renewable_operation() and now >= self.personal.plan["window"]["expires_at"]
         if approved is None or durable:
-            issued, expires, nonce = now, min(now + 300, self.personal.plan["window"]["expires_at"]), secrets.token_hex(16)
+            issued, expires, nonce = now, self.c.operation_expiry(now, durable=durable), secrets.token_hex(16)
         else:
             match = TOKEN.fullmatch(approved or "")
             require(match is not None, "Use the exact separate product proposal")
             issued, expires, nonce = int(match[1]), int(match[2]), match[3]
         require(0 <= issued <= now < expires and 0 < expires - issued <= 300
-                and expires <= self.personal.plan["window"]["expires_at"], "Original product window expired")
+                and (renewed or expires <= self.personal.plan["window"]["expires_at"]), "Original product window expired")
         bind_consent({"runtime_limits": self.service.limits.values(), "expires_at": expires}, now)
-        with self.service.bounded():
+        with self.service.bounded(), self.c.operation_validation({"issued_at": issued, "expires_at": expires}, after_expiry=renewed):
             capture = {} if self.c.episode else None
             seal = self.local(_history_capture=capture)
             facts = self.facts(merge=operation == "MERGE")
@@ -965,7 +971,11 @@ class PersonalProduct:
     def current_admission(self):
         require(self._current is None,'Product admission is already owned')
         try:yield
-        finally:self._current = None
+        finally:
+            self._current = self._admitted = None
+
+    def admitted_window(self):
+        return self._admitted
 
     def window(self, intent=None):
         return self._current if self._current is not None else (intent or self.active)['view']
@@ -1018,8 +1028,7 @@ class PersonalProduct:
             require(_CURRENT.get() is not None and _CURRENT.get()["c"] is self.c, "No active historical invocation")
         require(self.active is not None, "Exact operation consent required")
         view = self.window()
-        now = self.clock()
-        authorize_consent_window(view, now, "product_write")
+        now = authorize_consent_window(view, self.clock, "product_write")
         bind_consent(view, now)
         require(type(self._writing) is tuple and len(self._writing) == 3
                 and self._writing[0] == self.active["action"], "Fresh one-use product dispatch required")
@@ -1059,8 +1068,7 @@ class PersonalProduct:
         active = self.guard._active(state, task, item, permit.token)
         if self.c.episode:
             self.c.episode_fence()
-        now = self.clock()
-        authorize_consent_window(view, now, "product_write")
+        now = authorize_consent_window(view, self.clock, "product_write")
         bind_consent(view, now)
         require(item["mode"] in ("normal", "running"), "Effect stop changed")
         if 'lineage' in active:
@@ -1107,8 +1115,12 @@ class PersonalProduct:
                 expected_target=None, payload={}, status='PREPARED', observation=None, plan_digest=digest(view))
             self.journal.declare_effect(intent['action'],stub,self.guard,self.c.task_id,requirement,logical,proposal,
                 predecessor=predecessor)
-        check_consent_window(self.window(intent), self.clock(), boundary="product_allocation")
-        permit = self.journal.reserve_effect(intent['action'],self.guard,self.attempt_proof)
+        def allocation_fence():
+            check_consent_window(self.window(intent), self.clock(), boundary="product_allocation")
+
+        allocation_fence()
+        permit = self.journal.reserve_effect(intent['action'], self.guard, self.attempt_proof,
+            _allocation_fence=allocation_fence)
         intent['requirement'] = requirement
         intent['reservation'] = data(permit)
         if operation == 'REPORT':self.save_report(intent)
@@ -1327,11 +1339,18 @@ class PersonalProduct:
                 require(proposed["approval"] == reviewed and proposed.get("result") is not None, "Product proposal changed")
                 require("plan_disabled_rules_assent" not in proposed["result"] or accept_plan_unavailable is True,
                         "PLAN_UNAVAILABLE: separately accept this exact operation's plan-disabled rules warrant")
-                if durable:self._current = proposed['result']
+                if durable:
+                    view = proposed['result']
+                    if view['issued_at'] >= self.personal.plan['window']['expires_at']:
+                        now = self.clock()
+                        view = {**view, 'issued_at': now, 'expires_at': self.c.operation_expiry(now, durable=True)}
+                        self._admitted = view
+                    self._current = view
                 if old is None:
                     row = self.initialize()
-                    old = {"view": proposed["result"], "approval": reviewed, "binding": proposed["binding"],
-                        "action": digest({"personal-product": proposed["result"]}), "requirement": None, "reservation": None, "observation": None}
+                    view = self._current if durable else proposed["result"]
+                    old = {"view": view, "approval": reviewed, "binding": proposed["binding"],
+                        "action": digest({"personal-product": view}), "requirement": None, "reservation": None, "observation": None}
                     row["intents"].append(old); self.save(row)
             else:
                 require(old["approval"] == reviewed, "Only observation of the original intent is supported")
@@ -1432,22 +1451,38 @@ class PersonalProduct:
             from .personal_read_frame import current_source
             current_source(self, old, product=True)  # One immutable handoff.
             self._writing = (old["action"], {**action, "status": "SUBMITTED"}, self.c.memory.observation())
+            refusal = None
+
+            def remember(error):
+                nonlocal refusal
+                details = causal_details(error)
+                if refusal is None and details is not None and details['reason'] != 'UNKNOWN':
+                    refusal = details
+
             try:
                 # Accepted forge owns its unchanged dispatch bound.
                 observation = self.forge.submit(old["action"], Operation(operation), payload, authorization=effect,
                     plan_digest=digest(plan), dispatch=dispatch, validate=lambda: self.final_boundary(_original=original or None),
-                    baseline=permit.decision.baseline, on_observation=self.retain_observation)
+                    baseline=permit.decision.baseline, on_observation=self.retain_observation, on_refusal=remember)
             except (BudgetRefusal, EffectReceiptError):
                 raise
-            except (ADPError, OSError):
+            except (ADPError, OSError) as error:
+                remember(error)
                 observation = None
             finally:
                 self._writing = None
                 if 'effect' in action:self.journal.settle_effect(old['action'],self.guard,self.service,self.attempt_proof)
-            with self.service.bounded():
-                if observation is None:
-                    observation = self.forge.observe(old["action"], operation, payload, attempted=True, on_observation=self.retain_observation)
-                return self.settle(observation)
+            try:
+                with self.service.bounded():
+                    if observation is None:
+                        observation = self.forge.observe(old["action"], operation, payload, attempted=True,
+                            on_observation=self.retain_observation)
+                    return self.settle(observation)
+            except (ADPError, OSError) as error:
+                if refusal is not None:
+                    error.causal = tuple(retain_transport_hazard(refusal, error,
+                        fenced=bool(self.service.unconfirmed_contexts())).items())
+                raise
 
     def save_intent(self, intent):
         row = self.record()
@@ -1737,7 +1772,14 @@ class PersonalProduct:
             self.c.prepare_task_clock()
             self.predecessors()
             self.history_binding(view=entry["view"])
-            require(entry["view"]["issued_at"] <= self.clock() < entry["view"]["expires_at"], "Original execution consent expired")
+            if operation == "REVIEW" and admitted and self.c.recoverable() and self.personal.plan['execution_semantics']['version'] == 3:
+                try:
+                    check_consent_window(entry["view"], self.clock(), boundary="review_admission")
+                except ADPError:
+                    self.interrupt_unallocated_review(entry)
+                    raise
+            else:
+                require(entry["view"]["issued_at"] <= self.clock() < entry["view"]["expires_at"], "Original execution consent expired")
             with consent_scope(entry["view"]):
                 return self._execute_selected(operation, entry, reviewed, _admitted=admitted)
 
@@ -1806,10 +1848,7 @@ class PersonalProduct:
                 cause = causal_details(error)
                 if (operation == 'REVIEW' and _admitted and cause is not None and cause['reason'] == 'CONSENT_EXPIRED'
                         and self.c.recoverable() and self.personal.plan['execution_semantics']['version'] == 3):
-                    retained = self.record()['execution'][-1]
-                    if retained == entry and retained['reservation'] is None and digest(self.c.workers.records()) == entry['view']['workers']:
-                        retained.update(phase='INTERRUPTED', result=self.unallocated_review_result(entry))
-                        self.save_execution(retained)
+                    self.interrupt_unallocated_review(entry)
                 raise
             finally:
                 try:
@@ -1823,6 +1862,13 @@ class PersonalProduct:
         retained.update(phase="COMPLETE", result=result); self.save(row)
         if operation == 'CI' and retained['reservation'] is not None:self.c.allowed(retained['reservation']['requirement'])
         return result
+
+    def interrupt_unallocated_review(self, entry):
+        retained = self.record()['execution'][-1]
+        if (retained == entry and retained['reservation'] is None
+                and digest(self.c.workers.records(_observation_only=True)) == entry['view']['workers']):
+            retained.update(phase='INTERRUPTED', result=self.unallocated_review_result(entry))
+            self.save_execution(retained)
 
     def validation_context(self, entry, permit, *, _observation=None):
         # A local observation receives no forge mutation capability. Reuse M3

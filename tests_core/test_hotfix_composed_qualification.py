@@ -420,7 +420,11 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         """Expiry after preparation retains the original UNKNOWN and permits one linked successor."""
         self.fresh_review_expiry(reassess=True, after_preparation=True)
 
-    def fresh_review_expiry(self, *, reassess, after_preparation):
+    def test_fresh_composed_review_expiry_at_guard_allocation(self):
+        """Expiry during Guard proof preparation leaves the journal and M1 unallocated."""
+        self.fresh_review_expiry(reassess=False, after_preparation=False, during_guard=True)
+
+    def fresh_review_expiry(self, *, reassess, after_preparation, during_guard=False):
         f = self.f
         if reassess:
             marker = "print(json.dumps({'type':'item.completed'"
@@ -447,7 +451,9 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         workers = deepcopy(f.c.workers.records())
         prior_review = f.product.record()['review']
         previous_journal = deepcopy(f.product.record()['execution'])
-        assignments = deepcopy(f.c.memory.observation()['tasks'][key(f.c.task_id)]['assignments'])
+        observed = f.c.memory.observation()
+        assignments = deepcopy(observed['tasks'][key(f.c.task_id)]['assignments'])
+        requirements = deepcopy(observed['state']['progress_guard']['requirements'])
         launches, roles = len(f.requests), f.c.workers.role_usage()
         effects = deepcopy((f.http.effects, f.http.server.mutations))
         execute, prepare = PersonalWorkers.execute, CodexExecRuntime.prepare_dispatch
@@ -477,8 +483,21 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
                 self.assertEqual((code, denied['status']), (4, 'BLOCKED'), denied)
             self.reopen()
             self.assertEqual((f.c.workers.records(), f.product.record()['execution']), (workers, previous_journal))
-        fault = (patch.object(CodexExecRuntime, 'prepare_dispatch', after_prepare) if after_preparation
-            else patch.object(PersonalWorkers, 'execute', before_seed))
+        if during_guard:
+            from adp.personal_authority import PersonalAuthority
+            proof = PersonalAuthority.worker_attempt
+
+            def expire_after_proof(owner, purpose, subject, payload):
+                evidence = proof(owner, purpose, subject, payload)
+                self.assertEqual(purpose, 'logical-stage')
+                expire(owner.c.product)
+                return evidence
+
+            fault = patch.object(PersonalAuthority, 'worker_attempt', expire_after_proof)
+        elif after_preparation:
+            fault = patch.object(CodexExecRuntime, 'prepare_dispatch', after_prepare)
+        else:
+            fault = patch.object(PersonalWorkers, 'execute', before_seed)
         with fault:
             refused, code = self.command(apply, *options, *args)
         self.assertEqual((code, refused['blockers'][0]['code']), (4, 'CONSENT_EXPIRED'), refused)
@@ -496,8 +515,12 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             failed, = [w for w in f.c.workers.records() if w not in workers]
             self.assert_review_nonlaunch(failed, ordinal=1)
             rid = failed['request']['id']
-            self.assertTrue(all(not (f.runtime.directory / (rid + '.' + stage + '.json')).exists()
-                for stage in ('start', 'stop')))
+            witness = {}
+            native = f.runtime.observe(rid, _capture=witness)
+            self.assertEqual((native.status, native.stopped, witness['record']['pid'], witness['record']['start_time']),
+                ('NOT_STARTED', True, None, None))
+            self.assertEqual(native.request_digest, digest(failed['request']))
+            self.assertIsNone(witness['stop'])
             self.assertEqual({k: a for k, a in current.items() if k != failed['assignment']['assignment_id']}, assignments)
             recovery_options = ('--for-operation', 'review')
             if reassess:
@@ -511,6 +534,12 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             successor, = [w for w in f.c.workers.records() if w['attempt']['predecessor'] == rid]
             self.assertEqual(successor['attempt']['logical_step'], failed['attempt']['logical_step'])
             self.assertEqual((successor['phase'], successor['attempt']['facts']['stop']), ('ACCOUNTED', 'STOPPED'))
+            _, _, guard = f.c.guard._snapshot(f.c.task_id, successor['requirement'])
+            self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], 2)
+            self.assertIsNone(guard['active'])
+            native = {}
+            f.runtime.observe(successor['request']['id'], _capture=native)
+            self.assertTrue(native['stop']['capture']['cli_started'])
             self.assertEqual((len(f.requests), f.c.workers.role_usage()['code_reviewers']),
                 (launches + 1, roles['code_reviewers'] + 1))
             self.assertEqual(f.product.record()['execution'][:-1], previous_journal)
@@ -524,6 +553,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             self.assertEqual(record['execution'][-1]['reservation'], None)
             self.assertEqual(f.c.workers.records(), workers)
             self.assertEqual(current, assignments)
+            self.assertEqual(f.c.memory.observation()['state']['progress_guard']['requirements'], requirements)
 
     def test_first_review_recovery_fences_expiry_before_and_after_allocation(self):
         self.recover_first_review(expire_recovery=True)

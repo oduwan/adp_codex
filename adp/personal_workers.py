@@ -22,7 +22,7 @@ from .git import value
 from .guard_types import Action, ActionKind, DecisionKind, Observation, Outcome, Permit, Progress, ProgressKind, data
 from .personal_storage import LIMIT, PersonalBlocked, create_private, evidence_identity, read_private, runtime_identity
 from .schema import MAX_ASSIGNMENTS, MAX_RESULT, decode, encode, fields, key, require
-from .storage import atomic, interrupted_slot, observing
+from .storage import atomic, interrupted_slot, observing, sync_directory
 
 
 def protocol(context):
@@ -1060,10 +1060,34 @@ class PersonalWorkers:
         require(source_seal(workspace) == predecessor["result_source"] and admin_seal(workspace) == predecessor["result_admin"],
                 "Retained partial output changed; never overwrite user edits")
 
+    def discard_unallocated_review_seed(self, execution, row):
+        """Restore the original entry after a seed that never obtained admission."""
+        request = row['request']['id']
+        _, task, item = self.c.guard._snapshot(self.c.task_id, row['requirement'])
+        if item['active'] is not None or any(a['worker'] == 'worker:' + request for a in task['assignments'].values()):
+            return
+        actual = self.c.runtime.observe(request)
+        require(actual.status == RuntimeStatus.NOT_STARTED and actual.request_digest is None
+                and row == self.record(request) and row['phase'] == 'SEED' and row['permit'] is None,
+                "Original REVIEW seed cannot be shown unallocated")
+        flow = self.c.product
+        entry = flow.record()['execution'][-1]
+        binding = flow.review_binding(row)
+        require(entry['approval'] == execution and entry['phase'] == 'PREPARED' and entry['reservation'] == binding,
+                "Original unallocated REVIEW selection changed")
+        previous = row['attempt']['predecessor']
+        entry['reservation'] = flow.review_binding(self.record(previous)) if previous is not None else None
+        flow.save_execution(entry)
+        (self.directory / (request + '.json')).unlink()
+        sync_directory(self.directory)
+        if (scope := self._scope()) is not None:
+            scope['rows'] = None
+
     def execute(self, purpose, context, workspace, *, deadline=None, execution=None, _dispatch_fence=None,
                 _dispatch_window=None):
+        from .runtime_limits import causal_details, check_consent_window
+        new_review_seed = None
         try:
-            from .runtime_limits import check_consent_window
             self.c.live()
             require(purpose in ROLES and type(self.c.runtime) is CodexExecRuntime, "Unsupported personal worker/runtime")
             require((_dispatch_fence is None) == (_dispatch_window is None)
@@ -1133,8 +1157,12 @@ class PersonalWorkers:
                     requirement = self.c.requirement(purpose, _admit=purpose in ("original", "candidate", "develop"))
                 if recoverable:
                     self.c.allowed(requirement)  # Exhaustion cannot leave a fourth unadmitted Worker seed.
+                now = self.c.clock()
+                if not recoverable and deadline is not None:
+                    seconds = min(seconds, deadline - now)
+                    require(seconds > 0, "The original containment deadline expired")
                 request = WorkerRequest(secrets.token_hex(32), self.c.task_id, state["generation"], role, revision,
-                    str(workspace), message, seconds, self.c.clock() + seconds)
+                    str(workspace), message, seconds, now + seconds)
                 full_source = source_seal(workspace)
                 row = {"schema_version": 1, "purpose": purpose, "request": data(request), "context": context,
                     "assignment": None, "requirement": requirement, "permit": None,
@@ -1155,6 +1183,8 @@ class PersonalWorkers:
                 self.save(row)  # Count the request before M1/M2 allocation or launch.
                 if execution is not None:
                     self.c.product.bind_review_execution(execution, row)
+                    if _dispatch_fence is not None:
+                        new_review_seed = deepcopy(row)
             request = typed(WorkerRequest, row["request"])
             require(request.workspace == str(workspace) and request.generation == self.c.memory.observation()["state"]["generation"],
                     "Worker workspace/generation changed")
@@ -1165,9 +1195,10 @@ class PersonalWorkers:
                 existing = [(identifier, a) for identifier, a in observed["tasks"][key(self.c.task_id)]["assignments"].items()
                             if a["worker"] == "worker:" + request.id]
                 require(len(existing) <= 1, "Ambiguous M1 worker assignment")
-                if not existing:
+                joint = not existing and _dispatch_fence is not None
+                if not existing and not joint:
                     row["assignment"] = self.c.assign_worker(row)
-                else:
+                elif existing:
                     identifier, assignment = existing[0]
                     require(assignment["status"] == "pending" and assignment["generation"] == request.generation
                             and assignment["source_revision"] == request.revision, "Stale M1 worker assignment")
@@ -1182,23 +1213,35 @@ class PersonalWorkers:
                 if callable(configure):
                     action = configure(row, action)
                 if item["active"] is None:
+                    authority = {}
+                    if _dispatch_fence is not None:
+                        authority["_allocation_fence"] = lambda: window_at_use("allocation")
+                        if joint:
+                            authority["_assign_worker"] = "worker:" + request.id
                     if "attempt" in row:
                         if row["attempt"]["predecessor"] is not None:
                             previous = self.record(row["attempt"]["predecessor"])
                             proof = self.c.authority.worker_attempt("successor", self.c.guard.successor_subject(self.c.task_id, row["requirement"], previous["permit"]["token"], action),
                                 {"request_id": request.id, "action": data(action)})
-                            permit = self.c.guard.successor(self.c.task_id, row["requirement"], previous["permit"]["token"], action, proof)
+                            permit = self.c.guard.successor(self.c.task_id, row["requirement"], previous["permit"]["token"], action, proof, **authority)
                         else:
                             subject = self.c.guard.logical_stage_subject(self.c.task_id, row["requirement"], row["attempt"]["logical_step"], action)
                             proof = self.c.authority.worker_attempt("logical-stage", subject, {"request_id": request.id, "action": data(action)})
                             permit = self.c.guard.begin(self.c.task_id, row["requirement"], action,
-                                logical_step=row["attempt"]["logical_step"], stage_evidence=proof)
+                                logical_step=row["attempt"]["logical_step"], stage_evidence=proof, **authority)
                     else:
                         permit = self.c.guard.begin(self.c.task_id, row["requirement"], action)
                 else:
                     require(item["active"]["action"] == data(action), "Unrelated guard reservation cannot be adopted")
                     permit = Permit(item["active"]["id"], self.c.guard.inspect(self.c.task_id, row["requirement"]))
-                _, _, item = self.c.guard._snapshot(self.c.task_id, row["requirement"])
+                _, task, item = self.c.guard._snapshot(self.c.task_id, row["requirement"])
+                if joint:
+                    identifier, assignment = next((identifier, assignment) for identifier, assignment in task["assignments"].items()
+                        if assignment["worker"] == "worker:" + request.id)
+                    require(assignment["status"] == "pending" and assignment["generation"] == request.generation
+                            and assignment["source_revision"] == request.revision, "Original joint Worker assignment differs")
+                    row["assignment"] = {"assignment_id": identifier, "generation": request.generation,
+                        "task_key": task["key"], "worker": assignment["worker"], "source_revision": request.revision}
                 # The seed deadline is stricter than M2's allocation-time deadline.
                 require("attempt" in row or request.deadline <= item["active"]["deadline"], "Worker deadline exceeds M2")
                 row.update(permit=data(permit), guard_context=item["active"]["context"], phase="PREPARED")
@@ -1319,6 +1362,10 @@ class PersonalWorkers:
                 result_source=source_seal(workspace) if request.role == Role.DEVELOPER else outside, result_admin=post_admin)
             self.save(row)
             return self.finish(row)
-        except BaseException:
-            self._invalidate()
+        except BaseException as error:
+            try:
+                if new_review_seed is not None and (causal_details(error) or {}).get('reason') == 'CONSENT_EXPIRED':
+                    self.discard_unallocated_review_seed(execution, new_review_seed)
+            finally:
+                self._invalidate()
             raise

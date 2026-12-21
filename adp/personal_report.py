@@ -158,20 +158,11 @@ class PersonalReport(PersonalProduct):
             'Exact REPORT credential changed', invariant="CREDENTIAL_BINDING")
         return view
 
-    def renewable(self):
-        grant = self.personal.grant
-        return self.c.recoverable() and grant is not None and grant["approval"].startswith("pc2.")
-
     def admitted_window(self):
-        if self._current is not None and self.active is not None and self.renewable():
-            return self._current
+        window = self._current
+        if window is not None and window['issued_at'] >= self.personal.plan['window']['expires_at'] and self.active is not None:
+            return window
         return None
-
-    def technical_expiry(self, now):
-        plan = self.personal.plan["window"]
-        if self.renewable() and now >= plan["expires_at"]:
-            return now + min(300, plan["expires_at"] - plan["issued_at"])
-        return min(now + 300, plan["expires_at"])
 
     def credential_binding(self):
         # A new command has a cold native port. Use the existing supervised,
@@ -441,7 +432,7 @@ class PersonalReport(PersonalProduct):
         plan = self.personal.plan["window"]
         durable = self.c.recoverable() and (approved is None or DECISION.fullmatch(approved or '') is not None)
         if approved is None or durable:
-            issued, expires, nonce = now, self.technical_expiry(now), secrets.token_hex(16)
+            issued, expires, nonce = now, self.c.operation_expiry(now, durable=durable), secrets.token_hex(16)
         else:
             match = TOKEN.fullmatch(approved or "")
             causal_require(match is not None, "Exact separate report consent required",
@@ -452,7 +443,7 @@ class PersonalReport(PersonalProduct):
                 clock="CONSENT_UTC", invariant="CONSENT_VALIDITY")
         causal_require(plan["issued_at"] <= now and issued <= now, "REPORT approval is not yet valid",
             phase="ADMISSION", clock="CONSENT_UTC", invariant="CONSENT_VALIDITY")
-        renew = durable and self.renewable() and now >= plan["expires_at"]
+        renew = durable and self.c.renewable_operation() and now >= plan["expires_at"]
         if now >= plan["expires_at"] and not renew:
             # Authenticate the local receipt/owner even when the time boundary
             # refuses. No native observation is needed to prove UTC expiry.
@@ -576,7 +567,7 @@ class PersonalReport(PersonalProduct):
             durable = self.c.recoverable() and DECISION.fullmatch(reviewed or '') is not None
             if row is not None and durable and not reconcile_only:
                 now = self.clock()
-                self._current = {**row['view'], 'issued_at': now, 'expires_at': self.technical_expiry(now)}
+                self._current = {**row['view'], 'issued_at': now, 'expires_at': self.c.operation_expiry(now, durable=durable)}
             if row is not None and (row["action"] in self.journal.inspect()["state"]["execution"]["actions"]
                     or self.c.recoverable() and reconcile_only):
                 causal_require(row["approval"] == reviewed or durable and reviewed == self.token(row['view'],row['binding'],durable=True),

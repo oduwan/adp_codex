@@ -304,6 +304,7 @@ class GitHubProductForge(GitHubForgeBackend):
                     {"sha": payload["revision"], "merge_method": payload["method"]}, receipt=response_handoff)
             except (BudgetRefusal, EffectReceiptError):
                 raise
-            except (ADPError, OSError):
-                pass
+            except (ADPError, OSError) as error:
+                if on_refusal is not None:
+                    on_refusal(error)
             return self.observe(key, operation, payload, attempted=True, on_observation=on_observation)

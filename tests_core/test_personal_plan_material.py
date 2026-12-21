@@ -91,7 +91,11 @@ class PlanMaterialCLI(LifecycleCLI, unittest.TestCase):
         proposed = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
         self.ok('run', '--reviewed', proposed['approval'], '--authorize-execution', status='LOCAL_DRAFT_CODE_REVIEWED')
         self.reopen(); workers = deepcopy(f.c.workers.records()); source = f.c.revision()
+        self.current_authority()
+        grant = deepcopy(f.personal.grant)
         p = self.ok('publication-preview', status='PUBLICATION_PROPOSED')
+        f.now += 8 * 86400
+        self.reopen()
         result, code = self.command('publish', '--reviewed', p['approval'], '--authorize-publication',
             '--assume-administrative-quiescence', '--confirm-project-publication-rules')
         self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
@@ -101,8 +105,13 @@ class PlanMaterialCLI(LifecycleCLI, unittest.TestCase):
         self.reopen(); self.assertEqual(f.c.workers.records(), workers)
         p = self.ok('pr-preview', '--title', self.title, '--body', self.body, status='PR_PROPOSED')
         self.assertIn('plan_disabled_rules_assent', p['result'])
+        f.now += 86400
+        self.reopen()
         self.ok('pr-create', '--reviewed', p['approval'], '--title', self.title, '--body', self.body,
             '--authorize-pr', '--accept-plan-unavailable', *self.effect, status='PR_PRESENT')
+        self.reopen()
+        self.assertEqual(f.personal.grant, grant)
+        self.assertEqual(sum(m == 'POST' and path.endswith('/pulls') for m, path, _ in f.http.effects), 1)
         self.current_authority()
         p = self.ok('ci-preview', status='ADVANCE_PROPOSED')
         self.ok('check-ci', '--reviewed', p['approval'], '--authorize-execution', status='NOT_REQUIRED')

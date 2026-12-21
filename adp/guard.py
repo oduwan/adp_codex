@@ -544,14 +544,18 @@ class ProgressGuard:
             for j in execution['jobs'].values())
 
     def begin(self, task_id: str, identifier: str, proposal: Action, *, logical_step=None, stage_evidence=None,
-              preparation_seconds=None, _successor=None, _forensic=None) -> Permit:
+              preparation_seconds=None, _successor=None, _forensic=None, _allocation_fence=None, _assign_worker=None) -> Permit:
         proposed = data(proposal)
         action(proposed)
         from .runtime_limits import settings_for, PARAMETERS
         preparation = settings_for().limits.operation_timeout_seconds if preparation_seconds is None else preparation_seconds
         integer(preparation, 1)
         require(preparation <= PARAMETERS["operation_timeout_seconds"].maximum, "Preparation exceeds configured safety ceiling")
+        refusal = None
+
         def transition(state: dict, task: dict, item: dict) -> str | None:
+            nonlocal refusal
+            original = copy.deepcopy(item) if _allocation_fence is not None else None
             decision = self._decision(identifier, state, task, item)
             if _forensic is not None:
                 request_id, proof = _forensic
@@ -645,6 +649,17 @@ class ProgressGuard:
                 self._threshold(item)
                 if item["mode"] != "normal":
                     return None
+            if _allocation_fence is not None:
+                try:
+                    _allocation_fence()
+                except ADPError as error:
+                    item.clear()
+                    item.update(original)
+                    refusal = error
+                    return None
+            if _assign_worker is not None:
+                require(_allocation_fence is not None, "A joint Worker assignment requires its allocation fence")
+                self.memory._assign(state, {task["key"]: task}, task_id, _assign_worker)
             if proposal.actor not in item["authors"]:
                 item["authors"].append(proposal.actor)
             now = self._now()
@@ -666,6 +681,8 @@ class ProgressGuard:
                 item["mode"] = "running"
             return token
         token, decision = self._change(task_id, identifier, transition, _admission=True)
+        if refusal is not None:
+            raise refusal
         if token is None:
             raise GuardRefusal(decision)
         return Permit(token, Decision(DecisionKind.ALLOW, "One exact bounded reservation; no execution authority granted",
@@ -893,12 +910,14 @@ class ProgressGuard:
         state, task, item = self._snapshot(task_id, identifier)
         return self._successor_subject(state, task, identifier, item, predecessor, data(action))
 
-    def successor(self, task_id, identifier, predecessor, action, attestation):
+    def successor(self, task_id, identifier, predecessor, action, attestation, *,
+                  _allocation_fence=None, _assign_worker=None):
         state, task, item = self._snapshot(task_id, identifier)
         require("resources" in item and item["last"] is not None and "settlement" in item["last"],
                 "A bounded settled predecessor is required")
         logical = item["last"]["settlement"]["facts"]["logical_step"]
-        return self.begin(task_id, identifier, action, logical_step=logical, _successor=(predecessor, attestation))
+        return self.begin(task_id, identifier, action, logical_step=logical, _successor=(predecessor, attestation),
+                          _allocation_fence=_allocation_fence, _assign_worker=_assign_worker)
 
     def accept_settled(self, task_id, identifier, permit, measured, *, evidence):
         """Separately validate a retained judgment against the current context."""

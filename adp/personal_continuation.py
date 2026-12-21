@@ -576,6 +576,8 @@ def next_run_decision(c, *, reviewed=None):
     if c.personal.grant is None:
         return True
     clock = observed["tasks"][key(c.task_id)]["execution_clock"]
+    if clock.get("reset") is not None and clock["open"] is clock["last"] is clock["waiting"] is None:
+        return True
     witness = clock["waiting"] or (clock["open"] or clock["last"] or {}).get("decision")
     return witness is not None and witness["decision"] == token.removeprefix("personal-run:")
 
@@ -593,9 +595,10 @@ def next_run(c, *, reviewed, authorized):
         decision = token.removeprefix("personal-run:")
         c.initialize_run(_factual=True)
         clock = c.admit_task_clock()
-        unopened = clock["sequence"] == 0 and clock["open"] is clock["last"] is clock["waiting"] is None
-        if unopened:
-            require(c.personal.grant is None, "Initial RUN preparation already changed")
+        stopped = clock["open"] is clock["last"] is clock["waiting"] is None
+        unopened = clock["sequence"] == 0 and c.personal.grant is None
+        reset = clock.get("reset")
+        if stopped and (unopened or reset is not None and view.get("task_time_reset") == reset):
             clock = _park(c, decision, choice)
         witness = clock["waiting"] or (clock["open"] or clock["last"] or {}).get("decision")
         require(witness is not None and witness.get("choice") == choice,

@@ -1300,14 +1300,35 @@ def check_consent_window(window, now, *, boundary, phase="ADMISSION"):
         phase=phase, clock="CONSENT_UTC", invariant="CONSENT_VALIDITY", expires_at_utc=expires)
 
 
-def authorize_consent_window(window, now, boundary):
-    """A completed synchronous final predicate allows native nonlaunch proof."""
+def _write_consent(window, now, boundary, phase):
     observe_consent_window(window, now, boundary)
     if now >= window["expires_at"]:
         raise AuthorizationPredicate("Technical permit expired before write", "CONSENT_VALIDITY",
-            clock="CONSENT_UTC", expires_at_utc=window["expires_at"])
+            clock="CONSENT_UTC", phase=phase, expires_at_utc=window["expires_at"])
     authorization_require(window["issued_at"] <= now, "Technical permit is not yet valid",
-        "CONSENT_VALIDITY", clock="CONSENT_UTC")
+        "CONSENT_VALIDITY", clock="CONSENT_UTC", phase=phase)
+
+
+def authorize_consent_window(window, clock, boundary):
+    """Carry an exact completed write predicate through credential preparation."""
+    now = clock()
+    _write_consent(window, now, boundary, "WRITE_AUTHORIZATION")
+    request = request_boundary()
+    if request is not None:
+        exact = {name: window[name] for name in ("issued_at", "expires_at")}
+        bound = request.get("write_consent")
+        authorization_require(bound is None or bound[:2] == (exact, clock),
+            "Current request technical permit changed", "CONSENT_VALIDITY")
+        request["write_consent"] = exact, clock, boundary
+    return now
+
+
+def authorize_http_launch():
+    request = request_boundary()
+    bound = request.get("write_consent") if request is not None else None
+    if bound is not None:
+        window, clock, boundary = bound
+        _write_consent(window, clock(), boundary + "_launch", "HTTP_LAUNCH")
 
 
 @contextmanager

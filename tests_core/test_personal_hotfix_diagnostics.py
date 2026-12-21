@@ -62,6 +62,43 @@ def controlled_request_deadline(native, method, route, body, *, seconds, marker,
 
 
 class DiagnosticRetentionTests(unittest.TestCase):
+    def test_write_expiry_during_credential_preparation_prevents_http_launch(self):
+        """The real Personal transport rechecks UTC after credential preparation."""
+        from adp.network_git import GitHubCAS, NetworkUncertain
+        from adp.personal_report import PersonalReportTransport
+        from adp.runtime_limits import authorize_consent_window
+
+        with TemporaryDirectory() as name:
+            now = [1000]
+            clock = lambda: now[0]
+            window = {'issued_at': 1000, 'expires_at': 1300}
+            target = GitHubTarget('17', 'R1', 17, 'personal', 'project', 'work/issue-1')
+
+            def authorize():
+                authorize_consent_window(window, clock, 'product_write')
+                return True
+
+            def credential(seconds):
+                self.assertGreater(seconds, 0)
+                now[0] = window['expires_at']
+                return 'PRIVATE_FIXTURE_CREDENTIAL'
+
+            native = PersonalReportTransport(target, authorize_write=authorize)
+            native.bind_repository(target.node_id, target.database_id)
+            service = GitHubCAS(target, native, personal=True)
+            service.bind_control(Path(name))
+            with (patch.object(native, '_credential', side_effect=credential),
+                  patch('adp.personal_network._supported', return_value=True),
+                  patch('adp.personal_network.supervised_output', side_effect=AssertionError('HTTP must not launch')),
+                  capture_measurements() as measured, service.bounded(seconds=10),
+                  self.assertRaises(NetworkUncertain) as stopped):
+                service.request('POST', target.api + '/issues/1/comments', {'body': 'Controlled effect'}, seconds=10)
+            cause = causal_details(stopped.exception)
+            self.assertEqual((cause['reason'], cause['phase'], cause['expires_at_utc']),
+                ('CONSENT_EXPIRED', 'HTTP_LAUNCH', 1300))
+            self.assertEqual(measured['permit_checks']['product_write_launch']['remaining_seconds'], 0)
+            self.assertFalse(service.unconfirmed_contexts())
+
     def test_operation_deadline_stops_live_credential_before_http(self):
         from adp.network_git import GitHubCAS, NetworkUncertain
         from adp.network_http import native_request_facts

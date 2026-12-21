@@ -227,6 +227,12 @@ class PersonalPublication:
         finally:
             self._current = None
 
+    def admitted_window(self):
+        window = self._current
+        if window is not None and window['issued_at'] >= self.personal.plan['window']['expires_at']:
+            return window
+        return None
+
     def window(self, row):
         # A current invocation never rewrites the original human/effect identity.
         return self._current if self._current is not None else row['view']
@@ -390,17 +396,18 @@ class PersonalPublication:
     @historical_operation
     def proposed(self, approved=None, *, _qualification=None, _checkpoint=None):
         now = self.clock()
-        durable = self.c.recoverable() and (approved is None or DECISION.fullmatch(approved or ''))
+        durable = self.c.recoverable() and (approved is None or DECISION.fullmatch(approved or '') is not None)
+        renewed = durable and self.c.renewable_operation() and now >= self.personal.plan["window"]["expires_at"]
         if approved is None or durable:
-            issued, expires, nonce = now, min(now + 300, self.personal.plan["window"]["expires_at"]), secrets.token_hex(16)
+            issued, expires, nonce = now, self.c.operation_expiry(now, durable=durable), secrets.token_hex(16)
         else:
             match = TOKEN.fullmatch(approved or "")
             require(match is not None, "Use the separate exact publication approval")
             issued, expires, nonce = int(match[1]), int(match[2]), match[3]
         require(0 <= issued <= now < expires and 0 < expires - issued <= 300
-                and expires <= self.personal.plan["window"]["expires_at"], "Original publication window is expired or invalid")
+                and (renewed or expires <= self.personal.plan["window"]["expires_at"]), "Original publication window is expired or invalid")
         bind_consent({"runtime_limits": self.service.limits.values(), "expires_at": expires}, now)
-        with self.service.bounded():
+        with self.service.bounded(), self.c.operation_validation({"issued_at": issued, "expires_at": expires}, after_expiry=renewed):
             capture = {} if self.c.episode else None
             qualification = {} if _qualification is None else _qualification
             original_observation, review_binding = self.local(_history_capture=capture, _qualification=qualification)
@@ -556,7 +563,8 @@ class PersonalPublication:
                 self.guard._task_remaining(task,require_active=True)) / 1000
             budget.tighten(seconds=remaining)
         window = self.window(row)
-        authorize_consent_window(window, now, "publication_write")
+        now = authorize_consent_window(window, self.clock, "publication_write")
+        budget.tighten(seconds=window["expires_at"] - now)
         authorization_require('lineage' in active or active["started"] <= now < active["deadline"],
                 "Publication permit expired", "CONSENT_VALIDITY", clock="CONSENT_UTC")
         budget.check()
@@ -967,7 +975,11 @@ class PersonalPublication:
                         'Current publication material differs from the original logical step')
                 require("plan_disabled_rules_assent" not in view or accept_plan_unavailable is True,
                         "PLAN_UNAVAILABLE: separately accept this exact publication's plan-disabled rules warrant")
-                if durable:self._current = view
+                if durable:
+                    if view['issued_at'] >= self.personal.plan['window']['expires_at']:
+                        now = self.clock()
+                        view = {**view, 'issued_at': now, 'expires_at': self.c.operation_expiry(now, durable=True)}
+                    self._current = view
                 if existing is None:
                     self.save({"schema_version": 2 if self.c.episode else 1, "view": view, "approval": reviewed, "credential_binding": binding,
                         "action_id": digest({"personal-publication": view}), "requirement": None, "reservation": None, "pending_observation": None})
@@ -1000,8 +1012,12 @@ class PersonalPublication:
                         action = self.journal.declare_effect(row['action_id'], action, self.guard, self.c.task_id,
                             row['requirement'], digest({'personal-publication':row['view']}),
                             typed(Action,row['reservation']['action']), predecessor=predecessor)
-                    check_consent_window(self.window(row), self.clock(), boundary="publication_allocation")
-                    permit = self.journal.reserve_effect(row['action_id'], self.guard, self.attempt_proof)
+                    def allocation_fence():
+                        check_consent_window(self.window(row), self.clock(), boundary="publication_allocation")
+
+                    allocation_fence()
+                    permit = self.journal.reserve_effect(row['action_id'], self.guard, self.attempt_proof,
+                        _allocation_fence=allocation_fence)
                     row = self.record();row['reservation']['permit'] = data(permit);self.save(row)
                 provider, plan, authorization = self.provider(permit)
                 if prospective:

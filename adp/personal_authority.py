@@ -72,6 +72,10 @@ class PersonalAuthority:
                _history_capture=None, _source_original=None):
         from .personal_read_frame import forbid_writes
         forbid_writes()
+        require(self.c.operation_preparation is None
+                or kind in ("worker-settlement", "local-settlement", "task-clock")
+                or kind == "product-attempt" and purpose == "settlement",
+                "Operation preparation grants no new proof authority")
         capture = _history_capture if _history_capture is not None else ({} if self.c.episode else None)
         observed = _observed
         if observed is None:
@@ -249,8 +253,10 @@ class PersonalAuthority:
                     and subject == self.c.guard.clock_subject(self.c.task_id, operation, operands),
                     "Current prospective clock admission differs")
             if operation == "admit":
-                self.c.live()
-                require(operands == {"allowance_ms": self.c.personal.plan["execution_semantics"]["task_ms"]},
+                from .personal_continuation import next_run_state
+                if next_run_state(self.c) is None:
+                    self.c.live()
+                require(operands == {"allowance_ms": self.c.personal.admission_plan["execution_semantics"]["task_ms"]},
                         "Task clock differs from approved original cumulative allowance")
             elif operation == "reset":
                 observed = _observed or self.c.factual()

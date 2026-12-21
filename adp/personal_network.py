@@ -208,6 +208,9 @@ class PersonalGitHubTransport:
             remaining = request_remaining(deadline, no_transport=True)
             payload = json.dumps({"kind": "http", "method": method, "path": path, "body": body,
                 "seconds": remaining, "token": token}, separators=(",", ":"), allow_nan=False).encode()
+            if mutation:
+                from .runtime_limits import authorize_http_launch
+                authorize_http_launch()
             raw_reply = supervised_output(payload, remaining, child=self.http_child)
             reached("http.supervision_returned")
             reason = "RESPONSE_UNVERIFIED"

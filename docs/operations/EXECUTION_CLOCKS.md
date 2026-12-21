@@ -131,11 +131,13 @@ select the existing eligible successor. An unresolved stop still fences
 successors. The prior accounted UNKNOWN remains the exact subject of any
 explicit reassessment.
 
-An accepted REPORT can use its unchanged durable answer after the enclosing
-prospective machine window expires. The exact acceptance, target, owner and
-credential supply the current REPORT checks. The invocation-local permit
-covers that REPORT only and leaves the broader grant and cumulative task
-allowance intact. Historical timed REPORT approvals retain their deadlines.
+An unchanged durable PUSH, PR, delegated MERGE or accepted REPORT answer can
+outlive the enclosing prospective machine window. The existing operation owner
+qualifies its exact source or acceptance, current target, owner and credential
+before admitting the answer. The current permit applies within that invocation
+and leaves the broader grant and cumulative allowance intact. The changing
+HTTP request checks the same UTC permit after credential preparation. Historical
+timed approvals retain their deadlines.
 
 ## Explicit local operator reset (#151)
 

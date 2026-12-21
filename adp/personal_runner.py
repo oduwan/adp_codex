@@ -158,6 +158,7 @@ class PersonalCoordinator:
         self.workers = PersonalWorkers(self)
         self.path = personal.state / "run.json"
         self.track = None
+        self.operation_preparation = None
         if _track and (personal.state / "track-link.json").exists():
             from .personal_track import PersonalTrack
             self.track = PersonalTrack(self)
@@ -377,12 +378,38 @@ class PersonalCoordinator:
         self.live()
         return self.execution_window()["expires_at"] - self.clock()
 
+    def renewable_operation(self):
+        grant = self.personal.grant
+        return self.recoverable() and grant is not None and grant["approval"].startswith("pc2.")
+
+    def operation_expiry(self, now, *, durable):
+        original = self.personal.plan["window"]
+        if durable and self.renewable_operation() and now >= original["expires_at"]:
+            return now + min(300, original["expires_at"] - original["issued_at"])
+        return min(now + 300, original["expires_at"])
+
+    @contextmanager
+    def operation_validation(self, window, *, after_expiry):
+        if not after_expiry:
+            yield
+            return
+        self.factual()
+        require(self.renewable_operation() and self.operation_preparation is None,
+                "Current bounded operation preparation requires original prospective authority")
+        self.operation_preparation = window
+        try:
+            yield
+        finally:
+            self.operation_preparation = None
+
     def execution_window(self):
-        report = getattr(self, "product", None)
-        if callable(getattr(report, "accepted_result", None)):
-            window = report.admitted_window()
-            if window is not None:
-                return window
+        if self.operation_preparation is not None:
+            return self.operation_preparation
+        if self.renewable_operation():
+            for owner in (getattr(self, "product", None), getattr(self, "publication", None)):
+                admitted = getattr(owner, "admitted_window", None)
+                if admitted is not None and (window := admitted()) is not None:
+                    return window
         return self.personal.plan["window"]
 
     def record(self):
@@ -2297,6 +2324,10 @@ class PersonalCoordinator:
             window = self.personal.admission_plan["window"]
             view.update(journal=digest(None), owner=digest(state["state"]["owner"]),
                 seconds=window["expires_at"] - window["issued_at"], admission="NEXT")
+            task = state["tasks"].get(key(self.task_id), {})
+            reset = task.get("execution_clock", {}).get("reset")
+            if reset is not None:
+                view["task_time_reset"] = reset
         if replan_code is not None:
             require(operation in ("run", "resume"), "Code replan only belongs to a local execution invocation")
             view["replan_code"] = self.code_replan(replan_code)
