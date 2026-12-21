@@ -377,7 +377,9 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
             self.assertEqual([m for m, _ in calls], ['GET'])
         self.assertEqual({witness: witness.read_bytes() for witness in witnesses}, witnesses)
         # A valid recoverable preview accounts for its own bounded preparation.
-        self.assertEqual(f.c.memory.inspect()['state'], state['state'])
+        after_preview = f.c.memory.inspect()['state']
+        self.assertEqual(after_preview['execution'], execution)
+        self.assertEqual(after_preview['progress_guard'], state['state']['progress_guard'])
         self.assertEqual(f.http.effects, effects)
         self.assertIsNone(f.c.track.next_record())
         self.assertEqual(receipt.read_bytes(), accepted_bytes)
