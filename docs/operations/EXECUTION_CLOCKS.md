@@ -131,8 +131,10 @@ allocation and after native preparation, and its permit at native launch.
 An expired unallocated Worker spends no assignment or ordinal. An allocated
 Worker's positive nonlaunch retains its ordinal and incomplete assignment,
 closes the reservation and costs no role. A later valid approval can select the
-eligible linked successor. An unresolved stop still fences successors. The prior
-accounted UNKNOWN remains the exact subject of any explicit reassessment.
+eligible linked successor. A first SCOPE successor reconstructs current material
+against the original frozen observation time before reusing the original logical
+step. An unresolved stop still fences successors. The prior accounted UNKNOWN
+remains the exact subject of any explicit reassessment.
 
 A bound REVIEW seed has a private Worker file and a separate Product reservation
 projection. The existing journal records the discard before unlinking the proved

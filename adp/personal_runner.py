@@ -882,7 +882,8 @@ class PersonalCoordinator:
             context["index_digest"] = index_digest(root)
         if purpose == "original" and self.track is not None:
             from .personal_track_preparation import semantic_bundle
-            context["track_preparation"] = semantic_bundle(self.track, _plan=plan)
+            observed_at = _worker['context']['track_preparation']['snapshot']['observed_at'] if _worker is not None else None
+            context["track_preparation"] = semantic_bundle(self.track, _plan=plan, _scope_observed_at=observed_at)
         if purpose == "code" and _worker is not None and _worker["purpose"] == "code" and "code_replan" in _worker["context"]:
             context["code_replan"] = deepcopy(_worker["context"]["code_replan"])
         if self.episode:
@@ -1962,7 +1963,7 @@ class PersonalCoordinator:
         row["phase"] = "DEVELOP"
         self.save(row)
 
-    def _run(self, *, _work=None, replan_code=None, resolve_development=None):
+    def _run(self, *, _work=None, replan_code=None, resolve_development=None, _scope_retry=None):
         require(self.record() is None or "disposition" not in self.record(), "The owning attempt is explicitly cancelled/superseded; no new dispatch")
         self.workers.fence()
         if self.recoverable_local():self.reconcile_local()
@@ -1994,7 +1995,12 @@ class PersonalCoordinator:
         if self.recoverable():self.open_task_clock()
         scope_admission = row["phase"] == "SCOPE"
         if scope_admission:
-            review = self.workers.execute("original", self.context("original"), Path(self.personal.plan["checkout"]["path"]))
+            predecessor = self.worker(_scope_retry) if _scope_retry is not None else None
+            context = self.context('original', _worker=predecessor)
+            if predecessor is not None:
+                require(predecessor['purpose'] == 'original' and context == predecessor['context'],
+                        'Current SCOPE material differs from the original nonlaunch')
+            review = self.workers.execute("original", context, Path(self.personal.plan["checkout"]["path"]))
             self.workers.actual(review, approval=True, accounted=True)
             row = self.record()
             row.update(original_review=review["request"]["id"], phase=("CODE" if row["developer"] is not None else "DEVELOP")
@@ -2447,7 +2453,8 @@ class PersonalCoordinator:
         return binding
 
     @historical_operation
-    def run(self, *, reviewed, authorized, operation="run", _lease=None, _work=None, replan_code=None, resolve_development=None):
+    def run(self, *, reviewed, authorized, operation="run", _lease=None, _work=None, replan_code=None, resolve_development=None,
+            _scope_retry=None):
         try:
             require(authorized, "Separately approve the exact finite personal invocation")
             if _lease is None:
@@ -2515,7 +2522,8 @@ class PersonalCoordinator:
                         self.close_task_clock()
                         self.memory.handoff()
                         return {"status": "HANDED_OFF", "execution": "STOPPED", "authority": "REVOKED"}
-                    return self._run(_work=_work, replan_code=replan_code, resolve_development=resolve_development)
+                    return self._run(_work=_work, replan_code=replan_code, resolve_development=resolve_development,
+                        _scope_retry=_scope_retry)
                 finally:
                     self.stop_workers()
 

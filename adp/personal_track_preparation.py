@@ -62,7 +62,7 @@ def unsigned_policy(c):
     return adapter, snapshot, claims
 
 
-def semantic_bundle(track, *, _plan=None):
+def semantic_bundle(track, *, _plan=None, _scope_observed_at=None):
     c, p = track.c, (track.personal.admission_plan if not track.c.episode else track.personal.plan)
     row = c.record()
     if row is not None and row["original_review"] is not None:
@@ -72,7 +72,9 @@ def semantic_bundle(track, *, _plan=None):
     selected = typed(Identity, track.link["identity"])
     snapshot = track.seed()  # The handoff already admitted dependency context.
     observed = getattr(c, "current_observation", None)
-    if observed is not None:
+    if _scope_observed_at is not None:
+        snapshot = replace(snapshot, observed_at=_scope_observed_at)
+    elif observed is not None:
         snapshot = replace(snapshot, observed_at=observed.snapshot.observed_at)
     originals = dict(track.originals)
     current = c.contract_issue()

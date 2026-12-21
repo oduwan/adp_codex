@@ -85,7 +85,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(f.c.workers.records(), workers)
         self.assertEqual(f.personal.grant, grant)
 
-    def delayed_next_child(self):
+    def delayed_next_child(self, *, delay=8 * 86400):
         self.accepted()
         f = self.f
         report = self.ok('report-preview', status='REPORT_PROPOSED')
@@ -95,7 +95,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         options = ('--next-issue', '2', '--path', 'product', '--feature-branch', 'work/issue-2', '--no-github-ci',
             '--seconds', '3600')
         setup = self.ok('next-preview', *options, status='NEXT_PROPOSED')
-        f.now += 8 * 86400
+        f.now += delay
         self.reopen()
         parent_launches = len(f.requests)
         next_result = self.ok('next', *options, '--reviewed', setup['approval'], '--setup-approved', setup['setup_approval'],
@@ -103,7 +103,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         directory = Path(next_result['result']['directory'])
         child = load_state(directory)
         self.assertEqual(child.admission_plan, setup['result']['plan'])
-        self.assertEqual(child.plan['window']['expires_at'] - f.now, -687600)
+        self.assertEqual(child.plan['window']['expires_at'] - f.now, 3600 - delay)
         self.assertFalse(child.memory().observation()['tasks'])
         self.assertEqual(len(f.requests), parent_launches)
 
@@ -178,7 +178,9 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         material = product.read_bytes()
         try:
             product.write_bytes(material + b'Changed after first RUN preview\n')
-            denied, code = self.command('run', *command)
+            with patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+                denied, code = self.command('run', *command)
+            launches.assert_not_called()
             self.assertEqual((code, denied['blockers'][0]['code']), (4, 'PERSONAL_INVOCATION_CHANGED'), denied)
             self.assertIsNone(load_state(directory).grant)
         finally:
@@ -228,7 +230,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                 return
             task = tasks[key(child.task_id)]
             pending = [a for a in task['assignments'].values() if a['status'] == 'pending']
-            if len(pending) != 1:
+            if len(pending) != 1 or child.workers.record(pending[0]['worker'].removeprefix('worker:'))['purpose'] != 'original':
                 return
             requirements = state['progress_guard']['requirements']
             active = [g['active'] for g in requirements.values() if g['active'] is not None]
@@ -285,7 +287,12 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         else:
             self.assertEqual((task['assignments'], records), ({}, []))
             self.assertFalse(list(f.runtime.directory.glob('*.json')))
+            _, _, guard = child.guard._snapshot(child.task_id, child.requirement('original'))
+            self.assertIsNone(guard['last'])
+            self.assertFalse(guard.get('resources', {}).get('roots', []))
 
+        f.now += 716  # Reobserve the same selected material at a different native UTC sample.
+        child = self.child_owner(directory)
         self.assertEqual(self.ok('preview', '--for-operation', 'run', status='PREVIEW')['approval'], proposed['approval'])
         with patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
             self.ok('run', *command, status='LOCAL_DRAFT_CODE_REVIEWED')
@@ -296,6 +303,28 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         _, _, guard = child.guard._snapshot(child.task_id, scope['requirement'])
         self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], 2 if admitted else 1)
         self.assertEqual(scope['attempt']['facts']['stop'], 'STOPPED')
+
+    def test_next_ordinary_continuation_preserves_its_run_route(self):
+        """An ordinary pc2 with the same terms retains its own reviewed RUN response."""
+        _, directory = self.delayed_next_child()
+        f = self.f
+        initial = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+        f.now += 86400
+        child = self.child_owner(directory)
+        current = f.transport.api.responses[f.prefix + '/issues/2'].body
+        with patch.dict(current, body=current['body'] + '\nChanged before the first approval'):
+            denied, code = self.command('run', '--reviewed', initial['approval'], '--authorize-execution')
+        self.assertEqual((code, denied['blockers'][0]['code']), (4, 'WORK_CONTRACT_CHANGED'), denied)
+        terms = ('--seconds', '3600', '--no-github-ci')
+        consent = self.ok('status', '--for-operation', 'resume', *terms, status='CONTINUATION_PROPOSED')
+        self.ok('resume', '--reviewed', consent['approval'], '--authorize-execution', *terms, status='CONTINUATION_AUTHORIZED')
+        child = self.child_owner(directory)
+        ordinary = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+        self.assertEqual(ordinary['result']['continuation'], child.personal.grant['approval'])
+        self.assertNotEqual(ordinary['approval'], initial['approval'])
+        with patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+            self.ok('run', '--reviewed', ordinary['approval'], '--authorize-execution', status='LOCAL_DRAFT_CODE_REVIEWED')
+        self.assertEqual(launches.call_count, 4)
 
     def test_next_first_run_preserves_exhaustion_and_cancellation(self):
         """Cold refusal reports the exhausted interval and then the explicit disposition."""
@@ -329,6 +358,37 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         child = self.child_owner(directory)
         self.assertIsNone(child.personal.grant)
         self.assertEqual(child.memory.observation()['tasks'][key(child.task_id)]['execution_clock'], clock)
+
+    def test_next_retains_timed_run_with_an_existing_scope_attempt(self):
+        """The genuine older RUN projection keeps its prepared SCOPE and absolute deadline."""
+        _, directory = self.delayed_next_child(delay=0)
+        f = self.f
+        child = self.child_owner(directory)
+        _, timed = child.invocation('run')
+        prepare = CodexExecRuntime.prepare_dispatch
+
+        def lose_after_preparation(runtime, request, bound, **kwargs):
+            self.assertIsNotNone(prepare(runtime, request, bound, **kwargs))
+            raise OSError('Controlled interruption after historical SCOPE preparation')
+
+        with patch.object(CodexExecRuntime, 'prepare_dispatch', lose_after_preparation), \
+                patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+            result, code = self.command('run', '--reviewed', timed, '--authorize-execution')
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+        launches.assert_not_called()
+        child = self.child_owner(directory)
+        worker, = child.workers.records()
+        self.assertEqual((worker['purpose'], worker['phase']), ('original', 'PREPARED'))
+        self.assertIsNone(child.personal.grant)
+        current = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+        deadline = child.personal.plan['window']['expires_at']
+        self.assertEqual(current['result']['expires_at'], deadline)
+        f.now = deadline
+        with patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+            denied, code = self.command('run', '--reviewed', current['approval'], '--authorize-execution')
+        self.assertEqual((code, denied['blockers'][0]['code']), (4, 'CONSENT_EXPIRED'), denied)
+        launches.assert_not_called()
+        self.assertEqual(self.child_owner(directory).workers.records(), [worker])
 
     def forbid_requalification(self):
         stack = ExitStack()
@@ -382,24 +442,31 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
 
     def test_retained_timed_report_answer_keeps_its_inner_deadline(self):
         """The real recoverable owner still authenticates and enforces a timed REPORT answer."""
+        from adp.execution_memory import invocation_lock
+
         self.accepted()
         f = self.f
         report = PersonalReport(f.c, transport=f.http)
-        proposed = report.report_preview()
-        timed = report.token(proposed['result'], proposed['binding'])
-        self.assertEqual(report.report_preview(approved=timed)['approval'], timed)
+        with invocation_lock(f.c.memory.control, memory=f.c.memory) as lease, f.c.task_clock_boundary(lease):
+            proposed = report.report_preview(_lease=lease)
+            timed = report.token(proposed['result'], proposed['binding'])
+            self.assertEqual(report.report_preview(approved=timed, _lease=lease)['approval'], timed)
+            report.save_report({'view': proposed['result'], 'approval': timed, 'binding': proposed['binding'],
+                'action': report.report_key(), 'before': data(f.c.contract_issue()), 'requirement': None,
+                'reservation': None, 'observation': None, 'after': None, 'comment': None})
         options = ('--allow-operation', 'REPORT', '--stop-after', 'REPORT', *self.effect)
         composed = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
-        carried = 'personal-advance:' + digest({'selection': composed['result']['selection'], 'report': timed}) + ':' + timed
+        self.assertEqual(composed['result']['report'], proposed['result'])
         self.assertGreater(f.personal.plan['window']['expires_at'], proposed['result']['expires_at'])
         f.now = proposed['result']['expires_at']
         self.reopen()
         actions = deepcopy(f.c.memory.observation()['state']['execution']['actions'])
         with patch.object(f.http, 'request', wraps=f.http.request) as calls:
             for operation, operands, token in (('report', ('--authorize-report', *self.effect), timed),
-                    ('advance', (*options, '--authorize-execution'), carried)):
+                    ('advance', (*options, '--authorize-execution'), composed['approval'])):
                 result, code = self.command(operation, *operands, '--reviewed', token)
-                self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+                self.assertEqual((code, result['blockers'][0]['code']), (4, 'CONSENT_EXPIRED'), result)
+                self.assertEqual(result['blockers'][0]['cause']['expires_at_utc'], proposed['result']['expires_at'])
             calls.assert_not_called()
         self.assertEqual(f.c.memory.observation()['state']['execution']['actions'], actions)
         self.assertEqual(f.all_comments, [])

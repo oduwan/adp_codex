@@ -558,9 +558,18 @@ def next_run_state(c):
     p = c.personal.admission_plan
     observed = c.factual()
     task = observed['tasks'].get(key(c.task_id))
+    if c.personal.grant is not None:
+        clock = task.get('execution_clock') if task is not None else None
+        if clock is None:
+            return None
+        witness = clock['waiting'] or (clock['open'] or clock['last'] or {}).get('decision')
+        if witness is not None and witness.get('choice', {}).get('operation') != 'run':
+            return None  # The existing ordinary continuation owns the pending response.
     workers = c.workers.records()
     if workers or task is not None and task['assignments']:
-        require(c.personal.grant is not None and task is not None and c.workers.mapped(workers, task)
+        if c.personal.grant is None:
+            return None  # Only the historical timed executor could have admitted this work.
+        require(task is not None and c.workers.mapped(workers, task)
                 and len(workers) == len(task['assignments']) and all(
                     worker['purpose'] == 'original' and worker['phase'] == 'SETTLED'
                     and c.workers.settled_attempt(worker)['dispatch'] == 'NOT_DISPATCHED'
@@ -606,6 +615,18 @@ def _next_run_choice(c, view, seconds, github_ci):
     return {'operation': 'run', 'seconds': duration, 'github_ci': ci}
 
 
+def _ordinary_run_is_parked(c, initial, first_token):
+    grant = c.personal.grant
+    if grant is None:
+        return False
+    clock = initial[0]['tasks'][key(c.task_id)]['execution_clock']
+    witness = clock['waiting'] or (clock['open'] or clock['last'] or {}).get('decision')
+    if witness is None or witness['decision'] == first_token.removeprefix('personal-run:'):
+        return False
+    _, ordinary = c.invocation('run', _decision=grant['approval'])
+    return witness['decision'] == ordinary.removeprefix('personal-run:')
+
+
 def next_run_preview(c, *, seconds=None, github_ci=None):
     from .execution_memory import invocation_lock
     if not next_run_origin(c):
@@ -615,6 +636,8 @@ def next_run_preview(c, *, seconds=None, github_ci=None):
         if initial is None:
             return None
         view, token, _ = _next_run_projection(c, initial)
+        if _ordinary_run_is_parked(c, initial, token):
+            return None
         _next_run_choice(c, view, seconds, github_ci)
         task = initial[0]['tasks'].get(key(c.task_id))
         if task is not None and 'execution_clock' in task:
@@ -633,8 +656,10 @@ def next_run(c, *, reviewed, authorized, seconds=None, github_ci=None):
         initial = next_run_state(c)
         if initial is None:
             return None
-        require(authorized is True, "Explicit ordinary execution approval required")
         view, token, timed = _next_run_projection(c, initial)
+        if _ordinary_run_is_parked(c, initial, token):
+            return None
+        require(authorized is True, "Explicit ordinary execution approval required")
         choice = _next_run_choice(c, view, seconds, github_ci)
         if reviewed == timed and c.personal.grant is None:
             with c.task_clock_boundary(lease):
@@ -661,13 +686,15 @@ def next_run(c, *, reviewed, authorized, seconds=None, github_ci=None):
                 current = next_run_state(c)
                 if current is None or _next_run_projection(c, current)[1] != reviewed:
                     raise PersonalBlocked('PERSONAL_INVOCATION_CHANGED', 'The reviewed first RUN changed during admission.')
+                predecessor = c.workers.physical_tail(current[2])
                 machine_admission(c, subject, bound, initial=choice)
                 c.track.personal = c.personal
                 _, machine_token = c.invocation("run")
                 attempt_remaining(bound)
                 from .discovery_schema import work_contract
                 work = work_contract(c.contract_issue(), **c.personal.plan["contract_policy"])
-                return c.run(reviewed=machine_token, authorized=True, operation="run", _lease=lease, _work=work)
+                return c.run(reviewed=machine_token, authorized=True, operation="run", _lease=lease, _work=work,
+                    _scope_retry=predecessor['request']['id'] if predecessor is not None else None)
             except (ADPError, OSError):
                 _park_refusal(c, decision, choice, _lease=lease, _preparation=preparation)
                 raise

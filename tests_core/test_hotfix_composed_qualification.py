@@ -412,6 +412,10 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         """A consumed REVIEW ordinal is settled as nonlaunch before a native start."""
         self.fresh_review_expiry(reassess=False, after_preparation=True)
 
+    def test_fresh_composed_review_expiry_at_native_starting_save(self):
+        """After native STARTING is durable, the last UTC fence still prevents Popen."""
+        self.fresh_review_expiry(reassess=False, after_preparation=True, at_launch=True)
+
     def test_fresh_explicit_reassessment_expiry_precedes_seed_allocation(self):
         """Selecting the exact accounted UNKNOWN still requires a current permit to allocate."""
         self.fresh_review_expiry(reassess=True, after_preparation=False)
@@ -432,7 +436,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         """Cold REVIEW can finish the recorded discard after the seed is already absent."""
         self.fresh_review_expiry(reassess=False, after_preparation=False, during_guard=True, discard_gap='after')
 
-    def fresh_review_expiry(self, *, reassess, after_preparation, during_guard=False, discard_gap=None):
+    def fresh_review_expiry(self, *, reassess, after_preparation, during_guard=False, discard_gap=None, at_launch=False):
         f = self.f
         if reassess:
             marker = "print(json.dumps({'type':'item.completed'"
@@ -516,6 +520,16 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
                 return prepared
 
             fault = patch.object(Memory, '_candidate', expire_after_candidate)
+        elif at_launch:
+            save_native = CodexExecRuntime._save
+
+            def at_starting(runtime, request, record):
+                save_native(runtime, request, record)
+                if record['status'] == 'STARTING':
+                    owner = next(o for o in reversed(self.owners) if isinstance(o, PersonalProduct))
+                    expire(owner)
+
+            fault = patch.object(CodexExecRuntime, '_save', at_starting)
         elif after_preparation:
             fault = patch.object(CodexExecRuntime, 'prepare_dispatch', after_prepare)
         else:
@@ -536,6 +550,8 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         if discard_gap is None:
             self.assertEqual(refused['blockers'][0]['code'], 'CONSENT_EXPIRED', refused)
         self.assertIn(0, [v['remaining_seconds'] for v in refused['runtime_diagnostics']['permit_checks'].values()])
+        if at_launch:
+            self.assertEqual(refused['runtime_diagnostics']['permit_checks']['review_launch']['remaining_seconds'], 0)
         self.reopen()
         if discard_gap is not None:
             entry = f.product.record()['execution'][-1]
@@ -549,7 +565,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             self.assertNotIn('seed_discard', f.product.record()['execution'][-1])
         record = f.product.record()
         self.assertEqual((record['execution'][:-1], record['review']), (previous_journal, prior_review))
-        self.assertEqual(len(f.requests), launches)
+        self.assertEqual(len(f.requests), launches + int(at_launch))
         self.assertEqual(f.c.workers.role_usage(), roles)
         self.assertEqual((f.http.effects, f.http.server.mutations), effects)
         self.assertIsNone(self.clock()['open'])
@@ -565,6 +581,8 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
                 ('NOT_STARTED', True, None, None))
             self.assertEqual(native.request_digest, digest(failed['request']))
             self.assertIsNone(witness['stop'])
+            if at_launch:
+                self.assertEqual(witness['record']['nonlaunch'], 'PRELAUNCH_REFUSAL')
             self.assertEqual({k: a for k, a in current.items() if k != failed['assignment']['assignment_id']}, assignments)
             recovery_options = ('--for-operation', 'review')
             if reassess:
@@ -585,12 +603,12 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             f.runtime.observe(successor['request']['id'], _capture=native)
             self.assertTrue(native['stop']['capture']['cli_started'])
             self.assertEqual((len(f.requests), f.c.workers.role_usage()['code_reviewers']),
-                (launches + 1, roles['code_reviewers'] + 1))
+                (launches + int(at_launch) + 1, roles['code_reviewers'] + 1))
             self.assertEqual(f.product.record()['execution'][:-1], previous_journal)
             self.assertCountEqual(f.c.workers.records(), [*workers, failed, successor])
             _, code = self.command('product-resume', *recovery_args)
             self.assertEqual(code, 4)
-            self.assertEqual(len(f.requests), launches + 1)
+            self.assertEqual(len(f.requests), launches + int(at_launch) + 1)
             self.assertEqual((f.http.effects, f.http.server.mutations), effects)
         else:
             self.assertEqual(record['execution'][-1]['phase'], 'INTERRUPTED')
