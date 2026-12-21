@@ -142,6 +142,7 @@ class PersonalReportFlowTests(TrackFixture):
             return self.merged()
 
     def test_acknowledged_legacy_report_status_preserves_original_dispatch_and_stop(self):
+        """A settled legacy REPORT keeps original facts and refuses incomplete evidence locally."""
         from adp.cli import parser
         from adp.personal_cli import run
 
@@ -161,20 +162,34 @@ class PersonalReportFlowTests(TrackFixture):
             return run(args, transport=self.transport, runtime=self.runtime, clock=lambda: self.now,
                 publication_transport=self.http)
 
+        effect = ("--authorize-memory-write", "--assume-administrative-quiescence", "--confirm-project-rules")
+        next_scope = ("--next-issue", "2", "--path", "product", "--feature-branch", "work/issue-2", "--no-github-ci")
         proposed, _ = cli("report-preview")
         with patch.object(self.http, "request", wraps=self.http.request) as requests:
-            wrote, code = cli("report", "--reviewed", proposed["approval"], "--authorize-report", "--authorize-memory-write",
-                "--assume-administrative-quiescence", "--confirm-project-rules")
+            wrote, code = cli("report", "--reviewed", proposed["approval"], "--authorize-report", *effect)
             self.assertEqual((wrote["status"], code), ("REPORTED", 0))
             self.assertEqual([call.args[0] for call in requests.call_args_list], ["GET", "POST", "GET", "GET"])
             row = report.report_record()
-            self.assertNotIn("effect", report.journal.inspect()["state"]["execution"]["actions"][row["action"]])
+            state = self.c.memory.inspect()
+            execution = state["state"]["execution"]
+            action = execution["actions"][row["action"]]
+            self.assertNotIn("effect", action)
+            self.assertEqual((action["status"], action["observation"]["status"]), ("OBSERVED", "PRESENT"))
+            self.assertEqual(execution["publications"][row["action"]], {"action": row["action"],
+                "body_digest": digest(row["view"]["body"]), "reference": action["observation"]["reference"]})
+            self.assertIsNotNone(row["after"])
+            self.assertIsNone(self.c.track.next_record())
+            self.assertEqual(len(self.all_comments), 1)
+            effects = copy.deepcopy(self.http.effects)
+            path = report.report_path
+            retained = path.read_bytes()
             response = report.journal._response_path(row["action"])
             original = response.read_bytes()
             body = json.loads(original)
             self.assertTrue(body["response"]["acknowledged"])
             self.assertTrue(body["stop"]["confirmed"])
-            state = self.c.memory.inspect()
+            claim = report.forge._claim_path(row["action"])
+            claim_bytes = claim.read_bytes()
             identifier = next(i for i, original in self.c.track.originals.items() if original.issue.number == 1)
             completion = self.c.track.completion_path(identifier)
             accepted_bytes = completion.read_bytes()
@@ -187,9 +202,80 @@ class PersonalReportFlowTests(TrackFixture):
                 (wrote["result"]["action"], "RECORDED", "GITHUB_COMMENT_READBACK"))
             self.assertEqual(result["native_evidence"]["observed_at_utc"], self.now)
             self.assertEqual([call.args[0] for call in requests.call_args_list], ["GET"])
+            with patch.dict(self.all_comments[0], body=self.all_comments[0]["body"] + " extra"):
+                requests.reset_mock()
+                discovery = len(self.transport.calls)
+                blocked, code = cli("report-status")
+                self.assertEqual((blocked["status"], code), ("BLOCKED", 4))
+                self.assertEqual(blocked["blockers"][0]["code"], "REPORT_COMMENT_UNVERIFIED")
+                self.assertEqual(blocked["controller"]["next_step"], "RECONCILE_ORIGINAL_REPORT")
+                self.assertFalse(blocked["controller"]["proposal"])
+                self.assertIsNone(blocked["approval"])
+                refused = blocked["result"]
+                self.assertEqual((refused["action"], refused["accounting"], refused["publication_recording"],
+                    refused["current_verification"]), (row["action"], "RECORDED", "RECORDED", "UNKNOWN"))
+                self.assertEqual(refused["effect_evidence"]["delivery"], "PRESENT")
+                self.assertEqual((blocked["controller"]["dispatch"], blocked["controller"]["stop"]), ("DISPATCHED", "STOPPED"))
+                requests.assert_called_once()
+                self.assertEqual(requests.call_args.args[:2], ("GET", self.prefix + "/issues/comments/500"))
+                self.assertEqual(len(self.transport.calls), discovery)
+            self.assertEqual((path.read_bytes(), response.read_bytes(), claim.read_bytes(), completion.read_bytes()),
+                (retained, original, claim_bytes, accepted_bytes))
+            self.assertEqual(self.c.memory.inspect(), state)
+            requests.reset_mock()
+            restored, code = cli("report-status")
+            self.assertEqual((restored["status"], code, restored["result"]), ("REPORTED", 0, result))
+            self.assertEqual([call.args[0] for call in requests.call_args_list], ["GET"])
+            body["stop"].update(confirmed=False, request_timely=False, operation_timely=False)
+            missing_after = json.dumps({**row, "after": None}).encode()
+            for strip_stop in (False, True):
+                with self.subTest(missing_target=True, conflicting_stop=strip_stop):
+                    try:
+                        path.write_bytes(missing_after)
+                        if strip_stop:
+                            response.write_text(json.dumps(body))
+                        held_response = response.read_bytes()
+                        discovery = len(self.transport.calls)
+                        requests.reset_mock()
+                        for verb, operands in (
+                                ("report-status", ()), ("report-preview", ()),
+                                ("advance-preview", ("--allow-operation", "REPORT", "--stop-after", "REPORT", *effect)),
+                                ("next-preview", (*next_scope, "--seconds", "3600")),
+                                ("advance-preview", ("--allow-operation", "NEXT", "--stop-after", "NEXT",
+                                    "--authorize-memory-write", *next_scope, "--next-seconds", "3600"))):
+                            blocked, code = cli(verb, *operands)
+                            self.assertEqual((blocked["status"], code), ("BLOCKED", 4))
+                            self.assertEqual(blocked["blockers"][0]["code"], "REPORT_RECEIPT_UNVERIFIED")
+                            self.assertEqual(blocked["controller"]["next_step"], "RESTORE_EXACT_REPORT_EVIDENCE")
+                            self.assertFalse(blocked["controller"]["proposal"])
+                            self.assertIsNone(blocked["approval"])
+                            self.assertIsNone(blocked.get("setup_approval"))
+                            controller = blocked["controller"]
+                            self.assertEqual((controller["dispatch"], controller["stop"]),
+                                ("UNKNOWN", "UNKNOWN") if strip_stop else ("DISPATCHED", "STOPPED"))
+                            refused = blocked["result"]
+                            self.assertEqual((refused["action"], refused["canonical_status"], refused["accounting"],
+                                refused["publication_recording"], refused["current_verification"]),
+                                (row["action"], "OBSERVED", "RECORDED", "RECORDED", "UNKNOWN"))
+                            self.assertEqual(refused["effect_evidence"]["delivery"], "PRESENT")
+                            self.assertEqual((refused["retry"], refused["subsequent_operations"]),
+                                ("NOT_AUTHORIZED", "NOT_AUTHORIZED"))
+                        requests.assert_not_called()
+                        self.assertEqual(len(self.transport.calls), discovery)
+                        self.assertIsNone(self.c.track.next_record())
+                        self.assertEqual((path.read_bytes(), response.read_bytes()), (missing_after, held_response))
+                    finally:
+                        path.write_bytes(retained)
+                        response.write_bytes(original)
+            requests.reset_mock()
+            restored, code = cli("report-status")
+            self.assertEqual((restored["status"], code, restored["result"]), ("REPORTED", 0, result))
+            retained_preview, code = cli("report-preview")
+            self.assertEqual((retained_preview["status"], code, retained_preview["approval"]),
+                ("REPORT_PROPOSED", 0, proposed["approval"]))
+            self.assertEqual([call.args[0] for call in requests.call_args_list], ["GET"])
             requests.reset_mock()
             try:
-                body["stop"].update(confirmed=False, request_timely=False, operation_timely=False)
                 response.write_text(json.dumps(body))
                 with self.assertRaises(PersonalBlocked) as audit:
                     self.c.track.audit_accepted(identifier, transport=self.http, runtime=self.runtime)
@@ -211,6 +297,8 @@ class PersonalReportFlowTests(TrackFixture):
                 response.write_bytes(original)
                 response.chmod(0o600)
             self.assertEqual(len(self.all_comments), 1)
+            self.assertEqual(self.http.effects, effects)
+            self.assertEqual((path.read_bytes(), response.read_bytes(), claim.read_bytes()), (retained, original, claim_bytes))
             self.assertEqual(self.c.memory.inspect(), state)
             self.assertEqual(completion.read_bytes(), accepted_bytes)
 

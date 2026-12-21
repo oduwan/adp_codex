@@ -239,28 +239,51 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         retained = path.read_bytes()
         response = report.journal._response_path(row['action'])
         response_bytes = response.read_bytes()
+        claim = report.forge._claim_path(row['action'])
+        claim_bytes = claim.read_bytes()
         conflicting_response = json.loads(response_bytes)
+        self.assertTrue(conflicting_response['response']['acknowledged'])
+        self.assertTrue(conflicting_response['stop']['confirmed'])
         conflicting_response['stop'].update(confirmed=False, request_timely=False, operation_timely=False)
+        conflicting_stop = json.dumps(conflicting_response).encode()
+        missing_after = json.dumps({**row, 'after': None}).encode()
+        self.assertIsNotNone(row['after'])
         state = f.c.memory.inspect()
+        execution = state['state']['execution']
+        action = execution['actions'][row['action']]
+        self.assertEqual((action['status'], action['observation']['status']), ('OBSERVED', 'PRESENT'))
+        self.assertEqual(execution['publications'][row['action']], {'action': row['action'],
+            'body_digest': digest(row['view']['body']), 'reference': action['observation']['reference']})
+        self.assertIsNone(f.c.track.next_record())
+        effects = deepcopy(f.http.effects)
+        witnesses = {path: retained, response: response_bytes, claim: claim_bytes, receipt: accepted_bytes}
+        next_scope = ('--next-issue', '2', '--path', 'product', '--feature-branch', 'work/issue-2', '--no-github-ci')
         calls.clear()
         with patch.object(f.http, 'request', counted):
-            for witness, original, content, blocker in (
-                    (path, retained, None, 'REPORT_RECEIPT_MISSING'),
-                    (path, retained, b'{', 'REPORT_RECEIPT_UNVERIFIED'),
-                    (path, retained, json.dumps({**row, 'action': '0' * 64}).encode(), 'REPORT_RECEIPT_UNVERIFIED'),
-                    (response, response_bytes, json.dumps(conflicting_response).encode(), 'REPORT_RECEIPT_UNVERIFIED')):
-                with self.subTest(blocker=blocker, content_size=len(content or b'')):
-                    if content is None:
-                        witness.unlink()
-                    else:
-                        witness.write_bytes(content)
-                        witness.chmod(0o600)
+            for label, changes, blocker in (
+                    ('missing receipt', {path: None}, 'REPORT_RECEIPT_MISSING'),
+                    ('malformed receipt', {path: b'{'}, 'REPORT_RECEIPT_UNVERIFIED'),
+                    ('foreign action', {path: json.dumps({**row, 'action': '0' * 64}).encode()}, 'REPORT_RECEIPT_UNVERIFIED'),
+                    ('conflicting stop', {response: conflicting_stop}, 'REPORT_RECEIPT_UNVERIFIED'),
+                    ('missing target', {path: missing_after}, 'REPORT_RECEIPT_UNVERIFIED'),
+                    ('missing target and conflicting stop', {path: missing_after, response: conflicting_stop},
+                        'REPORT_RECEIPT_UNVERIFIED')):
+                with self.subTest(damage=label):
                     try:
-                        if witness == response:
-                            # The target witness can precede its publication checkpoint.
+                        for witness, content in changes.items():
+                            if content is None:
+                                witness.unlink()
+                            else:
+                                witness.write_bytes(content)
+                                witness.chmod(0o600)
+                        if response in changes or changes.get(path) == missing_after:
+                            # Before canonical publication, the original projection can still be pending.
                             pending = deepcopy(state)
                             del pending['state']['execution']['publications'][row['action']]
-                            self.assertEqual(report.report_record(_observed=pending)['action'], row['action'])
+                            pending_row = report.report_record(_observed=pending)
+                            self.assertEqual(pending_row['action'], row['action'])
+                            if changes.get(path) == missing_after:
+                                self.assertIsNone(pending_row['after'])
                         discovery_calls = len(f.transport.calls)
                         for verb, operands in (
                                 ('report-status', ()), ('report-preview', ()), ('advance-preview', options),
@@ -268,16 +291,20 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                                 ('advance', (*options, '--reviewed', advance['approval'], '--authorize-execution')),
                                 ('advance-preview', ('--allow-operation', 'NEXT', '--stop-after', 'NEXT')),
                                 ('advance-preview', ('--allow-operation', 'NEXT', '--stop-after', 'NEXT',
-                                    '--next-issue', '2', '--path', 'product', '--next-seconds', '1800')),
-                                ('next-preview', ('--next-issue', '2', '--path', 'product', '--seconds', '1800'))):
+                                    '--authorize-memory-write', *next_scope, '--next-seconds', '3600')),
+                                ('next-preview', (*next_scope, '--seconds', '3600'))):
                             refused, code = self.command(verb, *operands)
                             self.assertEqual((code, refused['status']), (4, 'BLOCKED'), refused)
                             self.assertEqual(refused['blockers'][0]['code'], blocker)
                             self.assertIsNone(refused['approval'])
+                            self.assertIsNone(refused.get('setup_approval'))
                             evidence = refused['result']
                             self.assertEqual((evidence['action'], evidence['canonical_status'], evidence['accounting']),
                                 (row['action'], 'OBSERVED', 'RECORDED'))
                             self.assertEqual(evidence['effect_evidence']['delivery'], 'PRESENT')
+                            self.assertEqual(evidence['publication_recording'], 'RECORDED')
+                            self.assertEqual((evidence['retry'], evidence['subsequent_operations']),
+                                ('NOT_AUTHORIZED', 'NOT_AUTHORIZED'))
                             self.assertEqual((refused['controller']['dispatch'], refused['controller']['stop']),
                                 ('DISPATCHED', 'STOPPED'))
                             self.assertFalse(refused['controller']['proposal'])
@@ -287,12 +314,15 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                         self.assertEqual(len(f.transport.calls), discovery_calls)
                         with self.assertRaisesRegex(ADPError, 'Restore the exact'):
                             f.c.track.audit_accepted(identity, transport=f.http, runtime=f.runtime)
+                        self.assertIsNone(f.c.track.next_record())
+                        for witness, content in {**witnesses, **changes}.items():
+                            self.assertEqual(witness.read_bytes() if witness.exists() else None, content)
                     finally:
-                        witness.write_bytes(original)
-                        witness.chmod(0o600)
+                        for witness in changes:
+                            witness.write_bytes(witnesses[witness])
+                            witness.chmod(0o600)
             self.assertEqual(calls, [])
             self.assertEqual(f.c.memory.inspect(), state)
-            claim = report.forge._claim_path(row['action'])
             for witness, conflict in ((claim, b'{}'), (response, json.dumps(
                     {**json.loads(response_bytes), 'owner': '0' * 64}).encode())):
                 original_witness = witness.read_bytes()
@@ -320,13 +350,36 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
             self.assertEqual(verified['native_evidence']['verification'], 'EXACT')
             self.assertEqual(verified['product_acceptance'], 'OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE')
             self.assertEqual([m for m, _ in calls], ['GET'])
-            with patch.dict(f.all_comments[0], body=row['comment']['body'] + ' extra'):
+            calls.clear()
+            discovery_calls = len(f.transport.calls)
+            with patch.dict(f.all_comments[0], body=f.all_comments[0]['body'] + ' extra'):
                 mismatch, code = self.command('report-status')
                 self.assertEqual((mismatch['status'], code), ('BLOCKED', 4))
                 self.assertEqual(mismatch['blockers'][0]['code'], 'REPORT_COMMENT_UNVERIFIED')
                 self.assertEqual(mismatch['controller']['next_step'], 'RECONCILE_ORIGINAL_REPORT')
-                self.assertEqual(mismatch['result']['effect_evidence']['delivery'], 'PRESENT')
-            self.assertEqual([m for m, _ in calls], ['GET', 'GET'])
+                self.assertFalse(mismatch['controller']['proposal'])
+                self.assertIsNone(mismatch['approval'])
+                self.assertEqual((mismatch['controller']['dispatch'], mismatch['controller']['stop']), ('DISPATCHED', 'STOPPED'))
+                refused = mismatch['result']
+                self.assertEqual((refused['action'], refused['accounting'], refused['publication_recording'],
+                    refused['current_verification']), (row['action'], 'RECORDED', 'RECORDED', 'UNKNOWN'))
+                self.assertEqual(refused['effect_evidence']['delivery'], 'PRESENT')
+                self.assertEqual(calls, [('GET', f.prefix + '/issues/comments/500')])
+                self.assertEqual(len(f.transport.calls), discovery_calls)
+                self.assertEqual({witness: witness.read_bytes() for witness in witnesses}, witnesses)
+                self.assertEqual(f.c.memory.inspect(), state)
+            calls.clear()
+            restored = self.ok('report-status', status='REPORTED')['result']
+            self.assertEqual(restored, verified)
+            self.assertEqual(f.c.memory.inspect(), state)
+            restored_preview = self.ok('report-preview', status='REPORT_PROPOSED')
+            self.assertEqual(restored_preview['approval'], proposed['approval'])
+            self.assertEqual([m for m, _ in calls], ['GET'])
+        self.assertEqual({witness: witness.read_bytes() for witness in witnesses}, witnesses)
+        # A valid recoverable preview accounts for its own bounded preparation.
+        self.assertEqual(f.c.memory.inspect()['state'], state['state'])
+        self.assertEqual(f.http.effects, effects)
+        self.assertIsNone(f.c.track.next_record())
         self.assertEqual(receipt.read_bytes(), accepted_bytes)
         self.assertEqual(len(f.all_comments), 1)
         options = ('--next-issue', '2', '--path', 'product', '--feature-branch', 'work/issue-2',

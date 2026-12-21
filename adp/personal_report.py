@@ -62,6 +62,13 @@ def _report_key(repository, task_id, task):
     return digest({"repository": repository, "task": task_id, "iteration": task["iteration"]})
 
 
+def _attempt_evidence(facts, receipt):
+    if facts is not None:
+        return {"dispatch": facts["dispatch"], "attempt_stop": facts["stop"]}
+    return {"dispatch": "DISPATCHED" if receipt and receipt["response"]["acknowledged"] else "UNKNOWN",
+        "attempt_stop": "STOPPED" if receipt and receipt["stop"]["confirmed"] else "UNKNOWN"}
+
+
 class PersonalReport(PersonalProduct):
     def __init__(self, coordinator, *, transport=None):
         # REPORT has no checkout, publication, development-policy or review port.
@@ -218,8 +225,8 @@ class PersonalReport(PersonalProduct):
             before = typed(Issue, row["before"])
             require(data(before.identity) == accepted["identity"] and before.url == view["target"]
                 and before.number == self.personal.plan["issue"], "Original REPORT target witness differs")
-            if identifier in actions:
-                action = actions[identifier]
+            action = actions.get(identifier)
+            if action is not None:
                 # The older observer retained the M3 plan digest and a full
                 # Issue witness. Its payload still binds the exact visible
                 # text, revision and target.
@@ -266,32 +273,40 @@ class PersonalReport(PersonalProduct):
                     after = typed(Issue, after)
                     require((after.identity, after.number, after.url) == (before.identity, before.number, before.url),
                         "Historical REPORT target differs")
-                # Transport facts can settle before the original REPORT projection.
-                if (response is not None and action["status"] == "OBSERVED" and action["observation"]["status"] == "PRESENT"
-                        and observed["state"]["execution"]["publications"].get(identifier) == {
-                            "action": identifier, "body_digest": digest(view["body"]),
-                            "reference": action["observation"]["reference"]}):
-                    self._check_retained_stop(row, action, response["stop"], observed, actions)
+            if (action is not None and action["status"] == "OBSERVED" and action["observation"]["status"] == "PRESENT"
+                    and observed["state"]["execution"]["publications"].get(identifier) == {
+                        "action": identifier, "body_digest": digest(view["body"]),
+                        "reference": action["observation"]["reference"]}):
+                self._check_recorded_report(row, action, response, observed, actions)
         except PersonalBlocked:
             raise
         except (ADPError, OSError, KeyError, TypeError, ValueError) as error:
             raise self.evidence_blocker("REPORT_RECEIPT_UNVERIFIED", observed, selected, actions) from error
         return row, response
 
-    def _check_retained_stop(self, row, action, stop, observed, actions):
+    def _check_recorded_report(self, row, action, response, observed, actions):
         identifier = row["action"]
+        stop = response["stop"] if response is not None else None
+        missing_witness = row["after"] is None
+        history = None
         if "effect" in action:
-            if not stop["confirmed"]:
+            if stop is not None and not stop["confirmed"]:
                 facts = self.journal.effect_prior(identifier, self.guard)
                 require(facts is None or facts["stop"] != "STOPPED" or facts["effect"] != "PRESENT",
                     "Retained REPORT response contradicts canonical stop")
-        elif not all(stop[k] for k in ("confirmed", "request_timely", "operation_timely")):
-            # The original legacy Guard PASS required a confirmed, timely response.
-            accounting, _ = self.journal.effect_accounting(identifier, self.guard, typed(Permit, row["reservation"]),
-                "personal:report:" + identifier, observed=observed)
-            if accounting == "RECORDED":
-                raise self.evidence_blocker("REPORT_RECEIPT_UNVERIFIED", observed, identifier, actions,
-                    accounting=accounting)
+        else:
+            conflicting_stop = stop is not None and not all(stop[k] for k in ("confirmed", "request_timely", "operation_timely"))
+            if missing_witness or conflicting_stop:
+                accounting, _ = self.journal.effect_accounting(identifier, self.guard, typed(Permit, row["reservation"]),
+                    "personal:report:" + identifier, observed=observed)
+                history = (None, accounting)
+                # The original legacy Guard PASS required a confirmed, timely response.
+                if conflicting_stop and accounting == "RECORDED":
+                    raise self.evidence_blocker("REPORT_RECEIPT_UNVERIFIED", observed, identifier, actions, history=history)
+        # A writer persists the target witness before committing its publication.
+        if missing_witness:
+            raise self.evidence_blocker("REPORT_RECEIPT_UNVERIFIED", observed, identifier, actions,
+                history=history, receipt=response)
 
     def unadmitted(self, action):
         return (action["payload"] == {} and "effect" in action and action["effect"]["permit"] is None
@@ -319,15 +334,15 @@ class PersonalReport(PersonalProduct):
             "Retained REPORT response belongs to another action, owner, context or claim")
         return response
 
-    def evidence_blocker(self, code, observed, identifier, actions, *, cause=None, accounting="UNKNOWN"):
+    def evidence_blocker(self, code, observed, identifier, actions, *, cause=None, history=None, receipt=None):
         restore = code.startswith("REPORT_RECEIPT")
         error = PersonalBlocked(code, ("Preserve the original REPORT and accepted completion. Restore the exact "
             "original receipt if unavailable, then verify or reconcile only the original REPORT." if restore else
             "Verify or reconcile only the original REPORT using its exact known evidence. Preserve the accepted completion."),
             cause=cause)
         action = actions.get(identifier)
-        facts = None
-        if action is not None and "effect" in action:
+        facts, accounting = history if history is not None else (None, "UNKNOWN")
+        if history is None and action is not None and "effect" in action:
             try:
                 facts = self.journal.effect_prior(identifier, self.guard)
                 reservation = action["effect"]["permit"]
@@ -342,8 +357,7 @@ class PersonalReport(PersonalProduct):
         result = {"report": "EVIDENCE_UNVERIFIED", "action": identifier,
             "canonical_status": action["status"] if action else None, "current_verification": "UNKNOWN",
             "effect_evidence": {"delivery": facts["effect"] if facts else native["status"] if native else "UNKNOWN",
-                "attempt_stop": facts["stop"] if facts else "UNKNOWN",
-                "dispatch": facts["dispatch"] if facts else "UNKNOWN",
+                **_attempt_evidence(facts, receipt),
                 "next_decision": "RESTORE_EXACT_REPORT_EVIDENCE" if restore else "RECONCILE_ORIGINAL_REPORT"},
             "publication_recording": "RECORDED" if expected is not None and publication == expected else "UNKNOWN",
             "accounting": accounting, "retry": "NOT_AUTHORIZED", "subsequent_operations": "NOT_AUTHORIZED"}
@@ -720,12 +734,9 @@ class PersonalReport(PersonalProduct):
 
     def comment_evidence(self, row, observed, comment, *, facts=None, receipt=None):
         source = "GITHUB_COMMENT_READBACK" if self._verified_at is not None else "RETAINED_VERIFIED_COMMENT"
-        dispatch = "DISPATCHED" if receipt and receipt["response"]["acknowledged"] else "UNKNOWN"
-        stop = "STOPPED" if receipt and receipt["stop"]["confirmed"] else "UNKNOWN"
         return {"action": row["action"], "reference": observed.reference, "revision": observed.revision,
             "external_observation": "PRESENT",
-            "effect_evidence": {"delivery": "PRESENT", "dispatch": facts["dispatch"] if facts else dispatch,
-                "attempt_stop": facts["stop"] if facts else stop},
+            "effect_evidence": {"delivery": "PRESENT", **_attempt_evidence(facts, receipt)},
             "native_evidence": {"source": source, "observed_at_utc": self._verified_at,
                 "native_updated_at": comment["updated_at"], "action": row["action"], "verification": "EXACT"}}
 
@@ -754,7 +765,7 @@ class PersonalReport(PersonalProduct):
             observed, comment = self.observed_report(row)  # Read only; never reconcile.
         except (ADPError, OSError, KeyError, TypeError, ValueError) as error:
             raise self.evidence_blocker("REPORT_COMMENT_UNVERIFIED", subject, row["action"],
-                execution["actions"], cause=error) from error
+                execution["actions"], cause=error, history=(facts, accounting), receipt=response) from error
         try:
             self.c.memory._view_boundary(subject)
         except (ADPError, OSError) as error:

@@ -62,11 +62,13 @@ reconciliation. `REPORT_COMMENT_UNVERIFIED` leaves current comment verification
 unknown and retains any authenticated historical evidence.
 
 A present response that conflicts with authenticated REPORT settlement also
-returns `REPORT_RECEIPT_UNVERIFIED` before a native read. A missing acknowledgement
-can be compatible with independently authenticated settlement. For a legacy
-action without canonical attempt facts, a bound retained response can establish
-historical dispatch and stop. The native comment GET establishes current
-presence and verification only. Unsupported historical fields remain unknown.
+returns `REPORT_RECEIPT_UNVERIFIED` before a native read. The same refusal applies
+when the exact original publication is recorded and its required local target
+witness is missing. REPORT writes that witness before recording publication.
+A missing acknowledgement can be compatible with independently authenticated
+settlement. For a legacy action without canonical attempt facts, a bound retained
+response can establish historical dispatch and stop when current comment
+verification fails. Unsupported historical fields remain unknown.
 
 An interrupted NEXT apply can retain approvals from before the receipt became
 unavailable. The controller must stop on the original REPORT blocker even if
