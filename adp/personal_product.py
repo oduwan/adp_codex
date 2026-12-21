@@ -115,7 +115,8 @@ class PersonalProduct:
             fields(execution, "view approval binding phase checks result reservation" +
                 (" seed_discard" if "seed_discard" in execution else ""))
             if (discard := execution.get('seed_discard')) is not None:
-                fields(discard, "request worker requirement")
+                fields(discard, "request worker requirement reason")
+                require(discard["reason"] in ("CONSENT_EXPIRED", "TASK_TIME_EXHAUSTED"), "Unexpected REVIEW seed refusal")
                 for name in ('request', 'worker', 'requirement'):
                     fingerprint(discard[name])
                 require(not c.episode and execution['phase'] == 'PREPARED'
@@ -129,7 +130,7 @@ class PersonalProduct:
                 typed(RequiredCheck, check)
             if execution["phase"] == "INTERRUPTED":
                 if execution["reservation"] is None:
-                    expected = PersonalProduct.unallocated_review_result(execution)
+                    expected = PersonalProduct.unallocated_review_result(execution, execution["result"]["status"])
                 else:
                     worker = c.worker(execution["reservation"]["request_id"])
                     expected = PersonalProduct.nonexecution_result(c, worker, execution, row)
@@ -288,10 +289,11 @@ class PersonalProduct:
                     _dispatch_fence=dispatch_fence, _dispatch_window=view)
 
     @staticmethod
-    def unallocated_review_result(entry):
+    def unallocated_review_result(entry, reason='CONSENT_EXPIRED'):
         require(entry['view']['operation'] == 'REVIEW' and entry['reservation'] is None and not entry['checks'],
                 'Only an unallocated REVIEW can retain this admission refusal')
-        return {'status': 'CONSENT_EXPIRED', 'execution_completion': 'INTERRUPTED',
+        require(reason in ('CONSENT_EXPIRED', 'TASK_TIME_EXHAUSTED'), 'Unexpected REVIEW admission refusal')
+        return {'status': reason, 'execution_completion': 'INTERRUPTED',
                 'revision': entry['view']['revision'], 'accounting': 'NO_ATTEMPT_ALLOCATED'}
 
     def review_dispatch_fence(self, entry, worker, *, original=None):
@@ -336,8 +338,31 @@ class PersonalProduct:
             return
         entry = product['execution'][-1]
         discard = entry.get('seed_discard')
+        cold_seed = None
         if discard is None:
-            return
+            view = entry['view']
+            if (not c.recoverable() or view['operation'] != 'REVIEW' or entry['phase'] != 'PREPARED'
+                    or c.clock() < view['expires_at']):
+                return
+            bound = entry['reservation']
+            workers = c.workers.records(_observation_only=True)
+            if bound is not None:
+                matches = [w for w in workers if w['phase'] == 'SEED' and w['purpose'] == 'product'
+                    and PersonalProduct.review_binding(w) == bound]
+            else:
+                matches = [w for w in workers if w['phase'] == 'SEED' and w['purpose'] == 'product'
+                    and w['attempt']['predecessor'] is None and w['context']['pull'] == view['pull']
+                    and w['context']['validation_binding'] == view['validation']
+                    and w['context'].get('reassessment') == view.get('reassessment')
+                    and digest([r for r in workers if r != w]) == view['workers']]
+            if not matches:
+                return
+            require(len(matches) == 1, 'Original unallocated REVIEW seed is ambiguous')
+            cold_seed = matches[0]
+            require((cold_seed['request']['revision'], cold_seed['request']['generation']) ==
+                    (view['revision'], view['generation']), 'Original unallocated REVIEW seed subject changed')
+            discard = {'request': cold_seed['request']['id'], 'worker': digest(cold_seed),
+                'requirement': cold_seed['requirement'], 'reason': 'CONSENT_EXPIRED'}
         observed = c.factual()
         task = observed['tasks'][key(c.task_id)]
         require(discard['requirement'] == c.requirement('product')
@@ -354,10 +379,15 @@ class PersonalProduct:
             seed, = matches
             require(seed['phase'] == 'SEED' and seed['permit'] is None and digest(seed) == discard['worker'],
                     "Original unallocated REVIEW seed changed")
+            if cold_seed is not None:
+                predecessor = seed['attempt']['predecessor']
+                entry['reservation'] = PersonalProduct.review_binding(c.worker(predecessor)) if predecessor is not None else None
+                entry['seed_discard'] = discard
+                PersonalProduct.save_record(c, product)
             c.workers.remove_unallocated_review_seed(request)
         del entry['seed_discard']
         if entry['reservation'] is None:
-            entry.update(phase='INTERRUPTED', result=PersonalProduct.unallocated_review_result(entry))
+            entry.update(phase='INTERRUPTED', result=PersonalProduct.unallocated_review_result(entry, discard['reason']))
         PersonalProduct.save_record(c, product)
 
     @staticmethod
@@ -600,7 +630,7 @@ class PersonalProduct:
         entry = entries[-1]
         if entry["reservation"] is None:
             if entry["phase"] == "INTERRUPTED":
-                return {**self.unallocated_review_result(entry), "review_pointer": row["review"],
+                return {**entry["result"], "review_pointer": row["review"],
                         "permission_to_continue": "NOT_GRANTED_BY_RESULT"}
             return {"status": "HISTORICAL_UNBOUND_EXECUTION", "phase": entry["phase"], "review_pointer": row["review"],
                 "permission_to_continue": "NOT_GRANTED_BY_RESULT"}
@@ -1888,9 +1918,9 @@ class PersonalProduct:
             except (ADPError, OSError) as error:
                 original_failure = error
                 cause = causal_details(error)
-                if (operation == 'REVIEW' and _admitted and cause is not None and cause['reason'] == 'CONSENT_EXPIRED'
+                if (operation == 'REVIEW' and _admitted and cause is not None and cause['reason'] in ('CONSENT_EXPIRED', 'TASK_TIME_EXHAUSTED')
                         and self.c.recoverable() and self.personal.plan['execution_semantics']['version'] == 3):
-                    self.interrupt_unallocated_review(entry)
+                    self.interrupt_unallocated_review(entry, cause['reason'])
                 raise
             finally:
                 try:
@@ -1905,11 +1935,11 @@ class PersonalProduct:
         if operation == 'CI' and retained['reservation'] is not None:self.c.allowed(retained['reservation']['requirement'])
         return result
 
-    def interrupt_unallocated_review(self, entry):
+    def interrupt_unallocated_review(self, entry, reason='CONSENT_EXPIRED'):
         retained = self.record()['execution'][-1]
         if (retained == entry and retained['reservation'] is None
                 and digest(self.c.workers.records(_observation_only=True)) == entry['view']['workers']):
-            retained.update(phase='INTERRUPTED', result=self.unallocated_review_result(entry))
+            retained.update(phase='INTERRUPTED', result=self.unallocated_review_result(entry, reason))
             self.save_execution(retained)
 
     def validation_context(self, entry, permit, *, _observation=None):

@@ -379,7 +379,7 @@ class ProgressGuard:
                 if _admission and value is not None and relation is not None and task["key"] == relation["child_task"]:
                     self.memory._checkpoint(head, state, tasks, _fence=self._accounting_fence)
                 elif _admission_check is not None and value is not None:
-                    if self.memory._checkpoint(head, state, tasks, _admission_check=_admission_check) is None:
+                    if self.memory._checkpoint(head, state, tasks, _admission_check=lambda: _admission_check(task)) is None:
                         value = None
                 else:
                     self.memory._checkpoint(head, state, tasks)
@@ -556,10 +556,12 @@ class ProgressGuard:
         require(preparation <= PARAMETERS["operation_timeout_seconds"].maximum, "Preparation exceeds configured safety ceiling")
         refusal = None
 
-        def admission_check():
+        def admission_check(task):
             nonlocal refusal
             try:
                 _allocation_fence()
+                if "execution_clock" in task:
+                    self._task_remaining(task, require_active=True)
             except ADPError as error:
                 refusal = error
                 return False
@@ -660,7 +662,7 @@ class ProgressGuard:
                 self._threshold(item)
                 if item["mode"] != "normal":
                     return None
-            if _allocation_fence is not None and not admission_check():
+            if _allocation_fence is not None and not admission_check(task):
                 item.clear()
                 item.update(original)
                 return None

@@ -438,7 +438,8 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             options = ('--for-operation', 'review')
             preview, apply = 'product-preview', 'product-resume'
             initial = self.ok(preview, *options, status='ADVANCE_PROPOSED')
-            self.ok(apply, *options, '--reviewed', initial['approval'], '--authorize-execution', status='UNKNOWN')
+            unknown, code = self.command(apply, *options, '--reviewed', initial['approval'], '--authorize-execution')
+            self.assertEqual((code, unknown['status']), (4, 'UNKNOWN'), unknown)
             self.reopen()
             prior = self.ok('product-status', status='PR_DRAFT')['result']['product_review']
             self.assertEqual((prior['accounting'], prior['verdict']['outcome']), ('ACCOUNTED', 'UNKNOWN'))

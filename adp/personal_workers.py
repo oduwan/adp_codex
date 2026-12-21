@@ -1060,7 +1060,7 @@ class PersonalWorkers:
         require(source_seal(workspace) == predecessor["result_source"] and admin_seal(workspace) == predecessor["result_admin"],
                 "Retained partial output changed; never overwrite user edits")
 
-    def discard_unallocated_review_seed(self, execution, row):
+    def discard_unallocated_review_seed(self, execution, row, reason):
         """Restore the original entry after a seed that never obtained admission."""
         request = row['request']['id']
         _, task, item = self.c.guard._snapshot(self.c.task_id, row['requirement'])
@@ -1077,7 +1077,7 @@ class PersonalWorkers:
                 "Original unallocated REVIEW selection changed")
         previous = row.get('attempt', {}).get('predecessor')
         entry['reservation'] = flow.review_binding(self.record(previous)) if previous is not None else None
-        entry['seed_discard'] = {'request': request, 'worker': digest(row), 'requirement': row['requirement']}
+        entry['seed_discard'] = {'request': request, 'worker': digest(row), 'requirement': row['requirement'], 'reason': reason}
         flow.save_execution(entry)
         flow.finish_review_seed_discard(self.c)
 
@@ -1378,8 +1378,9 @@ class PersonalWorkers:
             return self.finish(row)
         except BaseException as error:
             try:
-                if new_review_seed is not None and (causal_details(error) or {}).get('reason') == 'CONSENT_EXPIRED':
-                    self.discard_unallocated_review_seed(execution, new_review_seed)
+                reason = (causal_details(error) or {}).get('reason')
+                if new_review_seed is not None and reason in ('CONSENT_EXPIRED', 'TASK_TIME_EXHAUSTED'):
+                    self.discard_unallocated_review_seed(execution, new_review_seed, reason)
             finally:
                 self._invalidate()
             raise
