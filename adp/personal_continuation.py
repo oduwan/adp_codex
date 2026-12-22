@@ -274,6 +274,7 @@ def preview(c, *, seconds=None, github_ci=None, approved=None):
             return None  # The separate execution decision owns its durable wait, even after machine expiry.
         from .execution_memory import invocation_lock
         with invocation_lock(c.memory.control, memory=c.memory):
+            _reconcile_next_scope(c)
             return _clock_preview(c, seconds=seconds, github_ci=github_ci, approved=approved)
     current = c.personal.plan
     unchanged = github_ci is None or github_ci is github_ci_required(current)
@@ -535,6 +536,7 @@ def execution_preview(c, operation, *, seconds=None, github_ci=None, _lease=None
         require(grant is not None and grant["approval"].startswith("pc2."), "Original prospective consent required")
         choice = _execution_choice(operation, grant['expires_at'] - grant['issued_at'], grant['ci'],
             seconds=seconds, github_ci=github_ci)
+        _reconcile_next_scope(c)
         c.preparation_ms(c.memory.observation()["tasks"][key(c.task_id)]["execution_clock"])
         view, token = c.invocation(operation, _decision=grant["approval"])
         _park(c, token.removeprefix("personal-run:"), choice)
@@ -542,11 +544,102 @@ def execution_preview(c, operation, *, seconds=None, github_ci=None, _lease=None
         return view, token
 
 
+def _next_scope_track(c):
+    p = c.personal.admission_plan
+    return (c.recoverable() and p['execution_semantics']['version'] == 3 and c.track is not None
+            and c.track.link['parent'] is not None)
+
+
+def _next_scope_row(c):
+    row = c.record()
+    return (row is not None and row['phase'] == 'SCOPE' and 'disposition' not in row and row['original_review'] is None
+            and not row['actions'] and row['coordination'] is None
+            and row['revision'] == c.personal.admission_plan['checkout']['head']
+            and row.get('contract') == c.personal.intent['original'])
+
+
+def _reconcile_next_scope(c, *, first_terms=None, _before_recovery=None):
+    """Finish the original prelaunch accounting under the entry point's lease."""
+    grant = c.personal.grant
+    if grant is None or not grant['approval'].startswith('pc2.') or not _next_scope_track(c) or not _next_scope_row(c):
+        return
+    p = c.personal.admission_plan
+    observed = c.factual()
+    task = observed['tasks'][key(c.task_id)]
+    clock = task.get('execution_clock', {})
+    interval = clock.get('open')
+    workers = c.workers.records()
+    if not workers or any(w['purpose'] != 'original' or w['request']['workspace'] != p['checkout']['path'] for w in workers):
+        return
+    pending = [w for w in workers if w['phase'] != 'SETTLED']
+    if not pending:
+        if interval is None:
+            return
+        # A loss after factual settlement may leave its original interval open.
+        tail = c.workers.physical_tail(workers)
+        _, tasks = c.memory._read_ref(tail['attempt']['checkpoint'])
+        old_interval = tasks[task['key']]['execution_clock']['open']
+        if (c.workers.settled_attempt(tail)['dispatch'] != 'NOT_DISPATCHED'
+                or old_interval is None or old_interval['id'] != interval['id']):
+            return
+    elif len(pending) != 1 or pending[0]['phase'] not in ('SEED', 'PREPARED'):
+        return
+    elif interval is None and (pending[0]['phase'] != 'SEED' or clock.get('last') is None):
+        return
+
+    if first_terms is not None:
+        seconds, github_ci = first_terms
+        _next_run_choice(c, p['window']['expires_at'] - p['window']['issued_at'], seconds, github_ci)
+    c.track.require_attachment()
+    from .network_http import native_read_contexts
+    state = observed['state']
+    require(c.track.next_record() is None and not observed['inbox_count']
+            and not state['execution']['actions'] and not list(c.memory.control.glob('network-stop-*.json'))
+            and not native_read_contexts(c.memory.control), 'Original SCOPE effects or deliveries require reconciliation')
+    if pending:
+        selected = pending[0]
+        require(all(item['active'] is None or identifier == selected['requirement']
+                    for identifier, item in state['progress_guard']['requirements'].items()),
+                'Unrelated Guard work requires reconciliation')
+    if _before_recovery is not None:
+        _before_recovery()
+    with c.memory.transaction():
+        # M1 ingress uses the same lock as the assignment and clock writes.
+        current = c.memory.observation()
+        require(current['checkpoint'] == observed['checkpoint'] and not current['inbox_count'],
+                'Original SCOPE checkpoint or deliveries changed during reconciliation')
+        if pending:
+            c.workers.reconcile_prelaunch(selected, current, task)
+        c.close_task_clock()
+
+
+def _ordinary_admission_subject(c, observed, subject, grant):
+    """Keep the original grant subject after exact SCOPE nonlaunch accounting."""
+    original = grant['subject']
+    if subject['workers'] == original['workers']:
+        return subject
+    if not _next_scope_track(c) or not _next_scope_row(c):
+        return subject
+    workers = c.workers.records()
+    if not workers or any(w['purpose'] != 'original' or w['phase'] != 'SETTLED'
+            or w['request']['workspace'] != c.personal.admission_plan['checkout']['path']
+            or c.workers.settled_attempt(w)['dispatch'] != 'NOT_DISPATCHED'
+            or not c.workers.settled(w, _observed=observed) for w in workers):
+        return subject
+    # A new ordinary answer already binds the full observed roster. The old
+    # grant may name any exact prefix of the same authenticated physical chain.
+    while workers:
+        tail = c.workers.physical_tail(workers)
+        workers.remove(tail)
+        if digest(workers) == original['workers']:
+            return {**subject, 'workers': original['workers']}
+    return subject
+
+
 def next_run_origin(c):
     """Recognize the original NEXT setup and its own prospective grant."""
     p = c.personal.admission_plan
-    if (not c.recoverable() or p['execution_semantics']['version'] != 3 or c.track is None
-            or c.track.link['parent'] is None):
+    if not _next_scope_track(c):
         return False
     grant = c.personal.grant
     return grant is None or (grant['approval'].startswith('pc2.')
@@ -616,9 +709,9 @@ def _next_run_projection(c, initial):
     return view, 'personal-run:' + digest(view), timed
 
 
-def _next_run_choice(c, view, seconds, github_ci):
+def _next_run_choice(c, duration, seconds, github_ci):
     from .personal_ci import github_ci_required
-    return _execution_choice('run', view['seconds'], github_ci_required(c.personal.admission_plan),
+    return _execution_choice('run', duration, github_ci_required(c.personal.admission_plan),
         seconds=seconds, github_ci=github_ci, first_run=True)
 
 
@@ -634,18 +727,19 @@ def _ordinary_run_is_parked(c, initial, first_token):
     return witness['decision'] == ordinary.removeprefix('personal-run:')
 
 
-def next_run_preview(c, *, seconds=None, github_ci=None):
+def next_run_preview(c, *, seconds=None, github_ci=None, _before_recovery=None):
     from .execution_memory import invocation_lock
     if not next_run_origin(c):
         return None
     with invocation_lock(c.memory.control, memory=c.memory):
+        _reconcile_next_scope(c, first_terms=(seconds, github_ci), _before_recovery=_before_recovery)
         initial = next_run_state(c)
         if initial is None:
             return None
         view, token, _ = _next_run_projection(c, initial)
         if _ordinary_run_is_parked(c, initial, token):
             return None
-        _next_run_choice(c, view, seconds, github_ci)
+        _next_run_choice(c, view['seconds'], seconds, github_ci)
         task = initial[0]['tasks'].get(key(c.task_id))
         if task is not None and 'execution_clock' in task:
             c.preparation_ms(task['execution_clock'])
@@ -660,6 +754,8 @@ def next_run(c, *, reviewed, authorized, seconds=None, github_ci=None):
     if not next_run_origin(c):
         return None
     with invocation_lock(c.memory.control, memory=c.memory) as lease:
+        if authorized is True:
+            _reconcile_next_scope(c, first_terms=(seconds, github_ci))
         initial = next_run_state(c)
         if initial is None:
             return None
@@ -667,7 +763,7 @@ def next_run(c, *, reviewed, authorized, seconds=None, github_ci=None):
         if _ordinary_run_is_parked(c, initial, token):
             return None
         require(authorized is True, "Explicit ordinary execution approval required")
-        choice = _next_run_choice(c, view, seconds, github_ci)
+        choice = _next_run_choice(c, view['seconds'], seconds, github_ci)
         if reviewed == timed and c.personal.grant is None:
             with c.task_clock_boundary(lease):
                 return c.run(reviewed=reviewed, authorized=authorized, operation='run', _lease=lease)
@@ -759,13 +855,15 @@ def execute(c, *, reviewed, authorized, operation, seconds=None, github_ci=None)
         require(grant is not None and grant["approval"].startswith("pc2."), "Original prospective consent required")
         choice = _execution_choice(operation, grant['expires_at'] - grant['issued_at'], grant['ci'],
             seconds=seconds, github_ci=github_ci)
+        _reconcile_next_scope(c)
         _, token = c.invocation(operation, _decision=grant["approval"])
         require(reviewed == token, "Personal invocation material changed; review its current proposal")
         decision = token.removeprefix("personal-run:")
         bound = _revalidate(c, decision, choice)
         preparation = c.memory.observation()["tasks"][key(c.task_id)]["execution_clock"]["open"]["id"]
         try:
-            _, subject = _subject(c, _fence=False)
+            observed, subject = _subject(c, _fence=False)
+            subject = _ordinary_admission_subject(c, observed, subject, grant)
             require({k:v for k,v in subject.items() if k != "checkpoint"} ==
                     {k:v for k,v in grant["subject"].items() if k != "checkpoint"},
                     "Continuation material changed; obtain the new decision")

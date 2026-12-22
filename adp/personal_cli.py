@@ -795,7 +795,8 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                         return report, 0
                     report["mode"] = "READ_ONLY"
                 operation = getattr(args, "for_operation", None) or "run"
-                initial = next_run_preview(c, seconds=args.seconds, github_ci=args.github_ci) if operation == "run" else None
+                initial = next_run_preview(c, seconds=args.seconds, github_ci=args.github_ci,
+                    _before_recovery=lambda: report.update(mode="MUTATING")) if operation == "run" else None
                 if initial is not None:
                     view, token = initial
                 elif operation in ("run", "resume") and c.recoverable() and c.personal.grant is not None and c.personal.grant["approval"].startswith("pc2."):

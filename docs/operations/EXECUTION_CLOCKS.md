@@ -136,6 +136,19 @@ against the original frozen observation time before reusing the original logical
 step. An unresolved stop still fences successors. The prior accounted UNKNOWN
 remains the exact subject of any explicit reassessment.
 
+On the original NEXT SCOPE, RUN and continuation proposals can finish the
+original prelaunch accounting under the invocation lock. A private seed with
+verified nonadmission spends no ordinal. The joint M1 and Guard checkpoint can
+supply a missing private projection when it already holds the pending assignment
+and ordinal and issued no dispatch clock. Once a dispatch clock has been issued,
+the exact native receipt must prove nonlaunch. An unresolved stop or delivery
+keeps the original reservation fenced. Verified quiescence closes and charges
+the original interval, preserving its decision. The unallocated seed stays
+available until that charge is durable. An ordinary execution answer includes
+the current Worker history and retains the original grant's reviewed terms.
+A preview dispatches no Worker and any successor still requires current
+execution authority.
+
 A bound REVIEW seed has a private Worker file and a separate Product reservation
 projection. The existing journal records the discard before unlinking the proved
 unallocated seed. After a restart it can finish that exact discard before or

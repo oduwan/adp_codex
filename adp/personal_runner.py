@@ -1751,7 +1751,8 @@ class PersonalCoordinator:
         records = self.workers.records()
         require(self.workers.mapped(records, task), 'Unmapped original assignment cannot be quiescent')
         for worker in records:
-            require(self.workers.settled(worker, _observed=observed, _historical=_historical),
+            require(worker['phase'] == 'SEED' and self.workers.quiescent_seed(worker)
+                    or self.workers.settled(worker, _observed=observed, _historical=_historical),
                     'Reconcile original Worker first')
             if worker['phase'] == 'ACCOUNTED':self.workers.actual(worker, **({'_historical':True} if _historical else {'accounted':True}))
             if _historical and worker['phase'] == 'ACCOUNTED':
