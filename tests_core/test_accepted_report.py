@@ -348,10 +348,12 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
             fired.append(request)
             raise OSError('Controlled loss after the first SCOPE write')
 
-        def after_seed(workers, row):
+        private_phase = {'seed': 'SEED', 'submitted': 'SUBMITTED'}.get(boundary)
+
+        def after_private_write(workers, row):
             save(workers, row)
             if (not fired and workers.c.memory.control == child.memory.control
-                    and row['purpose'] == 'original' and row['phase'] == 'SEED'):
+                    and row['purpose'] == 'original' and row['phase'] == private_phase):
                 lose(row['request']['id'])
 
         def after_admission(memory, base, state, tasks, **kwargs):
@@ -369,8 +371,9 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                 lose(request.id)
             return prepared
 
-        fault = {'seed': (PersonalWorkers, 'save', after_seed), 'joint': (Memory, '_checkpoint', after_admission),
-            'native': (CodexExecRuntime, 'prepare_dispatch', after_prepare)}[boundary]
+        faults = {'joint': (Memory, '_checkpoint', after_admission),
+            'native': (CodexExecRuntime, 'prepare_dispatch', after_prepare)}
+        fault = (PersonalWorkers, 'save', after_private_write) if private_phase else faults[boundary]
         with patch.object(*fault), patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
             denied, code = self.command('run', '--reviewed', answer, '--authorize-execution')
         self.assertEqual((code, denied['status'], len(fired)), (4, 'BLOCKED', 1), denied)
@@ -379,15 +382,23 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         child = self.child_owner(directory)
         worker, = child.workers.records()
         self.assertEqual((worker['request']['id'], worker['purpose']), (fired[0], 'original'))
-        self.assertEqual(worker['phase'], 'PREPARED' if boundary == 'native' else 'SEED')
-        native = f.runtime.observe(fired[0])
+        self.assertEqual(worker['phase'], {'native': 'PREPARED', 'submitted': 'SUBMITTED'}.get(boundary, 'SEED'))
+        capture = {}
+        native = f.runtime.observe(fired[0], _capture=capture)
+        prepared = boundary in ('native', 'submitted')
         self.assertEqual((str(native.status), native.stopped, native.request_digest),
-            ('NOT_STARTED', True, digest(worker['request'])) if boundary == 'native' else ('NOT_STARTED', None, None))
+            ('NOT_STARTED', True, digest(worker['request'])) if prepared else ('NOT_STARTED', None, None))
         observed = child.memory.observation()
         task = observed['tasks'][key(child.task_id)]
         active = observed['state']['progress_guard']['requirements'][worker['requirement']]['active']
         self.assertEqual([a['status'] for a in task['assignments'].values()], [] if boundary == 'seed' else ['pending'])
         self.assertEqual(active['lineage']['ordinal'] if active else None, None if boundary == 'seed' else 1)
+        if prepared:
+            bound = worker['attempt']['dispatch_clock']
+            self.assertIsNotNone(bound)
+            self.assertEqual((capture['record']['status'], capture['record']['dispatch_clock'], active['dispatch_clock']),
+                ('PREPARED', bound, bound))
+            self.assertEqual(worker['permit']['token'], active['id'])
         self.assertEqual(child.workers.role_usage()['scope_reviewers'], 1)
         clock = task['execution_clock']
         self.assertEqual(clock['open']['decision']['decision'], answer.removeprefix('personal-run:'))
@@ -414,6 +425,9 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         settled, = child.workers.records()
         self.assertEqual(settled['phase'], 'SETTLED')
         self.assertEqual(settled['request'], original['request'])
+        if original['assignment'] is not None:
+            self.assertEqual((settled['assignment'], settled['permit']), (original['assignment'], original['permit']))
+            self.assertEqual(settled['attempt']['dispatch_clock'], original['attempt']['dispatch_clock'])
         self.assertEqual(child.workers.settled_attempt(settled), dict(dispatch='NOT_DISPATCHED',
             stop='NOT_STARTED', effect='NONE', outcome='NOTRUN', verdict=None))
         self.assertEqual(task['assignments'][settled['assignment']['assignment_id']]['status'], 'incomplete')
@@ -479,8 +493,18 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.apply_interrupted_scope_answer(directory, original, answer, admitted=False)
 
     def test_next_first_scope_recovers_joint_admission_on_run(self):
-        directory, answer, original, before = self.interrupted_first_scope('joint')
+        """Expired first RUN can settle a joint admission and use one linked successor."""
+        self.recover_interrupted_scope_on_run('joint')
+
+    def test_next_first_scope_recovers_submitted_on_run(self):
+        """An unchanged RUN after expiry can settle the submitted native nonlaunch."""
+        self.recover_interrupted_scope_on_run('submitted')
+
+    def recover_interrupted_scope_on_run(self, boundary):
+        directory, answer, original, before = self.interrupted_first_scope(boundary)
         self.f.now = self.f.personal.grant['expires_at'] + 1
+        runtime = self.f.runtime
+        native = runtime.observe(original['request']['id'])
         close = PersonalCoordinator.close_task_clock
         recovered = []
 
@@ -494,7 +518,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
             child = self.apply_interrupted_scope_answer(directory, original, answer, admitted=True)
         settled, = recovered
         self.assertEqual(child.workers.record(original['request']['id']), settled)
-        self.assertIsNone(self.f.runtime.observe(original['request']['id']).request_digest)
+        self.assertEqual(runtime.observe(original['request']['id']), native)
         observed = child.memory.observation()
         with patch.object(self.f.runtime, 'dispatch', wraps=self.f.runtime.dispatch) as launches:
             denied, code = self.command('run', '--reviewed', answer, '--authorize-execution')
@@ -503,7 +527,14 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(child.memory.observation(), observed)
 
     def test_next_first_scope_recovers_native_prepare_on_ordinary_resume(self):
-        directory, _, original, before = self.interrupted_first_scope('native')
+        self.recover_interrupted_scope_on_ordinary_resume('native')
+
+    def test_next_first_scope_recovers_submitted_on_ordinary_resume(self):
+        """Omitted terms can propose and execute RESUME after this submitted cut."""
+        self.recover_interrupted_scope_on_ordinary_resume('submitted')
+
+    def recover_interrupted_scope_on_ordinary_resume(self, boundary):
+        directory, _, original, before = self.interrupted_first_scope(boundary)
         grant = self.f.personal.grant
         runtime = self.f.runtime
         with patch.object(runtime, 'dispatch', wraps=runtime.dispatch) as launches:
@@ -515,11 +546,18 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(child.workers.record(original['request']['id']), settled)
 
     def test_next_first_scope_recovers_native_prepare_on_explicit_resume(self):
-        directory, _, original, before = self.interrupted_first_scope('native')
+        self.recover_interrupted_scope_on_explicit_resume('native', seconds=60)
+
+    def test_next_first_scope_recovers_submitted_on_explicit_resume(self):
+        """Explicit continuation can settle the submitted attempt after grant expiry."""
+        self.recover_interrupted_scope_on_explicit_resume('submitted', seconds=3600)
+
+    def recover_interrupted_scope_on_explicit_resume(self, boundary, *, seconds):
+        directory, _, original, before = self.interrupted_first_scope(boundary)
         grant = self.f.personal.grant
         self.f.now = grant['expires_at'] + 1
         runtime = self.f.runtime
-        terms = ('--seconds', '60', '--no-github-ci')
+        terms = ('--seconds', str(seconds), '--no-github-ci')
         with patch.object(runtime, 'dispatch', wraps=runtime.dispatch) as launches:
             proposal = self.ok('status', '--for-operation', 'resume', *terms, status='CONTINUATION_PROPOSED')
             settled = self.assert_interrupted_scope_settled(directory, original, before, admitted=True)
@@ -530,7 +568,102 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         answer = consent['result']['execution_preview']['approval']
         child = self.apply_interrupted_scope_answer(directory, original, answer, admitted=True, verb='resume', terms=terms)
         self.assertEqual(child.workers.record(original['request']['id']), settled)
-        self.assertEqual(child.personal.grant['expires_at'] - child.personal.grant['issued_at'], 60)
+        self.assertEqual(child.personal.grant['expires_at'] - child.personal.grant['issued_at'], seconds)
+
+    def test_next_first_scope_replays_submitted_after_guard_settlement(self):
+        """A committed Guard settlement survives losing the assignment update."""
+        self.replay_submitted_scope_settlement('guard')
+
+    def test_next_first_scope_replays_submitted_after_assignment_completion(self):
+        """The existing incomplete assignment survives losing the private SETTLED save."""
+        self.replay_submitted_scope_settlement('assignment')
+
+    def replay_submitted_scope_settlement(self, boundary):
+        from adp.guard import ProgressGuard
+        from adp.memory import Memory
+
+        directory, answer, original, before = self.interrupted_first_scope('submitted')
+        f = self.f
+        child = self.child_owner(directory)
+        task_key = key(child.task_id)
+        assignment = original['assignment']['assignment_id']
+        requirement = original['requirement']
+        settle, checkpoint = ProgressGuard.settle, Memory._checkpoint
+        interrupted = []
+
+        def lose():
+            interrupted.append(True)
+            raise OSError('Controlled loss after original SCOPE accounting')
+
+        def after_settlement(guard, task, identifier, permit, facts, attestation):
+            result = settle(guard, task, identifier, permit, facts, attestation)
+            if (not interrupted and guard.memory.control == child.memory.control
+                    and identifier == requirement and facts['attempt'] == original['permit']['token']):
+                lose()
+            return result
+
+        def after_completion(memory, base, state, tasks, **kwargs):
+            result = checkpoint(memory, base, state, tasks, **kwargs)
+            if (not interrupted and result is not None and memory.control == child.memory.control
+                    and tasks[task_key]['assignments'][assignment]['status'] == 'incomplete'):
+                lose()
+            return result
+
+        fault = (patch.object(ProgressGuard, 'settle', after_settlement) if boundary == 'guard'
+            else patch.object(Memory, '_checkpoint', after_completion))
+        with fault, patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+            denied, code = self.command('preview', '--for-operation', 'run')
+        self.assertEqual((code, denied['status'], denied['mode'], denied['approval'], interrupted),
+            (4, 'BLOCKED', 'MUTATING', None, [True]), denied)
+        launches.assert_not_called()
+
+        f.now = child.personal.grant['expires_at'] + 1
+        f.runtime = CodexExecRuntime(child.personal.state / 'runtime', executable=str(f.command))
+        child = self.child_owner(directory)
+        partial = child.memory.observation()
+        task = partial['tasks'][task_key]
+        guard = partial['state']['progress_guard']['requirements'][requirement]
+        settled_guard = guard['last']
+        worker, = child.workers.records()
+        self.assertEqual(worker['phase'], 'SUBMITTED')
+        self.assertIsNone(worker['attempt']['checkpoint'])
+        self.assertIsNone(guard['active'])
+        self.assertEqual(settled_guard['settlement']['facts'], worker['attempt']['facts'])
+        self.assertEqual(settled_guard['settlement']['lineage']['ordinal'], 1)
+        self.assertEqual(task['assignments'][assignment]['status'], 'pending' if boundary == 'guard' else 'incomplete')
+        clock = task['execution_clock']
+        self.assertEqual((clock['open']['id'], clock['open']['decision'], clock['charged_ms']),
+            (before['open']['id'], before['open']['decision'], before['charged_ms']))
+
+        with patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+            first = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+            self.assertEqual((first['approval'], first['mode']), (answer, 'MUTATING'))
+            settled = self.assert_interrupted_scope_settled(directory, original, before, admitted=True)
+            self.assertEqual(settled['attempt']['facts'], worker['attempt']['facts'])
+            child = self.child_owner(directory)
+            snapshot = child.memory.observation()
+            self.assertEqual(snapshot['state']['progress_guard']['requirements'][requirement]['last'], settled_guard)
+            again = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+            self.assertEqual((again['approval'], again['mode']), (answer, 'READ_ONLY'))
+            self.assertEqual(child.memory.observation(), snapshot)
+            self.assertEqual(child.workers.records(), [settled])
+        launches.assert_not_called()
+
+    def assert_interrupted_scope_fenced(self, directory, answer, canonical, worker_file, worker_bytes):
+        child = self.child_owner(directory)
+        routes = (('preview', ('--for-operation', 'run')), ('run', ('--reviewed', answer, '--authorize-execution')),
+            ('status', ('--for-operation', 'resume')),
+            ('status', ('--for-operation', 'resume', '--seconds', '3600', '--no-github-ci')))
+        with patch.object(self.f.runtime, 'dispatch', wraps=self.f.runtime.dispatch) as launches:
+            for verb, operands in routes:
+                with self.subTest(verb=verb, terms=len(operands)):
+                    self.child_owner(directory)
+                    denied, code = self.command(verb, *operands)
+                    self.assertEqual((code, denied['status'], denied['approval']), (4, 'BLOCKED', None), denied)
+                    observed = child.memory.observation()
+                    self.assertEqual((observed['checkpoint'], observed['tasks']), (canonical['checkpoint'], canonical['tasks']))
+                    self.assertEqual(worker_file.read_bytes(), worker_bytes)
+        launches.assert_not_called()
 
     def test_next_first_scope_keeps_native_and_delivery_fences(self):
         from adp.storage import temporary_slot
@@ -546,26 +679,74 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         original_bytes = worker_file.read_bytes()
         delivery = child.memory.inbox / (key(original['assignment']['assignment_id']) + '.json')
         scratch = temporary_slot(delivery)
-        routes = (('preview', ('--for-operation', 'run')), ('run', ('--reviewed', answer, '--authorize-execution')),
-            ('status', ('--for-operation', 'resume')),
-            ('status', ('--for-operation', 'resume', '--seconds', '3600', '--no-github-ci')))
         native.rename(missing)
-        with patch.object(runtime, 'dispatch', wraps=runtime.dispatch) as launches:
-            for obstruction in ('missing receipt', 'interrupted delivery'):
-                if obstruction == 'interrupted delivery':
-                    missing.rename(native)
-                    scratch.write_bytes(b'Original interrupted delivery')
-                    scratch.chmod(0o600)
-                for verb, operands in routes:
-                    with self.subTest(obstruction=obstruction, verb=verb, terms=len(operands)):
-                        self.child_owner(directory)
-                        denied, code = self.command(verb, *operands)
-                        self.assertEqual((code, denied['status'], denied['approval']), (4, 'BLOCKED', None), denied)
-                        observed = child.memory.observation()
-                        self.assertEqual((observed['checkpoint'], observed['tasks']), (canonical['checkpoint'], canonical['tasks']))
-                        self.assertEqual(worker_file.read_bytes(), original_bytes)
-        launches.assert_not_called()
+        with self.subTest(obstruction='missing receipt'):
+            self.assert_interrupted_scope_fenced(directory, answer, canonical, worker_file, original_bytes)
+        missing.rename(native)
+        scratch.write_bytes(b'Original interrupted delivery')
+        scratch.chmod(0o600)
+        with self.subTest(obstruction='interrupted delivery'):
+            self.assert_interrupted_scope_fenced(directory, answer, canonical, worker_file, original_bytes)
         self.assertEqual(scratch.read_bytes(), b'Original interrupted delivery')
+
+    def test_next_first_scope_keeps_submitted_native_and_delivery_fences(self):
+        """Only matching positive evidence permits settlement of a submitted attempt."""
+        from adp.storage import atomic, temporary_slot
+
+        directory, answer, original, _ = self.interrupted_first_scope('submitted')
+        child = self.child_owner(directory)
+        canonical = child.memory.observation()
+        runtime = self.f.runtime
+        request = original['request']['id']
+        native = runtime._path(request)
+        native_bytes = native.read_bytes()
+        record = runtime._read(request)
+        worker_file = child.workers.directory / (request + '.json')
+        worker_bytes = worker_file.read_bytes()
+        scratch = temporary_slot(child.memory.inbox / (key(original['assignment']['assignment_id']) + '.json'))
+        output = runtime.directory / (request + '.output')
+
+        def fenced(obstruction):
+            with self.subTest(obstruction=obstruction):
+                self.assert_interrupted_scope_fenced(directory, answer, canonical, worker_file, worker_bytes)
+
+        held = native.with_suffix('.held')
+        native.rename(held)
+        self.assertIsNone(runtime.observe(request).request_digest)
+        fenced('missing receipt')
+        held.rename(native)
+
+        different_bound = dict(record['dispatch_clock'], started_ms=record['dispatch_clock']['started_ms'] + 1)
+        for field, value in (('request_digest', '0' * 64), ('dispatch_clock', different_bound), ('status', 'STARTING'),
+                ('start_time', '1'), ('elapsed', 1), ('stopped', False)):
+            runtime._save(request, {**record, field: value})
+            observed = runtime.observe(request)
+            if field == 'status':
+                self.assertEqual(observed.status, 'UNKNOWN')
+                self.assertIsNot(observed.stopped, True)
+            altered = native.read_bytes()
+            fenced(field)
+            self.assertEqual(native.read_bytes(), altered)
+        atomic(native, native_bytes)
+
+        unbound = deepcopy(original)
+        unbound['attempt']['dispatch_clock'] = None
+        child.workers.save(unbound)
+        with self.subTest(obstruction='missing private dispatch clock'):
+            self.assert_interrupted_scope_fenced(directory, answer, canonical, worker_file, worker_file.read_bytes())
+        atomic(worker_file, worker_bytes)
+
+        output.write_bytes(b'Contradictory runtime output')
+        output.chmod(0o600)
+        fenced('contradictory output')
+        self.assertEqual(output.read_bytes(), b'Contradictory runtime output')
+        output.unlink()
+
+        scratch.write_bytes(b'Original interrupted delivery')
+        scratch.chmod(0o600)
+        fenced('interrupted delivery')
+        self.assertEqual(scratch.read_bytes(), b'Original interrupted delivery')
+        self.assertEqual(native.read_bytes(), native_bytes)
 
     def ordinary_next_child(self):
         _, directory = self.delayed_next_child()

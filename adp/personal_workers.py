@@ -507,6 +507,22 @@ class PersonalWorkers:
         proof = self.c.authority.worker_settlement(row, facts)
         self.c.guard.settle(self.c.task_id, row["requirement"], typed(Permit, row["permit"]), facts, proof)
 
+    @staticmethod
+    def _require_native_prelaunch(row, actual, capture):
+        bound = row['attempt']['dispatch_clock']
+        record = capture.get('record')
+        # PREPARED projects to NOT_STARTED. Qualify the underlying receipt as well.
+        require(bound is not None and record is not None and actual.status == RuntimeStatus.NOT_STARTED
+                and actual.stopped is True and actual.host == row['host']
+                and actual.request_digest == digest(row['request']) and record['dispatch_clock'] == bound
+                and record['pid'] is record['start_time'] is None and capture.get('stop') is None
+                and (record.get('stopped') is None or record.get('stopped') is True)
+                and record.get('stop_clock') is None and record.get('elapsed_ms', 0) == 0
+                and actual.context_id is None and actual.result is None
+                and not (actual.elapsed_seconds or actual.samples or actual.payload_bytes)
+                and row['observation'] in (None, data(actual)),
+                'An issued dispatch clock needs its matching native nonlaunch receipt')
+
     def settle_failure(self, row, *, allow_unaccepted=False, _nonlaunch=False):
         """Retain unaccepted output and settle positively stopped non-judgment work."""
         require("attempt" in row and row["phase"] in ("PREPARED", "SUBMITTED", "SETTLED"), "Exact unfinished attempt required")
@@ -523,10 +539,9 @@ class PersonalWorkers:
                 "A genuine judgment cannot become an infrastructure retry")
         capture = {}
         observed = self.c.runtime.observe(row["request"]["id"], _capture=capture)
-        if _nonlaunch and (bound := row['attempt']['dispatch_clock']) is not None:
-            require(observed.status == RuntimeStatus.NOT_STARTED and observed.stopped is True
-                    and observed.receipt in facts['evidence']
-                    and capture.get('record', {}).get('dispatch_clock') == bound,
+        if _nonlaunch and (row['phase'] == 'SUBMITTED' or row['attempt']['dispatch_clock'] is not None):
+            self._require_native_prelaunch(row, observed, capture)
+            require(observed.receipt in facts['evidence'],
                     'Original native nonlaunch receipt changed before settlement')
         if facts["dispatch"] == "NOT_DISPATCHED":
             snapshot = {"source": row["source"], "administration": row["admin"], "revision": row["request"]["revision"], "outside": row["outside"]}
@@ -1122,7 +1137,7 @@ class PersonalWorkers:
         request = typed(WorkerRequest, row['request'])
         attempt = row['attempt']
         state = observed['state']
-        require(row['phase'] in ('SEED', 'PREPARED') and row == self.record(request.id)
+        require(row['phase'] in ('SEED', 'PREPARED', 'SUBMITTED') and row == self.record(request.id)
                 and (attempt['facts'] is None or attempt['facts']['dispatch'] == 'NOT_DISPATCHED')
                 and request.generation == state['generation'] and request.revision == task['source_revision']
                 and row['requirement'] == self.c.guard._registered(state, task, self.c.specification(row['purpose']))
@@ -1145,14 +1160,13 @@ class PersonalWorkers:
         active = item['active']
         bound = attempt['dispatch_clock']
         if bound is None:
+            require(row['phase'] != 'SUBMITTED', 'A submitted Worker needs its original dispatch clock')
             self._not_started(row)
             require(not (self.c.runtime.directory / (request.id + '.output')).exists(), 'Unexpected Worker output')
         else:
             capture = {}
             actual = self.c.runtime.observe(request.id, _capture=capture)
-            require(actual.status == RuntimeStatus.NOT_STARTED and actual.stopped is True
-                    and actual.request_digest == digest(request) and capture.get('record', {}).get('dispatch_clock') == bound,
-                    'An issued dispatch clock needs its matching native nonlaunch receipt')
+            self._require_native_prelaunch(row, actual, capture)
 
         if not assigned:
             require(row['phase'] == 'SEED' and row['assignment'] is row['permit'] is row['guard_context'] is None
@@ -1182,7 +1196,7 @@ class PersonalWorkers:
                     and active['lineage']['predecessor'] == previous and active['dispatch_clock'] == bound,
                     'Original prelaunch Guard reservation differs')
         else:
-            require(row['phase'] == 'PREPARED' and attempt['facts'] is not None
+            require(row['phase'] in ('PREPARED', 'SUBMITTED') and attempt['facts'] is not None
                     and (item['last'] or {}).get('settlement', {}).get('facts') == attempt['facts'],
                     'No original prelaunch reservation or settlement')
 

@@ -582,7 +582,7 @@ def _reconcile_next_scope(c, *, first_terms=None, _before_recovery=None):
         if (c.workers.settled_attempt(tail)['dispatch'] != 'NOT_DISPATCHED'
                 or old_interval is None or old_interval['id'] != interval['id']):
             return
-    elif len(pending) != 1 or pending[0]['phase'] not in ('SEED', 'PREPARED'):
+    elif len(pending) != 1 or pending[0]['phase'] not in ('SEED', 'PREPARED', 'SUBMITTED'):
         return
     elif interval is None and (pending[0]['phase'] != 'SEED' or clock.get('last') is None):
         return
