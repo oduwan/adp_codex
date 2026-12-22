@@ -500,11 +500,29 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         """An unchanged RUN after expiry can settle the submitted native nonlaunch."""
         self.recover_interrupted_scope_on_run('submitted')
 
-    def recover_interrupted_scope_on_run(self, boundary):
+    def test_next_first_scope_recovers_submitted_native_exec_failure(self):
+        """A matching native exec-failure receipt preserves the original nonlaunch."""
+        self.recover_interrupted_scope_on_run('submitted', native_nonlaunch='NATIVE_EXEC_FAILED')
+
+    def test_next_first_scope_recovers_submitted_prelaunch_refusal(self):
+        """A matching native prelaunch refusal still allows one linked successor."""
+        self.recover_interrupted_scope_on_run('submitted', native_nonlaunch='PRELAUNCH_REFUSAL')
+
+    def recover_interrupted_scope_on_run(self, boundary, *, native_nonlaunch=None):
         directory, answer, original, before = self.interrupted_first_scope(boundary)
         self.f.now = self.f.personal.grant['expires_at'] + 1
+        request = original['request']['id']
+        if native_nonlaunch is not None:
+            runtime = self.f.runtime
+            record = runtime._read(request)
+            runtime._save(request, dict(record, status='NOT_STARTED', stopped=True, nonlaunch=native_nonlaunch))
+            self.reload_scope_runtime(directory)
         runtime = self.f.runtime
-        native = runtime.observe(original['request']['id'])
+        capture = {}
+        native = runtime.observe(request, _capture=capture)
+        if native_nonlaunch is not None:
+            self.assertEqual((native.status, native.stopped, capture['record']['nonlaunch']),
+                ('NOT_STARTED', True, native_nonlaunch))
         close = PersonalCoordinator.close_task_clock
         recovered = []
 
@@ -747,6 +765,176 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         fenced('interrupted delivery')
         self.assertEqual(scratch.read_bytes(), b'Original interrupted delivery')
         self.assertEqual(native.read_bytes(), native_bytes)
+
+    def reload_scope_runtime(self, directory):
+        f = self.f
+        f.runtime = CodexExecRuntime(f.runtime.directory, executable=str(f.command))
+        return self.child_owner(directory)
+
+    def apply_restored_scope_answer(self, directory, answer, original, before, *, retained_clock=None, retained_worker=None):
+        child = self.reload_scope_runtime(directory)
+        self.f.now = child.personal.grant['expires_at'] + 1
+        runtime = self.f.runtime
+        with patch.object(runtime, 'dispatch', wraps=runtime.dispatch) as launches:
+            preview = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+            self.assertEqual(preview['approval'], answer)
+            settled = self.assert_interrupted_scope_settled(directory, original, before, admitted=True)
+            child = self.child_owner(directory)
+            snapshot = child.memory.observation()
+            if retained_worker is not None:
+                self.assertEqual(settled, retained_worker)
+            if retained_clock is not None and retained_clock['open'] is None:
+                self.assertEqual(snapshot['tasks'][key(child.task_id)]['execution_clock'], retained_clock)
+            again = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+            self.assertEqual((again['approval'], again['mode']), (answer, 'READ_ONLY'))
+            self.assertEqual(child.memory.observation(), snapshot)
+            self.assertEqual(child.workers.records(), [settled])
+        launches.assert_not_called()
+        child = self.apply_interrupted_scope_answer(directory, original, answer, admitted=True)
+        self.assertEqual(child.workers.record(original['request']['id']), settled)
+
+    def test_next_first_scope_checks_submitted_preparation_operands(self):
+        """Mismatched native paths or limits preserve the original pending reservation."""
+        from adp.storage import atomic
+
+        directory, answer, original, before = self.interrupted_first_scope('submitted')
+        child = self.child_owner(directory)
+        runtime = self.f.runtime
+        request = original['request']['id']
+        record = runtime._read(request)
+        native = runtime._path(request)
+        native_bytes = native.read_bytes()
+        receipt = runtime.observe(request).receipt
+        worker_file = child.workers.directory / (request + '.json')
+        worker_bytes = worker_file.read_bytes()
+        canonical = child.memory.observation()
+        for field in ('owned_paths', 'samples', 'payload_bytes'):
+            with self.subTest(field=field):
+                if field == 'owned_paths':
+                    altered = dict(record, owned_paths=['product'])
+                else:
+                    limits = record['output_limits']
+                    altered = dict(record, output_limits={**limits, field: limits[field] + 1})
+                self.f.runtime._save(request, altered)
+                self.reload_scope_runtime(directory)
+                capture = {}
+                observed = self.f.runtime.observe(request, _capture=capture)
+                self.assertEqual(capture['record'], altered)
+                self.assertNotEqual(observed.receipt, receipt)
+                altered_bytes = native.read_bytes()
+                self.assert_interrupted_scope_fenced(directory, answer, canonical, worker_file, worker_bytes)
+                self.assertEqual(native.read_bytes(), altered_bytes)
+        atomic(native, native_bytes)
+        self.apply_restored_scope_answer(directory, answer, original, before)
+
+    def test_next_first_scope_revalidates_parked_resume_nonlaunch(self):
+        """A parked execution answer cannot reopen a clock on contradictory evidence."""
+        from adp.storage import atomic
+
+        directory, _, original, before = self.interrupted_first_scope('submitted')
+        runtime = self.f.runtime
+        request = original['request']['id']
+        native = runtime._path(request)
+        native_bytes = native.read_bytes()
+        record = runtime._read(request)
+        with patch.object(runtime, 'dispatch', wraps=runtime.dispatch) as launches:
+            proposal = self.ok('status', '--for-operation', 'resume', status='PREVIEW')
+        launches.assert_not_called()
+        settled = self.assert_interrupted_scope_settled(directory, original, before, admitted=True)
+        child = self.child_owner(directory)
+        canonical = child.memory.observation()
+        clock = canonical['tasks'][key(child.task_id)]['execution_clock']
+        answer = proposal['approval']
+        self.assertEqual(clock['waiting']['decision'], answer.removeprefix('personal-run:'))
+
+        altered = dict(record, stopped=False)
+        runtime._save(request, altered)
+        child = self.reload_scope_runtime(directory)
+        runtime = self.f.runtime
+        with patch.object(runtime, 'dispatch', wraps=runtime.dispatch) as launches:
+            denied, code = self.command('resume', '--reviewed', answer, '--authorize-execution')
+        self.assertEqual((code, denied['status'], denied['approval']), (4, 'BLOCKED', None), denied)
+        launches.assert_not_called()
+        self.assertEqual(child.memory.observation(), canonical)
+        self.assertEqual(child.workers.records(), [settled])
+        self.assertEqual(runtime._read(request), altered)
+
+        atomic(native, native_bytes)
+        child = self.reload_scope_runtime(directory)
+        self.assertEqual(child.memory.observation(), canonical)
+        self.f.now = child.personal.grant['expires_at'] + 1
+        child = self.apply_interrupted_scope_answer(directory, original, answer, admitted=True, verb='resume')
+        self.assertEqual(child.workers.record(request), settled)
+
+    def test_next_first_scope_revalidates_settled_nonlaunch_with_closed_interval(self):
+        """Contradictory raw stop evidence cannot reopen an already charged interval."""
+        self.revalidate_settled_scope_nonlaunch(interrupted=False)
+
+    def test_next_first_scope_revalidates_settled_nonlaunch_with_open_interval(self):
+        """Contradictory raw stop evidence keeps an interrupted interval uncharged."""
+        self.revalidate_settled_scope_nonlaunch(interrupted=True)
+
+    def revalidate_settled_scope_nonlaunch(self, *, interrupted):
+        from adp.storage import atomic
+
+        directory, answer, original, before = self.interrupted_first_scope('submitted')
+        child = self.child_owner(directory)
+        runtime = self.f.runtime
+        request = original['request']['id']
+        native = runtime._path(request)
+        native_bytes = native.read_bytes()
+        record = runtime._read(request)
+        observed = runtime.observe(request)
+        save = PersonalWorkers.save
+        cuts = []
+
+        def lose_after_settlement(workers, row):
+            save(workers, row)
+            if (not cuts and workers.c.memory.control == child.memory.control
+                    and row['phase'] == 'SETTLED' and row['request']['id'] == request):
+                cuts.append(True)
+                raise OSError('Controlled loss after the private SCOPE settlement')
+
+        with patch.object(runtime, 'dispatch', wraps=runtime.dispatch) as launches:
+            if interrupted:
+                with patch.object(PersonalWorkers, 'save', lose_after_settlement):
+                    denied, code = self.command('preview', '--for-operation', 'run')
+                self.assertEqual((denied['status'], code, denied['approval'], cuts), ('BLOCKED', 4, None, [True]))
+            else:
+                self.assertEqual(self.ok('preview', '--for-operation', 'run', status='PREVIEW')['approval'], answer)
+                self.assert_interrupted_scope_settled(directory, original, before, admitted=True)
+        launches.assert_not_called()
+
+        child = self.child_owner(directory)
+        canonical = child.memory.observation()
+        task = canonical['tasks'][key(child.task_id)]
+        clock = task['execution_clock']
+        self.assertEqual(clock['open'] is not None, interrupted)
+        if interrupted:
+            self.assertEqual((clock['open']['id'], clock['open']['decision'], clock['charged_ms']),
+                (before['open']['id'], before['open']['decision'], before['charged_ms']))
+        worker, = child.workers.records()
+        self.assertEqual(worker['phase'], 'SETTLED')
+        self.assertEqual(task['assignments'][original['assignment']['assignment_id']]['status'], 'incomplete')
+        guard = canonical['state']['progress_guard']['requirements'][original['requirement']]
+        self.assertIsNone(guard['active'])
+        self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], 1)
+        self.assertEqual(guard['last']['settlement']['facts'], worker['attempt']['facts'])
+        worker_file = child.workers.directory / (request + '.json')
+        worker_bytes = worker_file.read_bytes()
+
+        altered = dict(record, stopped=False)
+        runtime._save(request, altered)
+        self.reload_scope_runtime(directory)
+        capture = {}
+        self.assertEqual(self.f.runtime.observe(request, _capture=capture), observed)
+        self.assertEqual(capture['record'], altered)
+        self.assertIs(capture['record']['stopped'], False)
+        self.assert_interrupted_scope_fenced(directory, answer, canonical, worker_file, worker_bytes)
+        self.assertEqual(self.f.runtime._read(request), altered)
+
+        atomic(native, native_bytes)
+        self.apply_restored_scope_answer(directory, answer, original, before, retained_clock=clock, retained_worker=worker)
 
     def ordinary_next_child(self):
         _, directory = self.delayed_next_child()

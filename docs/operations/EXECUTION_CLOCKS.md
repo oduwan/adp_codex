@@ -144,12 +144,16 @@ and ordinal and issued no dispatch clock. Once a dispatch clock has been issued,
 the exact native receipt must prove nonlaunch. The private SUBMITTED write can
 precede native dispatch. Its original bound and a matching native PREPARED
 record can prove nonlaunch, even if Guard settlement or assignment completion
-already committed. Missing native evidence, STARTING without a confirmed stop,
-contradictory output and unresolved deliveries keep the reservation fenced.
+already committed. The Worker owner checks the raw stop state, empty owned
+paths and original request output limits at settlement and whenever it relies
+on that proof again. An inconsistent receipt blocks a new execution approval
+and preserves the original clock and settlement. Missing native evidence,
+STARTING without a confirmed stop, contradictory output and unresolved
+deliveries keep the reservation fenced.
 Verified quiescence closes and charges the original interval, preserving its
 decision. The unallocated seed stays available until that charge is durable.
-An ordinary execution answer includes
-the current Worker history and retains the original grant's reviewed terms.
+An ordinary execution answer includes the current Worker history and retains
+the original grant's reviewed terms.
 A preview dispatches no Worker and any successor still requires current
 execution authority.
 

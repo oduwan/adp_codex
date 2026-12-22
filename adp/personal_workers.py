@@ -449,6 +449,11 @@ class PersonalWorkers:
         record = capture.get("record") or self.c.runtime._read(request.id) or {}
         require(not record or record["request_digest"] == digest(request) and record["host"] == row["host"],
                 "Original runtime request differs")
+        attempt = row["attempt"]
+        stop = capture.get("stop")
+        if (row["purpose"] == "original" and attempt["dispatch_clock"] is not None
+                and observed.status == RuntimeStatus.NOT_STARTED and observed.stopped is True and stop is None):
+            self._require_native_prelaunch(row, observed, capture)
         unresolved = not native_absence and (observed.stopped is not True or not capture)
         require(native_absence or unresolved or observed.request_digest == digest(request), "Original runtime request differs")
         state = self.c.memory.observation()
@@ -456,9 +461,7 @@ class PersonalWorkers:
         require(assignment is not None and assignment["worker"] == "worker:" + request.id
                 and assignment["generation"] == request.generation and assignment["source_revision"] == request.revision,
                 "Original Worker assignment differs")
-        attempt = row["attempt"]
         predecessor = self.record(attempt["predecessor"])["permit"]["token"] if attempt["predecessor"] is not None else None
-        stop = capture.get("stop")
         not_started = not unresolved and (native_absence or observed.status == RuntimeStatus.NOT_STARTED
             or stop is not None and stop.get("capture", {}).get("cli_started") is False)
         require(unresolved or not_started or stop is not None and "capture" in stop, "Prospective stopped capture is missing")
@@ -511,10 +514,13 @@ class PersonalWorkers:
     def _require_native_prelaunch(row, actual, capture):
         bound = row['attempt']['dispatch_clock']
         record = capture.get('record')
+        limits = {name: row['request'][name] for name in ('samples', 'payload_bytes')}
         # PREPARED projects to NOT_STARTED. Qualify the underlying receipt as well.
         require(bound is not None and record is not None and actual.status == RuntimeStatus.NOT_STARTED
                 and actual.stopped is True and actual.host == row['host']
                 and actual.request_digest == digest(row['request']) and record['dispatch_clock'] == bound
+                and record.get('owned_paths') == [] and record.get('output_limits') == limits
+                and all(type(record['output_limits'][name]) is int for name in limits)
                 and record['pid'] is record['start_time'] is None and capture.get('stop') is None
                 and (record.get('stopped') is None or record.get('stopped') is True)
                 and record.get('stop_clock') is None and record.get('elapsed_ms', 0) == 0
@@ -1163,10 +1169,6 @@ class PersonalWorkers:
             require(row['phase'] != 'SUBMITTED', 'A submitted Worker needs its original dispatch clock')
             self._not_started(row)
             require(not (self.c.runtime.directory / (request.id + '.output')).exists(), 'Unexpected Worker output')
-        else:
-            capture = {}
-            actual = self.c.runtime.observe(request.id, _capture=capture)
-            self._require_native_prelaunch(row, actual, capture)
 
         if not assigned:
             require(row['phase'] == 'SEED' and row['assignment'] is row['permit'] is row['guard_context'] is None
