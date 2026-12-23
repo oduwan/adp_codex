@@ -536,6 +536,8 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.assertEqual((new['attempt']['facts']['stop'], new['observation']['result']['outcome']), ('STOPPED', 'PASS'))
         self.assertEqual(f.c.workers.role_usage(), {**roles, 'code_reviewers': roles['code_reviewers'] + 1})
         self.assertEqual(len(f.requests), launches + 1)
+        closed = self.clock()
+        self.assertIsNone(closed['open'])
         denied, code = self.command('product-resume', *args)
         self.assertEqual((code, denied['status']), (4, 'BLOCKED'), denied)
         self.reopen()
@@ -543,7 +545,11 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.assertEqual(f.product.record()['execution'], execution)
         self.assertEqual(len(f.requests), launches + 1)
         self.assertEqual((f.http.effects, f.http.server.mutations), forge)
-        self.assertEqual((self.clock()['open'], self.clock()['waiting']), (None, None))
+        replayed = self.clock()
+        self.assertIsNone(replayed['open'])
+        # Fresh advance parks the exact outer response across success and refusal.
+        decision = proposal['approval'].removeprefix('personal-advance:')
+        self.assertEqual([(clock['waiting'] or {}).get('decision') for clock in (closed, replayed)], [decision, decision])
 
     def fresh_review_expiry(self, *, reassess, after_preparation, during_guard=False, discard_gap=None,
                             at_launch=False, ordinary_resume=False):
