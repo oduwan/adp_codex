@@ -151,8 +151,12 @@ class PostProductResumeTests(LifecycleCLI, unittest.TestCase):
                 merge_reads.append(path)
                 return ProductResponse(404, b'{}')
             return request(method, path, body, **kwargs)
-        with patch.dict(original_pull, merged=True, state='closed', draft=False, merged_by={'id':91},
-                        merge_commit_sha='f' * 40), patch.object(f.http, 'request', absent_commit), +                patch.object(PersonalCoordinator, '_run', side_effect=AssertionError('No local fallback for a merge claim')):
+        with (
+            patch.dict(original_pull, merged=True, state='closed', draft=False, merged_by={'id': 91},
+                       merge_commit_sha='f' * 40),
+            patch.object(f.http, 'request', absent_commit),
+            patch.object(PersonalCoordinator, '_run', side_effect=AssertionError('No local fallback for a merge claim')),
+        ):
             proposal = self.ok('status', '--for-operation', 'resume', status='PREVIEW')
             refused, code = self.command('resume', '--reviewed', proposal['approval'], '--authorize-execution')
         self.assertEqual((code, refused['status']), (4, 'BLOCKED'), refused)

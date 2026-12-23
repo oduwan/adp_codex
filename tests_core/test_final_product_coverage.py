@@ -16,7 +16,7 @@ from adp.personal_report import PersonalReport
 from adp.personal_storage import load_state
 from adp.guard_types import Permit
 from adp.discovery_schema import typed
-from adp.network_http import NetworkTransportError
+from adp.network_http import NetworkTransportError, Response
 from adp.personal_storage import PersonalBlocked
 from residual_stage_fixtures import ResidualStageFixture
 from personal_ci_diagnostic import stage1_operations
@@ -63,6 +63,8 @@ class ResidualProductCoverageTests(ResidualStageFixture):
         comments = []
         request = self.http.request
         def delayed_visibility(method, path, body, **kwargs):
+            if comments and method == 'GET' and path.startswith(self.http.target.api + '/issues/1/comments?'):
+                return Response(200, b'[]')
             try:
                 return request(method, path, body, **kwargs)
             except NetworkTransportError:
