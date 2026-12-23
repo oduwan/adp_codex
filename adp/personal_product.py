@@ -1892,13 +1892,16 @@ class PersonalProduct:
         if _validate_stage is not None:
             row = self.record()
             require(row is not None and row["pull"] is not None, "Original PR required")
-            fresh = (self.c.recoverable() and reassess_review is None and row["review"] is None
-                and not any(e["view"]["operation"] == "REVIEW" or e["phase"] not in ("COMPLETE", "INTERRUPTED")
-                            for e in row["execution"]))
+            first_review = (reassess_review is None and row["review"] is None
+                and all(e["view"]["operation"] != "REVIEW" for e in row["execution"]))
+            fresh = (self.c.recoverable()
+                and all(e["phase"] in ("COMPLETE", "INTERRUPTED") for e in row["execution"])
+                and (first_review or (reassess_review is not None
+                    and self.personal.plan["execution_semantics"]["version"] == 3)))
             if fresh:
                 with self.service.bounded(name="product.execution_preview"):
                     self.c.prepare_task_clock()
-                    proposal = self.execution_preview(operation)
+                    proposal = self.execution_preview(operation, reassess_review=reassess_review)
                 stage = proposal
             else:
                 stage = self.execution_preview(operation, reassess_review=reassess_review)
@@ -1914,6 +1917,8 @@ class PersonalProduct:
             if proposal is not None:
                 # The proposal shares this lease and checkpoint. Worker admission
                 # and the Product facts and PR checks still observe current GitHub.
+                if reassess_review is not None:
+                    self.c.verify_local_review(_observation_only=True)
                 observed = self.c.live()
                 view = proposal["result"]
                 require(view["checkpoint"] == observed["checkpoint"] and view["generation"] == observed["state"]["generation"]

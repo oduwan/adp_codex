@@ -439,28 +439,90 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
     def test_ordinary_resume_preserves_product_nonlaunch_until_separately_approved_recovery(self):
         self.fresh_review_expiry(reassess=False, after_preparation=True, ordinary_resume=True)
 
+    def accounted_unknown_review(self):
+        f = self.f
+        marker = "print(json.dumps({'type':'item.completed'"
+        script = f.command.read_text()
+        self.assertEqual(script.count(marker), 1)
+        f.command.write_text(script.replace(marker,
+            "if purpose=='product' and 'reassessment' not in context:"
+            "result.update(approved=False,outcome='UNKNOWN',criteria=[])\n" + marker))
+        self.published_pr()
+        options = ('--for-operation', 'review')
+        initial = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+        unknown, code = self.command('product-resume', *options, '--reviewed', initial['approval'], '--authorize-execution')
+        self.assertEqual((code, unknown['status']), (4, 'UNKNOWN'), unknown)
+        self.reopen()
+        prior = self.ok('product-status', status='PR_DRAFT')['result']['product_review']
+        self.assertEqual((prior['accounting'], prior['verdict']['outcome']), ('ACCOUNTED', 'UNKNOWN'))
+        return prior
+
+    def test_explicit_reassessment_admits_the_validated_proposal_once(self):
+        """Cold advance approval yields one inner proposal and preserves the stopped predecessor."""
+        f = self.f
+        prior_id = self.accounted_unknown_review()['request_id']
+        options = ('--for-operation', 'review', '--reassess-review', prior_id)
+        proposal = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+        self.reopen()
+        journal = deepcopy(f.product.record()['execution'])
+        workers = deepcopy(f.c.workers.records())
+        stop = f.runtime.directory / (prior_id + '.stop.json')
+        receipt = stop.read_bytes()
+        launches = len(f.requests)
+        roles = f.c.workers.role_usage()
+        forge = deepcopy((f.http.effects, f.http.server.mutations))
+        trace = ProductReadTrace(f.http)
+        validated = []
+        advance_stage = ProductCoordinator._advance_stage
+
+        def capture_stage(owner, view, *args):
+            advance_stage(owner, view, *args)
+            validated.append(deepcopy(view))
+
+        args = (*options, '--reviewed', proposal['approval'], '--authorize-execution')
+        with trace.capture(f.runtime), patch.object(ProductCoordinator, '_advance_stage', capture_stage):
+            result = self.ok('product-resume', *args, status='PRODUCT_REVIEWED')
+        self.reopen()
+        self.assertEqual(trace.proposals, [('REVIEW', 'initial', 20)])
+        self.assertEqual((len(trace.calls), trace.discovery_reads, trace.mutations), (85, 0, 0))
+        report_sha = result['runtime_diagnostics']['sha256']
+        diagnostics = json.loads((f.personal.state / 'runtime-diagnostics' / (report_sha + '.json')).read_bytes())
+        accounting = diagnostics['request_accounting']
+        self.assertEqual(accounting['completed']['transport_calls'], len(trace.calls))
+        self.assertEqual(accounting['completed']['adapter_only_records'], trace.discovery_reads)
+        self.assertEqual(sum(accounting['detail'][part]['transport_calls']
+            for part in ('outside', 'omitted_inside', 'retained')), len(trace.calls))
+        self.assertTrue(any(row[1] == 'personal.worker_admission' for row in trace.calls))
+        execution = f.product.record()['execution']
+        self.assertEqual(validated, [execution[-1]['view']])
+        self.assertEqual(execution[:-1], journal)
+        self.assertEqual(stop.read_bytes(), receipt)
+        current = f.c.workers.records()
+        new, = [w for w in current if w not in workers]
+        self.assertCountEqual(current, [*workers, new])
+        self.assertEqual((new['purpose'], new['phase'], new['attempt']['predecessor']), ('product', 'ACCOUNTED', None))
+        self.assertEqual(new['context']['reassessment']['request_id'], prior_id)
+        self.assertEqual((new['attempt']['facts']['stop'], new['observation']['result']['outcome']), ('STOPPED', 'PASS'))
+        self.assertEqual(f.c.workers.role_usage(), {**roles, 'code_reviewers': roles['code_reviewers'] + 1})
+        self.assertEqual(len(f.requests), launches + 1)
+        denied, code = self.command('product-resume', *args)
+        self.assertEqual((code, denied['status']), (4, 'BLOCKED'), denied)
+        self.reopen()
+        self.assertEqual(f.c.workers.records(), current)
+        self.assertEqual(f.product.record()['execution'], execution)
+        self.assertEqual(len(f.requests), launches + 1)
+        self.assertEqual((f.http.effects, f.http.server.mutations), forge)
+        self.assertEqual((self.clock()['open'], self.clock()['waiting']), (None, None))
+
     def fresh_review_expiry(self, *, reassess, after_preparation, during_guard=False, discard_gap=None,
                             at_launch=False, ordinary_resume=False):
         f = self.f
         if reassess:
-            marker = "print(json.dumps({'type':'item.completed'"
-            script = f.command.read_text()
-            self.assertEqual(script.count(marker), 1)
-            f.command.write_text(script.replace(marker,
-                "if purpose=='product' and 'reassessment' not in context:"
-                "result.update(approved=False,outcome='UNKNOWN',criteria=[])\n" + marker))
-        self.published_pr()
-        if reassess:
-            options = ('--for-operation', 'review')
+            prior = self.accounted_unknown_review()
+            options = ('--for-operation', 'review', '--reassess-review', prior['request_id'])
             preview, apply = 'product-preview', 'product-resume'
-            initial = self.ok(preview, *options, status='ADVANCE_PROPOSED')
-            unknown, code = self.command(apply, *options, '--reviewed', initial['approval'], '--authorize-execution')
-            self.assertEqual((code, unknown['status']), (4, 'UNKNOWN'), unknown)
-            self.reopen()
-            prior = self.ok('product-status', status='PR_DRAFT')['result']['product_review']
-            self.assertEqual((prior['accounting'], prior['verdict']['outcome']), ('ACCOUNTED', 'UNKNOWN'))
-            options += ('--reassess-review', prior['request_id'])
         else:
+            self.published_pr()
             options = ('--allow-operation', 'REVIEW', '--stop-after', 'REVIEW')
             preview, apply = 'advance-preview', 'advance'
         proposal = self.ok(preview, *options, status='ADVANCE_PROPOSED')
@@ -770,20 +832,8 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
 
     def recover_reassessment(self, *, expire_original, expire_recovery=False):
         f = self.f
-        script = f.command.read_text()
-        marker = "print(json.dumps({'type':'item.completed'"
-        self.assertEqual(script.count(marker), 1)
-        f.command.write_text(script.replace(marker,
-            "if purpose=='product' and 'reassessment' not in context:"
-            "result.update(approved=False,outcome='UNKNOWN',criteria=[])\n" + marker))
-        self.published_pr()
+        prior = self.accounted_unknown_review()
         review = ('--for-operation', 'review')
-        proposal = self.ok('product-preview', *review, status='ADVANCE_PROPOSED')
-        initial, _ = self.command('product-resume', *review, '--reviewed', proposal['approval'], '--authorize-execution')
-        self.assertEqual(initial['status'], 'UNKNOWN', initial)
-        self.reopen()
-        prior = self.ok('product-status', status='PR_DRAFT')['result']['product_review']
-        self.assertEqual((prior['accounting'], prior['verdict']['outcome']), ('ACCOUNTED', 'UNKNOWN'))
         options = (*review, '--reassess-review', prior['request_id'])
         workers = deepcopy(f.c.workers.records())
         roles = f.c.workers.role_usage()
