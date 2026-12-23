@@ -25,7 +25,7 @@ from adp.personal_product_review import ProductCoordinator
 from adp.personal_publication import PersonalPublication
 from adp.personal_storage import PersonalBlocked, load_state
 from adp.personal_workers import PersonalWorkers
-from adp.runtime_limits import RuntimeLimits, RuntimeSettings, causal_details, current_budget
+from adp.runtime_limits import RuntimeLimits, RuntimeSettings, causal_details, current_budget, current_request
 from adp.schema import key
 from test_personal_hotfix_lifecycle import LifecycleCLI
 import test_personal_plan_material as private_plan
@@ -471,7 +471,6 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         launches = len(f.requests)
         roles = f.c.workers.role_usage()
         forge = deepcopy((f.http.effects, f.http.server.mutations))
-        trace = ProductReadTrace(f.http)
         validated = []
         advance_stage = ProductCoordinator._advance_stage
 
@@ -479,12 +478,44 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             advance_stage(owner, view, *args)
             validated.append(deepcopy(view))
 
+        delayed = []
+        trace = ProductReadTrace(f.http)
+        request = f.http.request
+
+        def delay_closing_issue(method, path, body, **kwargs):
+            observation = current_request() or {}
+            if (validated and not delayed and method == 'GET' and path == f.prefix + '/issues/1'
+                    and observation.get('purpose') == 'ISSUE_STABILITY_CHECK'):
+                seconds = kwargs['seconds']
+                self.assertGreater(current_budget().end - time.monotonic(), seconds + trace.request_ms / 1000)
+                trace.at_ms += int(seconds * 1000) + 1
+                delayed.append(observation['ordinal'])
+            return request(method, path, body, **kwargs)
+
+        with patch.object(f.http, 'request', delay_closing_issue), trace.capture(f.runtime), \
+                patch.object(ProductCoordinator, '_advance_stage', capture_stage):
+            denied, code = self.command('product-resume', *options, '--reviewed', proposal['approval'], '--authorize-execution')
+        self.assertEqual(len(delayed), 1)
+        self.assertEqual((code, denied['status'], denied['blockers'][0]['code']),
+            (4, 'BLOCKED', 'REQUEST_DEADLINE_EXHAUSTED'), denied)
+        cause = denied['blockers'][0]['cause']
+        self.assertEqual((cause['request_ordinal'], cause['method'], cause['route_category']), (delayed[0], 'GET', 'ISSUE'))
+        self.reopen()
+        self.assertEqual(f.product.record()['execution'], journal)
+        self.assertEqual(f.c.workers.records(), workers)
+        self.assertEqual((len(f.requests), f.c.workers.role_usage()), (launches, roles))
+        self.assertEqual((f.http.effects, f.http.server.mutations), forge)
+
+        proposal = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+        self.reopen()
+        validated.clear()
+        trace = ProductReadTrace(f.http)
         args = (*options, '--reviewed', proposal['approval'], '--authorize-execution')
         with trace.capture(f.runtime), patch.object(ProductCoordinator, '_advance_stage', capture_stage):
             result = self.ok('product-resume', *args, status='PRODUCT_REVIEWED')
         self.reopen()
         self.assertEqual(trace.proposals, [('REVIEW', 'initial', 20)])
-        self.assertEqual((len(trace.calls), trace.discovery_reads, trace.mutations), (85, 0, 0))
+        self.assertEqual((len(trace.calls), trace.discovery_reads, trace.mutations), (95, 0, 0))
         report_sha = result['runtime_diagnostics']['sha256']
         diagnostics = json.loads((f.personal.state / 'runtime-diagnostics' / (report_sha + '.json')).read_bytes())
         accounting = diagnostics['request_accounting']

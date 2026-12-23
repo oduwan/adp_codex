@@ -107,9 +107,11 @@ accounted unsuccessful verdict under current execution semantics, admits its
 validated Product proposal under the existing invocation lease. Admission
 verifies the checkpoint, generation, journal, Worker records, limits and
 credential binding. Reassessment checks the exact local source again at
-admission. The current Product facts, PR, CI and Worker dispatch checks still
-run at their existing boundaries. Applying a separately issued Product
-execution approval in a new invocation reconstructs its exact proposal.
+admission and retains the targeted Issue read that preserves its transport
+refusal before allocation. The current Product facts, PR, CI and Worker
+dispatch checks still run at their existing boundaries. Applying a separately
+issued Product execution approval in a new invocation reconstructs its exact
+proposal.
 
 After a positively settled Product nonlaunch, `product-preview --for-operation review`
 can propose a single physical successor. Its public `product_recovery` identifies
