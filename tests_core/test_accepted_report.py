@@ -1318,6 +1318,13 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                         self.assertEqual(refused.exception.reason, 'ACCEPTED_COMPLETION_UNVERIFIED')
                 finally:
                     atomic(path, raw)
+        missing_directory = {k: v for k, v in accepted.items() if k != 'directory'}
+        atomic(path, encode(missing_directory, LIMIT))
+        try:
+            with self.assertRaisesRegex(ADPError, 'Accepted completion owner directory'):
+                f.c.track.audit_accepted(identity, transport=f.http, runtime=f.runtime)
+        finally:
+            atomic(path, raw)
         self.assertEqual(self.ok('completion-preview', status='ACCEPTED_COMPLETION')['result']['evidence'], digest(accepted))
         with (self.forbid_requalification(), patch.object(PersonalCoordinator, '_run',
                 side_effect=AssertionError('Restored COMPLETE must stay with REPORT'))):

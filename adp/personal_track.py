@@ -466,6 +466,7 @@ class PersonalTrack:
         if not path.exists():
             return None
         receipt = read_private(path)
+        require(type(receipt.get("directory")) is str, "Accepted completion owner directory is missing or malformed")
         personal = load_state(Path(receipt["directory"]))
         self.validate_acceptance(receipt, identity, str(personal.directory), personal.intent["approval"],
                                  personal.plan["repository"], grant=personal.grant)
