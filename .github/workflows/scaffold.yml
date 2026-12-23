@@ -1,9 +1,7 @@
 name: Current D2 core controls
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
