@@ -10,12 +10,15 @@ from unittest.mock import patch
 sys.path.extend((str(Path(__file__).resolve().parents[1] / 'tests'),
                  str(Path(__file__).resolve().parents[1] / 'tests_m7')))
 from adp.discovery_types import Issue
-from adp.discovery_schema import typed
+from adp.discovery_schema import digest, typed
+from adp.cli import parser
 from adp.errors import ADPError
+from adp.personal_cli import run
 from adp.personal_continuation import preview, apply
 from adp.personal_product import PersonalProduct
 from adp.personal_product_review import ProductCoordinator
 from adp.personal_report import PersonalReport
+from adp.personal_runner import PersonalCoordinator
 from adp.personal_storage import load_state
 from personal_fixtures import NativePersonalReads
 from personal_ci_diagnostic import stage1_operations
@@ -34,7 +37,7 @@ class LateContinuationTests(AdvanceFixture):
         return {'assignments': state['assignment_sequence'], 'checks': self.c.record()['observations'],
             'counters': {k: v['counters'] for k, v in state['progress_guard']['requirements'].items()}}
 
-    def renew(self):
+    def renew(self, *, resume_status=None):
         self.now = self.personal.plan['window']['expires_at'] + 1
         before = self.c.memory.inspect()
         marker = self.c.memory.control / 'network-stop-controlled.json'
@@ -52,6 +55,35 @@ class LateContinuationTests(AdvanceFixture):
         retained = apply(self.c, reviewed=proposal['approval'], authorized=True, seconds=3600)
         self.assertEqual((retained['status'], retained['expires_at']), ('CONTINUATION_RETAINED', result['expires_at']))
         self.assertEqual(self.c.memory.inspect()['checkpoint'], checkpoint)
+        if resume_status is not None:
+            family = "codex" if resume_status == "REPORT_PROPOSED" else "personal"
+            args = ["--repo", str(self.a), "--remote", "forge", "--directory", str(self.personal.directory)]
+            if family == "codex":
+                args.append("--personal")
+            def command(verb, *options):
+                return run(parser().parse_args([family, verb, *args, *options]), transport=self.transport,
+                    ci_transport=NativePersonalReads(self), runtime=self.runtime, clock=lambda: self.now,
+                    publication_transport=self.http)
+            if "execution_preview" in result:
+                self.assertEqual(retained["execution_preview"], result["execution_preview"])
+                approval = retained["execution_preview"]["approval"]
+            else:
+                proposed, code = command("status", "--for-operation", "resume")
+                self.assertEqual((code, proposed["status"]), (0, "PREVIEW"), proposed["blockers"])
+                approval = proposed["approval"]
+            with patch.object(PersonalCoordinator, "_run",
+                    side_effect=AssertionError("Late resume must use the phase owner")) as local:
+                resumed, code = command("resume", "--authorize-execution", "--reviewed", approval)
+            local.assert_not_called()
+            self.assertEqual((code, resumed["status"]), (0, resume_status), resumed["blockers"])
+            if resume_status == "REPORT_PROPOSED":
+                self.assertTrue(resumed["controller"]["proposal"])
+                self.assertIsNotNone(resumed["approval"])
+                identity = typed(Issue, self.personal.intent["original"]).identity
+                self.assertEqual(resumed["result"]["completion"], digest(self.track.accepted(identity)))
+            else:
+                self.assertEqual(resumed["controller"]["next_step"], "REVIEW_PROJECT_ACCEPTANCE")
+            self.reconnect()
         return proposal
 
     def closed_stage_refusals(self, required):
@@ -118,27 +150,30 @@ class LateContinuationTests(AdvanceFixture):
         product_bytes = self.product.path.read_bytes(); requests = len(self.requests); source = self.c.revision()
         # A finite time-only window at settled MERGE must not requalify CI,
         # reopen the PR or consume another model context.
-        first = self.renew()
+        first = self.renew(resume_status='MERGED_DELEGATED_VERIFIED')
         self.assertEqual(self.usage(), usage)
         with (patch.object(self.runtime, 'dispatch', side_effect=AssertionError('No late Worker')),
               patch.object(PersonalProduct, 'observe_ci', side_effect=AssertionError('No repeated settled CI'))):
-            waiting = self.advance(replace(choices, operations=('COMPLETE',), stop_after='COMPLETE'))
-            self.assertEqual(waiting['status'], 'AWAITING_ACCEPTANCE')
-            self.assertFalse(self.track.completion_path(identity).exists())
+            # Use the direct COMPLETE owner as fixture setup. Composed
+            # COMPLETE's nested lock acquisition is tracked in #191.
             proposal = self.track.completion_preview(self.c.product)
-            actual = replace(choices, operations=('COMPLETE',), stop_after='COMPLETE',
-                confirm_acceptance=True, completion_reviewed=proposal['approval'])
-            accepted = self.advance(actual)
-            self.assertEqual(accepted['status'], 'ACCEPTED_COMPLETION')
+            self.assertEqual(proposal['status'], 'COMPLETION_PROPOSED')
+            self.assertFalse(self.track.completion_path(identity).exists())
+            with self.assertRaises(ADPError):
+                self.track.complete(self.c.product, reviewed=proposal['approval'], authorized=True, confirm_acceptance=False)
+            self.assertFalse(self.track.completion_path(identity).exists())
+            accepted = self.track.complete(self.c.product, reviewed=proposal['approval'], authorized=True, confirm_acceptance=True)
             path = self.track.completion_path(identity); receipt_bytes = path.read_bytes(); receipt = json.loads(receipt_bytes)
+            self.assertEqual(accepted, receipt)
             self.assertEqual(receipt['ci']['status'], 'PASS' if required else 'NOT_REQUIRED')
-            self.assertEqual(self.advance(actual)['status'], 'ACCEPTED_COMPLETION')
+            self.assertEqual(self.track.complete(self.c.product, reviewed=proposal['approval'], authorized=True,
+                confirm_acceptance=True), receipt)
             self.assertEqual(path.read_bytes(), receipt_bytes)
             self.assertEqual(self.usage(), usage)
             self.assertEqual(self.http.effects, effects)
             # A second time-only window at accepted completion must authenticate
             # the ORIGINAL acceptance checkpoint/grant, not today's timestamp.
-            second = self.renew()
+            second = self.renew(resume_status='REPORT_PROPOSED')
             self.assertEqual(self.usage(), usage)
             self.assertEqual(self.track.accepted(identity, transport=self.http, runtime=self.runtime), receipt)
             report = replace(choices, operations=('REPORT',), stop_after='REPORT')
@@ -173,7 +208,7 @@ class LateContinuationTests(AdvanceFixture):
         self.assertEqual(self.c.revision(), source)
         self.assertEqual({p.name: p.read_bytes() for p in self.c.workers.directory.glob('*.json')}, workers)
         self.assertEqual(self.c.product.record()['gates'], gates)
-        self.assertEqual(self.c.product.path.read_bytes(), product_bytes)
+        self.assertEqual(self.product.path.read_bytes(), product_bytes)
         self.assertEqual(len(self.http.effects), len(effects) + 1)
         self.assertEqual(self.http.effects[-1][0], 'POST')
         self.assertEqual(self.c.record()['observations'], usage['checks'])

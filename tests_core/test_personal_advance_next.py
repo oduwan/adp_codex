@@ -1,4 +1,5 @@
 """Actual accepted/settled NEXT; only Worker and remote responses are synthetic."""
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import replace
 import hashlib
@@ -14,6 +15,7 @@ sys.path.extend((str(Path(__file__).resolve().parents[1] / 'tests'),
 from adp.errors import ADPError
 from adp.discovery_schema import typed
 from adp.guard_types import Permit
+from adp.network_http import Response
 from adp.personal_report import PersonalReport
 from adp.personal_storage import INTENT, load_state
 from adp.personal_runner import AdvanceSelection
@@ -171,6 +173,13 @@ class NextTests(AdvanceFixture):
         root = Path(self.personal.plan['checkout']['path'])
         remote = self.personal.plan['checkout']['remote']
         endpoint = gv(root, 'remote', 'get-url', remote)
+        request = self.http.request
+
+        def wrong_repository(method, path, body, **kwargs):
+            if method == 'GET' and path == '/repos/other/wrong':
+                return Response(404, b'{}')
+            return request(method, path, body, **kwargs)
+
         for kind in ('stale', 'wrong_ref', 'dirty', 'wrong_repository'):
             if kind == 'stale':
                 gv(root, 'read-tree', '--reset', '-u', self.personal.plan['checkout']['head'])
@@ -180,8 +189,14 @@ class NextTests(AdvanceFixture):
             elif kind == 'dirty': (root / 'fixture-untracked-next').write_text('must refuse\n')
             else: gv(root, 'remote', 'set-url', remote, 'https://github.com/other/wrong.git')
             try:
-                with self.assertRaises(ADPError) as error:
+                # The wrong repository returns a stopped native rejection.
+                # An unmodeled transport crash would fence later controls.
+                transport = patch.object(self.http, 'request', wrong_repository) if kind == 'wrong_repository' else nullcontext()
+                with transport, self.assertRaises(ADPError) as error:
                     self.c.advance_preview(selected, transport=self.http)
+                if kind == 'wrong_repository':
+                    self.assertIn('Authenticate the owning account', str(error.exception))
+                    self.assertFalse(list(self.c.memory.control.glob('network-stop-*.json')))
                 print('ACTUAL_F3_REFUSAL', json.dumps({'case': kind, 'predicate': str(error.exception)}, sort_keys=True), flush=True)
                 self.unchanged(before, workers, effects)
             finally:

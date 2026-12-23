@@ -310,12 +310,17 @@ class PersonalCoordinator:
         task = observed['tasks'].get(key(self.task_id))
         clock = task.get('execution_clock') if task is not None else None
         if clock is None or clock['open'] is None:return
-        self.quiescent(_observed=observed)
+        report = getattr(self, "product", None)
+        stopped_report = (report.clock_stopped_report(observed)
+            if callable(getattr(report, "clock_stopped_report", None)) else None)
+        self.quiescent(_observed=observed, _stopped_report=stopped_report)
         from .runtime_limits import clock_domain, clock_elapsed
         interval = clock['open'];domain = clock_domain()
         operation = 'charge' if interval['domain'] == domain else 'recover'
         operands = (dict(identity=interval['id'],elapsed_ms=clock_elapsed(interval,domain,int(time.monotonic()*1000)))
             if operation == 'charge' else dict(identity=interval['id'],domain=domain))
+        if stopped_report is not None:
+            operands["stopped_report"] = stopped_report
         self.guard.task_clock(self.task_id,operation,operands,self.authority.task_clock(operation,operands))
 
     @contextmanager
@@ -1730,7 +1735,7 @@ class PersonalCoordinator:
                     'Original canonical local settlement differs')
         return facts['stop'] in ('STOPPED', 'NOT_STARTED') and facts['effect'] not in ('UNKNOWN', 'CONFLICTING')
 
-    def quiescent(self, *, _observed=None, _historical=False):
+    def quiescent(self, *, _observed=None, _historical=False, _stopped_report=None):
         observed = _observed or self.memory.observation()
         task = observed['tasks'].get(key(self.task_id))
         if task is None:
@@ -1740,12 +1745,17 @@ class PersonalCoordinator:
                 and not list(self.memory.control.glob('network-stop-*.json')) and not native_read_contexts(self.memory.control),
                 'Unstarted setup has unresolved original execution or stop evidence')
             return True
-        self.guard._clock_quiescent(observed['state'], task)
         report = getattr(self, "product", None)
+        if _stopped_report is not None:
+            require(callable(getattr(report, "clock_stopped_report", None))
+                and report.clock_stopped_report(observed) == _stopped_report,
+                "Only the original REPORT owner can close this interval")
+        self.guard._clock_quiescent(observed['state'], task, stopped_report=_stopped_report)
         if callable(getattr(report, "accepted_result", None)):
             report.accepted_result()
-            require(self.record()['coordination'] is None
-                and all(self.local_settled(a) for a in self.record()['actions'].values()),
+            row = self.record()
+            require((row['coordination'] is None or _stopped_report is not None)
+                and all(self.local_settled(a) for a in row['actions'].values()),
                 'Accepted REPORT has unsettled local work')
             return True  # COMPLETE already authenticated the stopped Workers; M2/native effect fences above remain live.
         records = self.workers.records()
@@ -2310,8 +2320,37 @@ class PersonalCoordinator:
             and row['coordination'] is not None and row['coordination']['label'].startswith('checks:')
             and row['coordination']['check_state'] in ('SUBMITTED','RETURNED'))
 
+    def resume_report(self, *, transport=None):
+        """Select the REPORT owner from retained terminal evidence."""
+        from .personal_report import PersonalReport
+        product = getattr(self, "product", None)
+        if isinstance(product, PersonalReport):
+            return product
+        if self.episode or not (self.personal.state / "track-link.json").exists():
+            return None
+        observed = self.memory.observation()
+        if (PersonalReport.has_terminal_evidence(self.personal)
+                or any(a["operation"] == "REPORT" and a["task_key"] == key(self.task_id)
+                       for a in observed["state"]["execution"]["actions"].values())):
+            return PersonalReport(self, transport=transport if transport is not None
+                else product.transport if product is not None else None)
+        return None
+
     def invocation(self, operation="run", *, replan_code=None, resolve_development=None, _decision=None, _initial=None):
         require(operation in ("run", "resume", "handoff", "cancel", "supersede"), "Unsupported personal invocation")
+        if operation == "resume" and not replan_code and not resolve_development:
+            report = self.resume_report()
+            if report is not None:
+                state = self.factual()
+                require(not (self.personal.state / "next-intent.json").exists(),
+                        "Retained successor transition must reconcile before continuation")
+                acceptance = report.resume_acceptance(state)
+                retained = report.report_record(_observed=state)
+                view = {"mode": "PERSONAL", "operation": operation, "approval": self.personal.intent["approval"],
+                    "generation": state["state"]["generation"], "owner": digest(state["state"]["owner"]),
+                    "continuation": _decision, "revision": acceptance["source"], "completion": digest(acceptance),
+                    "report": digest(retained), "next_decision": "REVIEW_ORIGINAL_REPORT"}
+                return view, "personal-run:" + digest(view)
         if _initial is not None:
             require(operation == "run" and _decision is None and not replan_code and not resolve_development,
                     "Initial NEXT-backed approval belongs to RUN")
@@ -2345,6 +2384,17 @@ class PersonalCoordinator:
             view.pop("checkpoint")
             view.pop("expires_at")
             view.update(continuation=_decision, owner=digest(state["state"]["owner"]))
+        if operation == "resume" and row is not None and row["phase"] == "LOCAL_DRAFT_CODE_REVIEWED":
+            product = getattr(self, "product", None)
+            if product is not None:
+                subject = product.resume_subject(state)
+                if subject is not None:
+                    view["retained_product"] = subject
+            else:
+                if any(a["task_key"] == key(self.task_id) and a["operation"] in ("PR", "MERGE")
+                       for a in state["state"]["execution"]["actions"].values()):
+                    raise PersonalBlocked("PRODUCT_RECEIPT_MISSING",
+                        "Restore the original Product receipt and observation port before resuming.")
         if replan_code is not None:
             require(operation in ("run", "resume"), "Code replan only belongs to a local execution invocation")
             view["replan_code"] = self.code_replan(replan_code)
@@ -2482,8 +2532,12 @@ class PersonalCoordinator:
                 require(reviewed == initial_token, "Personal invocation changed; review it again without renewing the enrollment")
             with invocation_lock(self.memory.control, lease=_lease, memory=self.memory) as lease, \
                     self.task_clock_boundary(lease, nested=_lease is not None or operation not in ("run", "resume")):
-                _, token = self.invocation(operation, replan_code=replan_code, resolve_development=resolve_development)
+                view, token = self.invocation(operation, replan_code=replan_code, resolve_development=resolve_development)
                 require(reviewed == token, "Personal invocation changed; review it again without renewing the enrollment")
+                if "completion" in view:
+                    return self.product.resume_preview(_lease=lease)
+                if "retained_product" in view and replan_code is None and resolve_development is None:
+                    return self.product.resume_reviewed(view["retained_product"])
                 try:
                     if operation == 'resume' and self.pending_local_check():
                         if self.record()['phase'] == 'CHECKS':self.check_stage()
@@ -2516,6 +2570,9 @@ class PersonalCoordinator:
                         require(all(self.guard.settled_action(a) for a in external)
                                 and not list(self.memory.control.glob("network-stop-*.json")),
                                 "Reconcile canonical external effects and confirmed transport stops before handoff")
+                        if self.track is not None and any(a["operation"] == "REPORT" for a in external):
+                            product = getattr(self, "product", None)
+                            self.track.require_report(None, product.transport if product else None, local_only=True)
                         present = [a for a in external if a['status'] == 'OBSERVED'
                             and a['observation']['status'] == 'PRESENT']
                         product = getattr(self, 'product', None)
@@ -2548,7 +2605,9 @@ class PersonalCoordinator:
 
         except (ADPError, OSError, ValueError, TypeError, KeyError) as error:
             try:
-                error.known_result = PersonalCoordinator.status(self)
+                if (getattr(error, "known_result", None) is None
+                        and not callable(getattr(getattr(self, "product", None), "accepted_result", None))):
+                    error.known_result = PersonalCoordinator.status(self)
             except (ADPError, OSError, ValueError, TypeError, KeyError):
                 pass  # Unknown evidence cannot become COMPLETE.
             raise

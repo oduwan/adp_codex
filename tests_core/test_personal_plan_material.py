@@ -121,7 +121,7 @@ class PlanMaterialCLI(LifecycleCLI, unittest.TestCase):
         self.reopen(); workers = deepcopy(f.c.workers.records()); row = deepcopy(f.product.record())
         self.assertEqual(len(workers), 5); self.assertTrue(all(w['phase'] == 'ACCOUNTED' for w in workers))
         policy = row['intents'][0]['view']['facts']['policy']
-        self.current_authority()  # Bind the fifth Worker before the operator wait.
+        self.current_authority(status='PR_DRAFT')  # Bind the fifth Worker before the operator wait.
         # Model the actual child-selected API schema; the previous H6 port
         # always supplied merge_commit_sha regardless of its wire version.
         native = f.http.request

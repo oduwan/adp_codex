@@ -1248,7 +1248,28 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         started = time.monotonic()
         try:
             with self.forbid_requalification(), patch.object(f.http, 'request', counted):
+                f.now = f.personal.plan['window']['expires_at'] + 1
+                consent = self.ok('status', '--for-operation', 'resume', '--seconds', '3600',
+                    status='CONTINUATION_PROPOSED')
+                authorized = self.ok('resume', '--reviewed', consent['approval'], '--authorize-execution',
+                    status='CONTINUATION_AUTHORIZED')
+                approval = authorized['result']['execution_preview']['approval']
+                self.assertEqual(calls, [])
+                receipt.rename(receipt.with_suffix('.missing'))
+                try:
+                    denied, code = self.command('resume', '--reviewed', approval, '--authorize-execution')
+                    self.assertEqual((code, denied['status']), (4, 'BLOCKED'), denied)
+                    self.assertEqual(denied['blockers'][0]['code'], 'ACCEPTED_COMPLETION_UNVERIFIED')
+                finally:
+                    receipt.with_suffix('.missing').rename(receipt)
+                with patch.object(PersonalCoordinator, '_run', side_effect=AssertionError('COMPLETE is terminal')) as local:
+                    recovered = self.ok('resume', '--reviewed', approval, '--authorize-execution', status='REPORT_PROPOSED')
+                local.assert_not_called()
+                self.assertTrue(recovered['controller']['proposal'])
+                self.assertEqual(recovered['result']['completion'], digest(json.loads(accepted_bytes)))
+                self.assertEqual(calls, [])
                 first = self.ok('report-preview', status='REPORT_PROPOSED')
+                self.assertEqual(recovered['approval'], first['approval'])
                 receipt.rename(receipt.with_suffix('.missing'))
                 try:
                     result, code = self.command('report-preview')
@@ -1271,7 +1292,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                     f.http.credential_binding = binding
                 calls.clear(); started = time.monotonic()
                 advance = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
-                window = f.personal.plan['window']
+                window = load_state(f.personal.directory).plan['window']
                 self.assertEqual(window['expires_at'] - window['issued_at'], 3600)
                 f.now = window['issued_at'] + 902  # Same delay as the expired 600 s control.
                 close = PersonalCoordinator.close_task_clock; closure_losses = []
@@ -1351,6 +1372,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
             ('advance-preview', ('--allow-operation', 'NEXT', '--stop-after', 'NEXT',
                 '--authorize-memory-write', *next_scope, '--next-seconds', '3600')),
         )
+        handoff = self.ok('status', '--for-operation', 'handoff', status='PREVIEW')
         calls.clear()
         with patch.object(f.http, 'request', counted):
             for label, changes, blocker in (
@@ -1382,6 +1404,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                                 ('report-status', ()), ('report-preview', ()), ('advance-preview', options),
                                 ('report', ('--reviewed', proposed['approval'], '--authorize-report', *self.effect)),
                                 ('advance', (*options, '--reviewed', advance['approval'], '--authorize-execution')),
+                                ('handoff', ('--reviewed', handoff['approval'], '--authorize-execution')),
                                 ('advance-preview', ('--allow-operation', 'NEXT', '--stop-after', 'NEXT')),
                                 *next_previews):
                             refused, code = self.command(verb, *operands)
@@ -1626,6 +1649,8 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         receipt = self.receipt(); accepted_bytes = receipt.read_bytes()
         workers = deepcopy(f.c.workers.records()); before = deepcopy(self.clock())
         proposal = self.ok('report-preview', status='REPORT_PROPOSED')
+        advance_options = ('--allow-operation', 'REPORT', '--stop-after', 'REPORT', *self.effect)
+        advance = self.ok('advance-preview', *advance_options, status='ADVANCE_PROPOSED')
         f.http.report_loss = 'before'
         from adp.network_http import NetworkTransportError
         request = f.http.request
@@ -1636,21 +1661,86 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                 self.assertEqual((method, path), ('POST', f.prefix + '/issues/1/comments'))
                 error.reason = 'RESPONSE_UNVERIFIED'
                 raise
-        with self.forbid_requalification(), patch.object(f.http, 'request', lose_response):
-            result, code = self.command('report', '--reviewed', proposal['approval'], '--authorize-report', *self.effect)
+        def report_command(verb, *options):
+            with self.forbid_requalification():
+                return self.command(verb, *options)
+        with patch.object(f.http, 'request', lose_response):
+            result, code = report_command('report', '--reviewed', proposal['approval'], '--authorize-report', *self.effect)
             self.assertNotEqual(code, 0, result)
             cause = result['blockers'][0]['cause']
             self.assertEqual((cause['reason'], cause['method'], cause['route_category'], cause['stop_disposition']),
                 ('RESPONSE_UNVERIFIED', 'POST', 'COMMENT', 'CONFIRMED'))
             report = PersonalReport(f.c, transport=f.http); row = report.report_record()
             action = deepcopy(report.journal.effect_row(row['action']))
+            facts = report.journal.effect_prior(row['action'], report.guard)
             self.assertEqual(action['status'], 'SUBMITTED')
             self.assertIsNone(action['observation'])
-            self.assertEqual(report.journal.effect_prior(row['action'], report.guard)['effect'], 'UNKNOWN')
-            for _ in range(2):
-                result, code = self.command('report', '--reviewed', proposal['approval'], '--authorize-report', *self.effect)
-                self.assertNotEqual(code, 0, result)
+            self.assertEqual((facts['dispatch'], facts['stop'], facts['effect']), ('DISPATCHED', 'STOPPED', 'UNKNOWN'))
+            observed = f.c.memory.observation()
+            task = observed['tasks'][key(f.c.task_id)]
+            closed = deepcopy(task['execution_clock'])
+            self.assertIsNone(closed['open'])
+            self.assertFalse(report.guard.settled_action(action))
+            state_with_live_work = deepcopy(observed['state'])
+            requirements = state_with_live_work['progress_guard']['requirements']
+            other = next(r for rid, r in requirements.items() if rid != row['requirement'] and task['key'] in r['tasks'])
+            other['active'] = deepcopy(requirements[row['requirement']]['active'])
+            with self.assertRaisesRegex(ADPError, 'Active Guard work'):
+                report.guard._clock_quiescent(state_with_live_work, task, stopped_report=row['action'])
+            remaining = report.guard.remaining(observed['state'], task)['task_ms']
+            with patch('time.monotonic', return_value=time.monotonic() + 2):
+                # The first sample follows two idle seconds without a command.
+                self.assertEqual(self.clock()['charged_ms'], closed['charged_ms'])
+                self.assertEqual(report.guard.remaining(observed['state'], task)['task_ms'], remaining)
+                for _ in range(2):
+                    self.reopen()
+                    status = self.ok('status', status='ENROLLED')
+                    self.assertEqual(status['result']['remaining']['task_ms'], remaining)
+                    result, code = report_command('report', '--reviewed', proposal['approval'],
+                        '--authorize-report', *self.effect)
+                    self.assertNotEqual(code, 0, result)
+                    current = f.c.memory.observation()
+                    self.assertEqual(report.journal.effect_row(row['action']), action)
+                    self.assertEqual(report.journal.effect_prior(row['action'], report.guard), facts)
+                    self.assertEqual(current['state']['owner'], observed['state']['owner'])
+                    self.assertEqual(current['state']['progress_guard'], observed['state']['progress_guard'])
+                    self.assertIsNone(self.clock()['open'])
+                    self.assertEqual(self.clock()['charged_ms'], closed['charged_ms'])
+                refused, code = report_command('advance-preview', *advance_options)
+                self.assertEqual((code, refused['blockers'][0]['code']), (4, 'EFFECT_UNRECONCILED'))
+                with patch.object(f.http, 'credential_binding', 'f' * 64):
+                    denied, code = report_command('advance', *advance_options, '--reviewed', advance['approval'],
+                        '--authorize-execution')
+                self.assertEqual((code, denied['status']), (4, 'BLOCKED'))
+                self.assertIn('Retained REPORT credential changed', self.rejections[-1][2])
+                refused, code = report_command('advance', *advance_options, '--reviewed', advance['approval'],
+                    '--authorize-execution')
+                self.assertEqual((code, refused['blockers'][0]['code']), (4, 'EFFECT_UNRECONCILED'))
                 self.assertEqual(report.journal.effect_row(row['action']), action)
+                self.assertEqual(self.clock()['charged_ms'], closed['charged_ms'])
+            at = [time.monotonic()]
+            reads = []
+            def timed_read(method, path, body, **kwargs):
+                self.assertEqual(method, 'GET')
+                self.assertIsNotNone(self.clock()['open'])
+                reads.append(path)
+                at[0] += 1
+                return lose_response(method, path, body, **kwargs)
+            with patch('time.monotonic', side_effect=lambda: at[0]), patch.object(f.http, 'request', timed_read):
+                result, code = report_command('report', '--reviewed', proposal['approval'], '--reconcile-only',
+                    '--authorize-memory-write')
+            self.assertNotEqual(code, 0, result)
+            self.assertTrue(reads)
+            self.assertIsNone(self.clock()['open'])
+            self.assertEqual(self.clock()['charged_ms'], closed['charged_ms'] + 1000 * len(reads))
+            self.assertEqual(report.journal.effect_prior(row['action'], report.guard), facts)
+            handoff = self.ok('status', '--for-operation', 'handoff', status='PREVIEW')
+            blocked, code = self.command('handoff', '--reviewed', handoff['approval'], '--authorize-execution')
+            self.assertEqual((code, blocked['status']), (4, 'BLOCKED'))
+            self.assertIn('Reconcile canonical external effects', self.rejections[-1][2])
+            blocked, code = self.command('task-time-preview')
+            self.assertEqual((code, blocked['status']), (4, 'BLOCKED'))
+            self.assertTrue(f.c.memory.observation()['local_owner'])
         self.assertEqual(len([r for r in f.http.effects if r[0] == 'POST' and r[1].endswith('/comments')]), 1)
         self.assertEqual(f.all_comments, [])
         self.assertEqual(receipt.read_bytes(), accepted_bytes)

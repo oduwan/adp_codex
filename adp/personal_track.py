@@ -407,12 +407,21 @@ class PersonalTrack:
         receipt = read_private(self.completion_path(identity), optional=True)
         if receipt is None:
             return None
+        pointer = next((r for r in self.links() if r["identity"] == data(identity)), None)
+        require(pointer is not None, "Accepted completion identity or owner conflicts")
+        self.validate_acceptance(receipt, identity, pointer["directory"], pointer["setup"])
+        next_intent = read_private(Path(receipt["directory"]) / "private" / "next-intent.json", optional=True)
+        if next_intent is not None:
+            require(next_intent["view"]["completions"].get(digest(identity)) == digest(receipt),
+                    "Accepted completion conflicts with the original NEXT handoff")
+        return receipt
+
+    @staticmethod
+    def validate_acceptance(receipt, identity, directory, setup):
         fields(receipt, "schema_version identity directory setup checkpoint accepted_at original packet source tree merge actor pull merge_payload workers run product ci files acceptance" +
                (" lineage origin" if receipt["schema_version"] == 2 else ""))
-        pointer = next((r for r in self.links() if r["identity"] == data(identity)), None)
         require(receipt["schema_version"] in (1, 2) and receipt["identity"] == data(identity)
-                and pointer is not None and receipt["directory"] == pointer["directory"]
-                and receipt["setup"] == pointer["setup"]
+                and receipt["directory"] == directory and receipt["setup"] == setup
                 and receipt["original"]["issue"]["identity"] == data(identity)
                 and receipt["acceptance"] == "OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE"
                 and type(receipt["accepted_at"]) is int,
@@ -421,11 +430,6 @@ class PersonalTrack:
             sha(receipt[field])
         for field in ("run", "product"):
             fingerprint(receipt[field])
-        next_intent = read_private(Path(receipt["directory"]) / "private" / "next-intent.json", optional=True)
-        if next_intent is not None:
-            require(next_intent["view"]["completions"].get(digest(identity)) == digest(receipt),
-                    "Accepted completion conflicts with the original NEXT handoff")
-        return receipt
 
     @with_reads
     def audit_accepted(self, identity, *, transport=None, runtime=None, _history_capture=None, _capture=None):

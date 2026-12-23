@@ -175,6 +175,66 @@ class PersonalProduct:
     def record(self, *, _observed=None):
         return self.retained_record(self.c, _observed=_observed)
 
+    def resume_subject(self, observed):
+        """Bind an ordinary resume to the retained Product decision and effects."""
+        row = self.record(_observed=observed)
+        actions = {identifier: action for identifier, action in observed["state"]["execution"]["actions"].items()
+            if action["task_key"] == key(self.c.task_id) and action["operation"] in ("PR", "MERGE")}
+        if row is None:
+            if actions:
+                raise PersonalBlocked("PRODUCT_RECEIPT_MISSING", "Restore the original Product receipt before resuming.")
+            return None
+        revision = observed["tasks"][key(self.c.task_id)]["source_revision"]
+        if (row["review"] is not None
+                or any(entry["view"]["operation"] == "REVIEW" and entry["view"]["revision"] == revision
+                       and entry["phase"] not in ("COMPLETE", "INTERRUPTED")
+                       for entry in row["execution"])
+                or any((action["operation"] == "MERGE" and action["revision"] == revision)
+                       or not self.guard.settled_action(action)
+                       for action in actions.values())):
+            return digest({"product": row, "actions": actions})
+        return None
+
+    @network_operation("product.resume_reviewed")
+    def resume_reviewed(self, subject):
+        """Observe the original Product phase under the enclosing resume lease."""
+        observed = self.c.live()
+        require(subject == self.resume_subject(observed), "Original Product resume evidence changed")
+        self.c.quiescent(_observed=observed)
+        self.c.prepare_task_clock()
+        self.c.fresh()
+        current = self.c.live()
+        require(subject == self.resume_subject(current), "Current Product resume evidence changed")
+        row = self.record(_observed=current)
+        recovery = self.settled_review(self.c, row, current)
+        result = self.status()
+        if result["status"] == "MERGED_DELEGATED_VERIFIED":
+            intent, at = self.settled_merge()
+            if result["revision"] != intent["observation"]["revision"]:
+                raise PersonalBlocked("MERGE_RECEIPT_CONFLICT",
+                    "Verify the current native merge against the original settled revision before acceptance.")
+            self.merge_ci(intent, at)
+        elif result["status"] in ("PR_DRAFT", "WAITING_HUMAN_APPROVAL"):
+            if recovery is not None:
+                worker = self.c.worker(recovery["request_id"])
+                result.update(status="PRODUCT_NONLAUNCH_SETTLED", recovery=recovery,
+                    settled_attempt={name: worker["attempt"]["facts"][name] for name in
+                        ("dispatch", "stop", "effect", "outcome", "verdict")},
+                    next_decision="REVIEW_ORIGINAL_ATTEMPT_DISPOSITION")
+            else:
+                reviews = [entry for entry in row["execution"] if entry["view"]["operation"] == "REVIEW"
+                           and entry["view"]["revision"] == self.c.revision()]
+                require(reviews and reviews[-1]["phase"] == "COMPLETE" and reviews[-1]["reservation"] is not None
+                    and reviews[-1]["reservation"]["request_id"] == row["review"],
+                    "Reconcile the original Product review before any new decision")
+                review = self.review_response(reviews[-1])
+                if review["status"] == "PRODUCT_REVIEWED":
+                    result["next_decision"] = "ASSESS_EXACT_MERGE"
+                else:
+                    return review
+        self.c.live()
+        return result
+
     @staticmethod
     def settled_review(c, row, observed, *, workers=None):
         """Select the exact cold successor subject from authenticated nonlaunch facts."""

@@ -49,6 +49,16 @@ proceed to publication preview. A qualified current `check-ci` PASS or an
 applicable `NOT_REQUIRED` disposition can supply `REVIEW_PRODUCT_PREVIEW`.
 That step opens a separate Product REVIEW decision within its current checks.
 
+After a time-only continuation, apply the separate ordinary execution approval
+to observe the retained phase. For a settled Product nonlaunch,
+`PRODUCT_NONLAUNCH_SETTLED` exposes the original attempt and exits 4. Use the
+existing Product recovery preview to consider an eligible successor. After
+Product PASS, assess the exact merge with the existing Product command. Only an
+observed and qualified merge offers `REVIEW_PROJECT_ACCEPTANCE`. After COMPLETE,
+ordinary resume can return the exact separate `REPORT_PROPOSED` decision. Pass
+that approval only to the REPORT owner. An existing effect must still be
+observed or reconciled through its original owner.
+
 Use the full blocker code and action text, including a supported cause and
 phase if present. `WORK_CONTRACT_CHANGED` establishes a changed contract.
 `REQUIRED_TASK_OBSERVATION_INCOMPLETE` and

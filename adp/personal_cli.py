@@ -197,11 +197,13 @@ def advance_dispatch(args, personal, *, transport, ci_transport, runtime, clock,
     return c.advance(selected, reviewed=args.reviewed, authorized=args.authorize_execution, transport=publication_transport)
 
 
+def resuming(args):
+    return args.enroll_command == "resume" or getattr(args, "for_operation", None) == "resume"
+
+
 def retained(args, *, resolve=True):
     reporting = args.enroll_command.startswith('report') or (args.enroll_command in ADVANCE
         and args.stop_after == 'REPORT' and 'REPORT' in args.allow_operation)
-    checkout = local_checkout(args.repo, args.remote, _allow_detached=(reporting or
-        args.enroll_command in ("status", "preview") and getattr(args, "for_operation", None) == "resume"))
     directory = args.directory
     if directory is None:
         require(args.github_id is not None and getattr(args, "issue", None) is not None,
@@ -221,6 +223,11 @@ def retained(args, *, resolve=True):
         require(len(candidates) == 1, "Select the original private enrollment directory")
         directory = candidates[0]
     personal = load_state(directory)
+    if resuming(args) and personal.intent["kind"] == "PERSONAL":
+        from .personal_report import PersonalReport
+        reporting = PersonalReport.has_terminal_evidence(personal)
+    checkout = local_checkout(args.repo, args.remote, _allow_detached=(reporting or
+        args.enroll_command in ("status", "preview") and getattr(args, "for_operation", None) == "resume"))
     p = personal.plan
     require(args.github_id in (None, personal.repository_id) and getattr(args, "issue", None) in (None, p["issue"])
             and checkout["repository"] == p["repository"]["name"] and checkout["remote"] == p["checkout"]["remote"]
@@ -612,7 +619,8 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
         result = getattr(error, "known_result", None)
         if isinstance(result, dict):
             return result
-        if c is not None and not c.episode and action not in STATUSES:
+        if (c is not None and not c.episode and action not in STATUSES
+                and not callable(getattr(getattr(c, "product", None), "accepted_result", None))):
             try:
                 return c.status()  # Ordinary local facts only; no historical native requalification.
             except (ADPError, OSError, ValueError, TypeError, KeyError):
@@ -757,12 +765,16 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                             "execution": "NOT_STARTED", "next_decision": "REVIEW_RUN_PREVIEW"})
         else:
             personal = retained(args)
-            if (action in ("status", "reconnect", "doctor", "resume") and personal.intent["kind"] == "PERSONAL"
-                    and (personal.state / "product.json").exists()):
+            recovery = resuming(args)
+            if (action in ("status", "reconnect", "doctor") or recovery) and personal.intent["kind"] == "PERSONAL":
                 from .personal_product_review import ProductCoordinator
                 from .personal_product import PersonalProduct
-                c = ProductCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock)
-                PersonalProduct(c, transport=publication_transport)
+                from .personal_report import PersonalReport
+                reporting = recovery and PersonalReport.has_terminal_evidence(personal)
+                c = ProductCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock, _track=not reporting)
+                if (not recovery or c.resume_report(transport=publication_transport) is None) and (
+                        personal.state / "product.json").exists():
+                    PersonalProduct(c, transport=publication_transport)
             else:
                 c = PersonalCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock)
             from .personal_continuation import next_run, next_run_preview
@@ -782,6 +794,9 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                 else:
                     report["result"] = c.run(reviewed=args.reviewed, authorized=args.authorize_execution, operation=action)
                 report["status"] = report["result"]["status"]
+                if action == "resume" and report["status"] in ("REPORT_PROPOSED", "REPORT_INTENT_UNADMITTED",
+                        "REPORT_PRESENT_GUARD_STOPPED", "REPORT_OBSERVED_UNACCOUNTED", "REPORTED"):
+                    report.update(report["result"])
             elif action == "preview" or getattr(args, "for_operation", None):
                 if getattr(args, "for_operation", None) == "resume":
                     from .personal_continuation import preview
@@ -875,7 +890,10 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
     except (ADPError, ValueError, TypeError):
         report.update(status="BLOCKED", plan=None, approval=None, result=None,
             blockers=[{"code": "PRIVATE_OR_OVERSIZED_OUTPUT", "action": "Inspect bounded private evidence locally; do not publish raw data."}])
-    return report, 0 if report["status"] in ("OBSERVED", "PROPOSED", "ENROLLED", "RECONNECTED", "PREVIEW", "LOCAL_DRAFT_CODE_REVIEWED", "HANDED_OFF", "CANCELLED", "SUPERSEDED", "CONTINUATION_AUTHORIZED", "CONTINUATION_RETAINED") else 4
+    return report, 0 if report["status"] in ("OBSERVED", "PROPOSED", "ENROLLED", "RECONNECTED", "PREVIEW",
+        "LOCAL_DRAFT_CODE_REVIEWED", "HANDED_OFF", "CANCELLED", "SUPERSEDED", "CONTINUATION_AUTHORIZED",
+        "CONTINUATION_RETAINED", "PR_DRAFT", "WAITING_HUMAN_APPROVAL", "MERGED_DELEGATED_VERIFIED",
+        "MERGED_EXTERNALLY_VERIFIED", "REPORT_PROPOSED", "REPORTED") else 4
 
 
 def _cause_fields(error):

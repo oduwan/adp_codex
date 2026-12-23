@@ -110,14 +110,15 @@ class ProgressGuard:
                 updated = clock_start(old, **operands)
             elif operation == "recover":
                 from .schema import fields
-                fields(operands, "identity domain")
-                self._clock_quiescent(state, task)
-                updated = clock_recover(old, **operands)
+                fields(operands, "identity domain" + (" stopped_report" if "stopped_report" in operands else ""))
+                self._clock_quiescent(state, task, stopped_report=operands.get("stopped_report"))
+                updated = clock_recover(old, operands["identity"], operands["domain"])
             elif operation == "charge":
                 from .schema import fields
-                fields(operands, "identity elapsed_ms")
-                if old["open"] is not None:self._clock_quiescent(state, task)
-                updated = clock_charge(old, **operands)
+                fields(operands, "identity elapsed_ms" + (" stopped_report" if "stopped_report" in operands else ""))
+                if old["open"] is not None:
+                    self._clock_quiescent(state, task, stopped_report=operands.get("stopped_report"))
+                updated = clock_charge(old, operands["identity"], operands["elapsed_ms"])
             else:
                 from .schema import fields
                 fields(operands, "decision checkpoint" + (" settle" if "settle" in operands else "")
@@ -183,19 +184,27 @@ class ProgressGuard:
                 stopped_jobs.add(assignment)
         return stopped_jobs
 
-    def _clock_quiescent(self, state, task):
+    def _clock_quiescent(self, state, task, *, stopped_report=None):
         from .runtime_limits import causal_require
         current = state['execution']['tasks'].get(task['key'])
         stopped_jobs = self.stopped_jobs(state, task)
         require(all(a["status"] in ("accepted", "incomplete") or identifier in stopped_jobs
                     for identifier,a in task["assignments"].items()),
                 "Active or uncertain assignments cannot be paused")
-        require(all(r["active"] is None for r in state["progress_guard"]["requirements"].values()
+        execution = state["execution"]
+        report_requirement = None
+        if stopped_report is not None:
+            action = execution["actions"].get(stopped_report)
+            report_requirement = self.stopped_report_reservation(state, task, action)
+            causal_require(report_requirement is not None,
+                "Original REPORT transport stop is unverified", reason="TRANSPORT_STOP_UNCONFIRMED", phase="ACCOUNTING")
+        require(all(r["active"] is None or identifier == report_requirement
+                    for identifier, r in state["progress_guard"]["requirements"].items()
                     if task["key"] in r["tasks"]), "Active Guard work cannot be paused")
         require(not self.memory._inbox(), "Unaccounted delivery cannot be paused")
-        execution = state["execution"]
-        causal_require(all(self.settled_action(a) for a in execution["actions"].values()
-                    if a["task_key"] == task["key"]), "Unsettled external effect cannot be paused",
+        causal_require(all(identifier == stopped_report or self.settled_action(a)
+                    for identifier, a in execution["actions"].items() if a["task_key"] == task["key"]),
+                    "Unsettled external effect cannot be paused",
                     reason="EFFECT_UNRECONCILED", phase="ACCOUNTING")
         require(current is None or all((j["status"] == "COMPLETE" or identifier in stopped_jobs)
                     and j["validation_stop"] in ("CONFIRMED", "NOT_STARTED")
@@ -242,6 +251,29 @@ class ProgressGuard:
             and facts is not None and facts['attempt'] == permit['token']
             and facts['logical_step'] == native['logical_step'] and facts['predecessor'] == native['predecessor']
             and facts['stop'] in ('STOPPED','NOT_STARTED') and facts['effect'] not in ('UNKNOWN','CONFLICTING'))
+
+    def stopped_report_reservation(self, state, task, action):
+        """Identify the reservation held solely for an unknown REPORT delivery."""
+        if (action is None or action["operation"] != "REPORT" or action["status"] != "SUBMITTED"
+                or action["observation"] is not None or action["task_key"] != task["key"]
+                or action["generation"] != state["generation"]):
+            return None
+        effect = action.get("effect")
+        if effect is None or effect["permit"] is None or effect["facts_checkpoint"] is None:
+            return None
+        permit = effect["permit"]
+        identifier = effect["seed"]["requirement"]
+        active = self._get(state, task, identifier)["active"]
+        if active is None or active["id"] != permit["token"] or active["context"] != self._context(state, task):
+            return None
+        original, _ = self.memory._read_ref(effect["facts_checkpoint"])
+        witness = original["progress_guard"]["requirements"][identifier]["active"]
+        facts = active.get("facts")
+        if (witness == active and facts is not None and facts["attempt"] == permit["token"]
+                and facts["logical_step"] == effect["logical_step"] and facts["predecessor"] == effect["predecessor"]
+                and (facts["dispatch"], facts["stop"], facts["effect"]) == ("DISPATCHED", "STOPPED", "UNKNOWN")):
+            return identifier
+        return None
 
     @staticmethod
     def remaining(state, task):

@@ -72,7 +72,7 @@ class LifecycleCLI:
     def clock(self):
         return self.f.personal.memory().observation()['tasks'][key(self.f.c.task_id)]['execution_clock']
 
-    def current_authority(self, *, seconds=3600):
+    def current_authority(self, *, seconds=3600, status='LOCAL_DRAFT_CODE_REVIEWED'):
         f=self.f;workers=deepcopy(f.c.workers.records())
         with patch.object(f.runtime,'dispatch',side_effect=AssertionError('Retain completed applicable Workers')):
             proposed,code=self.command('status','--for-operation','resume','--seconds',str(seconds))
@@ -82,7 +82,7 @@ class LifecycleCLI:
                 approval=consent['result']['execution_preview']['approval']
             else:
                 self.assertEqual(proposed['status'],'PREVIEW',proposed);approval=proposed['approval']
-            self.ok('resume','--reviewed',approval,'--authorize-execution',status='LOCAL_DRAFT_CODE_REVIEWED')
+            self.ok('resume','--reviewed',approval,'--authorize-execution',status=status)
         self.reopen();self.assertEqual(f.c.workers.records(),workers)
 
     def create_pr(self):
@@ -205,7 +205,8 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
     def test_completion_answer_survives_expired_enclosing_authority(self):
         self.reviewed();self.manual_merge();f=self.f
         p=self.ok('completion-preview',status='COMPLETION_PROPOSED')
-        workers=deepcopy(f.c.workers.records());f.now+=10000;self.reopen();self.current_authority()
+        workers=deepcopy(f.c.workers.records());f.now+=10000;self.reopen()
+        self.current_authority(status='MERGED_EXTERNALLY_VERIFIED')
         self.ok('complete','--reviewed',p['approval'],'--authorize-memory-write',
             '--confirm-project-acceptance',status='ACCEPTED_COMPLETION')
         self.reopen();self.assertIsNone(self.clock()['open']);self.assertEqual(f.c.workers.records(),workers)

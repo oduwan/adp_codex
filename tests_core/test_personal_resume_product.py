@@ -9,6 +9,7 @@ from adp.discovery_github import Response
 from adp.discovery_schema import digest
 from adp.git import git
 from adp.personal_cli import run
+from adp.personal_runner import PersonalCoordinator
 from adp.schema import key
 import adp.personal_continuation as continuation
 from test_personal_hotfix_lifecycle import LifecycleCLI
@@ -104,15 +105,14 @@ class PostProductResumeTests(LifecycleCLI, unittest.TestCase):
                     self.assertIsNotNone(self.clock()['waiting'])
                     refused, code = self.command('resume', '--reviewed', p['approval'])
                     self.assertEqual((code, refused['status']), (4, 'BLOCKED'), refused)
-                    self.ok('resume', '--reviewed', p['approval'], '--authorize-execution',
-                        status='LOCAL_DRAFT_CODE_REVIEWED')
+                    with patch.object(PersonalCoordinator, '_run', side_effect=AssertionError('No local runner after Product PASS')) as local:
+                        result = self.ok('resume', '--reviewed', p['approval'], '--authorize-execution', status='PR_DRAFT')
+                    local.assert_not_called()
+                    self.assertEqual(result['controller']['next_step'], 'ASSESS_EXACT_MERGE')
+                    self.assertEqual(result['result']['product_acceptance'], 'NOT_ASSESSED')
                     self.reopen()
-                    # Ordinary local execution retains its active interval.
-                    # The existing explicit question authenticates quiescence
-                    # and parks it before another simulated operator wait.
-                    self.assertIsNotNone(self.clock()['open'])
-                    self.ok('status', '--for-operation', 'resume', status='PREVIEW')
                     self.assertIsNone(self.clock()['open'])
+                    self.assertIsNone(self.clock()['waiting'])
                     self.assertEqual(self.clock()['allowance_ms'], 3600000)
                     self.assertEqual(self.clock().get('reset'), original_clock.get('reset'))
                     self.assertGreaterEqual(self.clock()['charged_ms'], charged)

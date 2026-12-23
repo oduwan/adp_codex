@@ -26,7 +26,8 @@ def validate(grant):
     fields(grant["selection"], "policy selected_at")
     require(re.fullmatch(r"[0-9a-f]{64}", grant["selection"]["policy"]) is not None, "Invalid CI selection")
     integer(grant["selection"]["selected_at"])
-    fields(grant["subject"], "checkpoint generation owner run workers source ref files administration")
+    fields(grant["subject"], "checkpoint generation owner run workers source ref files administration"
+        + (" completion" if "completion" in grant["subject"] else ""))
     require(grant["subject"]["checkpoint"] == grant["checkpoint"]
             and grant["subject"]["generation"] == grant["generation"], "Continuation subject differs")
     if "approval" in grant:
@@ -156,13 +157,26 @@ def _subject(c, *, _fence=True, _clock=False):
     if c.track is not None:
         c.track.require_attachment()
         require(c.track.next_record() is None, "Retained successor transition must reconcile before continuation")
-    if not _clock:
-        c.check_administration(c.record())
     require(not observed["inbox_count"] and not list(c.memory.control.glob("network-stop-*.json")),
             "Reconcile deliveries and confirmed transport stops first")
     guards = observed["state"]["progress_guard"]["requirements"]
     require(all(g["active"] is None and (g["campaign"] is None or g["campaign"]["stopped"] is not None
                 or None not in g["campaign"]["results"]) for g in guards.values()), "Reconcile active reservations first")
+    report = c.resume_report()
+    if report is not None:
+        require(not (c.personal.state / "next-intent.json").exists(),
+                "Retained successor transition must reconcile before continuation")
+        accepted = report.resume_acceptance(observed)
+        report.report_record(_observed=observed)
+        c.quiescent(_observed=observed)
+        # Terminal scope is the immutable COMPLETE receipt. There is no
+        # current draft or worktree seal in the separate REPORT decision.
+        return observed, {"checkpoint": observed["checkpoint"], "generation": observed["state"]["generation"],
+            "owner": digest(observed["state"]["owner"]), "completion": digest(accepted),
+            "run": accepted["run"], "workers": digest(accepted["workers"]), "source": accepted["source"],
+            "ref": report.target.ref, "files": None, "administration": None}
+    if not _clock:
+        c.check_administration(c.record())
     for identifier, item in guards.items():
         if not _clock and key(c.task_id) in item["tasks"]:
             c.allowed(identifier, _observed=observed)
@@ -513,7 +527,10 @@ def _revalidate(c, decision, choice):
     try:
         remaining = min(attempt_remaining(bound), c.guard._task_remaining({"execution_clock": clock}, require_active=True))
         with operation_scope(settings_for(c.transport), name="personal.continuation_admission", seconds=remaining / 1000):
-            c.fresh(_continuation=True)
+            if c.resume_report() is None:
+                c.fresh(_continuation=True)
+            else:
+                c.factual()
         attempt_remaining(bound)
     except (ADPError, OSError):
         _park_refusal(c, decision, choice)
@@ -878,7 +895,10 @@ def execute(c, *, reviewed, authorized, operation, seconds=None, github_ci=None)
             # the finite advance owner does after the same machine admission.
             if c.track is not None:c.track.personal = c.personal
             product = getattr(c, 'product', None)
-            if product is not None:
+            if "completion" in subject:
+                from .personal_report import PersonalReport
+                PersonalReport(c, transport=product.transport)
+            elif product is not None:
                 from .personal_product import PersonalProduct
                 PersonalProduct(c, transport=product.transport)
             _, machine_token = c.invocation(operation)

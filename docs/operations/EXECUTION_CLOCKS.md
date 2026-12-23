@@ -173,6 +173,13 @@ authority. An original timed setup or legacy continuation still needs its
 existing current-authority admission. Historical timed operation approvals
 retain their deadlines.
 
+The original REPORT can have confirmed transport stop and UNKNOWN delivery.
+At foreground return, the REPORT owner closes the active interval when the
+original attempt proves the stop and the other stop and reservation checks
+pass. Reconciliation can charge its own bounded read work. Waiting between
+commands consumes no allowance. The original delivery fence still applies to
+handoff, reset and any successor.
+
 ## Explicit local operator reset (#151)
 
 The named personal `reset-task-time` operation is the deliberate operator

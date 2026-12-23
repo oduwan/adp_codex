@@ -14,6 +14,7 @@ from adp.guard_types import data
 from adp.personal_product import PersonalProduct
 from adp.personal_product_review import ProductCoordinator
 from adp.personal_publication import PersonalPublication
+from adp.personal_report import PersonalReport
 from adp.personal_runner import AdvanceSelection
 from adp.personal_track import PersonalTrack
 from adp.network_git import GitHubTarget
@@ -79,19 +80,17 @@ class AdvanceFixture(TrackFixture):
         self.http_by_identity[typed(Identity,self.personal.intent['original']['identity'])]=self.http
         self.c=ProductCoordinator(self.personal,self.transport,NativePersonalReads(self),runtime=self.runtime,clock=lambda:self.now)
         self.track=self.c.track
-        pubinit=PersonalPublication.__init__;productinit=PersonalProduct.__init__
         owners=[]
         def authorize():
             active=[obj for obj in owners if getattr(obj,'_dispatching',False) or getattr(obj,'_writing',None) is not None]
             self.assertEqual(len(active),1,'Synthetic port must call the actual sole dispatching writer')
             return active[0].write_authorized()
-        def pub(obj,*a,**kw):
-            pubinit(obj,*a,**kw);owners.append(obj);obj.transport.authorize_write=authorize
-        def product(obj,*a,**kw):
-            productinit(obj,*a,**kw);owners.append(obj);obj.transport.authorize_write=authorize
-        patch.object(PersonalPublication,'__init__',pub).start()
-        patch.object(PersonalProduct,'__init__',product).start()
-        self.addCleanup(patch.stopall)
+        for owner in (PersonalPublication, PersonalProduct, PersonalReport):
+            def bind(obj, *args, _init=owner.__init__, **kwargs):
+                _init(obj, *args, **kwargs)
+                owners.append(obj)
+                obj.transport.authorize_write = authorize
+            self.enterContext(patch.object(owner, '__init__', bind))
         return AdvanceSelection(('RUN','PUSH','PR','CI','REVIEW'),'REVIEW',
             'Original task implementation','Implement the admitted task. Refs #1',
             authorize_memory=True,assume_quiescence=True,confirm_rules=True,accept_native=True)

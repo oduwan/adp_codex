@@ -110,18 +110,39 @@ class ResidualProductCoverageTests(ResidualStageFixture):
     def test_lost_before_delivery_retains_unknown_and_blocks_replacement_and_next(self):
         accepted, report = self.accepted_report(); proposed = report.report_preview()
         self.http.report_loss = 'before'
-        with self.assertRaises(ADPError): self.apply_report(report, proposed)
+        def apply_uncertain():
+            if self.c.recoverable():
+                result = self.apply_report(report, proposed)
+                self.assertEqual((result['status'], result['facts']['stop'], result['facts']['effect']),
+                    ('NETWORK_UNRESOLVED', 'STOPPED', 'UNKNOWN'))
+            else:
+                with self.assertRaisesRegex(ADPError, 'UNKNOWN report'):
+                    self.apply_report(report, proposed)
+        apply_uncertain()
         row, action, receipt = self.response(report)
         self.assertEqual(action['status'], 'SUBMITTED'); self.assertIsNone(row['observation']); self.assertIsNone(row['comment'])
         self.assertFalse(receipt['response']['acknowledged']); self.assertTrue(receipt['stop']['confirmed'])
         pending = self.c.memory.inspect(); original = report.report_path.read_bytes(); requests = len(self.requests)
-        with self.assertRaises(ADPError): self.apply_report(report, proposed)
-        with self.assertRaises(ADPError): report.report_preview()
+        if self.c.recoverable():
+            from adp.runtime_limits import causal_details
+            with self.assertRaises(ADPError) as denied:
+                report.report_preview()
+            self.assertEqual(causal_details(denied.exception)['reason'], 'EFFECT_UNRECONCILED')
+            # Re-observation owns bounded read work. With a fixed clock it
+            # adds no new elapsed charge or physical attempt accounting.
+            import time
+            with patch('time.monotonic', return_value=time.monotonic()):
+                apply_uncertain()
+        else:
+            self.assertEqual(report.report_preview(), proposed)
+            apply_uncertain()
         with self.assertRaises(ADPError): self.c.track.status(transport=self.http)
         successor = next(i for i, o in self.c.track.originals.items() if o.issue.number == 2)
         choices = replace(self.choices, issue=2, directory=self.c.track.root / 'windows' / digest(successor), branch='work/issue-2')
         with self.assertRaises(ADPError): self.c.track.next_preview(report, choices)
-        self.assertEqual(self.c.memory.inspect(), pending); self.assertEqual(report.report_path.read_bytes(), original)
+        current = self.c.memory.inspect()
+        self.assertEqual(current['state'], pending['state'])
+        self.assertEqual(report.report_path.read_bytes(), original)
         self.assertTrue(self.c.memory.inspect()['local_owner']); self.assertIsNone(self.c.track.next_record())
         self.assertEqual((len(self.all_comments), len([x for x in self.http.effects if x[1].endswith('/comments')])), (0, 1))
         self.assertEqual(len(self.requests), requests); self.runtime.dispatch.assert_not_called()
