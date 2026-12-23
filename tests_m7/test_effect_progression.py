@@ -169,7 +169,8 @@ class EffectProgressionTests(unittest.TestCase):
         self.addCleanup(f.doCleanups)
         p = f.seeded()
         binding = f.http.credential_binding
-        view = {"operation": "CI", "facts": {"policy": {"digest": "1" * 64}}}
+        view = {"operation": "CI", "facts": {"policy": {"digest": "1" * 64}},
+            "issued_at": p.clock(), "expires_at": p.clock() + 300, "nonce": "0" * 32}
         approved = p.token(view, binding)
         args = parser().parse_args(["personal", "check-ci", "--repo", str(f.a), "--remote", "forge",
             "--directory", str(f.personal.directory), "--reviewed", approved,
