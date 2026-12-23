@@ -227,7 +227,9 @@ class PersonalReport(PersonalProduct):
     def resume_preview(self, *, _lease):
         row = self.report_record()
         if row is not None and not self.journal.retired_effect(row["action"], self.guard):
-            return self.report_status()
+            status = self.report_status()
+            if status["status"] != "REPORT_INTENT_UNADMITTED":
+                return status
         proposal = self.report_preview(_lease=_lease)
         proposal.pop("binding")
         return {**proposal, "execution": "NOT_STARTED", "next_decision": "REVIEW_ORIGINAL_REPORT"}

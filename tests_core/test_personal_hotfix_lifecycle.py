@@ -82,8 +82,9 @@ class LifecycleCLI:
                 approval=consent['result']['execution_preview']['approval']
             else:
                 self.assertEqual(proposed['status'],'PREVIEW',proposed);approval=proposed['approval']
-            self.ok('resume','--reviewed',approval,'--authorize-execution',status=status)
+            resumed = self.ok('resume','--reviewed',approval,'--authorize-execution',status=status)
         self.reopen();self.assertEqual(f.c.workers.records(),workers)
+        return resumed
 
     def create_pr(self):
         p=self.ok('pr-preview','--title',self.title,'--body',self.body,status='PR_PROPOSED')

@@ -122,8 +122,14 @@ class FactualEffectTests(ReconciliationCLI, unittest.TestCase):
                         self.assertTrue(owner.journal.retired_effect(intent['action'], owner.guard))
                         original = deepcopy(after)
                     self.assertEqual(f.c.workers.records(), workers); self.assertEqual(f.c.revision(), source)
-                    self.current_authority(status={'MERGE': 'WAITING_HUMAN_APPROVAL', 'REPORT': 'REPORT_PROPOSED'}[operation])
+                    effects = deepcopy(f.http.effects)
+                    resumed = self.current_authority(
+                        status={'MERGE': 'WAITING_HUMAN_APPROVAL', 'REPORT': 'REPORT_PROPOSED'}[operation])
                     p = self.effect_preview(operation)
+                    if operation == 'REPORT':
+                        self.assertEqual((resumed['approval'], p['approval']), (intent['approval'], intent['approval']))
+                        self.assertEqual(owner.journal.effect_row(intent['action']), after)
+                        self.assertEqual(f.http.effects, effects)
                 self.ok(verb, '--reviewed', p['approval'], *self.effect_options(operation), *self.effect,
                     status='MERGED_DELEGATED_VERIFIED' if operation == 'MERGE' else 'REPORTED')
                 owner, successor = self.effect_owner(operation)
