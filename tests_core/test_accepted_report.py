@@ -1456,6 +1456,24 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                 finally:
                     path.write_bytes(retained)
                     path.chmod(0o600)
+            # Composed NEXT also binds the receipt after its subsequent track observation.
+            track_status = PersonalTrack.status
+            def lost_after_track(track, *args, **kwargs):
+                result = track_status(track, *args, **kwargs)
+                path.unlink()
+                return result
+            calls.clear()
+            try:
+                with patch.object(PersonalTrack, 'status', lost_after_track):
+                    verb, operands = next_previews[1]
+                    refused, code = self.command(verb, *operands)
+                self.assertEqual((code, refused['blockers'][0]['code']), (4, 'REPORT_RECEIPT_MISSING'))
+                self.assertIsNone(refused['approval'])
+                self.assertEqual([pair for pair in calls if '/issues/comments/' in pair[1]],
+                    [('GET', f.prefix + '/issues/comments/500')])
+            finally:
+                path.write_bytes(retained)
+                path.chmod(0o600)
             calls.clear()
             verified = self.ok('report-status', status='REPORTED')['result']
             self.assertEqual(verified['native_evidence']['verification'], 'EXACT')
@@ -1486,6 +1504,19 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                     self.assertIsNone(refused['approval'])
                     self.assertFalse(refused['controller']['proposal'])
                     self.assertEqual(calls, [('GET', f.prefix + '/issues/comments/500')])
+            detail = f.prefix + '/issues/comments/500'
+            def withheld(method, target, body, **kwargs):
+                if target == detail:
+                    calls.append((method, target))
+                    raise ADPError('Controlled unavailable native comment')
+                return counted(method, target, body, **kwargs)
+            with patch.object(f.http, 'request', withheld):
+                for verb, operands in (('report-status', ()), *next_previews):
+                    calls.clear()
+                    refused, code = self.command(verb, *operands)
+                    self.assertEqual((code, refused['blockers'][0]['code']), (4, 'REPORT_COMMENT_UNVERIFIED'))
+                    self.assertIsNone(refused['approval'])
+                    self.assertEqual(calls, [('GET', detail)])
             # Make the original canonical head move after the actual comment read.
             observe = PersonalReport.observed_report
             with ExitStack() as fault:
