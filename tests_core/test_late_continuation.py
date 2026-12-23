@@ -149,13 +149,15 @@ class LateContinuationTests(AdvanceFixture):
         workers = {p.name: p.read_bytes() for p in self.c.workers.directory.glob('*.json')}
         usage = self.usage(); gates = deepcopy(self.product.record()['gates']); effects = deepcopy(self.http.effects)
         product_bytes = self.product.path.read_bytes(); requests = len(self.requests); source = self.c.revision()
+        path = self.track.completion_path(identity)
+        self.assertTrue((self.personal.state / 'prepared-track.json').exists())
+        self.assertFalse(path.exists())
         # A finite time-only window at settled MERGE must not requalify CI,
         # reopen the PR or consume another model context.
         first = self.renew(resume_status=None if composed else 'MERGED_DELEGATED_VERIFIED')
         self.assertEqual(self.usage(), usage)
         with (patch.object(self.runtime, 'dispatch', side_effect=AssertionError('No late Worker')),
               patch.object(PersonalProduct, 'observe_ci', side_effect=AssertionError('No repeated settled CI'))):
-            path = self.track.completion_path(identity)
             if composed:
                 completion = replace(choices, operations=('COMPLETE',), stop_after='COMPLETE')
                 waiting = self.advance(completion)

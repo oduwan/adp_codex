@@ -77,6 +77,16 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         completion = digest(accepted)
         link = f.personal.state / 'track-link.json'
         link_bytes = link.read_bytes()
+        preparation = f.personal.state / 'prepared-track.json'
+        preparation_bytes = preparation.read_bytes()
+        self.assertEqual(json.loads(preparation_bytes)['packet'], accepted['packet'])
+        execution = f.c.memory.observation()['state']['execution']
+        self.assertNotIn('completion', execution['personal_grant']['subject'])
+        self.assertFalse(any(action['task_key'] == key(f.c.task_id) and action['operation'] == 'REPORT'
+            for action in execution['actions'].values()))
+        self.assertFalse((f.personal.state / 'report.json').exists())
+        effect_history, workers = deepcopy(f.http.effects), deepcopy(f.c.workers.records())
+        other_task = 'personal:' + digest({'other': f.c.task_id})
         resume = ('--for-operation', 'resume')
         duration = (*resume, '--seconds', '3600')
         composed = ('--allow-operation', 'REPORT', '--stop-after', 'REPORT', *self.effect)
@@ -90,19 +100,30 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
             return ('--reviewed', approval, '--authorize-execution')
 
         f.now = f.personal.plan['window']['expires_at'] + 1
+        with withheld(link):
+            self.assertFalse(PersonalReport.has_terminal_evidence(f.personal, task_id=other_task))
+            for command in (self.command, personal):
+                self.assert_terminal_refusal_without_work(command, ('status', resume), ('status', duration),
+                    ('report-status', ()), ('advance-preview', composed))
+        self.reopen()
         consent = self.ok('status', *duration, status='CONTINUATION_PROPOSED')
+        with withheld(link):
+            for command in (self.command, personal):
+                self.assert_terminal_refusal_without_work(command, ('resume', answer(consent['approval'])))
+        self.reopen()
         authorized = self.ok('resume', *answer(consent['approval']), status='CONTINUATION_AUTHORIZED')
-        self.ok('resume', *answer(authorized['result']['execution_preview']['approval']), status='REPORT_PROPOSED')
+        first_report = self.ok('resume', *answer(authorized['result']['execution_preview']['approval']), status='REPORT_PROPOSED')
+        self.assertEqual(first_report['result']['completion'], completion)
         self.reopen()
         self.assertEqual(f.personal.grant['subject']['completion'], completion)
         original_report = self.ok('report-preview', status='REPORT_PROPOSED')
+        self.assertEqual(first_report['approval'], original_report['approval'])
         advance = self.ok('advance-preview', *composed, status='ADVANCE_PROPOSED')
         ordinary = self.ok('status', *resume, status='PREVIEW')
-        effect_history, workers = deepcopy(f.http.effects), deepcopy(f.c.workers.records())
         self.assertFalse((f.personal.state / 'report.json').exists())
 
-        with withheld(link):
-            other_task = 'personal:' + digest({'other': f.c.task_id})
+        # Isolate the bound grant from the preparation evidence.
+        with withheld(preparation), withheld(link):
             self.assertFalse(PersonalReport.has_terminal_evidence(f.personal, task_id=other_task))
             for command in (self.command, personal):
                 self.assert_terminal_refusal_without_work(command, ('status', resume), ('status', duration),
@@ -131,8 +152,9 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(recovered['result']['body'], original_report['result']['body'])
         self.reopen()
         self.assertEqual(f.personal.grant['subject']['completion'], completion)
-        self.assertEqual((receipt.read_bytes(), link.read_bytes(), f.http.effects, f.c.workers.records()),
-                         (original, link_bytes, effect_history, workers))
+        self.assertEqual((receipt.read_bytes(), link.read_bytes(), preparation.read_bytes()),
+                         (original, link_bytes, preparation_bytes))
+        self.assertEqual((f.http.effects, f.c.workers.records()), (effect_history, workers))
         self.assertFalse(f.all_comments)
         self.assertFalse((f.personal.state / 'report.json').exists())
 
@@ -1817,12 +1839,13 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
             self.assertEqual((result['controller']['dispatch'], result['controller']['stop']), ('NOT_DISPATCHED', 'NOT_STARTED'))
             self.assertEqual(self.ok('report-preview', status='REPORT_PROPOSED')['approval'], proposal['approval'])
         link = f.personal.state / 'track-link.json'
+        preparation = f.personal.state / 'prepared-track.json'
         options = ('--allow-operation', 'REPORT', '--stop-after', 'REPORT', *self.effect)
         probes = (('status', ('--for-operation', 'resume')), ('report-status', ()), ('advance-preview', options))
         execution = f.c.memory.observation()['state']['execution']
         self.assertNotIn('completion', (execution.get('personal_grant') or {}).get('subject', {}))
         self.assertFalse(any(action['operation'] == 'REPORT' for action in execution['actions'].values()))
-        with withheld(link):
+        with withheld(preparation), withheld(link):
             self.assert_terminal_refusal_without_work(self.command, *probes)
         request = f.http.request
         def stopped(method, path, body, **kwargs):
@@ -1842,7 +1865,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
             ('DISPATCHED', 'STOPPED', 'ABSENT', 'ERROR'))
         execution = f.c.memory.observation()['state']['execution']
         self.assertNotIn('completion', (execution.get('personal_grant') or {}).get('subject', {}))
-        with withheld(legacy.report_path), withheld(link):
+        with withheld(preparation), withheld(legacy.report_path), withheld(link):
             self.assert_terminal_refusal_without_work(self.command, *probes)
         with self.forbid_requalification(), patch.object(f.http, 'request', side_effect=AssertionError('Settled negative replay has no HTTP')):
             for _ in range(2):

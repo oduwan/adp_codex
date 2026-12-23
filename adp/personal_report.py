@@ -118,19 +118,24 @@ class PersonalReport(PersonalProduct):
         if linked and cls.completion_path(personal).exists():
             return True
         terminal = (personal.state / "report.json").exists()
+        missing_attachment = False
         if not terminal and personal.intent.get("phase") == "ENROLLED":
+            enrolled_task = (personal.task_id if personal.intent["kind"] == "ACCOUNTING_EPISODE" else
+                "personal:" + digest({"repository": personal.repository_id, "issue": personal.plan["issue_id"]}))
+            if task_id is None:
+                task_id = enrolled_task
+            # Preparation proves participation even before any grant binds COMPLETE.
+            missing_attachment = (not linked and task_id == enrolled_task
+                and (personal.state / "prepared-track.json").exists())
             observed = personal.memory().observation() if _observed is None else _observed
             execution = observed.get("state", {}).get("execution", {})
-            if task_id is None:
-                task_id = (personal.task_id if personal.intent["kind"] == "ACCOUNTING_EPISODE" else
-                    "personal:" + digest({"repository": personal.repository_id, "issue": personal.plan["issue_id"]}))
             grant = execution.get("personal_grant") or personal.grant or {}
             task_key = key(task_id)
             terminal = (grant.get("task") == task_id and "completion" in grant.get("subject", {})
                 or any(action["task_key"] == task_key and action["operation"] == "REPORT"
                        for action in execution.get("actions", {}).values()))
-        if terminal and not linked:
-            cls.completion_path(personal)
+        if not linked and (terminal or missing_attachment):
+            return cls.completion_path(personal).exists() or terminal
         return terminal
 
     def accepted_result(self):

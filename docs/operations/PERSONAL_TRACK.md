@@ -48,8 +48,9 @@ remain unresolved; an authoritative COMPLETE fact remains terminal.
 COMPLETE qualifies the current result once and writes the existing immutable
 receipt. Re-entry consumes it. REPORT keeps R10's informational receipt path;
 NEXT still requires its settled original report and safe ownership transfer.
-A bound COMPLETE or retained REPORT still selects the REPORT owner when the
-Track link is missing. Restore the original link before renewing or reporting.
+Restore the original Track link before renewing or reporting if a prepared
+Track admission, a bound COMPLETE or a retained REPORT remains. Preparation
+establishes Track participation. REPORT still requires the accepted receipt.
 The existing receipt, child admission and NEXT completion digests are reused.
 No second ledger, automatic invalidation, retry policy or increased limit is
 introduced. These rules supersede historical dependency requalification below.
