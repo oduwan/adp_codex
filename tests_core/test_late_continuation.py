@@ -10,13 +10,17 @@ from unittest.mock import patch
 sys.path.extend((str(Path(__file__).resolve().parents[1] / 'tests'),
                  str(Path(__file__).resolve().parents[1] / 'tests_m7')))
 from adp.discovery_types import Issue
-from adp.discovery_schema import typed
+from adp.discovery_schema import digest, typed
+from adp.cli import parser
 from adp.errors import ADPError
+from adp.personal_cli import run
 from adp.personal_continuation import preview, apply
 from adp.personal_product import PersonalProduct
 from adp.personal_product_review import ProductCoordinator
 from adp.personal_report import PersonalReport
+from adp.personal_runner import PersonalCoordinator
 from adp.personal_storage import load_state
+from adp.schema import key
 from personal_fixtures import NativePersonalReads
 from personal_ci_diagnostic import stage1_operations
 from test_personal_advance import AdvanceFixture
@@ -34,7 +38,7 @@ class LateContinuationTests(AdvanceFixture):
         return {'assignments': state['assignment_sequence'], 'checks': self.c.record()['observations'],
             'counters': {k: v['counters'] for k, v in state['progress_guard']['requirements'].items()}}
 
-    def renew(self):
+    def renew(self, *, resume_status=None):
         self.now = self.personal.plan['window']['expires_at'] + 1
         before = self.c.memory.inspect()
         marker = self.c.memory.control / 'network-stop-controlled.json'
@@ -52,6 +56,35 @@ class LateContinuationTests(AdvanceFixture):
         retained = apply(self.c, reviewed=proposal['approval'], authorized=True, seconds=3600)
         self.assertEqual((retained['status'], retained['expires_at']), ('CONTINUATION_RETAINED', result['expires_at']))
         self.assertEqual(self.c.memory.inspect()['checkpoint'], checkpoint)
+        if resume_status is not None:
+            family = "codex" if resume_status == "REPORT_PROPOSED" else "personal"
+            args = ["--repo", str(self.a), "--remote", "forge", "--directory", str(self.personal.directory)]
+            if family == "codex":
+                args.append("--personal")
+            def command(verb, *options):
+                return run(parser().parse_args([family, verb, *args, *options]), transport=self.transport,
+                    ci_transport=NativePersonalReads(self), runtime=self.runtime, clock=lambda: self.now,
+                    publication_transport=self.http)
+            if "execution_preview" in result:
+                self.assertEqual(retained["execution_preview"], result["execution_preview"])
+                approval = retained["execution_preview"]["approval"]
+            else:
+                proposed, code = command("status", "--for-operation", "resume")
+                self.assertEqual((code, proposed["status"]), (0, "PREVIEW"), proposed["blockers"])
+                approval = proposed["approval"]
+            with patch.object(PersonalCoordinator, "_run",
+                    side_effect=AssertionError("Late resume must use the phase owner")) as local:
+                resumed, code = command("resume", "--authorize-execution", "--reviewed", approval)
+            local.assert_not_called()
+            self.assertEqual((code, resumed["status"]), (0, resume_status), resumed["blockers"])
+            if resume_status == "REPORT_PROPOSED":
+                self.assertTrue(resumed["controller"]["proposal"])
+                self.assertIsNotNone(resumed["approval"])
+                identity = typed(Issue, self.personal.intent["original"]).identity
+                self.assertEqual(resumed["result"]["completion"], digest(self.track.accepted(identity)))
+            else:
+                self.assertEqual(resumed["controller"]["next_step"], "REVIEW_PROJECT_ACCEPTANCE")
+            self.reconnect()
         return proposal
 
     def closed_stage_refusals(self, required):
@@ -101,7 +134,7 @@ class LateContinuationTests(AdvanceFixture):
             'response_claim_missing_or_changed': True, 'unconfirmed_stop': True, 'unaccounted_or_unknown_merge': True,
             'changed_validation': True, 'unknown_required_ci': required, 'canonical_effects_requests_unchanged': True}), flush=True)
 
-    def late_positions(self, required):
+    def late_positions(self, required, *, composed=False):
         self.choices = replace(self.choices, github_ci=required)
         if required: self.capture_ci()
         choices = self.start()
@@ -116,29 +149,55 @@ class LateContinuationTests(AdvanceFixture):
         workers = {p.name: p.read_bytes() for p in self.c.workers.directory.glob('*.json')}
         usage = self.usage(); gates = deepcopy(self.product.record()['gates']); effects = deepcopy(self.http.effects)
         product_bytes = self.product.path.read_bytes(); requests = len(self.requests); source = self.c.revision()
+        path = self.track.completion_path(identity)
+        self.assertTrue((self.personal.state / 'prepared-track.json').exists())
+        self.assertFalse(path.exists())
         # A finite time-only window at settled MERGE must not requalify CI,
         # reopen the PR or consume another model context.
-        first = self.renew()
+        first = self.renew(resume_status=None if composed else 'MERGED_DELEGATED_VERIFIED')
         self.assertEqual(self.usage(), usage)
         with (patch.object(self.runtime, 'dispatch', side_effect=AssertionError('No late Worker')),
               patch.object(PersonalProduct, 'observe_ci', side_effect=AssertionError('No repeated settled CI'))):
-            waiting = self.advance(replace(choices, operations=('COMPLETE',), stop_after='COMPLETE'))
-            self.assertEqual(waiting['status'], 'AWAITING_ACCEPTANCE')
-            self.assertFalse(self.track.completion_path(identity).exists())
+            if composed:
+                completion = replace(choices, operations=('COMPLETE',), stop_after='COMPLETE')
+                waiting = self.advance(completion)
+                self.assertEqual(waiting['status'], 'AWAITING_ACCEPTANCE')
+                self.assertEqual(waiting['next_decision'], 'REVIEW_PROJECT_ACCEPTANCE')
+                self.assertFalse(path.exists())
+            # The direct lane sets up the late REPORT checks independently of #191.
             proposal = self.track.completion_preview(self.c.product)
-            actual = replace(choices, operations=('COMPLETE',), stop_after='COMPLETE',
-                confirm_acceptance=True, completion_reviewed=proposal['approval'])
-            accepted = self.advance(actual)
-            self.assertEqual(accepted['status'], 'ACCEPTED_COMPLETION')
-            path = self.track.completion_path(identity); receipt_bytes = path.read_bytes(); receipt = json.loads(receipt_bytes)
+            self.assertEqual(proposal['status'], 'COMPLETION_PROPOSED')
+            self.assertFalse(path.exists())
+            if composed:
+                self.assertEqual(waiting['result']['approval'], proposal['approval'])
+                confirmed = replace(completion, confirm_acceptance=True, completion_reviewed=proposal['approval'])
+                accepted = self.advance(confirmed)
+                self.assertEqual(accepted['status'], 'ACCEPTED_COMPLETION')
+            else:
+                with self.assertRaises(ADPError):
+                    self.track.complete(self.c.product, reviewed=proposal['approval'], authorized=True, confirm_acceptance=False)
+                self.assertFalse(path.exists())
+                accepted = self.track.complete(self.c.product, reviewed=proposal['approval'], authorized=True, confirm_acceptance=True)
+            receipt_bytes = path.read_bytes(); receipt = json.loads(receipt_bytes)
             self.assertEqual(receipt['ci']['status'], 'PASS' if required else 'NOT_REQUIRED')
-            self.assertEqual(self.advance(actual)['status'], 'ACCEPTED_COMPLETION')
+            clock = deepcopy(self.c.memory.observation()['tasks'][key(self.c.task_id)].get('execution_clock'))
+            self.reconnect()
+            if composed:
+                replay = self.advance(confirmed)
+                self.assertEqual((replay['status'], replay['result']), ('ACCEPTED_COMPLETION', receipt))
+            else:
+                self.assertEqual(accepted, receipt)
+                self.assertEqual(self.track.complete(self.c.product, reviewed=proposal['approval'], authorized=True,
+                    confirm_acceptance=True), receipt)
             self.assertEqual(path.read_bytes(), receipt_bytes)
+            self.assertEqual(self.c.memory.observation()['tasks'][key(self.c.task_id)].get('execution_clock'), clock)
             self.assertEqual(self.usage(), usage)
             self.assertEqual(self.http.effects, effects)
+            self.assertFalse(self.all_comments)
+            self.assertFalse((self.personal.state / 'report.json').exists())
             # A second time-only window at accepted completion must authenticate
             # the ORIGINAL acceptance checkpoint/grant, not today's timestamp.
-            second = self.renew()
+            second = self.renew(resume_status='REPORT_PROPOSED')
             self.assertEqual(self.usage(), usage)
             self.assertEqual(self.track.accepted(identity, transport=self.http, runtime=self.runtime), receipt)
             report = replace(choices, operations=('REPORT',), stop_after='REPORT')
@@ -173,7 +232,7 @@ class LateContinuationTests(AdvanceFixture):
         self.assertEqual(self.c.revision(), source)
         self.assertEqual({p.name: p.read_bytes() for p in self.c.workers.directory.glob('*.json')}, workers)
         self.assertEqual(self.c.product.record()['gates'], gates)
-        self.assertEqual(self.c.product.path.read_bytes(), product_bytes)
+        self.assertEqual(self.product.path.read_bytes(), product_bytes)
         self.assertEqual(len(self.http.effects), len(effects) + 1)
         self.assertEqual(self.http.effects[-1][0], 'POST')
         self.assertEqual(self.c.record()['observations'], usage['checks'])
@@ -187,6 +246,12 @@ class LateContinuationTests(AdvanceFixture):
 
     @stage1_operations
     def test_required_ci_both_late_positions_and_exact_report(self): self.late_positions(True)
+
+    @stage1_operations
+    def test_optional_ci_composed_late_completion_and_report(self): self.late_positions(False, composed=True)
+
+    @stage1_operations
+    def test_required_ci_composed_late_completion_and_report(self): self.late_positions(True, composed=True)
 
 
 if __name__ == '__main__': unittest.main()

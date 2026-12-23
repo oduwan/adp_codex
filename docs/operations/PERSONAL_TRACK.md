@@ -48,6 +48,9 @@ remain unresolved; an authoritative COMPLETE fact remains terminal.
 COMPLETE qualifies the current result once and writes the existing immutable
 receipt. Re-entry consumes it. REPORT keeps R10's informational receipt path;
 NEXT still requires its settled original report and safe ownership transfer.
+Restore the original Track link before renewing or reporting if a prepared
+Track admission, a bound COMPLETE or a retained REPORT remains. Preparation
+establishes Track participation. REPORT still requires the accepted receipt.
 The existing receipt, child admission and NEXT completion digests are reused.
 No second ledger, automatic invalidation, retry policy or increased limit is
 introduced. These rules supersede historical dependency requalification below.
@@ -209,7 +212,10 @@ native prerequisites cannot fall back to standalone execution after a crash.
 REPORT is deterministic informational publication of the stored accepted COMPLETE
 receipt (#167). It reads that receipt and the selected task identity directly;
 its source, merge, checks and review claims describe the accepted historical
-result. It does not replay `accepted()`, Workers/runtime, Product/CI, original
+result. The stored pull identity must agree with the merge payload and task
+repository before renewal or reporting can consume the receipt. Any existing
+continuation binding still requires the exact receipt. It does not replay
+`accepted()`, Workers/runtime, Product/CI, original
 discovery, checkout/feature availability, governance or developer M3 policy.
 The preview, direct CLI, accepted-result advance, final callback and reconciliation
 share this path. COMPLETE and ordinary NEXT keep their existing qualifications.

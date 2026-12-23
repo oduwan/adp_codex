@@ -282,7 +282,7 @@ class PersonalAuthority:
                 # Factual stop accounting is also needed by cancellation and
                 # handoff after a retained NEXT intent. It is not consent to
                 # continue execution or to create another pending question.
-                self.c.quiescent(_observed=_observed)
+                self.c.quiescent(_observed=_observed, _stopped_report=operands.get("stopped_report"))
                 from .runtime_limits import clock_domain, clock_elapsed
                 import time
                 clock = (_observed or self.c.memory.observation())['tasks'][key(self.c.task_id)]['execution_clock']

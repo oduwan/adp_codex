@@ -290,9 +290,9 @@ class ProductCoordinator(PersonalCoordinator):
 
     def _accepted_report(self, choices, transport):
         from .personal_report import PersonalReport
-        if choices.stop_after == 'REPORT' and 'REPORT' in choices.operations and (self.personal.state / 'track-link.json').exists():
-            if PersonalReport.completion_path(self.personal).exists():
-                return PersonalReport(self, transport=transport)
+        if (choices.stop_after == 'REPORT' and 'REPORT' in choices.operations
+                and PersonalReport.has_terminal_evidence(self.personal, task_id=self.task_id)):
+            return PersonalReport(self, transport=transport)
         return None
 
     def _accepted_completion(self, choices):
@@ -387,14 +387,16 @@ class ProductCoordinator(PersonalCoordinator):
                 causal_require(type(reviewed) is str and re.fullmatch(r'personal-advance:[0-9a-f]{64}(?::[^:]{1,144})?', reviewed),
                     'Exact accepted REPORT advance consent required', phase="ADMISSION", invariant="CONSENT_VALIDITY")
                 _, carried, inner = reviewed.removeprefix('personal-advance:').partition(':')
-                proposal = report.report_preview(approved=inner if carried else None)
-                expected = 'personal-advance:' + digest({'selection': choices.values(), 'report': proposal['approval']})
-                if carried:expected += ':' + proposal['approval']
+                retained = report.report_record()
+                approval = (retained["approval"] if retained is not None
+                    else report.report_preview(approved=inner if carried else None)["approval"])
+                expected = 'personal-advance:' + digest({'selection': choices.values(), 'report': approval})
+                if carried:expected += ':' + approval
                 causal_require(reviewed == expected, 'Accepted REPORT advance material changed',
                     phase="ADMISSION", invariant="CONSENT_VALIDITY")
-                return report.report(reviewed=proposal['approval'], authorized=True,
+                return report.report(reviewed=approval, authorized=True,
                     authorize_memory=choices.authorize_memory, assume_quiescence=choices.assume_quiescence,
-                    confirm_rules=choices.confirm_rules)
+                    confirm_rules=choices.confirm_rules, _check_retained_binding=True)
             if (choices.operations == ("NEXT",) and choices.stop_after == "NEXT" and self.track is not None
                     and self.track.next_record() is not None):
                 # Read-only original handoff/reconnect, no released-owner lease.

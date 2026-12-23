@@ -121,7 +121,7 @@ class PlanMaterialCLI(LifecycleCLI, unittest.TestCase):
         self.reopen(); workers = deepcopy(f.c.workers.records()); row = deepcopy(f.product.record())
         self.assertEqual(len(workers), 5); self.assertTrue(all(w['phase'] == 'ACCOUNTED' for w in workers))
         policy = row['intents'][0]['view']['facts']['policy']
-        self.current_authority()  # Bind the fifth Worker before the operator wait.
+        self.current_authority(status='PR_DRAFT')  # Bind the fifth Worker before the operator wait.
         # Model the actual child-selected API schema; the previous H6 port
         # always supplied merge_commit_sha regardless of its wire version.
         native = f.http.request
@@ -133,7 +133,7 @@ class PlanMaterialCLI(LifecycleCLI, unittest.TestCase):
             f.http.last_response = (wire.status, wire.body, tuple(headers))
             return wire
         self.enterContext(patch.object(f.http, 'request', versioned))
-        self.manual_merge(); self.reopen()
+        merged = self.manual_merge(); self.reopen()
         self.ok('product-status', status='MERGED_EXTERNALLY_VERIFIED')
         current = f.product.facts(merge=True)['policy']
         self.assertNotEqual(policy['digest'], current['digest'])
@@ -149,7 +149,10 @@ class PlanMaterialCLI(LifecycleCLI, unittest.TestCase):
         # Completion is the next question after ordinary admission. An
         # intervening status-for-resume would deliberately park that decision.
         with patch.object(f.runtime,'dispatch',side_effect=AssertionError('Retain all five original Workers')):
-            self.ok('resume','--reviewed',parked['approval'],'--authorize-execution',status='LOCAL_DRAFT_CODE_REVIEWED')
+            resumed = self.ok('resume','--reviewed',parked['approval'],'--authorize-execution',
+                status='MERGED_EXTERNALLY_VERIFIED')
+        self.assertEqual(resumed['result']['revision'], merged)
+        self.assertEqual(resumed['controller']['next_step'], 'REVIEW_PROJECT_ACCEPTANCE')
         p = self.ok('completion-preview', status='COMPLETION_PROPOSED')
         self.assertIsNone(self.clock()['open'])
         request = f.http.request

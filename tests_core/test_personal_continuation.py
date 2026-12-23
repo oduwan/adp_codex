@@ -100,6 +100,7 @@ class GrantTests(PersonalFixture):
     def test_real_cli_preview_apply_and_reconnect_protocol(self):
         from adp.cli import parser
         from adp.personal_cli import run
+        self.assertFalse((self.personal.state / 'track-link.json').exists())
         self.now=self.personal.plan['window']['expires_at']+1
         selectors=['--repo',str(self.a),'--remote','forge','--directory',str(self.directory)]
         def command(verb, extra):

@@ -5,8 +5,10 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+from unittest.mock import patch
 
 from adp.discovery_schema import digest
+from adp.errors import ADPError
 from adp.execution_types import WorkerResult
 from adp.guard_types import Limits,Outcome,data
 from adp.personal_product import PersonalProduct
@@ -65,6 +67,33 @@ class CorrectionTests(AdvanceFixture):
                         'guards':{identifier:{field:item[field] for field in ('sequence','mode','counters','limits','active')}
                             for identifier,item in state['state']['progress_guard']['requirements'].items()}},sort_keys=True),flush=True)
             return result
+        if reject_product:
+            execute = PersonalProduct.execute
+            def stop_before_republication(owner, operation, **kwargs):
+                result = execute(owner, operation, **kwargs)
+                if operation == 'CORRECT' and result['status'] == 'CORRECTED_REQUIRES_NEW_PUBLICATION':
+                    raise ADPError('Fixture interruption before republication')
+                return result
+            with patch.object(PersonalProduct, 'execute', stop_before_republication):
+                with self.assertRaisesRegex(ADPError, 'Fixture interruption before republication'):
+                    invoke(choices)
+            from adp.cli import parser
+            from adp.personal_cli import run
+            self.assertNotEqual(self.c.revision(), self.all_pulls[0]['head']['sha'])
+            workers, effects = deepcopy(self.c.workers.records()), deepcopy(self.http.effects)
+            def command(verb, *options):
+                args = parser().parse_args(['personal', verb, '--repo', str(self.a), '--remote', 'forge',
+                    '--directory', str(self.personal.directory), *options])
+                return run(args, transport=self.transport, ci_transport=self.c.ci_transport, runtime=self.runtime,
+                    clock=lambda: self.now, publication_transport=self.http)
+            proposed, code = command('status', '--for-operation', 'resume')
+            self.assertEqual((code, proposed['status']), (0, 'PREVIEW'), proposed['blockers'])
+            self.assertNotIn('retained_product', proposed['result'])
+            resumed, code = command('resume', '--reviewed', proposed['approval'], '--authorize-execution')
+            self.assertEqual((code, resumed['status']), (0, 'LOCAL_DRAFT_CODE_REVIEWED'), resumed['blockers'])
+            self.assertEqual(resumed['controller']['next_step'], 'RECONCILE_ORIGINAL_RESULT')
+            self.assertTrue(any(worker['projection'].startswith('PENDING') for worker in resumed['result']['workers']))
+            self.assertEqual((self.c.workers.records(), self.http.effects), (workers, effects))
         reviewed=invoke(choices)
         self.assertEqual(reviewed['status'],'PRODUCT_REVIEWED',reviewed)
         workers=self.c.workers.records()

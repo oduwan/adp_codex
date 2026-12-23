@@ -436,7 +436,11 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         """Cold REVIEW can finish the recorded discard after the seed is already absent."""
         self.fresh_review_expiry(reassess=False, after_preparation=False, during_guard=True, discard_gap='after')
 
-    def fresh_review_expiry(self, *, reassess, after_preparation, during_guard=False, discard_gap=None, at_launch=False):
+    def test_ordinary_resume_preserves_product_nonlaunch_until_separately_approved_recovery(self):
+        self.fresh_review_expiry(reassess=False, after_preparation=True, ordinary_resume=True)
+
+    def fresh_review_expiry(self, *, reassess, after_preparation, during_guard=False, discard_gap=None,
+                            at_launch=False, ordinary_resume=False):
         f = self.f
         if reassess:
             marker = "print(json.dumps({'type':'item.completed'"
@@ -584,6 +588,31 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             if at_launch:
                 self.assertEqual(witness['record']['nonlaunch'], 'PRELAUNCH_REFUSAL')
             self.assertEqual({k: a for k, a in current.items() if k != failed['assignment']['assignment_id']}, assignments)
+            if ordinary_resume:
+                from adp.personal_runner import PersonalCoordinator
+                f.now = f.personal.plan['window']['expires_at'] + 1
+                for cold in (False, True):
+                    proposed = self.ok('status', '--for-operation', 'resume', '--seconds', '3600',
+                        status='CONTINUATION_PROPOSED')
+                    consent = self.ok('resume', '--reviewed', proposed['approval'], '--authorize-execution',
+                        status='CONTINUATION_AUTHORIZED')
+                    self.assertEqual(consent['result']['execution'], 'NOT_STARTED')
+                    if cold:
+                        self.reopen()
+                    approval = consent['result']['execution_preview']['approval']
+                    with patch.object(PersonalCoordinator, '_run', side_effect=AssertionError('No local runner')) as local:
+                        resumed, code = self.command('resume', '--reviewed', approval, '--authorize-execution')
+                    local.assert_not_called()
+                    self.assertEqual((code, resumed['status']), (4, 'PRODUCT_NONLAUNCH_SETTLED'), resumed['blockers'])
+                    self.assertEqual(resumed['result']['recovery']['request_id'], rid)
+                    self.assertEqual(resumed['result']['recovery']['attempt'], 1)
+                    self.assertEqual((resumed['controller']['dispatch'], resumed['controller']['stop']),
+                        ('NOT_DISPATCHED', 'NOT_STARTED'))
+                    self.reopen()
+                    self.assert_review_nonlaunch(failed, ordinal=1)
+                    self.assertEqual((f.c.workers.role_usage(), len(f.requests)), (roles, launches))
+                    self.assertEqual((f.http.effects, f.http.server.mutations), effects)
+                    self.assertEqual(f.product.record(), record)
             recovery_options = ('--for-operation', 'review')
             if reassess:
                 recovery_options += ('--reassess-review', prior_review)

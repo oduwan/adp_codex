@@ -25,9 +25,10 @@ from .schema import encode, fields, key, require
 from .storage import atomic, locked
 from .ticket_preparation import TicketArchive
 from .personal_history_track import with_reads
-from .runtime_limits import network_operation, read_operation
+from .runtime_limits import causal_require, network_operation, read_operation
 
 LINK = "track-link.json"
+PULL_IDENTITY_FIELDS = ("id", "number", "repository_id", "url")
 
 
 def immutable(path, body):
@@ -407,25 +408,51 @@ class PersonalTrack:
         receipt = read_private(self.completion_path(identity), optional=True)
         if receipt is None:
             return None
-        fields(receipt, "schema_version identity directory setup checkpoint accepted_at original packet source tree merge actor pull merge_payload workers run product ci files acceptance" +
-               (" lineage origin" if receipt["schema_version"] == 2 else ""))
         pointer = next((r for r in self.links() if r["identity"] == data(identity)), None)
-        require(receipt["schema_version"] in (1, 2) and receipt["identity"] == data(identity)
-                and pointer is not None and receipt["directory"] == pointer["directory"]
-                and receipt["setup"] == pointer["setup"]
-                and receipt["original"]["issue"]["identity"] == data(identity)
-                and receipt["acceptance"] == "OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE"
-                and type(receipt["accepted_at"]) is int,
-                "Accepted completion identity or owner conflicts")
-        for field in ("checkpoint", "source", "tree", "merge"):
-            sha(receipt[field])
-        for field in ("run", "product"):
-            fingerprint(receipt[field])
+        require(pointer is not None, "Accepted completion identity or owner conflicts")
+        current = (pointer["directory"] == str(self.personal.directory)
+                   and pointer["setup"] == self.personal.intent["approval"]
+                   and pointer["identity"] == self.personal.intent["original"]["identity"])
+        self.validate_acceptance(receipt, identity, pointer["directory"], pointer["setup"],
+                                 self.personal.plan["repository"], grant=self.personal.grant if current else None)
         next_intent = read_private(Path(receipt["directory"]) / "private" / "next-intent.json", optional=True)
         if next_intent is not None:
             require(next_intent["view"]["completions"].get(digest(identity)) == digest(receipt),
                     "Accepted completion conflicts with the original NEXT handoff")
         return receipt
+
+    @staticmethod
+    def validate_acceptance(receipt, identity, directory, setup, repository, *, grant=None):
+        """Check immutable receipt bindings without reopening historical execution."""
+        fields(receipt, "schema_version identity directory setup checkpoint accepted_at original packet source tree merge actor pull merge_payload workers run product ci files acceptance" +
+               (" lineage origin" if receipt["schema_version"] == 2 else ""))
+        causal_require(receipt["schema_version"] in (1, 2) and receipt["identity"] == data(identity)
+                and receipt["directory"] == directory and receipt["setup"] == setup
+                and receipt["original"]["issue"]["identity"] == data(identity)
+                and receipt["acceptance"] == "OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE"
+                and type(receipt["accepted_at"]) is int,
+                "Accepted completion identity or owner conflicts", invariant="HISTORY_IDENTITY")
+        for field in ("checkpoint", "source", "tree", "merge"):
+            sha(receipt[field])
+        for field in ("run", "product"):
+            fingerprint(receipt[field])
+        pull, payload = receipt["pull"], receipt["merge_payload"]
+        merge_pull = payload.get("pull") if type(payload) is dict else None
+        if not (type(merge_pull) is dict and merge_pull.keys() == set(PULL_IDENTITY_FIELDS)
+                and type(pull) is dict and type(pull.get("id")) is str and pull["id"]
+                and type(pull.get("number")) is int and pull["number"] > 0
+                and all(field in pull and type(pull[field]) is type(value) and pull[field] == value
+                        for field, value in merge_pull.items())
+                and pull["repository_id"] == repository["repository_id"] == identity.repository_id
+                and pull["url"] == f'https://github.com/{repository["name"]}/pull/{pull["number"]}'):
+            raise PersonalBlocked("ACCEPTED_COMPLETION_UNVERIFIED",
+                "Restore the original COMPLETE pull identity recorded in the accepted merge evidence.")
+        require(payload.get("revision") == receipt["source"] and payload.get("source_tree") == receipt["tree"]
+                and type(receipt["actor"]) is int and receipt["actor"] > 0, "Accepted merge source, tree or actor differs")
+        bound = (grant or {}).get("subject", {}).get("completion")
+        if bound is not None and bound != digest(receipt):
+            raise PersonalBlocked("ACCEPTED_COMPLETION_UNVERIFIED",
+                "Restore the exact accepted completion receipt bound to this task's continuation.")
 
     @with_reads
     def audit_accepted(self, identity, *, transport=None, runtime=None, _history_capture=None, _capture=None):
@@ -439,14 +466,11 @@ class PersonalTrack:
         if not path.exists():
             return None
         receipt = read_private(path)
-        fields(receipt, "schema_version identity directory setup checkpoint accepted_at original packet source tree merge actor pull merge_payload workers run product ci files acceptance" +
-               (" lineage origin" if receipt["schema_version"] == 2 else ""))
-        for field in ("checkpoint", "source", "tree", "merge"):
-            sha(receipt[field])
-        for field in ("run", "product"):
-            fingerprint(receipt[field])
-        original = self.archive.original(self.archive.packet(receipt["packet"]).original_reference)
+        require(type(receipt.get("directory")) is str, "Accepted completion owner directory is missing or malformed")
         personal = load_state(Path(receipt["directory"]))
+        self.validate_acceptance(receipt, identity, str(personal.directory), personal.intent["approval"],
+                                 personal.plan["repository"], grant=personal.grant)
+        original = self.archive.original(self.archive.packet(receipt["packet"]).original_reference)
         if personal.intent["kind"] == "PERSONAL" and personal.grant is not None:
             from dataclasses import replace
             state_at_acceptance, _ = personal.memory()._read_ref(receipt["checkpoint"])
@@ -461,10 +485,8 @@ class PersonalTrack:
         for identifier, hashed in receipt["workers"].items():
             fingerprint(identifier); fingerprint(hashed)
         episode = personal.intent["kind"] == "ACCOUNTING_EPISODE"
-        require(receipt["schema_version"] == (2 if episode else 1) and receipt["identity"] == data(identity)
-                and receipt["setup"] == personal.intent["approval"] and receipt["original"] == data(original)
-                and personal.plan["window"]["issued_at"] <= receipt["accepted_at"] < personal.plan["window"]["expires_at"]
-                and receipt["acceptance"] == "OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE",
+        require(receipt["schema_version"] == (2 if episode else 1) and receipt["original"] == data(original)
+                and personal.plan["window"]["issued_at"] <= receipt["accepted_at"] < personal.plan["window"]["expires_at"],
                 "Accepted original/window/project acceptance evidence differs")
         memory = personal.memory()
         now = memory.inspect()
@@ -776,7 +798,7 @@ class PersonalTrack:
                 "source_ref": "refs/heads/" + self.personal.plan["feature"]["branch"],
                 "administration": digest(self.c.record()["feature_administration"])},
                 "binding": product.transport.credential_binding}
-            payload = {"pull": {k: row["pull"][k] for k in ("id", "number", "repository_id", "url")},
+            payload = {"pull": {k: row["pull"][k] for k in PULL_IDENTITY_FIELDS},
                 "revision": view["source"], "head_ref": product.target.ref, "base_ref": v["facts"]["base_ref"],
                 "expected_base": v["facts"]["base_sha"], "source_tree": view["tree"],
                 "method": v["method"] if intent else "merge", "envelope": "HEAD_ATOMIC_BASE_OBSERVED"}

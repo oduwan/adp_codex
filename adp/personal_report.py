@@ -18,7 +18,7 @@ from .personal_product_http import PersonalProductTransport
 from .personal_product_policy import product_text
 from .personal_report_child import validate_report
 from .personal_storage import LIMIT, PersonalBlocked, read_private
-from .personal_track import immutable
+from .personal_track import PersonalTrack, immutable
 from .network_git import GitHubTarget
 from .schema import encode, fields, key, require
 from .storage import atomic
@@ -102,22 +102,65 @@ class PersonalReport(PersonalProduct):
 
     @staticmethod
     def completion_path(personal):
-        link = read_private(personal.state / 'track-link.json')
+        link = read_private(personal.state / 'track-link.json', optional=True)
+        if link is None:
+            raise PersonalBlocked("ACCEPTED_COMPLETION_UNVERIFIED",
+                "Restore the original Track link for this task before verifying COMPLETE for REPORT.")
         causal_require(link['identity'] == personal.intent['original']['identity']
             and link['setup'] == personal.intent['approval'] and link['directory'] == str(personal.directory),
             'Original REPORT task identity changed', invariant="HISTORY_IDENTITY")
         return Path(link['root']) / 'accepted' / (digest(typed(Identity, link['identity'])) + '.json')
 
+    @classmethod
+    def has_terminal_evidence(cls, personal, *, _observed=None, task_id=None):
+        """Select REPORT or refuse its missing locator before selecting earlier work."""
+        linked = (personal.state / "track-link.json").exists()
+        if linked and cls.completion_path(personal).exists():
+            return True
+        terminal = (personal.state / "report.json").exists()
+        missing_attachment = False
+        if not terminal and personal.intent.get("phase") == "ENROLLED":
+            enrolled_task = (personal.task_id if personal.intent["kind"] == "ACCOUNTING_EPISODE" else
+                "personal:" + digest({"repository": personal.repository_id, "issue": personal.plan["issue_id"]}))
+            if task_id is None:
+                task_id = enrolled_task
+            # Preparation proves participation even before any grant binds COMPLETE.
+            missing_attachment = (not linked and task_id == enrolled_task
+                and (personal.state / "prepared-track.json").exists())
+            observed = personal.memory().observation() if _observed is None else _observed
+            execution = observed.get("state", {}).get("execution", {})
+            grant = execution.get("personal_grant") or personal.grant or {}
+            task_key = key(task_id)
+            terminal = (grant.get("task") == task_id and "completion" in grant.get("subject", {})
+                or any(action["task_key"] == task_key and action["operation"] == "REPORT"
+                       for action in execution.get("actions", {}).values()))
+        if not linked and (terminal or missing_attachment):
+            return cls.completion_path(personal).exists() or terminal
+        return terminal
+
     def accepted_result(self):
         """COMPLETE is terminal authority; reporting reads, never requalifies it."""
         identity = typed(Identity, self.personal.intent['original']['identity'])
         result = read_private(self.completion_path(self.personal), optional=True)
-        causal_require(result is not None and result['identity'] == data(identity)
-            and result['setup'] == self.personal.intent['approval']
-            and result['directory'] == str(self.personal.directory)
-            and result['acceptance'] == 'OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE',
+        causal_require(result is not None,
             "Only actual accepted completion can produce a product report", invariant="HISTORY_IDENTITY")
+        PersonalTrack.validate_acceptance(result, identity, str(self.personal.directory),
+            self.personal.intent["approval"], self.personal.plan["repository"], grant=self.personal.grant)
         return result
+
+    def resume_acceptance(self, observed):
+        """Bind ordinary resume to the original terminal receipt and task."""
+        try:
+            accepted = self.accepted_result()
+            task = observed["tasks"][key(self.c.task_id)]
+            require(accepted["schema_version"] == 1 and task["source_revision"] == accepted["source"],
+                    "Accepted completion differs")
+            return accepted
+        except PersonalBlocked:
+            raise
+        except (ADPError, OSError, TypeError, ValueError, KeyError) as error:
+            raise PersonalBlocked("ACCEPTED_COMPLETION_UNVERIFIED",
+                "Restore the exact accepted completion receipt for this task before resuming REPORT.") from error
 
     def accepted_state(self):
         """Current episode ownership/consent binds the terminal receipt, not its old Workers."""
@@ -180,9 +223,40 @@ class PersonalReport(PersonalProduct):
         row, _ = self._report_evidence(_observed=_observed)
         return row
 
+    def clock_stopped_report(self, observed):
+        """Bind clock closure to this owner's original stopped REPORT."""
+        _, actions = canonical_report_actions(observed, self.personal.repository_id, self.c.task_id)
+        task = observed["tasks"][key(self.c.task_id)]
+        stopped = [identifier for identifier, action in actions.items()
+                   if self.guard.stopped_report_reservation(observed["state"], task, action) is not None]
+        if not stopped:
+            return None
+        row = self.report_record(_observed=observed)
+        require(stopped == [row["action"]], "Original stopped REPORT identity differs")
+        coordination = self.c.record()["coordination"]
+        require(coordination is None or (
+            coordination["label"] == "personal-report:" + row["action"]
+            and coordination["requirement"] == row["requirement"]
+            and coordination["permit"] == row["reservation"]
+            and coordination["context"] == self.guard._context(observed["state"], task)
+            and coordination["observation"] is None), "Unrelated or contradictory REPORT coordination remains active")
+        return row["action"]
+
+    def resume_preview(self, *, _lease):
+        row = self.report_record()
+        if row is not None and not self.journal.retired_effect(row["action"], self.guard):
+            status = self.report_status()
+            if status["status"] != "REPORT_INTENT_UNADMITTED":
+                return status
+        proposal = self.report_preview(_lease=_lease)
+        proposal.pop("binding")
+        return {**proposal, "execution": "NOT_STARTED", "next_decision": "REVIEW_ORIGINAL_REPORT"}
+
     def _report_evidence(self, *, _observed=None):
         observed = self.c.memory.observation() if _observed is None else _observed
         require(observed["health"] == "SYNCED", "Original REPORT journal is unavailable")
+        if not (self.personal.state / "track-link.json").exists():
+            self.has_terminal_evidence(self.personal, _observed=observed, task_id=self.c.task_id)
         logical, actions = canonical_report_actions(observed, self.personal.repository_id, self.c.task_id)
         if not actions and any(a["task_key"] == key(self.c.task_id) and a["operation"] == "REPORT"
                 for a in observed["state"]["execution"]["actions"].values()):
@@ -544,7 +618,8 @@ class PersonalReport(PersonalProduct):
         self.active = row
 
     @network_operation("product.report")
-    def report(self, *, reviewed, authorized, authorize_memory, assume_quiescence, confirm_rules, reconcile_only=False, _lease=None):
+    def report(self, *, reviewed, authorized, authorize_memory, assume_quiescence, confirm_rules,
+               reconcile_only=False, _lease=None, _check_retained_binding=False):
         require(reconcile_only is True and authorize_memory is True
                 or not reconcile_only and authorized is True and authorize_memory is True and assume_quiescence is True and confirm_rules is True,
                 "Separate exact REPORT, memory, rules and administrative-quiescence approvals required")
@@ -561,6 +636,11 @@ class PersonalReport(PersonalProduct):
                 self.c.task_clock_boundary(lease,nested=_lease is not None, refusal=returned_refusal), self.current_admission():
             acceptance = self.accepted_result()["acceptance"]
             row = self.report_record()
+            if row is not None and _check_retained_binding:
+                # Composed apply retains its credential gate after an uncertain send.
+                if isinstance(self.transport, PersonalProductTransport) and self.transport._token is None:
+                    self.c.prepare_task_clock()
+                self._report_preview(row)
             durable = self.c.recoverable() and DECISION.fullmatch(reviewed or '') is not None
             if row is not None and durable and not reconcile_only:
                 now = self.clock()

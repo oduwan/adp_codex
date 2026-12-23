@@ -8,8 +8,12 @@ from adp.cli import parser
 from adp.discovery_github import Response
 from adp.discovery_schema import digest
 from adp.git import git
+from adp.network_http import Response as ProductResponse
 from adp.personal_cli import run
-from adp.schema import key
+from adp.personal_runner import PersonalCoordinator
+from adp.personal_storage import LIMIT
+from adp.schema import encode, key
+from adp.storage import atomic
 import adp.personal_continuation as continuation
 from test_personal_hotfix_lifecycle import LifecycleCLI
 
@@ -56,6 +60,68 @@ class PostProductResumeTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(f.c.memory.observation()['state']['execution']['actions'][action]['status'], 'OBSERVED')
         self.assertIsNone(self.clock()['open'])
         return product
+
+    def test_missing_current_review_pointer_refuses_without_local_resume(self):
+        product = self.retained_product()
+        f = self.f
+        path = f.product.path
+        original = path.read_bytes()
+        workers = deepcopy(f.c.workers.records())
+        current = product['execution'][-1]
+        self.assertEqual(current['reservation']['request_id'], product['review'])
+        self.assertEqual(current['view']['revision'], f.c.revision())
+        changed = encode({**product, 'review': None}, LIMIT)
+        before = f.c.memory.observation()
+        effects, requests = deepcopy(f.http.effects), len(f.requests)
+        terms = ('--for-operation', 'resume', '--seconds', '3600')
+
+        def refuse(*commands):
+            grant = deepcopy(f.c.memory.observation()['state']['execution']['personal_grant'])
+            atomic(path, changed)
+            try:
+                self.reopen()
+                for verb, operands in commands:
+                    result, code = self.command(verb, *operands)
+                    self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+                    self.assertEqual(result['blockers'][0]['code'], 'PRODUCT_REVIEW_UNVERIFIED', result)
+                    self.assertIsNone(result.get('approval'))
+                    self.assertEqual(path.read_bytes(), changed)
+                    self.assertEqual(f.c.memory.observation()['state']['execution']['personal_grant'], grant)
+            finally:
+                atomic(path, original)
+            self.reopen()
+
+        with (patch.object(PersonalCoordinator, '_run', side_effect=AssertionError('No ordinary engineering resume')) as local,
+              patch.object(PersonalCoordinator, 'original_approval', side_effect=AssertionError('No local qualification')) as qualification,
+              patch.object(f.runtime, 'dispatch', side_effect=AssertionError('No replacement Worker')) as dispatch):
+            for family in ('codex', 'personal'):
+                with self.subTest(family=family):
+                    self.family = family
+                    f.now = f.personal.plan['window']['expires_at'] + 1
+                    consent = self.ok('status', *terms, status='CONTINUATION_PROPOSED')
+                    apply = ('--reviewed', consent['approval'], '--authorize-execution')
+                    refuse(('status', terms), ('resume', apply))
+                    decision = self.ok('resume', *apply, status='CONTINUATION_AUTHORIZED')
+                    execution = ('--reviewed', decision['result']['execution_preview']['approval'], '--authorize-execution')
+                    refuse(('resume', execution))
+                    charged = self.clock()['charged_ms']
+                    restored = self.ok('resume', *execution, status='PR_DRAFT')
+                    self.assertEqual(restored['controller']['next_step'], 'ASSESS_EXACT_MERGE')
+                    self.reopen()
+                    self.assertIsNone(self.clock()['open'])
+                    self.assertGreaterEqual(self.clock()['charged_ms'], charged)
+        local.assert_not_called()
+        qualification.assert_not_called()
+        dispatch.assert_not_called()
+        after = f.c.memory.observation()
+        task = key(f.c.task_id)
+        self.assertEqual({k: v for k, v in after['tasks'][task].items() if k != 'execution_clock'},
+                         {k: v for k, v in before['tasks'][task].items() if k != 'execution_clock'})
+        self.assertEqual(after['state']['progress_guard'], before['state']['progress_guard'])
+        self.assertEqual(after['state']['execution']['actions'], before['state']['execution']['actions'])
+        self.assertEqual((path.read_bytes(), f.c.workers.records(), len(f.requests), f.http.effects),
+                         (original, workers, requests, effects))
+        self.assertEqual(len(f.all_pulls), 1)
 
     def test_expired_consent_after_pr_and_product_pass_resumes_without_repeating_work(self):
         product = self.retained_product()
@@ -104,15 +170,14 @@ class PostProductResumeTests(LifecycleCLI, unittest.TestCase):
                     self.assertIsNotNone(self.clock()['waiting'])
                     refused, code = self.command('resume', '--reviewed', p['approval'])
                     self.assertEqual((code, refused['status']), (4, 'BLOCKED'), refused)
-                    self.ok('resume', '--reviewed', p['approval'], '--authorize-execution',
-                        status='LOCAL_DRAFT_CODE_REVIEWED')
+                    with patch.object(PersonalCoordinator, '_run', side_effect=AssertionError('No local runner after Product PASS')) as local:
+                        result = self.ok('resume', '--reviewed', p['approval'], '--authorize-execution', status='PR_DRAFT')
+                    local.assert_not_called()
+                    self.assertEqual(result['controller']['next_step'], 'ASSESS_EXACT_MERGE')
+                    self.assertEqual(result['result']['product_acceptance'], 'NOT_ASSESSED')
                     self.reopen()
-                    # Ordinary local execution retains its active interval.
-                    # The existing explicit question authenticates quiescence
-                    # and parks it before another simulated operator wait.
-                    self.assertIsNotNone(self.clock()['open'])
-                    self.ok('status', '--for-operation', 'resume', status='PREVIEW')
                     self.assertIsNone(self.clock()['open'])
+                    self.assertIsNone(self.clock()['waiting'])
                     self.assertEqual(self.clock()['allowance_ms'], 3600000)
                     self.assertEqual(self.clock().get('reset'), original_clock.get('reset'))
                     self.assertGreaterEqual(self.clock()['charged_ms'], charged)
@@ -140,10 +205,31 @@ class PostProductResumeTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(len(f.all_pulls), 1)
         for path, raw in files.items():
             self.assertEqual(path.read_bytes(), raw, str(path))
+        # A native merge claim still needs the actual commit and ancestry.
+        original_pull = f.all_pulls[0]
+        missing = f.prefix + '/git/commits/' + 'f' * 40
+        request = f.http.request
+        merge_reads = []
+        def absent_commit(method, path, body, **kwargs):
+            if method == 'GET' and path == missing:
+                merge_reads.append(path)
+                return ProductResponse(404, b'{}')
+            return request(method, path, body, **kwargs)
+        with (
+            patch.dict(original_pull, merged=True, state='closed', draft=False, merged_by={'id': 91},
+                       merge_commit_sha='f' * 40),
+            patch.object(f.http, 'request', absent_commit),
+            patch.object(PersonalCoordinator, '_run', side_effect=AssertionError('No local fallback for a merge claim')),
+        ):
+            proposal = self.ok('status', '--for-operation', 'resume', status='PREVIEW')
+            refused, code = self.command('resume', '--reviewed', proposal['approval'], '--authorize-execution')
+        self.assertEqual((code, refused['status']), (4, 'BLOCKED'), refused)
+        self.assertEqual(merge_reads, [missing])
+        self.assertEqual(f.c.memory.observation()['state']['execution']['actions'], before['state']['execution']['actions'])
+        self.assertFalse(any(f.c.track.root.joinpath('accepted').glob('*.json')))
         # Reuse the same genuine stopped fixture to challenge admission without
         # repeating its five native participants for each negative condition.
         f.now = f.personal.plan['window']['expires_at'] + 10000
-        original_pull = f.all_pulls[0]
         conflicting = {**deepcopy(original_pull), 'id': 9876, 'node_id': 'PR_other', 'number': 9876,
             'url': 'https://api.github.com' + f.prefix + '/pulls/9876'}
         f.all_pulls.append(conflicting)

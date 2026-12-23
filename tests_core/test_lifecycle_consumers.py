@@ -412,6 +412,20 @@ class CIConsumers(TrackFixture):
         self.assertEqual(self.execute_product('REVIEW')['status'],'PRODUCT_REVIEWED')
         return deepcopy(self.c.workers.records()), self.product.record()['review']
 
+    def test_current_review_pointer_can_be_cleared_by_later_ci_failure(self):
+        """Use a genuine CI invalidation without reviving the earlier Product PASS."""
+        workers, review = self.reviewed()
+        self.http.conclusion = 'failure'
+        result = self.execute_product('CI', accept_native=True)
+        self.assertEqual(result['status'], 'FAIL')
+        product = self.product.record()
+        self.assertIsNone(product['review'])
+        self.assertEqual(product['execution'][-2]['result']['request_id'], review)
+        self.assertEqual(product['execution'][-1]['result'], product['gates'][-1])
+        preview, _ = self.c.invocation('resume')
+        self.assertNotIn('retained_product', preview)
+        self.assertEqual(self.c.workers.records(), workers)
+
     def test_native_ci_failure_threshold_retains_complete_observation_and_allows_factual_cancel(self):
         self.native_track();self.local_and_publish();self.create_pr()
         workers = deepcopy(self.c.workers.records());self.http.conclusion = 'failure'

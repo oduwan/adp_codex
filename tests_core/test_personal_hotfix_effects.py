@@ -108,7 +108,7 @@ class PersonalHotfixEffectTests(LifecycleCLI, unittest.TestCase):
         self.reopen();workers=deepcopy(f.c.workers.records());f.all_pulls[0]['draft']=False
         p=self.ok('merge-preview','--delegate-merge',status='MERGE_PROPOSED')
         intent,action=self.failed_slot('merge',p['approval'],operation='MERGE');original.append((intent,action))
-        f.now+=10000;self.reopen();self.current_authority()
+        f.now+=10000;self.reopen();self.current_authority(status='WAITING_HUMAN_APPROVAL')
         p=self.ok('merge-preview','--delegate-merge',status='MERGE_PROPOSED')
         self.ok('merge','--reviewed',p['approval'],'--authorize-merge','--delegate-merge',
             '--accept-head-atomic-base-observed',*self.effect,status='MERGED_DELEGATED_VERIFIED')
@@ -128,7 +128,7 @@ class PersonalHotfixEffectTests(LifecycleCLI, unittest.TestCase):
         report.save_report(tampered)
         refused,code=self.command('status','--for-operation','resume','--seconds','3600')
         self.assertEqual((code,refused['status']),(4,'BLOCKED'),refused)
-        report.report_path.write_bytes(saved);self.current_authority()
+        report.report_path.write_bytes(saved);self.current_authority(status='REPORT_PROPOSED')
         p=self.ok('report-preview',status='REPORT_PROPOSED')
         self.ok('report','--reviewed',p['approval'],'--authorize-report',*self.effect,status='REPORTED')
         self.ordinal_two('REPORT')

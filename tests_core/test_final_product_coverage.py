@@ -16,6 +16,8 @@ from adp.personal_report import PersonalReport
 from adp.personal_storage import load_state
 from adp.guard_types import Permit
 from adp.discovery_schema import typed
+from adp.network_http import NetworkTransportError, Response
+from adp.personal_storage import PersonalBlocked
 from residual_stage_fixtures import ResidualStageFixture
 from personal_ci_diagnostic import stage1_operations
 from test_personal_advance import AdvanceFixture
@@ -58,9 +60,36 @@ class ResidualProductCoverageTests(ResidualStageFixture):
                 assume_quiescence=True, confirm_rules=True)
         self.assertEqual(self.c.memory.inspect(), before); self.assertEqual(self.all_comments, [])
         self.http.report_loss = 'after'
-        result = self.apply_report(report, proposed)
+        comments = []
+        request = self.http.request
+        def delayed_visibility(method, path, body, **kwargs):
+            if comments and method == 'GET' and path.startswith(self.http.target.api + '/issues/1/comments?'):
+                return Response(200, b'[]')
+            try:
+                return request(method, path, body, **kwargs)
+            except NetworkTransportError:
+                self.assertEqual((method, path), ('POST', self.http.target.api + '/issues/1/comments'))
+                comments.append(self.all_comments.pop())
+                raise
+        with patch.object(self.http, 'request', delayed_visibility):
+            if self.c.recoverable():
+                self.assertEqual(self.apply_report(report, proposed)['status'], 'NETWORK_UNRESOLVED')
+            else:
+                with self.assertRaisesRegex(ADPError, 'UNKNOWN report'):
+                    self.apply_report(report, proposed)
+        pending, action, original_response = self.response(report)
+        self.assertEqual((action['status'], pending['comment'], self.all_comments), ('SUBMITTED', None, []))
+        self.assertTrue(original_response['stop']['confirmed'])
+        self.assertEqual(len(comments), 1)
+        self.personal = load_state(self.personal.directory)
+        self.c = ProductCoordinator(self.personal, self.transport, None, runtime=self.runtime, clock=lambda: self.now)
+        report = PersonalReport(self.c, transport=self.http); self.http.authorize_write = report.write_authorized
+        self.all_comments.extend(comments)
+        result = report.report(reviewed=proposed['approval'], authorized=False, authorize_memory=True,
+            assume_quiescence=False, confirm_rules=False, reconcile_only=True)
         self.assertEqual((result['status'], result['accounting'], result['accounted_outcome']), ('REPORTED', 'RECORDED', 'PASS'))
         row, action, receipt = self.response(report)
+        self.assertEqual((row['action'], row['reservation'], receipt), (pending['action'], pending['reservation'], original_response))
         self.assertFalse(receipt['response']['acknowledged']); self.assertTrue(receipt['stop']['confirmed'])
         self.assertEqual(action['status'], 'OBSERVED'); self.assertEqual(action['observation'], row['observation'])
         self.assertEqual((len(self.all_comments), len([x for x in self.http.effects if x[1].endswith('/comments')])), (1, 1))
@@ -110,18 +139,44 @@ class ResidualProductCoverageTests(ResidualStageFixture):
     def test_lost_before_delivery_retains_unknown_and_blocks_replacement_and_next(self):
         accepted, report = self.accepted_report(); proposed = report.report_preview()
         self.http.report_loss = 'before'
-        with self.assertRaises(ADPError): self.apply_report(report, proposed)
+        def apply_uncertain():
+            if self.c.recoverable():
+                result = self.apply_report(report, proposed)
+                self.assertEqual((result['status'], result['facts']['stop'], result['facts']['effect']),
+                    ('NETWORK_UNRESOLVED', 'STOPPED', 'UNKNOWN'))
+            else:
+                with self.assertRaisesRegex(ADPError, 'UNKNOWN report'):
+                    self.apply_report(report, proposed)
+        apply_uncertain()
         row, action, receipt = self.response(report)
         self.assertEqual(action['status'], 'SUBMITTED'); self.assertIsNone(row['observation']); self.assertIsNone(row['comment'])
         self.assertFalse(receipt['response']['acknowledged']); self.assertTrue(receipt['stop']['confirmed'])
         pending = self.c.memory.inspect(); original = report.report_path.read_bytes(); requests = len(self.requests)
-        with self.assertRaises(ADPError): self.apply_report(report, proposed)
-        with self.assertRaises(ADPError): report.report_preview()
-        with self.assertRaises(ADPError): self.c.track.status(transport=self.http)
+        if self.c.recoverable():
+            from adp.runtime_limits import causal_details
+            with self.assertRaises(ADPError) as denied:
+                report.report_preview()
+            self.assertEqual(causal_details(denied.exception)['reason'], 'EFFECT_UNRECONCILED')
+            # Re-observation owns bounded read work. With a fixed clock it
+            # adds no new elapsed charge or physical attempt accounting.
+            import time
+            with patch('time.monotonic', return_value=time.monotonic()):
+                apply_uncertain()
+        else:
+            self.assertEqual(report.report_preview(), proposed)
+            apply_uncertain()
+        with self.assertRaises(PersonalBlocked) as status:
+            self.c.track.status(transport=self.http)
+        self.assertEqual(status.exception.reason, 'TRACK_EFFECT_UNSETTLED')
         successor = next(i for i, o in self.c.track.originals.items() if o.issue.number == 2)
         choices = replace(self.choices, issue=2, directory=self.c.track.root / 'windows' / digest(successor), branch='work/issue-2')
-        with self.assertRaises(ADPError): self.c.track.next_preview(report, choices)
-        self.assertEqual(self.c.memory.inspect(), pending); self.assertEqual(report.report_path.read_bytes(), original)
+        with self.assertRaises(PersonalBlocked) as next_status:
+            self.c.track.next_preview(report, choices)
+        self.assertEqual(next_status.exception.reason,
+            'REPORT_COMMENT_UNVERIFIED' if self.c.recoverable() else 'TRACK_EFFECT_UNSETTLED')
+        current = self.c.memory.inspect()
+        self.assertEqual(current['state'], pending['state'])
+        self.assertEqual(report.report_path.read_bytes(), original)
         self.assertTrue(self.c.memory.inspect()['local_owner']); self.assertIsNone(self.c.track.next_record())
         self.assertEqual((len(self.all_comments), len([x for x in self.http.effects if x[1].endswith('/comments')])), (0, 1))
         self.assertEqual(len(self.requests), requests); self.runtime.dispatch.assert_not_called()

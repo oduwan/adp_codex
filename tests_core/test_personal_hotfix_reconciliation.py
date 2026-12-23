@@ -122,7 +122,14 @@ class FactualEffectTests(ReconciliationCLI, unittest.TestCase):
                         self.assertTrue(owner.journal.retired_effect(intent['action'], owner.guard))
                         original = deepcopy(after)
                     self.assertEqual(f.c.workers.records(), workers); self.assertEqual(f.c.revision(), source)
-                    self.current_authority(); p = self.effect_preview(operation)
+                    effects = deepcopy(f.http.effects)
+                    resumed = self.current_authority(
+                        status={'MERGE': 'WAITING_HUMAN_APPROVAL', 'REPORT': 'REPORT_PROPOSED'}[operation])
+                    p = self.effect_preview(operation)
+                    if operation == 'REPORT':
+                        self.assertEqual((resumed['approval'], p['approval']), (intent['approval'], intent['approval']))
+                        self.assertEqual(owner.journal.effect_row(intent['action']), after)
+                        self.assertEqual(f.http.effects, effects)
                 self.ok(verb, '--reviewed', p['approval'], *self.effect_options(operation), *self.effect,
                     status='MERGED_DELEGATED_VERIFIED' if operation == 'MERGE' else 'REPORTED')
                 owner, successor = self.effect_owner(operation)
@@ -179,7 +186,9 @@ class FactualEffectTests(ReconciliationCLI, unittest.TestCase):
                 owner, _ = self.effect_owner(operation)
                 self.assertEqual(owner.journal.effect_row(intent['action']), before)
                 self.assertEqual(f.c.workers.records(), workers); self.assertEqual(f.http.effects, effects)
-                self.current_authority(); p = self.effect_preview(operation)
+                self.current_authority(status={'PR': 'LOCAL_DRAFT_CODE_REVIEWED',
+                    'MERGE': 'WAITING_HUMAN_APPROVAL', 'REPORT': 'REPORT_PROPOSED'}[operation])
+                p = self.effect_preview(operation)
                 self.ok(verb, '--reviewed', p['approval'], *self.effect_options(operation), *self.effect,
                     status={'PR': 'PR_PRESENT', 'MERGE': 'MERGED_DELEGATED_VERIFIED', 'REPORT': 'REPORTED'}[operation])
         self.assertEqual((len(f.all_pulls), len(f.all_comments)), (1, 1))
