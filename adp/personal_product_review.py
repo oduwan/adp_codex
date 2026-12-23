@@ -604,8 +604,11 @@ class ProductCoordinator(PersonalCoordinator):
             result = self.run(reviewed=run_token, authorized="RUN" in choices.operations, _lease=lease,
                 _work=view["original"], replan_code=choices.replan_code, resolve_development=choices.resolve_development)
             reached_stage("RUN", result)
-            if result["status"] != "LOCAL_DRAFT_CODE_REVIEWED" or through == 0:
+            if result["status"] != "LOCAL_DRAFT_CODE_REVIEWED":
                 return stop(result["status"], result)
+            if through == 0:
+                return stop(result["status"], next_decision=result.get("next_decision")
+                    or (result.get("permission") or {}).get("next_action"))
         revision, old = self.revision(), view["external"]["expected_old"]
         if through == 0:
             return stop("LOCAL_DRAFT_CODE_REVIEWED", next_decision=self.reviewed_source_step(actions, revision))

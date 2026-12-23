@@ -15,7 +15,7 @@ from adp.codex_runtime import CodexExecRuntime
 from adp.discovery_schema import digest
 from adp.errors import ADPError
 from adp.guard_types import data
-from adp.network_http import native_request_facts
+from adp.network_http import NetworkTransportError, native_request_facts
 from adp.personal_product import PersonalProduct
 from adp.personal_report import PersonalReport, PersonalReportTransport
 from adp.personal_runner import PersonalCoordinator
@@ -1508,7 +1508,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
             def withheld(method, target, body, **kwargs):
                 if target == detail:
                     calls.append((method, target))
-                    raise ADPError('Controlled unavailable native comment')
+                    raise NetworkTransportError('Controlled stopped request with unavailable native comment')
                 return counted(method, target, body, **kwargs)
             with patch.object(f.http, 'request', withheld):
                 for verb, operands in (('report-status', ()), *next_previews):

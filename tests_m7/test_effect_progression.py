@@ -154,9 +154,20 @@ class EffectProgressionTests(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt):
                 p.execute("CI", reviewed=ci["approval"], authorized=True, confirm_no_checks=True)
         self.refuse(p, "PERSONAL_FORENSIC_RECOVERY_UNSUPPORTED", lambda: p.execution_preview("REVIEW", confirm_no_checks=True))
-        with patch.object(p.guard, "begin", side_effect=AssertionError("Only the original CI permit may settle")):
-            checked = p.execute("CI", reviewed=ci["approval"], authorized=True, confirm_no_checks=True)
-        self.assertEqual(checked["status"], "NOT_REQUIRED")
+        from adp.cli import parser
+        from adp.personal_cli import run
+        args = parser().parse_args(["personal", "check-ci", "--repo", str(f.a), "--remote", "forge",
+            "--directory", str(f.personal.directory), "--reviewed", ci["approval"],
+            "--authorize-execution", "--confirm-no-required-checks"])
+        with patch.object(type(p.guard), "begin", side_effect=AssertionError("Only the original CI permit may settle")), \
+                patch.object(f.http, "request", wraps=f.http.request) as calls:
+            checked, code = run(args, transport=f.transport, runtime=f.runtime, clock=lambda: f.now,
+                publication_transport=f.http)
+        calls.assert_not_called()
+        self.assertEqual((checked["status"], code), ("NOT_REQUIRED", 0))
+        self.assertTrue(checked["result"]["verified_absence"])
+        self.assertEqual(checked["controller"]["next_step"], "REVIEW_PRODUCT_PREVIEW")
+        self.assertFalse(checked["controller"]["proposal"])
 
     def test_pending_push_blocks_new_requirement_then_timely_reconciliation_allows_pr(self):
         f, pub, p, original = self.publication(pending=True)

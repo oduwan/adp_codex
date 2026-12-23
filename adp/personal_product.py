@@ -1867,10 +1867,18 @@ class PersonalProduct:
                     return self.review_response(entry)
             if operation == 'CI' and entry['phase'] == 'SUBMITTED':
                 result = self.observe_ci(entry)  # Original facts; no new observation.
-                row = self.record()
+                observed = self.c.memory.observation()
+                row = self.record(_observed=observed)
                 retained = next(e for e in row['execution'] if e['approval'] == reviewed)
                 retained.update(phase='COMPLETE', result=result);self.save(row)
                 if retained['reservation'] is not None:self.c.allowed(retained['reservation']['requirement'])
+                if result["status"] == "NOT_REQUIRED" and result.get("verified_absence") is True:
+                    task = observed["tasks"][key(self.c.task_id)]
+                    applicable = (result.get("revision") == task["source_revision"]
+                        and result.get("policy") == retained["view"]["facts"]["policy"]["digest"]
+                        and 0 <= self.clock() - result.get("observed_at", -1000) <= 300)
+                    return {**result, "next_decision": (self.ci_next_decision(result) if applicable
+                        else "OBSERVE_CURRENT_ACTION_BOUNDARY")}
                 return result
             self.c.prepare_task_clock()
             self.predecessors()

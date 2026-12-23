@@ -574,6 +574,7 @@ class CIConsumers(TrackFixture):
             result = self.product.execute('CI',reviewed=proposal['approval'],authorized=True,accept_native=True)
             http.assert_not_called()
         self.assertEqual(result['status'],'PASS')  # Authentic historical result, not fresh qualification.
+        self.assertIsNone(result.get('next_decision'))
         self.assertEqual(self.product.record()['review'],review)
         self.assertEqual(self.c.record()['observations'],count + 1)
         entry = self.product.record()['execution'][-1]
