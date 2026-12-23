@@ -154,23 +154,57 @@ class EffectProgressionTests(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt):
                 p.execute("CI", reviewed=ci["approval"], authorized=True, confirm_no_checks=True)
         self.refuse(p, "PERSONAL_FORENSIC_RECOVERY_UNSUPPORTED", lambda: p.execution_preview("REVIEW", confirm_no_checks=True))
+        with patch.object(p.guard, "begin", side_effect=AssertionError("Only the original CI permit may settle")):
+            checked = p.execute("CI", reviewed=ci["approval"], authorized=True, confirm_no_checks=True)
+        self.assertEqual(checked["status"], "NOT_REQUIRED")
+
+    def test_legacy_recovered_check_absence_presents_review_only_while_applicable(self):
+        """A retained verified absence guides review only at its current source, policy and age."""
         from adp.cli import parser
         from adp.personal_cli import run
+        from test_product_work import ProductWorkTests
+
+        f = ProductWorkTests("runTest")
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        p = f.seeded()
+        binding = f.http.credential_binding
+        view = {"operation": "CI", "facts": {"policy": {"digest": "1" * 64}}}
+        approved = p.token(view, binding)
         args = parser().parse_args(["personal", "check-ci", "--repo", str(f.a), "--remote", "forge",
-            "--directory", str(f.personal.directory), "--reviewed", ci["approval"],
+            "--directory", str(f.personal.directory), "--reviewed", approved,
             "--authorize-execution", "--confirm-no-required-checks"])
-        # Reuse the seeded Product owner so CLI dispatch keeps this fixture's
-        # synthetic stopped Worker and authority bindings.
-        with patch("adp.personal_product_cli.PersonalProduct", return_value=p), \
-                patch.object(type(p.guard), "begin", side_effect=AssertionError("Only the original CI permit may settle")), \
-                patch.object(f.http, "request", wraps=f.http.request) as calls:
-            checked, code = run(args, transport=f.transport, clock=f.c.clock,
-                publication_transport=f.http)
-        calls.assert_not_called()
-        self.assertEqual((checked["status"], code), ("NOT_REQUIRED", 0))
-        self.assertTrue(checked["result"]["verified_absence"])
-        self.assertEqual(checked["controller"]["next_step"], "REVIEW_PRODUCT_PREVIEW")
-        self.assertFalse(checked["controller"]["proposal"])
+        receipt = {"status": "NOT_REQUIRED", "qualified": False, "verified_absence": True,
+            "revision": p.c.revision(), "policy": "1" * 64, "observed_at": p.clock()}
+        for change, step in (
+            ({}, "REVIEW_PRODUCT_PREVIEW"),
+            ({"observed_at": receipt["observed_at"] - 301}, "OBSERVE_CURRENT_ACTION_BOUNDARY"),
+            ({"revision": "2" * 40}, "OBSERVE_CURRENT_ACTION_BOUNDARY"),
+            ({"policy": "3" * 64}, "OBSERVE_CURRENT_ACTION_BOUNDARY"),
+        ):
+            with self.subTest(change=change):
+                result = {**receipt, **change}
+                entry = {"phase": "SUBMITTED", "approval": approved, "view": view, "binding": binding,
+                    "reservation": {"requirement": "original-ci"}, "result": result}
+                row = {"pull": "original-pr", "execution": [entry]}
+                # Inject the already-authenticated old receipt and its Product row.
+                # CLI dispatch, canonical source observation and guidance stay real.
+                with (patch("adp.personal_product_cli.PersonalProduct", return_value=p),
+                      patch.object(p, "record", return_value=row),
+                      patch.object(p, "observe_ci", return_value=result) as recover,
+                      patch.object(p, "save") as save,
+                      patch.object(p.c, "allowed") as allowed,
+                      patch.object(p.guard, "begin", side_effect=AssertionError("No replacement permit")),
+                      patch.object(f.http, "request", side_effect=AssertionError("No native re-observation"))):
+                    checked, code = run(args, transport=f.transport, clock=f.c.clock, publication_transport=f.http)
+                recover.assert_called_once_with(entry)
+                save.assert_called_once_with(row)
+                allowed.assert_called_once_with("original-ci")
+                self.assertEqual((entry["phase"], entry["result"]), ("COMPLETE", result))
+                self.assertEqual((checked["status"], code), ("NOT_REQUIRED", 0))
+                self.assertTrue(checked["result"]["verified_absence"])
+                self.assertFalse(checked["controller"]["proposal"])
+                self.assertEqual(checked["controller"]["next_step"], step)
 
     def test_pending_push_blocks_new_requirement_then_timely_reconciliation_allows_pr(self):
         f, pub, p, original = self.publication(pending=True)
