@@ -518,7 +518,7 @@ class PersonalTrack:
                         'action':intent['action'], 'body_digest':digest(view['body']),
                         'reference':action['observation']['reference']},
                     'Completed REPORT projection or accounting differs')
-                require(report.effect_state(intent, observed=now)[0] == 'RECORDED',
+                require(report._verified_accounting(intent, action, now)[0] == 'RECORDED',
                     'Completed REPORT original Guard accounting differs')
                 facts = report.journal.effect_prior(intent['action'], report.guard)
                 require(facts is not None and facts['stop'] == 'STOPPED' and facts['effect'] == 'PRESENT'
@@ -688,7 +688,8 @@ class PersonalTrack:
     def completion_preview(self, product, *, _lease=None):
         accepted = self.accepted(typed(Identity, self.link["identity"]))
         if accepted is not None:
-            return {"status": "ACCEPTED_COMPLETION", "result": accepted, "approval": None}
+            return {"status": "ACCEPTED_COMPLETION", "result": accepted, "approval": None,
+                "next_decision": "REVIEW_ORIGINAL_REPORT"}
         c = product.c
         with invocation_lock(c.memory.control, lease=_lease, memory=c.memory) as lease, \
                 c.task_clock_boundary(lease,nested=_lease is not None):
@@ -740,8 +741,9 @@ class PersonalTrack:
         from .discovery_types import Identity
         existed = self.completion_path(typed(Identity, self.link["identity"])).exists()
         result = self.complete(product, **choices)
-        report = {"status": "ACCEPTED_COMPLETION", "result": {"identity": result["identity"], "source": result["source"],
-            "merge": result["merge"], "actor": "github-user:" + str(result["actor"]), "evidence": digest(result)}}
+        report = {"status": "ACCEPTED_COMPLETION", "next_decision": "REVIEW_ORIGINAL_REPORT",
+            "result": {"identity": result["identity"], "source": result["source"],
+                "merge": result["merge"], "actor": "github-user:" + str(result["actor"]), "evidence": digest(result)}}
         if not existed:
             from .backup import personal as export
             backup = export(self.c, "TICKET_COMPLETE")
@@ -1046,7 +1048,12 @@ class PersonalTrack:
             if identity in completed and native["state"] == "open":
                 native["next_decision"] = "MANUAL_ISSUE_CLOSURE"
             rows.append({**row, "native_issue": native})
-        return {**result, "issues": rows}
+        presented = {**result, "issues": rows}
+        if result["status"] == "NEXT_SCOPE_REQUIRED":
+            presented["next_decision"] = "REVIEW_SUCCESSOR_SCOPE"
+        elif result["status"] == "COMPLETE" and any(r["native_issue"].get("next_decision") for r in rows):
+            presented["next_decision"] = "MANUAL_ISSUE_CLOSURE"
+        return presented
 
     @staticmethod
     def review_claims(reviews):
@@ -1197,7 +1204,8 @@ class PersonalTrack:
                     "Retain the exact original next scope/choices; no replacement window")
             child, complete = self.successor(retained["view"])
             if complete:
-                return {"status": "NEXT_ALREADY_ENROLLED", "result": {"plan": plan, "original": retained["view"]["original"],
+                return {"status": "NEXT_ALREADY_ENROLLED", "next_decision": "RECONNECT_ORIGINAL_SUCCESSOR",
+                    "result": {"plan": plan, "original": retained["view"]["original"],
                     "snapshot": retained["view"]["snapshot"], "completions": retained["view"]["completions"],
                     "recovery": "Reconnect to the original next directory/window; no new authority or budget."},
                     "approval": None, "setup_approval": None}
@@ -1212,7 +1220,8 @@ class PersonalTrack:
             require(self.next_subject(observation.snapshot, choices.issue) == self.next_subject(typed(Snapshot, retained["view"]["snapshot"]), choices.issue)
                     and {digest(i): digest(r) for i, r in completed.items()} == retained["view"]["completions"],
                     "Retained next intent no longer matches current native/acceptance evidence")
-            return {"status": "NEXT_PROPOSED_RETAINED", "result": retained["view"],
+            return {"status": "NEXT_PROPOSED_RETAINED", "next_decision": "REVIEW_SUCCESSOR_SCOPE",
+                "result": retained["view"],
                 "approval": retained["approval"], "setup_approval": retained["setup"]}
         self.require_report(product,_report_transport)
         require(self.selection is not None and len(self.links()) < self.selection.maximum_tasks, "Finite admitted task count exhausted; no new successor authority")
@@ -1253,7 +1262,7 @@ class PersonalTrack:
         # repeating the same complete GET contents cannot change the consent.
         view.update(self.next_binding(capture))
         binding = self.next_consent(view)
-        return {"status": "NEXT_PROPOSED", "result": view,
+        return {"status": "NEXT_PROPOSED", "next_decision": "REVIEW_SUCCESSOR_SCOPE", "result": view,
             "approval": ("personal-next2:" if self.c.episode else "personal-next:") + digest(binding), "setup_approval": approval(plan)}
 
     @read_operation("track.next", transport=lambda self, product, choices, **k: self.c.transport)
@@ -1281,7 +1290,8 @@ class PersonalTrack:
             view = retained["view"]
             child, complete = self.successor(view)
             if complete:
-                return {"status": "NEXT_ALREADY_ENROLLED", "issue": child.plan["issue"],
+                return {"status": "NEXT_ALREADY_ENROLLED", "next_decision": "RECONNECT_ORIGINAL_SUCCESSOR",
+                    "issue": child.plan["issue"],
                     "directory": str(child.directory), "source": child.plan["checkout"]["head"],
                     "scope": child.plan["paths"], "window": child.plan["window"],
                     "execution": "NOT_REPEATED", "runtime_qualification": "NOTRUN"}
@@ -1344,7 +1354,8 @@ class PersonalTrack:
                  "readiness_reviews": view["readiness_reviews"], "readiness_review_version": 1})
             immutable(personal.state / LINK, link)
             immutable(self.root / "links" / (digest(link["identity"]) + ".json"), link)
-            return {"status": "NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED", "issue": plan["issue"],
+            return {"status": "NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED", "next_decision": "REVIEW_RUN_PREVIEW",
+                "issue": plan["issue"],
                 "directory": str(personal.directory), "source": plan["checkout"]["head"],
                 "scope": plan["paths"], "window": plan["window"], "execution": "NOT_STARTED",
                 "runtime_qualification": "NOTRUN"}

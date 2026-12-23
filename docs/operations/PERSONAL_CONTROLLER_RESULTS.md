@@ -20,10 +20,10 @@ ordinal or produced an effect.
 Read `controller` for the compact invocation outcome and consult the factual
 fields below for the original subject. The summary contains the exit code,
 status, whether an approval is offered, the last actual stage or retained phase,
-an action when identified, and any blocker or next step. A null value means the
-command did not supply that information. On older output, use the same source
-fields directly when the summary is absent. Treat a result as read-only evidence
-unless the operator approved the exact effect through the documented command.
+an action when identified, and any blocker or next step. The operation that
+observed the outcome supplies the next decision. A null value means the command
+did not establish a next decision. Treat a result as read-only evidence unless
+the operator approved the exact effect through the documented command.
 
 | Question | Public evidence |
 | --- | --- |
@@ -42,10 +42,12 @@ or establish that its other applicable prerequisites are settled.
 After `apply` returns `ENROLLED`, the echoed setup approval is the consumed
 approval. `controller.proposal` is false. `REVIEW_RUN_PREVIEW` directs the
 controller to obtain the separate ordinary run preview. The same step applies
-to the new subject after `NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED`. When `check-ci`
-returns `NOT_REQUIRED`, `REVIEW_PRODUCT_PREVIEW` directs the controller to the
-separate Product REVIEW decision. These results establish their own boundaries
-and do not approve later operations.
+to the new subject after `NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED`. When `resume`
+returns a reviewed draft with settled publication and PR, follow its current
+observation decision. A reviewed source with no original publication can
+proceed to publication preview. A qualified current `check-ci` PASS or an
+applicable `NOT_REQUIRED` disposition can supply `REVIEW_PRODUCT_PREVIEW`.
+That step opens a separate Product REVIEW decision within its current checks.
 
 Use the full blocker code and action text, including a supported cause and
 phase if present. `WORK_CONTRACT_CHANGED` establishes a changed contract.

@@ -325,7 +325,8 @@ def apply(c, *, reviewed, authorized, seconds=None, github_ci=None):
                         and (seconds is None or seconds == current["expires_at"] - current["issued_at"])
                         and current["approval"] == reviewed,
                         "Continuation approval differs")
-                return {"status": "CONTINUATION_RETAINED", "expires_at": current["expires_at"], "execution": "NOT_STARTED"}
+                return {"status": "CONTINUATION_RETAINED", "expires_at": current["expires_at"], "execution": "NOT_STARTED",
+                    "next_decision": "REVIEW_EXECUTION_PREVIEW"}
         proposal = preview(c, seconds=seconds, github_ci=github_ci, approved=reviewed)
         require(proposal is not None, "Current authority needs only ordinary continuation")
         with c.memory.transaction():
@@ -340,7 +341,8 @@ def apply(c, *, reviewed, authorized, seconds=None, github_ci=None):
                 c.memory._owner(state)
             c.memory._checkpoint(head, state, tasks, _fence=fence)
         return {"status": "CONTINUATION_AUTHORIZED", "expires_at": proposal["result"]["grant"]["expires_at"],
-                "execution": "NOT_STARTED", "next": "Reconnect and use the existing advance preview/approval"}
+                "execution": "NOT_STARTED", "next_decision": "REVIEW_EXECUTION_PREVIEW",
+                "next": "Reconnect and use the existing advance preview/approval"}
 
 
 def _clock_proposal(c, *, seconds, github_ci, for_clock=False):
@@ -396,11 +398,12 @@ def _clock_apply(c, *, reviewed, seconds=None, github_ci=None, _lease=None):
                 "A different continuation decision is pending")
         if pending.get('choice', {}).get('operation') == 'advance':
             return {'status':'CONTINUATION_RETAINED', 'expires_at':current['expires_at'], 'execution':'NOT_STARTED',
+                'next_decision':'REVIEW_EXECUTION_PREVIEW',
                 'execution_preview':{'approval':'personal-advance:' + pending['decision']},
                 'next':'Resume the retained finite advance decision with its original choices'}
         view, token = execution_preview(c, pending.get("choice", {}).get("operation", "resume"), _lease=_lease)
         return {"status": "CONTINUATION_RETAINED", "expires_at": current["expires_at"], "execution": "NOT_STARTED",
-                "execution_preview": {"result": view, "approval": token}}
+                "next_decision": "REVIEW_EXECUTION_PREVIEW", "execution_preview": {"result": view, "approval": token}}
     observed, grant = _clock_proposal(c, seconds=seconds, github_ci=github_ci)
     require(decision_token(grant) == reviewed, "Continuation material changed; preview the new decision")
     choice = {"seconds": grant["expires_at"] - grant["issued_at"], "github_ci": grant["ci"]}
@@ -427,7 +430,8 @@ def _clock_apply(c, *, reviewed, seconds=None, github_ci=None, _lease=None):
         _park_refusal(c, reviewed[4:], choice)
         raise
     return {"status": "CONTINUATION_AUTHORIZED", "expires_at": current_grant["expires_at"],
-            "execution": "NOT_STARTED", "execution_preview": {"result": view, "approval": token},
+            "execution": "NOT_STARTED", "next_decision": "REVIEW_EXECUTION_PREVIEW",
+            "execution_preview": {"result": view, "approval": token},
             "next": "Approve the retained ordinary execution proposal; no execution is authorized by continuation consent alone"}
 
 

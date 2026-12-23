@@ -716,7 +716,8 @@ class PersonalReport(PersonalProduct):
                     and canonical["publications"].get(row["action"]) == publication
                     and self.c.record()["coordination"] is None):
                 return {"status": "REPORTED" if decision.kind == DecisionKind.ALLOW else "REPORT_PRESENT_GUARD_STOPPED",
-                    **evidence, "accounting": "ALREADY_RECONCILED", "runtime_qualification": "NOTRUN"}
+                    **evidence, "accounting": "ALREADY_RECONCILED", "runtime_qualification": "NOTRUN",
+                    "next_decision": "OBSERVE_TRACK_STATUS" if decision.kind == DecisionKind.ALLOW else None}
             # Only the selected native Issue identity; no original/dependency discovery.
             from .discovery_schema import contract_digest
             before = typed(Issue, row['before'])
@@ -735,6 +736,7 @@ class PersonalReport(PersonalProduct):
                 reached("effect.settled")
             return {"status": "REPORTED" if decision.kind == DecisionKind.ALLOW else "REPORT_PRESENT_GUARD_STOPPED",
                 **evidence, "runtime_qualification": "NOTRUN",
+                "next_decision": "OBSERVE_TRACK_STATUS" if decision.kind == DecisionKind.ALLOW else None,
                 "progress_guard": decision.kind, "accounting": "RECORDED" if measured is not None else "UNRESOLVED_TERMINAL",
                 "accounted_outcome": str(measured.outcome) if measured is not None else "UNKNOWN",
                 "accounted_risk": measured.risk if measured is not None else None}
@@ -746,6 +748,15 @@ class PersonalReport(PersonalProduct):
             "effect_evidence": {"delivery": "PRESENT", **_attempt_evidence(facts, receipt)},
             "native_evidence": {"source": source, "observed_at_utc": self._verified_at,
                 "native_updated_at": comment["updated_at"], "action": row["action"], "verification": "EXACT"}}
+
+    def _verified_accounting(self, row, action, subject):
+        """Read accounting of the original evidence already bound by _report_evidence."""
+        if action["status"] != "OBSERVED":
+            return self.effect_state(row, observed=subject)
+        if action["observation"]["status"] != "PRESENT":
+            return "UNKNOWN", None
+        return self.journal.effect_accounting(row["action"], self.guard, typed(Permit, row["reservation"]),
+            "personal:report:" + row["action"], observed=subject)
 
     @network_operation("product.report_status")
     def report_status(self):
@@ -763,7 +774,7 @@ class PersonalReport(PersonalProduct):
         if action["payload"] == {}:
             raise self.evidence_blocker("REPORT_ADMISSION_UNVERIFIED", subject, row["action"], execution["actions"])
         try:
-            accounting, decision = self.effect_state(row, observed=subject)
+            accounting, decision = self._verified_accounting(row, action, subject)
             facts = self.journal.effect_prior(row["action"], self.guard) if "effect" in action else None
         except (ADPError, OSError, KeyError, TypeError, ValueError) as error:
             raise self.evidence_blocker("REPORT_ACCOUNTING_UNVERIFIED", subject, row["action"],

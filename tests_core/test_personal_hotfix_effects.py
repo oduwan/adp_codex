@@ -12,7 +12,49 @@ from test_personal_hotfix_lifecycle import LifecycleCLI
 import test_lifecycle_consumers as consumers
 
 
+def assert_reviewed_steps(case, review, ci_status):
+    """The actual resume and CI results carry the next decisions at their own boundaries."""
+    command = case.command
+    seen = []
+
+    def observe(verb, *extra):
+        returned, code = command(verb, *extra)
+        controller = returned["controller"]
+        if verb == "resume" and returned["status"] == "LOCAL_DRAFT_CODE_REVIEWED":
+            result = returned["result"]
+            original = {e["operation"]: (e["settlement"], e["observation_status"])
+                for e in result["effects"] if e["operation"] in ("PUSH", "PR")}
+            case.assertEqual(original, {"PUSH": ("SETTLED", "PRESENT"), "PR": ("SETTLED", "PRESENT")})
+            case.assertEqual(len(case.f.all_pulls), 1)
+            case.assertEqual(result["permission"]["next_action"], "OBSERVE_CURRENT_ACTION_BOUNDARY")
+            case.assertEqual((code, controller["proposal"], controller["next_step"]),
+                (0, False, "OBSERVE_CURRENT_ACTION_BOUNDARY"))
+            seen.append(verb)
+        elif verb == "check-ci":
+            case.assertEqual((code, returned["status"], controller["proposal"], controller["next_step"]),
+                (0, ci_status, False, "REVIEW_PRODUCT_PREVIEW"))
+            if ci_status == "PASS":
+                case.assertEqual(controller["stage"], "CI")
+            seen.append(verb)
+        elif verb == "product-preview":
+            case.assertEqual((code, returned["status"], controller["proposal"]),
+                (0, "ADVANCE_PROPOSED", True))
+            seen.append(verb)
+        elif verb == "product-resume":
+            case.assertEqual((code, returned["status"], controller["next_step"]),
+                (0, "PRODUCT_REVIEWED", "ASSESS_EXACT_MERGE"))
+            seen.append(verb)
+        return returned, code
+
+    with patch.object(case, "command", observe):
+        review()
+    case.assertEqual(seen, ["resume", "check-ci", "product-preview", "product-resume"])
+
+
 class PersonalHotfixEffectTests(LifecycleCLI, unittest.TestCase):
+    def test_settled_resume_and_optional_ci_present_their_own_decisions(self):
+        assert_reviewed_steps(self, self.reviewed, "NOT_REQUIRED")
+
     def failed_slot(self,verb,approval,*,operation):
         proof=PersonalProduct.attempt_proof
         def refuse(owner,purpose,subject,payload):
@@ -178,7 +220,8 @@ class RequiredLifecycleTests(LifecycleCLI, unittest.TestCase):
         self.reopen()
 
     def test_required_ci_delegated_merge_delayed_current_window(self):
-        self.reviewed_required();f=self.f;f.all_pulls[0]['draft']=False
+        assert_reviewed_steps(self, self.reviewed_required, "PASS")
+        f=self.f;f.all_pulls[0]['draft']=False
         p=self.ok('merge-preview','--delegate-merge',status='MERGE_PROPOSED')
         workers=deepcopy(f.c.workers.records());f.now+=400;self.reopen()
         self.ok('merge','--reviewed',p['approval'],'--authorize-merge','--delegate-merge',

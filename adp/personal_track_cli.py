@@ -89,7 +89,8 @@ def dispatch(args, personal, *, transport=None, ci_transport=None, publication_t
     if accepted is not None and action in ("complete", "completion-preview"):
         if action == "complete":
             require(args.authorize_memory_write and args.confirm_project_acceptance, "Confirm the original completion")
-        return {"status": "ACCEPTED_COMPLETION", "result": {"identity": accepted["identity"],
+        return {"status": "ACCEPTED_COMPLETION", "next_decision": "REVIEW_ORIGINAL_REPORT",
+            "result": {"identity": accepted["identity"],
             "source": accepted["source"], "merge": accepted["merge"], "evidence": digest(accepted)}, "approval": None}
     f = None if action in ("next-preview", "next") else (PersonalReport(c, transport=publication_transport) if action.startswith("report") else PersonalProduct(c, transport=publication_transport))
     if action == "completion-preview":

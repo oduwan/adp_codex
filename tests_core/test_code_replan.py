@@ -375,6 +375,8 @@ class FiniteCodeReplanTests(finite.AdvanceFixture):
         with patch.object(self.c.guard, 'begin', side_effect=AssertionError('Never allocate another permit')):
             result = self.c.advance(selected, reviewed=proposal['approval'], authorized=True, transport=self.http)
         self.assertEqual(result['status'], 'LOCAL_DRAFT_CODE_REVIEWED')
+        self.assertIsNone(result['result'])
+        self.assertEqual(result['next_decision'], 'REVIEW_PUBLICATION_PREVIEW')
         self.assertEqual([stage['stage'] for stage in result['stages']], ['RUN'])
         self.assertEqual(len(self.requests), 4)
         self.assertEqual(self.requests[-1].id, child['request']['id'])

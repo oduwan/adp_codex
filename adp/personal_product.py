@@ -636,6 +636,8 @@ class PersonalProduct:
             "permission_to_continue": "NOT_GRANTED_BY_RESULT"}
         if blockers:
             result["status"] = blockers[0]["code"]
+        elif result["status"] == "PRODUCT_REVIEWED":
+            result["next_decision"] = "ASSESS_EXACT_MERGE"
         return result
 
     def review_status(self):
@@ -1030,7 +1032,8 @@ class PersonalProduct:
                 require(self.port._value("merge-base", facts["base_sha"], self.c.revision()) == facts["base_sha"],
                         "Native merge requires observed base ancestry; no fetch or rewrite")
                 if not self.merge_ready(item, facts):
-                    return {"status": "WAITING_HUMAN_APPROVAL", "reason": "PR_READINESS_OR_NATIVE_MERGEABILITY", "approval": None}
+                    return {"status": "WAITING_HUMAN_APPROVAL", "reason": "PR_READINESS_OR_NATIVE_MERGEABILITY",
+                        "next_decision": "WAIT_FOR_EXPLICIT_DECISION", "approval": None}
             view = {"operation": operation, "runtime_limits": self.service.limits.values(),
                 "setup": self.personal.intent["approval"], "repository": self.personal.plan["repository"],
                 "issue_id": self.personal.plan["issue_id"], "original_digest": self.personal.plan["original_digest"],
@@ -1057,7 +1060,9 @@ class PersonalProduct:
                 view.update(self.history_binding(capture=capture))
             binding = self.transport.credential_binding
             require(self.clock() < expires, "Proposal expired during observation")
-        return {"status": "WAITING_HUMAN_APPROVAL" if operation == "MERGE" and not delegate else operation + "_PROPOSED",
+        manual = operation == "MERGE" and not delegate
+        return {"status": "WAITING_HUMAN_APPROVAL" if manual else operation + "_PROPOSED",
+            "next_decision": "WAIT_FOR_EXPLICIT_DECISION" if manual else None,
             "result": view, "approval": self.token(view, binding,durable=durable), "binding": binding}
 
     @contextmanager
@@ -1276,6 +1281,7 @@ class PersonalProduct:
                 if self.c.recoverable():self.c.factual()
                 run['coordination'] = None;self.c.save(run,_factual=self.c.recoverable())
         return dict(status='NETWORK_ATTEMPT_STOPPED' if safe else 'NETWORK_UNRESOLVED',facts=facts,
+            next_decision='REVIEW_ORIGINAL_ATTEMPT_DISPOSITION' if safe else 'RECONCILE_ORIGINAL_EFFECT',
             attempt=facts['attempt'],product_acceptance='NOT_ACCEPTED',
             factual_settlement='RECORDED',
             operation_succeeded=False if facts['effect'] in ('NONE', 'ABSENT', 'REJECTED') else None)
@@ -1607,6 +1613,8 @@ class PersonalProduct:
         disposition = decision.kind
         return {"status": ("PR_PRESENT" if disposition == DecisionKind.ALLOW else "PR_PRESENT_GUARD_STOPPED") if v["operation"] == "PR" else
                 ("MERGED_DELEGATED_VERIFIED" if disposition == DecisionKind.ALLOW else "MERGE_PRESENT_GUARD_STOPPED"),
+            "next_decision": ("OBSERVE_PRODUCT_AND_CHECK_REQUIREMENTS" if v["operation"] == "PR"
+                else "REVIEW_PROJECT_ACCEPTANCE") if disposition == DecisionKind.ALLOW else None,
             "progress_guard": disposition,
             "pull": self.record()["pull"], "revision": observation.revision, "next_issue": "NOT_AUTHORIZED", "runtime_qualification": "NOTRUN",
             "product_acceptance": "NOT_ASSESSED", "accounting": "RECORDED" if measured is not None else "UNRESOLVED_TERMINAL",
@@ -1859,10 +1867,18 @@ class PersonalProduct:
                     return self.review_response(entry)
             if operation == 'CI' and entry['phase'] == 'SUBMITTED':
                 result = self.observe_ci(entry)  # Original facts; no new observation.
-                row = self.record()
+                observed = self.c.memory.observation()
+                row = self.record(_observed=observed)
                 retained = next(e for e in row['execution'] if e['approval'] == reviewed)
                 retained.update(phase='COMPLETE', result=result);self.save(row)
                 if retained['reservation'] is not None:self.c.allowed(retained['reservation']['requirement'])
+                if result["status"] == "NOT_REQUIRED" and result.get("verified_absence") is True:
+                    task = observed["tasks"][key(self.c.task_id)]
+                    applicable = (result.get("revision") == task["source_revision"]
+                        and result.get("policy") == retained["view"]["facts"]["policy"]["digest"]
+                        and 0 <= self.clock() - result.get("observed_at", -1000) <= 300)
+                    return {**result, "next_decision": (self.ci_next_decision(result) if applicable
+                        else "OBSERVE_CURRENT_ACTION_BOUNDARY")}
                 return result
             self.c.prepare_task_clock()
             self.predecessors()
@@ -1955,8 +1971,20 @@ class PersonalProduct:
         row = self.record()
         retained = next(r for r in row["execution"] if r["approval"] == reviewed)
         retained.update(phase="COMPLETE", result=result); self.save(row)
-        if operation == 'CI' and retained['reservation'] is not None:self.c.allowed(retained['reservation']['requirement'])
+        if operation == 'CI':
+            if retained['reservation'] is not None:
+                self.c.allowed(retained['reservation']['requirement'])
+            return {**result, "next_decision": self.ci_next_decision(result)}
+        if operation == "REVIEW" and result["status"] == "PRODUCT_REVIEWED":
+            return {**result, "next_decision": "ASSESS_EXACT_MERGE"}
         return result
+
+    @staticmethod
+    def ci_next_decision(result):
+        """Project the disposition of an applicable post-PR CI result."""
+        if result["status"] == "NOT_REQUIRED" or result["status"] == "PASS" and result.get("qualified") is True:
+            return "REVIEW_PRODUCT_PREVIEW"
+        return None
 
     def interrupt_unallocated_review(self, entry, reason='CONSENT_EXPIRED'):
         retained = self.record()['execution'][-1]
@@ -2649,6 +2677,8 @@ class PersonalProduct:
                         "MERGE_PRESENT_GUARD_STOPPED" if intent and guard_kind != DecisionKind.ALLOW else
                         "MERGED_DELEGATED_VERIFIED" if intent else "MERGED_EXTERNALLY_VERIFIED" if qualified else "EXTERNAL_MERGE_OBSERVED_UNQUALIFIED",
                     "qualification": "ORIGINAL_EFFECT_ACCOUNTING_ONLY" if intent else "CURRENT_BOUND_RECEIPTS" if qualified else "UNKNOWN",
+                    "next_decision": "REVIEW_PROJECT_ACCEPTANCE" if not unresolved and (
+                        guard_kind == DecisionKind.ALLOW if intent else qualified) else None,
                     "accounting": "PENDING" if unresolved else "RECORDED", "progress_guard": guard_kind, "product_acceptance": "NOT_ASSESSED",
                     "attribution": "UNKNOWN" if unresolved else "RECORDED_DELEGATED_EFFECT" if intent else "EXTERNAL_EFFECT",
                     "actor": "github-user:" + str(actor), "physical_human_identity": "NOT_ASSERTED", "revision": observed.revision,
@@ -2661,6 +2691,7 @@ class PersonalProduct:
             status = state if accounting == "RECORDED" and decision == DecisionKind.ALLOW else (
                 "PR_PRESENT_GUARD_STOPPED" if accounting == "UNRESOLVED_TERMINAL" or accounting == "RECORDED" else "PRODUCT_EFFECT_UNCERTAIN")
             return {"status": status, "native_state": state, "pull": row["pull"], "revision": self.c.revision(),
+                "next_decision": "WAIT_FOR_EXPLICIT_DECISION" if status == "WAITING_HUMAN_APPROVAL" else None,
                 "external_observation": "PRESENT", "canonical_status": action["status"] if action else "NOT_SUBMITTED",
                 "accounting": accounting, "progress_guard": decision, "subsequent_operations": "NOT_AUTHORIZED", "product_acceptance": "NOT_ASSESSED",
                 "ci": "NOT_REQUIRED" if not github_ci_required(self.personal.plan) else row["gates"][-1]["status"] if row["gates"] else "NOTRUN", "merge": "MANUAL",
