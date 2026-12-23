@@ -41,6 +41,8 @@ class AdmissionFixture(TrackFixture):
         class Prerequisite:
             def reviews(self, snapshots):
                 native = snapshots[0]
+                if len(native.issues) == 1 and native.issues[0].number == 2:
+                    return ()
                 dependency = next(i for i in native.issues if i.number == 1)
                 review = ReadinessReview(dependency.identity, 'Original prerequisite delivered',
                     ('Native prerequisite acceptance',), ('project:independent-policy',),
@@ -77,7 +79,7 @@ class AdmissionFixture(TrackFixture):
             prospective_results(self)
         self.c.initialize_run()
         if prospective: self.c.open_task_clock()
-        full = self.c.context('original', _worker={'context': {'prompt_version': 8}})
+        full = dict(self.c.context('original'), prompt_version=8)
         worker = self.c.workers.execute('original', full, self.a)
         row = self.c.record()
         row.update(original_review=worker['request']['id'], phase='FEATURE')
