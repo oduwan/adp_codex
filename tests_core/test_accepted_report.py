@@ -34,9 +34,12 @@ from test_personal_hotfix_lifecycle import LifecycleCLI
 @contextmanager
 def withheld(path):
     held = path.with_suffix('.f4-held')
+    original = path.read_bytes()
     path.rename(held)
     try:
         yield
+        if path.exists() or held.read_bytes() != original:
+            raise AssertionError(f'Withheld evidence changed: {path.name}')
     finally:
         held.rename(path)
 
@@ -99,6 +102,8 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.assertFalse((f.personal.state / 'report.json').exists())
 
         with withheld(link):
+            other_task = 'personal:' + digest({'other': f.c.task_id})
+            self.assertFalse(PersonalReport.has_terminal_evidence(f.personal, task_id=other_task))
             for command in (self.command, personal):
                 self.assert_terminal_refusal_without_work(command, ('status', resume), ('status', duration),
                     ('resume', answer(ordinary['approval'])), ('report-status', ()), ('report-preview', ()),
@@ -121,6 +126,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.reopen()
         renewed = self.ok('resume', *answer(renewal['approval']), status='CONTINUATION_AUTHORIZED')
         recovered = self.ok('resume', *answer(renewed['result']['execution_preview']['approval']), status='REPORT_PROPOSED')
+        self.assertEqual(recovered['approval'], original_report['approval'])
         self.assertEqual(recovered['result']['completion'], completion)
         self.assertEqual(recovered['result']['body'], original_report['result']['body'])
         self.reopen()
