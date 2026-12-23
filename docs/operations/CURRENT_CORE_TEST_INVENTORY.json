@@ -1,4 +1,5 @@
 [
+  "test_accepted_report.AcceptedReportTests.test_bound_terminal_resume_keeps_its_decision_when_track_link_is_missing",
   "test_accepted_report.AcceptedReportTests.test_delayed_report_answer_checks_exact_expiry_at_transport_write",
   "test_accepted_report.AcceptedReportTests.test_exhausted_allowance_retains_factual_failure_without_new_admission",
   "test_accepted_report.AcceptedReportTests.test_expired_short_window_refuses_both_cli_routes_without_report_action",

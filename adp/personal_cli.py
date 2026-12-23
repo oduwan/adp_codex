@@ -172,7 +172,7 @@ def advance_dispatch(args, personal, *, transport, ci_transport, runtime, clock,
     from .personal_product_review import ProductCoordinator
     from .personal_report import PersonalReport
     reporting = (args.stop_after == 'REPORT' and 'REPORT' in args.allow_operation
-        and (personal.state / 'track-link.json').exists() and PersonalReport.completion_path(personal).exists())
+        and PersonalReport.has_terminal_evidence(personal))
     c = ProductCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock, _track=not reporting)
     if (args.stop_after == "NEXT" and "NEXT" in args.allow_operation
             and c.track is not None and c.track.next_record() is None):

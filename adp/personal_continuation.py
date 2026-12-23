@@ -162,7 +162,7 @@ def _subject(c, *, _fence=True, _clock=False):
     guards = observed["state"]["progress_guard"]["requirements"]
     require(all(g["active"] is None and (g["campaign"] is None or g["campaign"]["stopped"] is not None
                 or None not in g["campaign"]["results"]) for g in guards.values()), "Reconcile active reservations first")
-    report = c.resume_report()
+    report = c.resume_report(_observed=observed)
     if report is not None:
         require(not (c.personal.state / "next-intent.json").exists(),
                 "Retained successor transition must reconcile before continuation")

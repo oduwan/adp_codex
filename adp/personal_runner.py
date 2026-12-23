@@ -2320,18 +2320,18 @@ class PersonalCoordinator:
             and row['coordination'] is not None and row['coordination']['label'].startswith('checks:')
             and row['coordination']['check_state'] in ('SUBMITTED','RETURNED'))
 
-    def resume_report(self, *, transport=None):
+    def resume_report(self, *, transport=None, _observed=None):
         """Select the REPORT owner from retained terminal evidence."""
         from .personal_report import PersonalReport
         product = getattr(self, "product", None)
         if isinstance(product, PersonalReport):
+            if not self.episode:
+                product.completion_path(self.personal)
             return product
-        if self.episode or not (self.personal.state / "track-link.json").exists():
+        if self.episode:
             return None
-        observed = self.memory.observation()
-        if (PersonalReport.has_terminal_evidence(self.personal)
-                or any(a["operation"] == "REPORT" and a["task_key"] == key(self.task_id)
-                       for a in observed["state"]["execution"]["actions"].values())):
+        observed = self.memory.observation() if _observed is None else _observed
+        if PersonalReport.has_terminal_evidence(self.personal, _observed=observed, task_id=self.task_id):
             return PersonalReport(self, transport=transport if transport is not None
                 else product.transport if product is not None else None)
         return None

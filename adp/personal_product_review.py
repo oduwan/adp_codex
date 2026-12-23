@@ -290,9 +290,9 @@ class ProductCoordinator(PersonalCoordinator):
 
     def _accepted_report(self, choices, transport):
         from .personal_report import PersonalReport
-        if choices.stop_after == 'REPORT' and 'REPORT' in choices.operations and (self.personal.state / 'track-link.json').exists():
-            if PersonalReport.completion_path(self.personal).exists():
-                return PersonalReport(self, transport=transport)
+        if (choices.stop_after == 'REPORT' and 'REPORT' in choices.operations
+                and PersonalReport.has_terminal_evidence(self.personal, task_id=self.task_id)):
+            return PersonalReport(self, transport=transport)
         return None
 
     def _accepted_completion(self, choices):

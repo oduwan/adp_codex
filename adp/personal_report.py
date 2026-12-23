@@ -102,17 +102,37 @@ class PersonalReport(PersonalProduct):
 
     @staticmethod
     def completion_path(personal):
-        link = read_private(personal.state / 'track-link.json')
+        link = read_private(personal.state / 'track-link.json', optional=True)
+        if link is None:
+            raise PersonalBlocked("ACCEPTED_COMPLETION_UNVERIFIED",
+                "Restore the original Track link for this task before verifying COMPLETE for REPORT.")
         causal_require(link['identity'] == personal.intent['original']['identity']
             and link['setup'] == personal.intent['approval'] and link['directory'] == str(personal.directory),
             'Original REPORT task identity changed', invariant="HISTORY_IDENTITY")
         return Path(link['root']) / 'accepted' / (digest(typed(Identity, link['identity'])) + '.json')
 
     @classmethod
-    def has_terminal_evidence(cls, personal):
-        return ((personal.state / "track-link.json").exists()
-            and (cls.completion_path(personal).exists() or (personal.state / "report.json").exists()
-                 or "completion" in (personal.grant or {}).get("subject", {})))
+    def has_terminal_evidence(cls, personal, *, _observed=None, task_id=None):
+        """Select REPORT or refuse its missing locator before selecting earlier work."""
+        linked = (personal.state / "track-link.json").exists()
+        if linked and cls.completion_path(personal).exists():
+            return True
+        terminal = ((personal.state / "report.json").exists()
+                    or "completion" in (personal.grant or {}).get("subject", {}))
+        if not terminal and personal.intent.get("phase") == "ENROLLED":
+            observed = personal.memory().observation() if _observed is None else _observed
+            execution = observed.get("state", {}).get("execution", {})
+            if task_id is None:
+                task_id = (personal.task_id if personal.intent["kind"] == "ACCOUNTING_EPISODE" else
+                    "personal:" + digest({"repository": personal.repository_id, "issue": personal.plan["issue_id"]}))
+            grant = execution.get("personal_grant") or {}
+            task_key = key(task_id)
+            terminal = (grant.get("task") == task_id and "completion" in grant.get("subject", {})
+                or any(action["task_key"] == task_key and action["operation"] == "REPORT"
+                       for action in execution.get("actions", {}).values()))
+        if terminal and not linked:
+            cls.completion_path(personal)
+        return terminal
 
     def accepted_result(self):
         """COMPLETE is terminal authority; reporting reads, never requalifies it."""
@@ -231,6 +251,8 @@ class PersonalReport(PersonalProduct):
     def _report_evidence(self, *, _observed=None):
         observed = self.c.memory.observation() if _observed is None else _observed
         require(observed["health"] == "SYNCED", "Original REPORT journal is unavailable")
+        if not (self.personal.state / "track-link.json").exists():
+            self.has_terminal_evidence(self.personal, _observed=observed, task_id=self.c.task_id)
         logical, actions = canonical_report_actions(observed, self.personal.repository_id, self.c.task_id)
         if not actions and any(a["task_key"] == key(self.c.task_id) and a["operation"] == "REPORT"
                 for a in observed["state"]["execution"]["actions"].values()):
