@@ -44,10 +44,14 @@ Refs #1
 ## Draft PR, review and acceptance
 
 1. Open **one Draft PR** against `main` linked to the issue. Use the repository PR template; include purpose, exact HEAD, changed files, testing and known limitations. A Draft PR may contain intermediate scoped commits without claiming acceptance.
-2. Run relevant focused tests plus directly affected regressions, and the required scaffold checks. Record actual PASS/FAIL/ERROR/SKIP/NOTRUN rather than treating exclusions as success.
+2. Before each local run, explain which behavior, callers and failure cases the change affects. Run focused tests, direct regressions and the required scaffold checks on Python 3.11 and 3.12. Reuse applicable evidence. Expand the selection when risks remain uncovered and explain when the full suite is needed. Record PASS/FAIL/ERROR/SKIP/NOTRUN separately.
 3. Request **independent** review of the final exact PR HEAD, including scope, safety, accepted requirements and evidence. The author cannot be the approving reviewer. Any commit after approval invalidates it.
 4. After tests and review pass, leave the PR for separately authorized merge. Neither a green CI run, an issue description, nor a completed Codex response grants permission to merge or deploy.
 5. Keep GitHub progress **product-focused**. Internal harness corrections, worker handoffs, Progress Guard records and diagnostic chatter stay local; the Conductor may publish one concise meaningful product summary per completed iteration.
+
+## Milestone acceptance
+
+Reserve GitHub Actions for milestone acceptance. In **Actions → Current D2 core controls → Run workflow**, select the agreed candidate branch. Verify the run's commit and tree against the candidate and record both Python results. Pull requests and pushes to `main` do not start this workflow.
 
 ## Conflict resolution
 
