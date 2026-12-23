@@ -470,7 +470,7 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
     request_allowance(seconds)
     require(role in ("http", "credential"), "Unsupported supervised request role")
     deadline = time.monotonic() + seconds
-    from .runtime_limits import current_budget, current_request, stamp_request_time
+    from .runtime_limits import authorize_http_launch, current_budget, current_request, stamp_request_time
     budget, request = current_budget(), current_request()
     if budget is not None:deadline = min(deadline, budget.end)
     if budget is not None and request is not None and request.get('deadline_seconds') is not None:
@@ -504,11 +504,13 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
                 launch_environment = {**launch_environment, "ADP_HTTP_OBSERVATION": "1"}
             try:
                 with launch_mask():
+                    if role == 'http':
+                        authorize_http_launch()
                     process = subprocess.Popen(argv, stdin=subprocess.PIPE,
                         stdout=subprocess.DEVNULL if native is not None and role == 'http' else subprocess.PIPE,
                         stderr=subprocess.DEVNULL, env=launch_environment, start_new_session=True)
                     observation_stage(role + ".supervisor_process_started")
-            except OSError:
+            except (OSError, AuthorizationPredicate):
                 if native is not None and process is None:
                     from .schema import encode
                     from .storage import atomic
@@ -572,7 +574,7 @@ def supervised_output(payload: bytes, seconds: float, *, child="network_http_chi
         except UnconfirmedValidation:
             reached(role + ".stop_unconfirmed", reason="TRANSPORT_STOP_UNCONFIRMED")
             raise
-        except NetworkTransportError:
+        except (NetworkTransportError, AuthorizationPredicate):
             raise
         except (ADPError, ValueError, TypeError, OSError):
             if process is not None:

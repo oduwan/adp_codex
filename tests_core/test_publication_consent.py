@@ -37,7 +37,7 @@ class PublicationConsentTests(unittest.TestCase):
         self.assertIsNotNone(result['approval'],result)
         return result
 
-    def current_authority(self):
+    def current_authority(self, *, publication_approval=None):
         f = self.f
         proposal, code = self.command('status','--for-operation','resume','--seconds','3600')
         self.assertEqual((code,proposal['status']),(0,'CONTINUATION_PROPOSED'),proposal)
@@ -46,6 +46,14 @@ class PublicationConsentTests(unittest.TestCase):
         ordinary = consent['result']['execution_preview']['approval']
         blocked, code = self.command('publication-preview')
         self.assertEqual(code,4,blocked); self.assertIsNone(blocked['approval'])  # Consume the parked response first.
+        if publication_approval is not None:
+            pending = deepcopy(f.clock())
+            self.assertEqual(pending['waiting']['choice']['operation'], 'resume')
+            refused, code = f.invoke(publication_approval)
+            self.assertEqual((code,refused['status']),(4,'BLOCKED'),refused)
+            self.assertEqual(f.clock(),pending)
+            self.assertFalse(f.http.server.mutations)
+            self.assertFalse(f.c.memory.observation()['state']['execution']['actions'])
         resumed, code = self.command('resume','--reviewed',ordinary,'--authorize-execution')
         self.assertEqual((code,resumed['status']),(0,'LOCAL_DRAFT_CODE_REVIEWED'),resumed)
         f.reopen(); f.c.live()
@@ -134,8 +142,10 @@ class PublicationConsentTests(unittest.TestCase):
         self.assertIsNone(f.clock()['open'])
 
     def test_same_publication_answer_survives_expired_enclosing_authority(self):
+        """An exact delayed PUSH uses its own permit after ordinary consent settles."""
         f=self.f; f.ready(); proposal=self.proposal()
         workers=deepcopy(f.c.workers.records()); sha=f.c.revision(); parked=deepcopy(f.clock())
+        tree=value(f.personal.feature,'rev-parse','HEAD^{tree}')
         self.assertIsNone(parked['open'])
         f.now+=10000; f.reopen()
         self.assertEqual(f.clock(),parked)
@@ -144,23 +154,38 @@ class PublicationConsentTests(unittest.TestCase):
             self.assertEqual((code,refused['status']),(4,'BLOCKED'),refused)
             self.assertFalse(f.http.server.mutations)
             self.assertFalse(f.c.memory.observation()['state']['execution']['actions'])
-            self.current_authority()
+            self.current_authority(publication_approval=proposal['approval'])
             self.assertEqual(self.proposal()['approval'],proposal['approval'])
-            consent=f.personal.grant['approval']
-            f.now+=10000  # Also expire the renewed enclosing machine grant.
-            refused,code=f.invoke(proposal['approval'])
-            self.assertEqual((code,refused['status']),(4,'BLOCKED'),refused)
-            ordinary,code=self.command('status','--for-operation','resume')
-            self.assertEqual((code,ordinary['status']),(0,'PREVIEW'),ordinary)
-            resumed,code=self.command('resume','--reviewed',ordinary['approval'],'--authorize-execution')
-            self.assertEqual((code,resumed['status']),(0,'LOCAL_DRAFT_CODE_REVIEWED'),resumed)
-            f.reopen(); self.assertEqual(f.personal.grant['approval'],consent)
-            self.assertEqual(self.proposal()['approval'],proposal['approval'])
-            published,code=f.invoke(proposal['approval'])
+            grant=deepcopy(f.personal.grant)
+            self.assertTrue(grant['approval'].startswith('pc2.'))
+            f.now+=10000  # The same answer can now obtain its operation's finite window.
+            self.assertGreater(f.now,grant['expires_at'])
+            f.reopen(); before=deepcopy(f.clock())
+            self.assertIsNone(before['waiting'])
+            at=[int(time.monotonic())+1]; proposed=PersonalPublication.proposed
+
+            def prepare(owner, *args, **kwargs):
+                self.assertIsNotNone(f.clock()['open'])
+                at[0]+=2
+                return proposed(owner, *args, **kwargs)
+
+            # Model two seconds of preparation independently of fixture host load.
+            with patch('time.monotonic',side_effect=lambda:at[0]), patch.object(PersonalPublication,'proposed',prepare):
+                published,code=f.invoke(proposal['approval'])
         self.assertEqual((code,published['status']),(0,'PUBLISHED_UNACCEPTED'),published)
-        f.reopen(); self.assertEqual(f.c.workers.records(),workers); self.assertEqual(f.c.revision(),sha)
-        self.assertEqual(f.clock()['allowance_ms'],parked['allowance_ms'])
-        self.assertLess(f.clock()['charged_ms'],parked['allowance_ms'])
+        pub=f.reopen(); self.assertEqual(f.c.workers.records(),workers); self.assertEqual(f.c.revision(),sha)
+        self.assertEqual(value(f.personal.feature,'rev-parse','HEAD^{tree}'),tree)
+        self.assertEqual(f.personal.grant,grant)
+        row=pub.record()
+        self.assertEqual((row['approval'],row['view']['issued_at']),(proposal['approval'],f.now))
+        self.assertLessEqual(row['view']['expires_at']-f.now,300)
+        action=pub.journal.effect_row(row['action_id'])
+        self.assertLessEqual(action['effect']['clock']['limit_ms'],pub.service.limits.operation_timeout_seconds*1000)
+        clock=f.clock()
+        self.assertEqual(clock['allowance_ms'],parked['allowance_ms'])
+        self.assertEqual(clock['charged_ms'],before['charged_ms']+2000)
+        self.assertLess(clock['charged_ms'],parked['allowance_ms'])
+        self.assertIsNone(clock['open'])
         self.assertEqual(sum(kind=='ref' for kind,_ in f.http.server.mutations),1)
 
     def test_expired_authority_recovers_only_authentic_undeclared_successor(self):

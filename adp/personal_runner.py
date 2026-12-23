@@ -158,6 +158,7 @@ class PersonalCoordinator:
         self.workers = PersonalWorkers(self)
         self.path = personal.state / "run.json"
         self.track = None
+        self.operation_preparation = None
         if _track and (personal.state / "track-link.json").exists():
             from .personal_track import PersonalTrack
             self.track = PersonalTrack(self)
@@ -186,10 +187,11 @@ class PersonalCoordinator:
                         "directory": str(self.personal.directory), "approval": self.personal.intent["approval"]},
                     "Personal consent changed or expired", phase="ADMISSION", invariant="PRIVATE_INTENT")
             now = self.clock()  # Original late time predicate, after authentic operands.
-            causal_require(p["window"]["issued_at"] <= now < p["window"]["expires_at"], "Personal consent changed or expired",
-                    reason="CONSENT_EXPIRED" if now >= p["window"]["expires_at"] else "AUTHORIZATION_UNVERIFIED",
+            window = self.execution_window()
+            causal_require(window["issued_at"] <= now < window["expires_at"], "Personal consent changed or expired",
+                    reason="CONSENT_EXPIRED" if now >= window["expires_at"] else "AUTHORIZATION_UNVERIFIED",
                     phase="ADMISSION", clock="CONSENT_UTC", invariant="CONSENT_VALIDITY",
-                    expires_at_utc=p["window"]["expires_at"])
+                    expires_at_utc=window["expires_at"])
         observed = self.memory.observation()
         if not self.episode:
             require(observed["state"]["execution"].get("personal_grant") == self.personal.grant,
@@ -247,14 +249,17 @@ class PersonalCoordinator:
     def recoverable_local(self):
         return self.recoverable() and self.personal.plan['execution_semantics']['version'] in (2, 3)
 
-    def open_task_clock(self):
-        """One original cumulative interval, reused across nested owners."""
+    def admit_task_clock(self):
         require(self.recoverable(), "Explicit prospective active-task contract required")
         task = self.memory.observation()["tasks"][key(self.task_id)]
         if "execution_clock" not in task:
             operands = {"allowance_ms": self.personal.plan["execution_semantics"]["task_ms"]}
             self.guard.task_clock(self.task_id, "admit", operands, self.authority.task_clock("admit", operands))
-        clock = self.memory.observation()["tasks"][key(self.task_id)]["execution_clock"]
+        return self.memory.observation()["tasks"][key(self.task_id)]["execution_clock"]
+
+    def open_task_clock(self):
+        """One original cumulative interval, reused across nested owners."""
+        clock = self.admit_task_clock()
         require(clock["waiting"] is None, "Resume the exact pending material decision before active work")
         from .runtime_limits import clock_domain
         if clock["open"] is not None and clock["open"]["domain"] != clock_domain():
@@ -371,7 +376,43 @@ class PersonalCoordinator:
 
     def seconds_left(self):
         self.live()
-        return self.personal.plan["window"]["expires_at"] - self.clock()
+        return self.execution_window()["expires_at"] - self.clock()
+
+    def renewable_operation(self):
+        grant = self.personal.grant
+        return self.recoverable() and grant is not None and grant["approval"].startswith("pc2.")
+
+    def operation_expiry(self, now, *, durable):
+        original = self.personal.plan["window"]
+        if durable and self.renewable_operation() and now >= original["expires_at"]:
+            return now + min(300, original["expires_at"] - original["issued_at"])
+        return min(now + 300, original["expires_at"])
+
+    @contextmanager
+    def operation_validation(self, window, *, after_expiry):
+        if not after_expiry:
+            yield
+            return
+        self.factual()
+        require(self.renewable_operation() and self.operation_preparation is None,
+                "Current bounded operation preparation requires original prospective authority")
+        self.operation_preparation = window
+        try:
+            yield
+        finally:
+            self.operation_preparation = None
+
+    def execution_window(self):
+        if self.operation_preparation is not None:
+            return self.operation_preparation
+        enclosing = self.personal.plan["window"]
+        if self.renewable_operation():
+            for owner in (getattr(self, "product", None), getattr(self, "publication", None)):
+                admitted = getattr(owner, "admitted_window", None)
+                if (admitted is not None and (window := admitted()) is not None
+                        and window["issued_at"] >= enclosing["expires_at"]):
+                    return window
+        return enclosing
 
     def record(self):
         row = read_private(self.path, optional=True)
@@ -841,7 +882,8 @@ class PersonalCoordinator:
             context["index_digest"] = index_digest(root)
         if purpose == "original" and self.track is not None:
             from .personal_track_preparation import semantic_bundle
-            context["track_preparation"] = semantic_bundle(self.track, _plan=plan)
+            observed_at = _worker['context']['track_preparation']['snapshot']['observed_at'] if _worker is not None else None
+            context["track_preparation"] = semantic_bundle(self.track, _plan=plan, _scope_observed_at=observed_at)
         if purpose == "code" and _worker is not None and _worker["purpose"] == "code" and "code_replan" in _worker["context"]:
             context["code_replan"] = deepcopy(_worker["context"]["code_replan"])
         if self.episode:
@@ -1709,7 +1751,8 @@ class PersonalCoordinator:
         records = self.workers.records()
         require(self.workers.mapped(records, task), 'Unmapped original assignment cannot be quiescent')
         for worker in records:
-            require(self.workers.settled(worker, _observed=observed, _historical=_historical),
+            require(worker['phase'] == 'SEED' and self.workers.quiescent_seed(worker)
+                    or self.workers.settled(worker, _observed=observed, _historical=_historical),
                     'Reconcile original Worker first')
             if worker['phase'] == 'ACCOUNTED':self.workers.actual(worker, **({'_historical':True} if _historical else {'accounted':True}))
             if _historical and worker['phase'] == 'ACCOUNTED':
@@ -1921,6 +1964,24 @@ class PersonalCoordinator:
         row["phase"] = "DEVELOP"
         self.save(row)
 
+    def scope_context(self):
+        """Use the original logical SCOPE after a proved nonlaunch of the selected task."""
+        predecessor = None
+        if self.recoverable() and self.track is not None and self.track.link['parent'] is not None:
+            original = data(getattr(self, 'admission_issue', self.contract_issue()))
+            revision = self.revision()
+            lineage = [w for w in self.workers.records() if w['purpose'] == 'original'
+                and w['request']['revision'] == revision and w['context']['original'] == original]
+            tail = self.workers.physical_tail(lineage)
+            if tail is not None and tail['phase'] == 'SETTLED' and self.workers.settled_attempt(tail)['dispatch'] == 'NOT_DISPATCHED':
+                predecessor = tail
+        if predecessor is None:
+            return self.context('original')
+        context = self.context('original', _worker=predecessor)
+        require(context == predecessor['context'],
+                'Current SCOPE material differs from the original nonlaunch')
+        return context
+
     def _run(self, *, _work=None, replan_code=None, resolve_development=None):
         require(self.record() is None or "disposition" not in self.record(), "The owning attempt is explicitly cancelled/superseded; no new dispatch")
         self.workers.fence()
@@ -1953,7 +2014,7 @@ class PersonalCoordinator:
         if self.recoverable():self.open_task_clock()
         scope_admission = row["phase"] == "SCOPE"
         if scope_admission:
-            review = self.workers.execute("original", self.context("original"), Path(self.personal.plan["checkout"]["path"]))
+            review = self.workers.execute("original", self.scope_context(), Path(self.personal.plan["checkout"]["path"]))
             self.workers.actual(review, approval=True, accounted=True)
             row = self.record()
             row.update(original_review=review["request"]["id"], phase=("CODE" if row["developer"] is not None else "DEVELOP")
@@ -2242,9 +2303,13 @@ class PersonalCoordinator:
             and row['coordination'] is not None and row['coordination']['label'].startswith('checks:')
             and row['coordination']['check_state'] in ('SUBMITTED','RETURNED'))
 
-    def invocation(self, operation="run", *, replan_code=None, resolve_development=None, _decision=None):
+    def invocation(self, operation="run", *, replan_code=None, resolve_development=None, _decision=None, _initial=None):
         require(operation in ("run", "resume", "handoff", "cancel", "supersede"), "Unsupported personal invocation")
-        if _decision is not None:
+        if _initial is not None:
+            require(operation == "run" and _decision is None and not replan_code and not resolve_development,
+                    "Initial NEXT-backed approval belongs to RUN")
+            state, row, workers = _initial
+        elif _decision is not None:
             require(self.recoverable() and operation in ("run", "resume") and _decision.startswith("pc2."),
                     "Durable invocation requires the original prospective consent")
             self.factual()  # Material observation, never an expired dispatch grant.
@@ -2256,13 +2321,13 @@ class PersonalCoordinator:
             self.factual()  # Original observation settlement, no new query/dispatch.
         else:
             self.local()  # Descriptive consent; _run admits remotely under the lease.
-        row = self.record()
-        state = self.memory.observation()
+        if _initial is None:
+            row, state, workers = self.record(), self.memory.observation(), self.workers.records()
         root = self.personal.feature if self.personal.feature.exists() else Path(self.personal.plan["checkout"]["path"])
         view = {"mode": "PERSONAL", "operation": operation, "approval": self.personal.intent["approval"],
             "development_protocol": 2,
             "checkpoint": state["checkpoint"], "generation": state["state"]["generation"],
-            "journal": digest(row), "worker_inventory": digest(self.workers.records()),
+            "journal": digest(row), "worker_inventory": digest(workers),
             "workspace": str(self.personal.feature), "revision": self.revision(),
             "maximum_tasks": 1, "maximum_rounds": 1, "maximum_parallel": 1,
             "actual_checkout": {"ref": value(root, "symbolic-ref", "HEAD"), "sha": value(root, "rev-parse", "HEAD"),
@@ -2405,8 +2470,9 @@ class PersonalCoordinator:
     def run(self, *, reviewed, authorized, operation="run", _lease=None, _work=None, replan_code=None, resolve_development=None):
         try:
             require(authorized, "Separately approve the exact finite personal invocation")
-            _, initial_token = self.invocation(operation, replan_code=replan_code, resolve_development=resolve_development)
-            require(reviewed == initial_token, "Personal invocation changed; review it again without renewing the enrollment")
+            if _lease is None:
+                _, initial_token = self.invocation(operation, replan_code=replan_code, resolve_development=resolve_development)
+                require(reviewed == initial_token, "Personal invocation changed; review it again without renewing the enrollment")
             with invocation_lock(self.memory.control, lease=_lease, memory=self.memory) as lease, \
                     self.task_clock_boundary(lease, nested=_lease is not None or operation not in ("run", "resume")):
                 _, token = self.invocation(operation, replan_code=replan_code, resolve_development=resolve_development)

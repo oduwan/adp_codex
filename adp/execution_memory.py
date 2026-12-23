@@ -485,9 +485,9 @@ class ExecutionJournal:
             if assignment['status'] != desired:
                 assignment['status']=desired;self.memory._checkpoint(head,state,tasks)
 
-    def reserve_effect(self, identifier, guard, proof, *, clock=True, admit=True):
+    def reserve_effect(self, identifier, guard, proof, *, clock=True, admit=True, _allocation_fence=None):
         try:
-            permit=self._reserve_effect(identifier,guard,proof,clock=clock,admit=admit)
+            permit=self._reserve_effect(identifier,guard,proof,clock=clock,admit=admit, _allocation_fence=_allocation_fence)
         except ADPError:
             row=self.effect_row(identifier)
             if 'task_key' in row and row['effect']['permit'] is None:
@@ -513,7 +513,7 @@ class ExecutionJournal:
             self.ticket_assignment(identifier,pending=True)
         return permit
 
-    def _reserve_effect(self, identifier, guard, proof, *, clock=True, admit=True):
+    def _reserve_effect(self, identifier, guard, proof, *, clock=True, admit=True, _allocation_fence=None):
         """Recover original admission gaps; a cold call never dispatches that attempt."""
         from .discovery_schema import typed
         from .guard_types import Action, Permit, data
@@ -530,11 +530,11 @@ class ExecutionJournal:
                 if effect['predecessor'] is None:
                     subject = guard.logical_stage_subject(task_id, rid, effect['logical_step'], action)
                     guard.begin(task_id, rid, action, logical_step=effect['logical_step'],
-                        stage_evidence=proof('logical-stage', subject, {'action_id':identifier}))
+                        stage_evidence=proof('logical-stage', subject, {'action_id':identifier}), _allocation_fence=_allocation_fence)
                 else:
                     subject = guard.successor_subject(task_id, rid, effect['predecessor'], action)
                     guard.successor(task_id, rid, effect['predecessor'], action,
-                        proof('successor', subject, {'action_id':identifier}))
+                        proof('successor', subject, {'action_id':identifier}), _allocation_fence=_allocation_fence)
                 state, task, item = guard._snapshot(task_id, rid)
             active = item['active']
             require(active is not None and active.get('lineage', {}).get('logical_step') == effect['logical_step']

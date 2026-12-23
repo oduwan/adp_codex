@@ -10,6 +10,13 @@ loop, cancellation or retry to resolve either case.
 
 ## Reading the result
 
+When available, `runtime_diagnostics.permit_checks` gives the last sample at each
+reached allocation, dispatch, launch or write boundary. The signed
+`remaining_seconds` reaches zero at exact expiry. `age_seconds` measures from
+technical permit issuance. Both values use UTC. Read the corresponding
+attempt, stop and task charge to determine whether a refusal consumed an
+ordinal or produced an effect.
+
 Read `controller` for the compact invocation outcome and consult the factual
 fields below for the original subject. The summary contains the exit code,
 status, whether an approval is offered, the last actual stage or retained phase,

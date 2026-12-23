@@ -3,7 +3,7 @@
 No live model, target, pilot, installation or authority is exercised here.
 """
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 import hashlib
 import json
@@ -403,6 +403,219 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
 
     def test_composed_review_time_exhaustion_preserves_attempt_for_explicit_recovery(self):
         self.recover_first_review(expire_recovery=False)
+
+    def test_fresh_composed_review_expiry_precedes_seed_allocation(self):
+        """Exact REVIEW expiry while the outer grant is live allocates no Worker."""
+        self.fresh_review_expiry(reassess=False, after_preparation=False)
+
+    def test_fresh_composed_review_expiry_settles_after_native_preparation(self):
+        """A consumed REVIEW ordinal is settled as nonlaunch before a native start."""
+        self.fresh_review_expiry(reassess=False, after_preparation=True)
+
+    def test_fresh_composed_review_expiry_at_native_starting_save(self):
+        """After native STARTING is durable, the last UTC fence still prevents Popen."""
+        self.fresh_review_expiry(reassess=False, after_preparation=True, at_launch=True)
+
+    def test_fresh_explicit_reassessment_expiry_precedes_seed_allocation(self):
+        """Selecting the exact accounted UNKNOWN still requires a current permit to allocate."""
+        self.fresh_review_expiry(reassess=True, after_preparation=False)
+
+    def test_fresh_explicit_reassessment_expiry_settles_after_native_preparation(self):
+        """Expiry after preparation retains the original UNKNOWN and permits one linked successor."""
+        self.fresh_review_expiry(reassess=True, after_preparation=True)
+
+    def test_fresh_composed_review_expiry_at_guard_allocation(self):
+        """Expiry during Guard proof preparation leaves the journal and M1 unallocated."""
+        self.fresh_review_expiry(reassess=False, after_preparation=False, during_guard=True)
+
+    def test_expired_review_seed_discard_recovers_before_unlink(self):
+        """Cold REVIEW can unlink the exact proved nonadmission from its recorded discard."""
+        self.fresh_review_expiry(reassess=False, after_preparation=False, during_guard=True, discard_gap='before')
+
+    def test_expired_review_seed_discard_recovers_after_unlink(self):
+        """Cold REVIEW can finish the recorded discard after the seed is already absent."""
+        self.fresh_review_expiry(reassess=False, after_preparation=False, during_guard=True, discard_gap='after')
+
+    def fresh_review_expiry(self, *, reassess, after_preparation, during_guard=False, discard_gap=None, at_launch=False):
+        f = self.f
+        if reassess:
+            marker = "print(json.dumps({'type':'item.completed'"
+            script = f.command.read_text()
+            self.assertEqual(script.count(marker), 1)
+            f.command.write_text(script.replace(marker,
+                "if purpose=='product' and 'reassessment' not in context:"
+                "result.update(approved=False,outcome='UNKNOWN',criteria=[])\n" + marker))
+        self.published_pr()
+        if reassess:
+            options = ('--for-operation', 'review')
+            preview, apply = 'product-preview', 'product-resume'
+            initial = self.ok(preview, *options, status='ADVANCE_PROPOSED')
+            unknown, code = self.command(apply, *options, '--reviewed', initial['approval'], '--authorize-execution')
+            self.assertEqual((code, unknown['status']), (4, 'UNKNOWN'), unknown)
+            self.reopen()
+            prior = self.ok('product-status', status='PR_DRAFT')['result']['product_review']
+            self.assertEqual((prior['accounting'], prior['verdict']['outcome']), ('ACCOUNTED', 'UNKNOWN'))
+            options += ('--reassess-review', prior['request_id'])
+        else:
+            options = ('--allow-operation', 'REVIEW', '--stop-after', 'REVIEW')
+            preview, apply = 'advance-preview', 'advance'
+        proposal = self.ok(preview, *options, status='ADVANCE_PROPOSED')
+        self.reopen()
+        workers = deepcopy(f.c.workers.records())
+        prior_review = f.product.record()['review']
+        previous_journal = deepcopy(f.product.record()['execution'])
+        observed = f.c.memory.observation()
+        assignments = deepcopy(observed['tasks'][key(f.c.task_id)]['assignments'])
+        requirements = deepcopy(observed['state']['progress_guard']['requirements'])
+        launches, roles = len(f.requests), f.c.workers.role_usage()
+        effects = deepcopy((f.http.effects, f.http.server.mutations))
+        execute, prepare = PersonalWorkers.execute, CodexExecRuntime.prepare_dispatch
+
+        def expire(owner):
+            entry = owner.record()['execution'][-1]
+            self.assertEqual(entry['view']['expires_at'] - f.now, 300)
+            f.now = entry['view']['expires_at']
+            self.assertEqual(owner.personal.plan['window']['expires_at'] - f.now, 3300)
+
+        def before_seed(owner, purpose, workspace_context, workspace, **kwargs):
+            self.assertEqual(purpose, 'product')
+            expire(owner.c.product)
+            return execute(owner, purpose, workspace_context, workspace, **kwargs)
+
+        def after_prepare(runtime, request, bound, **kwargs):
+            capability = prepare(runtime, request, bound, **kwargs)
+            self.assertIsNotNone(capability)
+            owner = next(o for o in reversed(self.owners) if isinstance(o, PersonalProduct))
+            expire(owner)
+            return capability
+
+        args = ('--reviewed', proposal['approval'], '--authorize-execution')
+        if reassess:
+            for selection in ((), ('--reassess-review', '0' * 64)):
+                denied, code = self.command(apply, *options[:2], *selection, *args)
+                self.assertEqual((code, denied['status']), (4, 'BLOCKED'), denied)
+            self.reopen()
+            self.assertEqual((f.c.workers.records(), f.product.record()['execution']), (workers, previous_journal))
+        guard_expiries = 0
+        if during_guard:
+            from adp.memory import Memory
+            candidate = Memory._candidate
+
+            def expire_after_candidate(memory, base, state, tasks, *args, **kwargs):
+                nonlocal guard_expiries
+                prepared = candidate(memory, base, state, tasks, *args, **kwargs)
+                # The refusal invalidates the old owning view. A later clock
+                # checkpoint uses a fresh view and must not consult that owner.
+                if guard_expiries:
+                    return prepared
+                owner = next(o for o in reversed(self.owners) if isinstance(o, PersonalProduct))
+                entries = owner.record()['execution']
+                entry = entries[-1] if entries else None
+                if entry is not None and entry['reservation'] is not None and any(
+                        item['active'] is not None and item['active']['action']['hypothesis'] ==
+                        'worker:' + entry['reservation']['request_id']
+                        for item in state['progress_guard']['requirements'].values()):
+                    expire(owner)
+                    guard_expiries += 1
+                return prepared
+
+            fault = patch.object(Memory, '_candidate', expire_after_candidate)
+        elif at_launch:
+            save_native = CodexExecRuntime._save
+
+            def at_starting(runtime, request, record):
+                save_native(runtime, request, record)
+                if record['status'] == 'STARTING':
+                    owner = next(o for o in reversed(self.owners) if isinstance(o, PersonalProduct))
+                    expire(owner)
+
+            fault = patch.object(CodexExecRuntime, '_save', at_starting)
+        elif after_preparation:
+            fault = patch.object(CodexExecRuntime, 'prepare_dispatch', after_prepare)
+        else:
+            fault = patch.object(PersonalWorkers, 'execute', before_seed)
+        unlink = PersonalWorkers.remove_unallocated_seed
+        def interrupted_unlink(owner, request):
+            if discard_gap == 'after':
+                unlink(owner, request)
+            raise OSError('Controlled interruption at the unallocated REVIEW unlink')
+
+        interruption = (patch.object(PersonalWorkers, 'remove_unallocated_seed', interrupted_unlink)
+            if discard_gap is not None else nullcontext())
+        with fault, interruption:
+            refused, code = self.command(apply, *options, *args)
+        if during_guard:
+            self.assertEqual(guard_expiries, 1)
+        self.assertEqual(code, 4, refused)
+        if discard_gap is None:
+            self.assertEqual(refused['blockers'][0]['code'], 'CONSENT_EXPIRED', refused)
+        self.assertIn(0, [v['remaining_seconds'] for v in refused['runtime_diagnostics']['permit_checks'].values()])
+        if at_launch:
+            self.assertEqual(refused['runtime_diagnostics']['permit_checks']['review_launch']['remaining_seconds'], 0)
+        self.reopen()
+        if discard_gap is not None:
+            entry = f.product.record()['execution'][-1]
+            self.assertIsNone(entry['reservation'])
+            self.assertEqual(entry['phase'], 'PREPARED')
+            discard = entry['seed_discard']
+            self.assertEqual(discard['reason'], 'CONSENT_EXPIRED')
+            self.assertEqual((f.c.workers.directory / (discard['request'] + '.json')).exists(), discard_gap == 'before')
+            self.ok('product-preview', '--for-operation', 'review', status='ADVANCE_PROPOSED')
+            self.reopen()
+            self.assertNotIn('seed_discard', f.product.record()['execution'][-1])
+        record = f.product.record()
+        self.assertEqual((record['execution'][:-1], record['review']), (previous_journal, prior_review))
+        self.assertEqual(len(f.requests), launches + int(at_launch))
+        self.assertEqual(f.c.workers.role_usage(), roles)
+        self.assertEqual((f.http.effects, f.http.server.mutations), effects)
+        self.assertIsNone(self.clock()['open'])
+        self.assertTrue(f.c.quiescent())
+        current = f.c.memory.observation()['tasks'][key(f.c.task_id)]['assignments']
+        if after_preparation:
+            failed, = [w for w in f.c.workers.records() if w not in workers]
+            self.assert_review_nonlaunch(failed, ordinal=1)
+            rid = failed['request']['id']
+            witness = {}
+            native = f.runtime.observe(rid, _capture=witness)
+            self.assertEqual((native.status, native.stopped, witness['record']['pid'], witness['record']['start_time']),
+                ('NOT_STARTED', True, None, None))
+            self.assertEqual(native.request_digest, digest(failed['request']))
+            self.assertIsNone(witness['stop'])
+            if at_launch:
+                self.assertEqual(witness['record']['nonlaunch'], 'PRELAUNCH_REFUSAL')
+            self.assertEqual({k: a for k, a in current.items() if k != failed['assignment']['assignment_id']}, assignments)
+            recovery_options = ('--for-operation', 'review')
+            if reassess:
+                recovery_options += ('--reassess-review', prior_review)
+            recovery = self.ok('product-preview', *recovery_options, status='ADVANCE_PROPOSED')
+            self.assertEqual(recovery['result']['product_recovery']['request_id'], rid)
+            recovery_args = (*recovery_options, '--reviewed', recovery['approval'], '--authorize-execution')
+            self.reopen()
+            self.ok('product-resume', *recovery_args, status='PRODUCT_REVIEWED')
+            self.reopen()
+            successor, = [w for w in f.c.workers.records() if w['attempt']['predecessor'] == rid]
+            self.assertEqual(successor['attempt']['logical_step'], failed['attempt']['logical_step'])
+            self.assertEqual((successor['phase'], successor['attempt']['facts']['stop']), ('ACCOUNTED', 'STOPPED'))
+            _, _, guard = f.c.guard._snapshot(f.c.task_id, successor['requirement'])
+            self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], 2)
+            self.assertIsNone(guard['active'])
+            native = {}
+            f.runtime.observe(successor['request']['id'], _capture=native)
+            self.assertTrue(native['stop']['capture']['cli_started'])
+            self.assertEqual((len(f.requests), f.c.workers.role_usage()['code_reviewers']),
+                (launches + int(at_launch) + 1, roles['code_reviewers'] + 1))
+            self.assertEqual(f.product.record()['execution'][:-1], previous_journal)
+            self.assertCountEqual(f.c.workers.records(), [*workers, failed, successor])
+            _, code = self.command('product-resume', *recovery_args)
+            self.assertEqual(code, 4)
+            self.assertEqual(len(f.requests), launches + int(at_launch) + 1)
+            self.assertEqual((f.http.effects, f.http.server.mutations), effects)
+        else:
+            self.assertEqual(record['execution'][-1]['phase'], 'INTERRUPTED')
+            self.assertEqual(record['execution'][-1]['reservation'], None)
+            self.assertEqual(f.c.workers.records(), workers)
+            self.assertEqual(current, assignments)
+            self.assertEqual(f.c.memory.observation()['state']['progress_guard']['requirements'], requirements)
 
     def test_first_review_recovery_fences_expiry_before_and_after_allocation(self):
         self.recover_first_review(expire_recovery=True)

@@ -192,13 +192,15 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
     def test_delegated_merge_delayed_answer_preserves_separate_authority(self):
         self.reviewed();f=self.f;f.all_pulls[0]['draft']=False
         p=self.ok('merge-preview','--delegate-merge',status='MERGE_PROPOSED')
-        workers=deepcopy(f.c.workers.records());f.now+=400;self.reopen()
+        workers=deepcopy(f.c.workers.records());grant=deepcopy(f.personal.grant);f.now+=8*86400;self.reopen()
         refused,code=self.command('merge','--reviewed',p['approval'],'--authorize-merge',*self.effect)
         self.assertEqual((code,refused['status']),(4,'BLOCKED'),refused)
         self.assertFalse(any(m=='PUT' for m,_,_ in f.http.effects))
         self.ok('merge','--reviewed',p['approval'],'--authorize-merge','--delegate-merge',
             '--accept-head-atomic-base-observed',*self.effect,status='MERGED_DELEGATED_VERIFIED')
         self.reopen();self.assertIsNone(self.clock()['open']);self.assertEqual(f.c.workers.records(),workers)
+        self.assertEqual(f.personal.grant,grant)
+        self.assertEqual(sum(m=='PUT' for m,_,_ in f.http.effects),1)
 
     def test_completion_answer_survives_expired_enclosing_authority(self):
         self.reviewed();self.manual_merge();f=self.f

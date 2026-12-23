@@ -158,6 +158,9 @@ class PersonalReport(PersonalProduct):
             'Exact REPORT credential changed', invariant="CREDENTIAL_BINDING")
         return view
 
+    def admitted_window(self):
+        return self._current if self.active is not None else None
+
     def credential_binding(self):
         # A new command has a cold native port. Use the existing supervised,
         # accounted request boundary, including its durable unconfirmed-stop fence.
@@ -426,7 +429,7 @@ class PersonalReport(PersonalProduct):
         plan = self.personal.plan["window"]
         durable = self.c.recoverable() and (approved is None or DECISION.fullmatch(approved or '') is not None)
         if approved is None or durable:
-            issued, expires, nonce = now, min(now + 300, plan["expires_at"]), secrets.token_hex(16)
+            issued, expires, nonce = now, self.c.operation_expiry(now, durable=durable), secrets.token_hex(16)
         else:
             match = TOKEN.fullmatch(approved or "")
             causal_require(match is not None, "Exact separate report consent required",
@@ -437,7 +440,8 @@ class PersonalReport(PersonalProduct):
                 clock="CONSENT_UTC", invariant="CONSENT_VALIDITY")
         causal_require(plan["issued_at"] <= now and issued <= now, "REPORT approval is not yet valid",
             phase="ADMISSION", clock="CONSENT_UTC", invariant="CONSENT_VALIDITY")
-        if now >= plan["expires_at"]:
+        renew = durable and self.c.renewable_operation() and now >= plan["expires_at"]
+        if now >= plan["expires_at"] and not renew:
             # Authenticate the local receipt/owner even when the time boundary
             # refuses. No native observation is needed to prove UTC expiry.
             self.accepted_result()
@@ -451,7 +455,10 @@ class PersonalReport(PersonalProduct):
         bind_consent({"runtime_limits": self.service.limits.values(), "expires_at": expires}, now)
         with self.service.bounded():
             accepted = self.accepted_result()
-            self.c.live()
+            if renew:
+                self.c.factual()
+            else:
+                self.c.live()
             original = self.c.contract_issue()
             if _observation is not None:
                 _observation.append(original)
@@ -556,8 +563,8 @@ class PersonalReport(PersonalProduct):
             row = self.report_record()
             durable = self.c.recoverable() and DECISION.fullmatch(reviewed or '') is not None
             if row is not None and durable and not reconcile_only:
-                self._current = {**row['view'], 'issued_at': self.clock(),
-                    'expires_at': min(self.clock() + 300, self.personal.plan['window']['expires_at'])}
+                now = self.clock()
+                self._current = {**row['view'], 'issued_at': now, 'expires_at': self.c.operation_expiry(now, durable=durable)}
             if row is not None and (row["action"] in self.journal.inspect()["state"]["execution"]["actions"]
                     or self.c.recoverable() and reconcile_only):
                 causal_require(row["approval"] == reviewed or durable and reviewed == self.token(row['view'],row['binding'],durable=True),

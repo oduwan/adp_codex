@@ -146,8 +146,10 @@ nested advance retains its outer interval and lease.
 
 Actual publication reconstructs the complete current material under the owning
 lease before any new admission. It supplies an invocation-local machine window
-of at most300 seconds, capped by current enclosing execution authority and the
-same runtime Budget/task/preparation remainder. Current M3 claims/protection,
+of at most 300 seconds, capped by the authorized duration and the same runtime
+budget, task and preparation remainder. A still-current enclosing window caps
+publication at its own expiry. Under retained `pc2` authority, publication may
+admit its own window after the enclosing machine window expires. Current M3 claims/protection,
 proofs and write callbacks use that window; original physical/native request
 clocks never renew. The lexical window is discarded on return or exception.
 Fresh proposals bind the three effective [runtime limits](RUNTIME_LIMITS.md).
@@ -182,9 +184,8 @@ remains fenced. Reconciliation precedes any new machine admission and requires
 no renewed execution consent or remaining task allowance. Actual cleanup/readback
 stays chargeable under its original owner; known settled replay needs no HTTP.
 
-Enclosing execution authority is separate. A publication approval never renews
-an expired personal grant. Use the existing supported local sequence on the same
-Issue/directory; this is a candidate interface, not authorization for a live pilot:
+When the expired enclosing authority has no retained `pc2`, establish ordinary
+continuation on the same Issue and directory before using the publication answer:
 
 ```sh
 adp codex status --personal --repo "$REPO" --remote "$REMOTE" --directory "$DIRECTORY" --for-operation resume
@@ -198,10 +199,11 @@ If status returns `CONTINUATION_PROPOSED`, review that pc2 token and apply it;
 its `CONTINUATION_AUTHORIZED` result returns the distinct `execution_preview`
 approval. Consume that ordinary response before publication: the parked personal
 run decision cannot be skipped. At `LOCAL_DRAFT_CODE_REVIEWED` it reuses the actual
-completed applicable Workers, without repeating them. An existing durable pc2
-grant instead returns `PREVIEW`; consume only that ordinary execution approval.
-This current admission can refresh its finite machine grant under the unchanged
-pc2 decision. An unchanged publication answer remains usable after that refresh.
+completed applicable Workers, without repeating them. An existing durable `pc2`
+grant can use the unchanged publication answer directly after current validation
+when no ordinary answer is parked. If the operator requests an ordinary resume
+preview first, consume its `PREVIEW` answer before publishing. The publication
+window is invocation-local and leaves the enclosing grant and task allowance intact.
 An interruption after the existing successor selector is saved but before its
 canonical declaration is also nonexecution. Continuation authenticates that
 selector only through its original logical predecessor and positive retryable

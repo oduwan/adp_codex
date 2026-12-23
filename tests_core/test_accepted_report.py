@@ -14,10 +14,12 @@ sys.path.extend((str(Path(__file__).resolve().parents[1] / 'tests'),
 from adp.codex_runtime import CodexExecRuntime
 from adp.discovery_schema import digest
 from adp.errors import ADPError
+from adp.guard_types import data
 from adp.network_http import native_request_facts
 from adp.personal_product import PersonalProduct
 from adp.personal_report import PersonalReport, PersonalReportTransport
 from adp.personal_runner import PersonalCoordinator
+from adp.personal_storage import load_state
 from adp.personal_track import PersonalTrack
 from adp.personal_workers import PersonalWorkers
 from adp.runtime_limits import current_budget, current_request
@@ -29,6 +31,1062 @@ from test_personal_hotfix_lifecycle import LifecycleCLI
 
 
 class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
+    def test_delayed_report_answer_checks_exact_expiry_at_transport_write(self):
+        """A delayed durable answer can authorize REPORT and an expired admitted permit cannot send it."""
+        from adp.network_http import RequestNotLaunched
+        from adp.runtime_limits import AuthorizationPredicate
+        self.accepted()
+        f = self.f
+        accepted = self.receipt().read_bytes()
+        workers = deepcopy(f.c.workers.records())
+        proposal = self.ok('report-preview', status='REPORT_PROPOSED')
+        f.now += 8 * 86400
+        self.reopen()
+        grant = deepcopy(f.personal.grant)
+        self.assertGreater(f.now, grant['expires_at'])
+        native_request = f.http.request
+        calls = []
+
+        def request(method, path, body, **kwargs):
+            calls.append(method)
+            if method == 'POST':
+                report = next(o for o in reversed(self.owners) if isinstance(o, PersonalReport) and o._writing)
+                self.assertEqual(report.window()['expires_at'] - f.now, 300)
+                f.now = report.window()['expires_at']
+            try:
+                return native_request(method, path, body, **kwargs)
+            except AuthorizationPredicate as predicate:
+                raise RequestNotLaunched(predicate) from None
+
+        operands = ('--reviewed', proposal['approval'], '--authorize-report', *self.effect)
+        with patch.object(f.http, 'request', request):
+            blocked, code = self.command('report', *operands)
+        self.assertEqual(code, 4)
+        self.assertIn('GET', calls)
+        self.assertEqual(calls.count('POST'), 1)
+        self.assertEqual(f.all_comments, [])
+        self.assertEqual(blocked['runtime_diagnostics']['permit_checks']['product_write']['remaining_seconds'], 0)
+        self.reopen()
+        report = PersonalReport(f.c, transport=f.http)
+        row = report.report_record()
+        original = report.journal.effect_row(row['action'])
+        facts = report.journal.effect_prior(row['action'], report.guard)
+        self.assertEqual((facts['dispatch'], facts['stop'], facts['effect']), ('DISPATCHED', 'STOPPED', 'ABSENT'))
+        self.assertEqual(report.service._effect_record(row['action'])['final_request']['status'], 'NOT_LAUNCHED')
+        self.assertIsNone(self.clock()['open'])
+
+        self.ok('report', *operands, status='REPORTED')
+        self.reopen()
+        report = PersonalReport(f.c, transport=f.http)
+        successor = report.journal.effect_row(report.report_record()['action'])
+        self.assertEqual(successor['effect']['predecessor'], original['effect']['permit']['token'])
+        self.assertEqual(report.journal.effect_row(row['action']), original)
+        self.assertEqual(len(f.all_comments), 1)
+        self.assertEqual(self.receipt().read_bytes(), accepted)
+        self.assertEqual(f.c.workers.records(), workers)
+        self.assertEqual(f.personal.grant, grant)
+
+    def delayed_next_child(self, *, delay=8 * 86400):
+        self.accepted()
+        f = self.f
+        report = self.ok('report-preview', status='REPORT_PROPOSED')
+        self.ok('report', '--reviewed', report['approval'], '--authorize-report', *self.effect, status='REPORTED')
+        self.reopen()
+        f.synchronize(f.all_pulls[0]['merge_commit_sha'])
+        options = ('--next-issue', '2', '--path', 'product', '--feature-branch', 'work/issue-2', '--no-github-ci',
+            '--seconds', '3600')
+        setup = self.ok('next-preview', *options, status='NEXT_PROPOSED')
+        f.now += delay
+        self.reopen()
+        parent_launches = len(f.requests)
+        next_result = self.ok('next', *options, '--reviewed', setup['approval'], '--setup-approved', setup['setup_approval'],
+            '--authorize-memory-write', status='NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
+        directory = Path(next_result['result']['directory'])
+        child = load_state(directory)
+        self.assertEqual(child.admission_plan, setup['result']['plan'])
+        self.assertEqual(child.plan['window']['expires_at'] - f.now, 3600 - delay)
+        self.assertFalse(child.memory().observation()['tasks'])
+        self.assertEqual(len(f.requests), parent_launches)
+
+        script = f.command.read_text()
+        self.assertEqual(script.count('original ticket implemented'), 1)
+        f.command.write_text(script.replace('original ticket implemented', 'controlled Issue 2 change').replace(
+            "purpose=context['purpose']", "purpose=context['purpose'];assert context['original']['number']==2"))
+        f.personal = child
+        f.runtime = CodexExecRuntime(child.state / 'runtime', executable=str(f.command))
+        return setup, directory
+
+    def child_owner(self, directory):
+        f = self.f
+        f.personal = load_state(directory)
+        return PersonalCoordinator(f.personal, f.transport, None, runtime=f.runtime, clock=lambda: f.now)
+
+    def test_next_setup_and_first_run_survive_independent_delays(self):
+        """The cold child refuses changed terms and source before executing the exact first RUN."""
+        setup, directory = self.delayed_next_child()
+        f = self.f
+        child = f.personal
+        terms = ('--seconds', '3600', '--no-github-ci')
+        proposal = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+        self.assertEqual(self.ok('preview', '--for-operation', 'run', *terms, status='PREVIEW')['approval'],
+            proposal['approval'])
+        self.assertFalse(child.memory().observation()['tasks'])
+        self.assertIsNone(load_state(directory).grant)
+        f.now += 86400
+        f.personal = load_state(directory)
+        f.runtime = CodexExecRuntime(child.state / 'runtime', executable=str(f.command))
+        command = ('--reviewed', proposal['approval'], '--authorize-execution')
+        for override in (('--seconds', '60'), ('--github-ci',)):
+            with self.subTest(override=override), patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+                for verb, options in (('preview', ('--for-operation', 'run')), ('run', command)):
+                    denied, code = self.command(verb, *options, *override)
+                    self.assertEqual((code, denied['blockers'][0]['code']), (4, 'FIRST_RUN_TERMS_CHANGED'), denied)
+                launches.assert_not_called()
+            self.assertFalse(load_state(directory).memory().observation()['tasks'])
+            self.assertIsNone(load_state(directory).grant)
+        from adp.discovery_github import Response
+        responses = f.transport.api.responses
+        current = responses[f.prefix + '/issues/2'].body
+        base = responses[f.prefix + '/branches/trunk'].body
+        blocker = f.prefix + '/issues/2/dependencies/blocked_by?per_page=100&page=1'
+        extras = [*responses[blocker].body, responses[f.prefix + '/issues/3'].body]
+        for label, change, reasons, message in (
+                ('account', patch.dict(f.transport.account.body, id=92), ('PERSONAL_OWNER_REQUIRED',), None),
+                ('permission', patch.dict(responses[f.prefix].body['permissions'], push=False),
+                    ('CURRENT_OWNER_OR_ACCESS_CHANGED',), None),
+                ('base', patch.dict(base, commit={'sha': '1' * 40}), (), 'native base differs'),
+                ('issue', patch.dict(current, body=current['body'] + '\nChanged while waiting'), ('WORK_CONTRACT_CHANGED',), None),
+                ('closed', patch.dict(current, state='closed'), ('CURRENT_TASK_CLOSED', 'CURRENT_TASK_REMOVED_FROM_SELECTION'), None),
+                ('policy', patch.dict(responses, {f.prefix + '/rules/branches/trunk': Response(200, [{'type': 'deletion'}])}),
+                    (), 'Branch requirements changed'),
+                ('direct blocker', patch.dict(responses, {blocker: Response(200, extras)}), ('WORK_CONTRACT_CHANGED',), None)):
+            with self.subTest(drift=label), change, patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+                denied, code = self.command('run', *command)
+                self.assertEqual(code, 4, denied)
+                if message is None:
+                    self.assertIn(denied['blockers'][0]['code'], reasons, denied)
+                else:
+                    self.assertIn(message, self.rejections[-1][2], denied)
+                launches.assert_not_called()
+                child_owner = self.child_owner(directory)
+                task = child_owner.memory.observation()['tasks'][key(child_owner.task_id)]
+                self.assertIsNone(child_owner.personal.grant)
+                self.assertIsNone(task['execution_clock']['open'])
+                self.assertFalse(task['assignments'])
+        self.assertFalse(list(f.runtime.directory.glob('*.stop.json')))
+        root = child.feature if child.feature.exists() else Path(child.plan['checkout']['path'])
+        product = root / 'product'
+        material = product.read_bytes()
+        try:
+            product.write_bytes(material + b'Changed after first RUN preview\n')
+            with patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+                denied, code = self.command('run', *command)
+            launches.assert_not_called()
+            self.assertEqual((code, denied['blockers'][0]['code']), (4, 'PERSONAL_INVOCATION_CHANGED'), denied)
+            self.assertIsNone(load_state(directory).grant)
+        finally:
+            product.write_bytes(material)
+
+        f.personal = load_state(directory)
+        with patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+            self.ok('run', *command, *terms, status='LOCAL_DRAFT_CODE_REVIEWED')
+        self.assertEqual(launches.call_count, 4)
+        child = load_state(directory)
+        owner = PersonalCoordinator(child, f.transport, None, runtime=f.runtime, clock=lambda: f.now)
+        clock = child.memory().observation()['tasks'][key(owner.task_id)]['execution_clock']
+        self.assertEqual(clock['allowance_ms'], 3600000)
+        self.assertLess(clock['charged_ms'], clock['allowance_ms'])
+        self.assertIsNone(clock['open'])
+        self.assertIsNone(clock['waiting'])
+        self.assertEqual(child.admission_plan, setup['result']['plan'])
+        self.assertEqual((child.grant['issued_at'], child.grant['expires_at']), (f.now, f.now + 3600))
+        self.assertEqual((child.feature / 'product').read_text(), 'controlled Issue 2 change\n')
+        self.assertEqual({w['purpose'] for w in owner.workers.records()}, {'original', 'develop', 'candidate', 'code'})
+        self.assertTrue(all(w['phase'] == 'ACCOUNTED' and w['attempt']['facts']['stop'] == 'STOPPED'
+            for w in owner.workers.records()))
+        self.assertEqual(len(f.all_comments), 1)
+
+    def test_next_first_scope_expiry_before_joint_admission(self):
+        """At the joint candidate fence expiry consumes neither M1 assignment nor Guard ordinal."""
+        self.first_scope_expiry(admitted=False)
+
+    def test_next_first_scope_expiry_after_joint_admission(self):
+        """After commitment expiry retains ordinal 1 and allows just its linked SCOPE successor."""
+        self.first_scope_expiry(admitted=True)
+
+    def test_next_scope_nonlaunch_retries_through_shorter_ordinary_authority(self):
+        """An explicit continuation duration keeps the existing SCOPE lineage."""
+        self.first_scope_expiry(admitted=True, ordinary=True)
+
+    def first_scope_expiry(self, *, admitted, ordinary=False):
+        from adp.memory import Memory
+
+        _, directory = self.delayed_next_child()
+        f = self.f
+        proposed = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+        f.now += 86400
+        child = self.child_owner(directory)
+        candidate, checkpoint = Memory._candidate, Memory._checkpoint
+        committed = []
+        assignment_only = []
+
+        def expire(memory, state, tasks):
+            if committed or memory.control != child.memory.control or state['assignment_sequence'] != 1:
+                return
+            task = tasks[key(child.task_id)]
+            pending = [a for a in task['assignments'].values() if a['status'] == 'pending']
+            if len(pending) != 1 or child.workers.record(pending[0]['worker'].removeprefix('worker:'))['purpose'] != 'original':
+                return
+            requirements = state['progress_guard']['requirements']
+            active = [g['active'] for g in requirements.values() if g['active'] is not None]
+            if not active:
+                assignment_only.append(True)
+                return
+            permit, = [a for a in active if a['action']['hypothesis'] == pending[0]['worker']]
+            self.assertEqual(permit['lineage']['ordinal'], 1)
+            self.assertGreater(task['execution_clock']['open']['limit_ms'], 0)
+            f.now = state['execution']['personal_grant']['expires_at']
+            committed.append(True)
+
+        def before_commit(memory, base, state, tasks, *args, **kwargs):
+            prepared = candidate(memory, base, state, tasks, *args, **kwargs)
+            expire(memory, state, tasks)
+            return prepared
+
+        def after_commit(memory, base, state, tasks, **kwargs):
+            saved = checkpoint(memory, base, state, tasks, **kwargs)
+            if saved is not None:
+                expire(memory, state, tasks)
+            return saved
+
+        fault = patch.object(Memory, '_checkpoint', after_commit) if admitted else patch.object(Memory, '_candidate', before_commit)
+        command = ('--reviewed', proposed['approval'], '--authorize-execution')
+        with fault, patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+            blocked, code = self.command('run', *command)
+        self.assertEqual((code, blocked['blockers'][0]['code']), (4, 'CONSENT_EXPIRED'), blocked)
+        self.assertEqual(committed, [True])
+        self.assertFalse(assignment_only)
+        launches.assert_not_called()
+        boundary = 'worker_grant_launch' if admitted else 'worker_grant_allocation'
+        self.assertEqual(blocked['runtime_diagnostics']['permit_checks'][boundary]['remaining_seconds'], 0)
+        child = self.child_owner(directory)
+        observed = child.memory.observation()
+        task = observed['tasks'][key(child.task_id)]
+        self.assertEqual(task['execution_clock']['allowance_ms'], 3600000)
+        self.assertIsNone(task['execution_clock']['open'])
+        self.assertGreater(task['execution_clock']['charged_ms'], 0)
+        self.assertTrue(child.quiescent())
+        self.assertEqual(child.workers.role_usage()['scope_reviewers'], 0)
+        self.assertEqual(observed['state']['assignment_sequence'], int(admitted))
+        self.assertTrue(all(g['active'] is None for g in observed['state']['progress_guard']['requirements'].values()))
+        records = child.workers.records()
+        if admitted:
+            failed, = records
+            self.assertEqual(failed['phase'], 'SETTLED')
+            _, _, guard = child.guard._snapshot(child.task_id, failed['requirement'])
+            self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], 1)
+            self.assertEqual(task['assignments'][failed['assignment']['assignment_id']]['status'], 'incomplete')
+            self.assertEqual(child.workers.settled_attempt(failed), dict(dispatch='NOT_DISPATCHED',
+                stop='NOT_STARTED', effect='NONE', outcome='NOTRUN', verdict=None))
+            self.assertIsNone(f.runtime.observe(failed['request']['id']).request_digest)
+        else:
+            self.assertEqual((task['assignments'], records), ({}, []))
+            self.assertFalse(list(f.runtime.directory.glob('*.json')))
+            _, _, guard = child.guard._snapshot(child.task_id, child.requirement('original'))
+            self.assertIsNone(guard['last'])
+            self.assertFalse(guard.get('resources', {}).get('roots', []))
+
+        f.now += 716  # Reobserve the same selected material at a different native UTC sample.
+        child = self.child_owner(directory)
+        self.assertEqual(self.ok('preview', '--for-operation', 'run', status='PREVIEW')['approval'], proposed['approval'])
+        operation = 'run'
+        if ordinary:
+            terms = ('--seconds', '60', '--no-github-ci')
+            continuation = self.ok('status', '--for-operation', 'resume', *terms, status='CONTINUATION_PROPOSED')
+            consent = self.ok('resume', '--reviewed', continuation['approval'], *terms, '--authorize-execution',
+                status='CONTINUATION_AUTHORIZED')
+            self.child_owner(directory)
+            operation = 'resume'
+            command = ('--reviewed', consent['result']['execution_preview']['approval'], '--authorize-execution', *terms)
+        observed_at = []
+        scope_context = PersonalCoordinator.scope_context
+
+        def capture_scope(owner):
+            observed_at.append(owner.current_observation.snapshot.observed_at)
+            return scope_context(owner)
+
+        with patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches, \
+                patch.object(PersonalCoordinator, 'scope_context', capture_scope):
+            self.ok(operation, *command, status='LOCAL_DRAFT_CODE_REVIEWED')
+        self.assertEqual(launches.call_count, 4)
+        child = self.child_owner(directory)
+        scope, = [w for w in child.workers.records() if w['purpose'] == 'original' and w['phase'] == 'ACCOUNTED']
+        self.assertEqual(scope['attempt']['predecessor'], failed['request']['id'] if admitted else None)
+        if admitted:
+            fresh_observation, = observed_at
+            old_observation = failed['context']['track_preparation']['snapshot']['observed_at']
+            self.assertGreater(fresh_observation, old_observation)
+            self.assertEqual(scope['context'], failed['context'])
+        if ordinary:
+            self.assertEqual(child.personal.grant['expires_at'] - child.personal.grant['issued_at'], 60)
+        _, _, guard = child.guard._snapshot(child.task_id, scope['requirement'])
+        self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], 2 if admitted else 1)
+        self.assertEqual(scope['attempt']['facts']['stop'], 'STOPPED')
+
+    def interrupted_first_scope(self, boundary):
+        from adp.memory import Memory
+
+        _, directory = self.delayed_next_child()
+        f = self.f
+        answer = self.ok('preview', '--for-operation', 'run', status='PREVIEW')['approval']
+        f.now += 86400
+        child = self.child_owner(directory)
+        save, checkpoint, prepare = PersonalWorkers.save, Memory._checkpoint, CodexExecRuntime.prepare_dispatch
+        fired = []
+
+        def lose(request):
+            fired.append(request)
+            raise OSError('Controlled loss after the first SCOPE write')
+
+        private_phase = {'seed': 'SEED', 'submitted': 'SUBMITTED'}.get(boundary)
+
+        def after_private_write(workers, row):
+            save(workers, row)
+            if (not fired and workers.c.memory.control == child.memory.control
+                    and row['purpose'] == 'original' and row['phase'] == private_phase):
+                lose(row['request']['id'])
+
+        def after_admission(memory, base, state, tasks, **kwargs):
+            saved = checkpoint(memory, base, state, tasks, **kwargs)
+            if not fired and saved is not None and memory.control == child.memory.control and state['assignment_sequence'] == 1:
+                active = [g['active'] for g in state['progress_guard']['requirements'].values() if g['active']]
+                if active:
+                    permit, = active
+                    lose(permit['action']['hypothesis'].removeprefix('worker:'))
+            return saved
+
+        def after_prepare(runtime, request, bound, **kwargs):
+            prepared = prepare(runtime, request, bound, **kwargs)
+            if not fired and runtime.directory == f.runtime.directory and prepared is not None:
+                lose(request.id)
+            return prepared
+
+        faults = {'joint': (Memory, '_checkpoint', after_admission),
+            'native': (CodexExecRuntime, 'prepare_dispatch', after_prepare)}
+        fault = (PersonalWorkers, 'save', after_private_write) if private_phase else faults[boundary]
+        with patch.object(*fault), patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+            denied, code = self.command('run', '--reviewed', answer, '--authorize-execution')
+        self.assertEqual((code, denied['status'], len(fired)), (4, 'BLOCKED', 1), denied)
+        launches.assert_not_called()
+        f.runtime = CodexExecRuntime(child.personal.state / 'runtime', executable=str(f.command))
+        child = self.child_owner(directory)
+        worker, = child.workers.records()
+        self.assertEqual((worker['request']['id'], worker['purpose']), (fired[0], 'original'))
+        self.assertEqual(worker['phase'], {'native': 'PREPARED', 'submitted': 'SUBMITTED'}.get(boundary, 'SEED'))
+        capture = {}
+        native = f.runtime.observe(fired[0], _capture=capture)
+        prepared = boundary in ('native', 'submitted')
+        self.assertEqual((str(native.status), native.stopped, native.request_digest),
+            ('NOT_STARTED', True, digest(worker['request'])) if prepared else ('NOT_STARTED', None, None))
+        observed = child.memory.observation()
+        task = observed['tasks'][key(child.task_id)]
+        active = observed['state']['progress_guard']['requirements'][worker['requirement']]['active']
+        self.assertEqual([a['status'] for a in task['assignments'].values()], [] if boundary == 'seed' else ['pending'])
+        self.assertEqual(active['lineage']['ordinal'] if active else None, None if boundary == 'seed' else 1)
+        if prepared:
+            bound = worker['attempt']['dispatch_clock']
+            self.assertIsNotNone(bound)
+            self.assertEqual((capture['record']['status'], capture['record']['dispatch_clock'], active['dispatch_clock']),
+                ('PREPARED', bound, bound))
+            self.assertEqual(worker['permit']['token'], active['id'])
+        self.assertEqual(child.workers.role_usage()['scope_reviewers'], 1)
+        clock = task['execution_clock']
+        self.assertEqual(clock['open']['decision']['decision'], answer.removeprefix('personal-run:'))
+        return directory, answer, worker, clock
+
+    def assert_interrupted_scope_settled(self, directory, original, before, *, admitted):
+        child = self.child_owner(directory)
+        observed = child.memory.observation()
+        task = observed['tasks'][key(child.task_id)]
+        clock = task['execution_clock']
+        self.assertIsNone(clock['open'])
+        self.assertEqual((clock['last']['id'], clock['last']['decision']),
+            (before['open']['id'], before['open']['decision']))
+        self.assertGreater(clock['last']['elapsed_ms'], 0)
+        self.assertEqual(clock['charged_ms'], before['charged_ms'] + clock['last']['elapsed_ms'])
+        self.assertEqual(clock['allowance_ms'], before['allowance_ms'])
+        self.assertEqual(child.workers.role_usage()['scope_reviewers'], 0)
+        self.assertEqual(observed['state']['assignment_sequence'], int(admitted))
+        _, _, guard = child.guard._snapshot(child.task_id, original['requirement'])
+        self.assertIsNone(guard['active'])
+        if not admitted:
+            self.assertEqual((task['assignments'], child.workers.records(), guard['last']), ({}, [], None))
+            return None
+        settled, = child.workers.records()
+        self.assertEqual(settled['phase'], 'SETTLED')
+        self.assertEqual(settled['request'], original['request'])
+        if original['assignment'] is not None:
+            self.assertEqual((settled['assignment'], settled['permit']), (original['assignment'], original['permit']))
+            self.assertEqual(settled['attempt']['dispatch_clock'], original['attempt']['dispatch_clock'])
+        self.assertEqual(child.workers.settled_attempt(settled), dict(dispatch='NOT_DISPATCHED',
+            stop='NOT_STARTED', effect='NONE', outcome='NOTRUN', verdict=None))
+        self.assertEqual(task['assignments'][settled['assignment']['assignment_id']]['status'], 'incomplete')
+        self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], 1)
+        return settled
+
+    def apply_interrupted_scope_answer(self, directory, original, answer, *, admitted, verb='run', terms=()):
+        runtime = self.f.runtime
+        with patch.object(runtime, 'dispatch', wraps=runtime.dispatch) as launches:
+            self.ok(verb, '--reviewed', answer, '--authorize-execution', *terms, status='LOCAL_DRAFT_CODE_REVIEWED')
+        self.assertEqual(launches.call_count, 4)
+        self.assertNotIn(original['request']['id'], [call.args[0].id for call in launches.call_args_list])
+        child = self.child_owner(directory)
+        workers = child.workers.records()
+        self.assertCountEqual([w['purpose'] for w in workers if w['phase'] == 'ACCOUNTED'],
+            ('original', 'develop', 'candidate', 'code'))
+        scope, = [w for w in workers if w['purpose'] == 'original' and w['phase'] == 'ACCOUNTED']
+        self.assertEqual(scope['attempt']['predecessor'], original['request']['id'] if admitted else None)
+        _, _, guard = child.guard._snapshot(child.task_id, scope['requirement'])
+        self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], 2 if admitted else 1)
+        task = child.memory.observation()['tasks'][key(child.task_id)]
+        self.assertIsNone(task['execution_clock']['open'])
+        self.assertCountEqual([a['status'] for a in task['assignments'].values()],
+            ['accepted'] * 4 + ['incomplete'] * int(admitted))
+        return child
+
+    def test_next_first_scope_recovers_unallocated_seed_on_preview(self):
+        directory, answer, original, before = self.interrupted_first_scope('seed')
+        child = self.child_owner(directory)
+        canonical = child.memory.observation()
+        runtime = self.f.runtime
+        with patch.object(runtime, 'dispatch', wraps=runtime.dispatch) as launches:
+            for verb, operands in (('preview', ('--for-operation', 'run')),
+                    ('run', ('--reviewed', answer, '--authorize-execution'))):
+                denied, code = self.command(verb, *operands, '--seconds', '60')
+                self.assertEqual((code, denied['blockers'][0]['code']), (4, 'FIRST_RUN_TERMS_CHANGED'), denied)
+                self.assertEqual(child.memory.observation(), canonical)
+                self.assertEqual(child.workers.records(), [original])
+
+            close = PersonalCoordinator.close_task_clock
+
+            def close_and_lose(owner):
+                close(owner)
+                raise OSError('Controlled loss before removing the proved seed')
+
+            with patch.object(PersonalCoordinator, 'close_task_clock', close_and_lose):
+                denied, code = self.command('preview', '--for-operation', 'run')
+            self.assertEqual((code, denied['status'], denied['mode']), (4, 'BLOCKED', 'MUTATING'), denied)
+            child = self.child_owner(directory)
+            clock = child.memory.observation()['tasks'][key(child.task_id)]['execution_clock']
+            self.assertIsNone(clock['open'])
+            self.assertEqual(child.workers.records(), [original])
+            proposal = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+            self.assertEqual((proposal['approval'], proposal['mode']), (answer, 'MUTATING'))
+            self.assert_interrupted_scope_settled(directory, original, before, admitted=False)
+            child = self.child_owner(directory)
+            snapshot = child.memory.observation()
+            self.assertEqual(snapshot['tasks'][key(child.task_id)]['execution_clock'], clock)
+            self.assertEqual(self.ok('preview', '--for-operation', 'run', status='PREVIEW')['approval'], answer)
+            self.assertEqual(child.memory.observation(), snapshot)
+        launches.assert_not_called()
+        self.f.now = child.personal.grant['expires_at'] + 1
+        self.apply_interrupted_scope_answer(directory, original, answer, admitted=False)
+
+    def test_next_first_scope_recovers_joint_admission_on_run(self):
+        """Expired first RUN can settle a joint admission and use one linked successor."""
+        self.recover_interrupted_scope_on_run('joint')
+
+    def test_next_first_scope_recovers_submitted_on_run(self):
+        """An unchanged RUN after expiry can settle the submitted native nonlaunch."""
+        self.recover_interrupted_scope_on_run('submitted')
+
+    def test_next_first_scope_recovers_submitted_native_exec_failure(self):
+        """A matching native exec-failure receipt preserves the original nonlaunch."""
+        self.recover_interrupted_scope_on_run('submitted', native_nonlaunch='NATIVE_EXEC_FAILED')
+
+    def test_next_first_scope_recovers_submitted_prelaunch_refusal(self):
+        """A matching native prelaunch refusal still allows one linked successor."""
+        self.recover_interrupted_scope_on_run('submitted', native_nonlaunch='PRELAUNCH_REFUSAL')
+
+    def recover_interrupted_scope_on_run(self, boundary, *, native_nonlaunch=None):
+        directory, answer, original, before = self.interrupted_first_scope(boundary)
+        self.f.now = self.f.personal.grant['expires_at'] + 1
+        request = original['request']['id']
+        if native_nonlaunch is not None:
+            runtime = self.f.runtime
+            record = runtime._read(request)
+            runtime._save(request, dict(record, status='NOT_STARTED', stopped=True, nonlaunch=native_nonlaunch))
+            self.reload_scope_runtime(directory)
+        runtime = self.f.runtime
+        capture = {}
+        native = runtime.observe(request, _capture=capture)
+        if native_nonlaunch is not None:
+            self.assertEqual((native.status, native.stopped, capture['record']['nonlaunch']),
+                ('NOT_STARTED', True, native_nonlaunch))
+        close = PersonalCoordinator.close_task_clock
+        recovered = []
+
+        def capture(owner):
+            interval = owner.memory.observation()['tasks'][key(owner.task_id)]['execution_clock']['open']
+            close(owner)
+            if interval is not None and interval['id'] == before['open']['id']:
+                recovered.append(self.assert_interrupted_scope_settled(directory, original, before, admitted=True))
+
+        with patch.object(PersonalCoordinator, 'close_task_clock', capture):
+            child = self.apply_interrupted_scope_answer(directory, original, answer, admitted=True)
+        settled, = recovered
+        self.assertEqual(child.workers.record(original['request']['id']), settled)
+        self.assertEqual(runtime.observe(original['request']['id']), native)
+        observed = child.memory.observation()
+        with patch.object(self.f.runtime, 'dispatch', wraps=self.f.runtime.dispatch) as launches:
+            denied, code = self.command('run', '--reviewed', answer, '--authorize-execution')
+        self.assertEqual((code, denied['status']), (4, 'BLOCKED'), denied)
+        launches.assert_not_called()
+        self.assertEqual(child.memory.observation(), observed)
+
+    def test_next_first_scope_recovers_native_prepare_on_ordinary_resume(self):
+        self.recover_interrupted_scope_on_ordinary_resume('native')
+
+    def test_next_first_scope_recovers_submitted_on_ordinary_resume(self):
+        """Omitted terms can propose and execute RESUME after this submitted cut."""
+        self.recover_interrupted_scope_on_ordinary_resume('submitted')
+
+    def recover_interrupted_scope_on_ordinary_resume(self, boundary):
+        directory, _, original, before = self.interrupted_first_scope(boundary)
+        grant = self.f.personal.grant
+        runtime = self.f.runtime
+        with patch.object(runtime, 'dispatch', wraps=runtime.dispatch) as launches:
+            proposal = self.ok('status', '--for-operation', 'resume', status='PREVIEW')
+            settled = self.assert_interrupted_scope_settled(directory, original, before, admitted=True)
+            self.assertEqual(self.f.personal.grant, grant)
+        launches.assert_not_called()
+        child = self.apply_interrupted_scope_answer(directory, original, proposal['approval'], admitted=True, verb='resume')
+        self.assertEqual(child.workers.record(original['request']['id']), settled)
+
+    def test_next_first_scope_recovers_native_prepare_on_explicit_resume(self):
+        self.recover_interrupted_scope_on_explicit_resume('native', seconds=60)
+
+    def test_next_first_scope_recovers_submitted_on_explicit_resume(self):
+        """Explicit continuation can settle the submitted attempt after grant expiry."""
+        self.recover_interrupted_scope_on_explicit_resume('submitted', seconds=3600)
+
+    def recover_interrupted_scope_on_explicit_resume(self, boundary, *, seconds):
+        directory, _, original, before = self.interrupted_first_scope(boundary)
+        grant = self.f.personal.grant
+        self.f.now = grant['expires_at'] + 1
+        runtime = self.f.runtime
+        terms = ('--seconds', str(seconds), '--no-github-ci')
+        with patch.object(runtime, 'dispatch', wraps=runtime.dispatch) as launches:
+            proposal = self.ok('status', '--for-operation', 'resume', *terms, status='CONTINUATION_PROPOSED')
+            settled = self.assert_interrupted_scope_settled(directory, original, before, admitted=True)
+            self.assertEqual(self.f.personal.grant, grant)
+            consent = self.ok('resume', '--reviewed', proposal['approval'], '--authorize-execution', *terms,
+                status='CONTINUATION_AUTHORIZED')
+        launches.assert_not_called()
+        answer = consent['result']['execution_preview']['approval']
+        child = self.apply_interrupted_scope_answer(directory, original, answer, admitted=True, verb='resume', terms=terms)
+        self.assertEqual(child.workers.record(original['request']['id']), settled)
+        self.assertEqual(child.personal.grant['expires_at'] - child.personal.grant['issued_at'], seconds)
+
+    def test_next_first_scope_replays_submitted_after_guard_settlement(self):
+        """A committed Guard settlement survives losing the assignment update."""
+        self.replay_submitted_scope_settlement('guard')
+
+    def test_next_first_scope_replays_submitted_after_assignment_completion(self):
+        """The existing incomplete assignment survives losing the private SETTLED save."""
+        self.replay_submitted_scope_settlement('assignment')
+
+    def replay_submitted_scope_settlement(self, boundary):
+        from adp.guard import ProgressGuard
+        from adp.memory import Memory
+
+        directory, answer, original, before = self.interrupted_first_scope('submitted')
+        f = self.f
+        child = self.child_owner(directory)
+        task_key = key(child.task_id)
+        assignment = original['assignment']['assignment_id']
+        requirement = original['requirement']
+        settle, checkpoint = ProgressGuard.settle, Memory._checkpoint
+        interrupted = []
+
+        def lose():
+            interrupted.append(True)
+            raise OSError('Controlled loss after original SCOPE accounting')
+
+        def after_settlement(guard, task, identifier, permit, facts, attestation):
+            result = settle(guard, task, identifier, permit, facts, attestation)
+            if (not interrupted and guard.memory.control == child.memory.control
+                    and identifier == requirement and facts['attempt'] == original['permit']['token']):
+                lose()
+            return result
+
+        def after_completion(memory, base, state, tasks, **kwargs):
+            result = checkpoint(memory, base, state, tasks, **kwargs)
+            if (not interrupted and result is not None and memory.control == child.memory.control
+                    and tasks[task_key]['assignments'][assignment]['status'] == 'incomplete'):
+                lose()
+            return result
+
+        fault = (patch.object(ProgressGuard, 'settle', after_settlement) if boundary == 'guard'
+            else patch.object(Memory, '_checkpoint', after_completion))
+        with fault, patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+            denied, code = self.command('preview', '--for-operation', 'run')
+        self.assertEqual((code, denied['status'], denied['mode'], denied['approval'], interrupted),
+            (4, 'BLOCKED', 'MUTATING', None, [True]), denied)
+        launches.assert_not_called()
+
+        f.now = child.personal.grant['expires_at'] + 1
+        f.runtime = CodexExecRuntime(child.personal.state / 'runtime', executable=str(f.command))
+        child = self.child_owner(directory)
+        partial = child.memory.observation()
+        task = partial['tasks'][task_key]
+        guard = partial['state']['progress_guard']['requirements'][requirement]
+        settled_guard = guard['last']
+        worker, = child.workers.records()
+        self.assertEqual(worker['phase'], 'SUBMITTED')
+        self.assertIsNone(worker['attempt']['checkpoint'])
+        self.assertIsNone(guard['active'])
+        self.assertEqual(settled_guard['settlement']['facts'], worker['attempt']['facts'])
+        self.assertEqual(settled_guard['settlement']['lineage']['ordinal'], 1)
+        self.assertEqual(task['assignments'][assignment]['status'], 'pending' if boundary == 'guard' else 'incomplete')
+        clock = task['execution_clock']
+        self.assertEqual((clock['open']['id'], clock['open']['decision'], clock['charged_ms']),
+            (before['open']['id'], before['open']['decision'], before['charged_ms']))
+
+        with patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+            first = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+            self.assertEqual((first['approval'], first['mode']), (answer, 'MUTATING'))
+            settled = self.assert_interrupted_scope_settled(directory, original, before, admitted=True)
+            self.assertEqual(settled['attempt']['facts'], worker['attempt']['facts'])
+            child = self.child_owner(directory)
+            snapshot = child.memory.observation()
+            self.assertEqual(snapshot['state']['progress_guard']['requirements'][requirement]['last'], settled_guard)
+            again = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+            self.assertEqual((again['approval'], again['mode']), (answer, 'READ_ONLY'))
+            self.assertEqual(child.memory.observation(), snapshot)
+            self.assertEqual(child.workers.records(), [settled])
+        launches.assert_not_called()
+
+    def assert_interrupted_scope_fenced(self, directory, answer, canonical, worker_file, worker_bytes):
+        child = self.child_owner(directory)
+        routes = (('preview', ('--for-operation', 'run')), ('run', ('--reviewed', answer, '--authorize-execution')),
+            ('status', ('--for-operation', 'resume')),
+            ('status', ('--for-operation', 'resume', '--seconds', '3600', '--no-github-ci')))
+        with patch.object(self.f.runtime, 'dispatch', wraps=self.f.runtime.dispatch) as launches:
+            for verb, operands in routes:
+                with self.subTest(verb=verb, terms=len(operands)):
+                    self.child_owner(directory)
+                    denied, code = self.command(verb, *operands)
+                    self.assertEqual((code, denied['status'], denied['approval']), (4, 'BLOCKED', None), denied)
+                    observed = child.memory.observation()
+                    self.assertEqual((observed['checkpoint'], observed['tasks']), (canonical['checkpoint'], canonical['tasks']))
+                    self.assertEqual(worker_file.read_bytes(), worker_bytes)
+        launches.assert_not_called()
+
+    def test_next_first_scope_keeps_native_and_delivery_fences(self):
+        from adp.storage import temporary_slot
+
+        directory, answer, original, _ = self.interrupted_first_scope('native')
+        child = self.child_owner(directory)
+        canonical = child.memory.observation()
+        runtime = self.f.runtime
+        request = original['request']['id']
+        native = runtime._path(request)
+        missing = native.with_suffix('.held')
+        worker_file = child.workers.directory / (request + '.json')
+        original_bytes = worker_file.read_bytes()
+        delivery = child.memory.inbox / (key(original['assignment']['assignment_id']) + '.json')
+        scratch = temporary_slot(delivery)
+        native.rename(missing)
+        with self.subTest(obstruction='missing receipt'):
+            self.assert_interrupted_scope_fenced(directory, answer, canonical, worker_file, original_bytes)
+        missing.rename(native)
+        scratch.write_bytes(b'Original interrupted delivery')
+        scratch.chmod(0o600)
+        with self.subTest(obstruction='interrupted delivery'):
+            self.assert_interrupted_scope_fenced(directory, answer, canonical, worker_file, original_bytes)
+        self.assertEqual(scratch.read_bytes(), b'Original interrupted delivery')
+
+    def test_next_first_scope_keeps_submitted_native_and_delivery_fences(self):
+        """Only matching positive evidence permits settlement of a submitted attempt."""
+        from adp.storage import atomic, temporary_slot
+
+        directory, answer, original, _ = self.interrupted_first_scope('submitted')
+        child = self.child_owner(directory)
+        canonical = child.memory.observation()
+        runtime = self.f.runtime
+        request = original['request']['id']
+        native = runtime._path(request)
+        native_bytes = native.read_bytes()
+        record = runtime._read(request)
+        worker_file = child.workers.directory / (request + '.json')
+        worker_bytes = worker_file.read_bytes()
+        scratch = temporary_slot(child.memory.inbox / (key(original['assignment']['assignment_id']) + '.json'))
+        output = runtime.directory / (request + '.output')
+
+        def fenced(obstruction):
+            with self.subTest(obstruction=obstruction):
+                self.assert_interrupted_scope_fenced(directory, answer, canonical, worker_file, worker_bytes)
+
+        held = native.with_suffix('.held')
+        native.rename(held)
+        self.assertIsNone(runtime.observe(request).request_digest)
+        fenced('missing receipt')
+        held.rename(native)
+
+        different_bound = dict(record['dispatch_clock'], started_ms=record['dispatch_clock']['started_ms'] + 1)
+        for field, value in (('request_digest', '0' * 64), ('dispatch_clock', different_bound), ('status', 'STARTING'),
+                ('start_time', '1'), ('elapsed', 1), ('stopped', False)):
+            runtime._save(request, {**record, field: value})
+            observed = runtime.observe(request)
+            if field == 'status':
+                self.assertEqual(observed.status, 'UNKNOWN')
+                self.assertIsNot(observed.stopped, True)
+            altered = native.read_bytes()
+            fenced(field)
+            self.assertEqual(native.read_bytes(), altered)
+        atomic(native, native_bytes)
+
+        unbound = deepcopy(original)
+        unbound['attempt']['dispatch_clock'] = None
+        child.workers.save(unbound)
+        with self.subTest(obstruction='missing private dispatch clock'):
+            self.assert_interrupted_scope_fenced(directory, answer, canonical, worker_file, worker_file.read_bytes())
+        atomic(worker_file, worker_bytes)
+
+        output.write_bytes(b'Contradictory runtime output')
+        output.chmod(0o600)
+        fenced('contradictory output')
+        self.assertEqual(output.read_bytes(), b'Contradictory runtime output')
+        output.unlink()
+
+        scratch.write_bytes(b'Original interrupted delivery')
+        scratch.chmod(0o600)
+        fenced('interrupted delivery')
+        self.assertEqual(scratch.read_bytes(), b'Original interrupted delivery')
+        self.assertEqual(native.read_bytes(), native_bytes)
+
+    def reload_scope_runtime(self, directory):
+        f = self.f
+        f.runtime = CodexExecRuntime(f.runtime.directory, executable=str(f.command))
+        return self.child_owner(directory)
+
+    def apply_restored_scope_answer(self, directory, answer, original, before, *, retained_clock=None, retained_worker=None):
+        child = self.reload_scope_runtime(directory)
+        self.f.now = child.personal.grant['expires_at'] + 1
+        runtime = self.f.runtime
+        with patch.object(runtime, 'dispatch', wraps=runtime.dispatch) as launches:
+            preview = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+            self.assertEqual(preview['approval'], answer)
+            settled = self.assert_interrupted_scope_settled(directory, original, before, admitted=True)
+            child = self.child_owner(directory)
+            snapshot = child.memory.observation()
+            if retained_worker is not None:
+                self.assertEqual(settled, retained_worker)
+            if retained_clock is not None and retained_clock['open'] is None:
+                self.assertEqual(snapshot['tasks'][key(child.task_id)]['execution_clock'], retained_clock)
+            again = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+            self.assertEqual((again['approval'], again['mode']), (answer, 'READ_ONLY'))
+            self.assertEqual(child.memory.observation(), snapshot)
+            self.assertEqual(child.workers.records(), [settled])
+        launches.assert_not_called()
+        child = self.apply_interrupted_scope_answer(directory, original, answer, admitted=True)
+        self.assertEqual(child.workers.record(original['request']['id']), settled)
+
+    def test_next_first_scope_checks_submitted_preparation_operands(self):
+        """Mismatched native paths or limits preserve the original pending reservation."""
+        from adp.storage import atomic
+
+        directory, answer, original, before = self.interrupted_first_scope('submitted')
+        child = self.child_owner(directory)
+        runtime = self.f.runtime
+        request = original['request']['id']
+        record = runtime._read(request)
+        native = runtime._path(request)
+        native_bytes = native.read_bytes()
+        receipt = runtime.observe(request).receipt
+        worker_file = child.workers.directory / (request + '.json')
+        worker_bytes = worker_file.read_bytes()
+        canonical = child.memory.observation()
+        for field in ('owned_paths', 'samples', 'payload_bytes'):
+            with self.subTest(field=field):
+                if field == 'owned_paths':
+                    altered = dict(record, owned_paths=['product'])
+                else:
+                    limits = record['output_limits']
+                    altered = dict(record, output_limits={**limits, field: limits[field] + 1})
+                self.f.runtime._save(request, altered)
+                self.reload_scope_runtime(directory)
+                capture = {}
+                observed = self.f.runtime.observe(request, _capture=capture)
+                self.assertEqual(capture['record'], altered)
+                self.assertNotEqual(observed.receipt, receipt)
+                altered_bytes = native.read_bytes()
+                self.assert_interrupted_scope_fenced(directory, answer, canonical, worker_file, worker_bytes)
+                self.assertEqual(native.read_bytes(), altered_bytes)
+        atomic(native, native_bytes)
+        self.apply_restored_scope_answer(directory, answer, original, before)
+
+    def test_next_first_scope_revalidates_parked_resume_nonlaunch(self):
+        """A parked execution answer cannot reopen a clock on contradictory evidence."""
+        from adp.storage import atomic
+
+        directory, _, original, before = self.interrupted_first_scope('submitted')
+        runtime = self.f.runtime
+        request = original['request']['id']
+        native = runtime._path(request)
+        native_bytes = native.read_bytes()
+        record = runtime._read(request)
+        with patch.object(runtime, 'dispatch', wraps=runtime.dispatch) as launches:
+            proposal = self.ok('status', '--for-operation', 'resume', status='PREVIEW')
+        launches.assert_not_called()
+        settled = self.assert_interrupted_scope_settled(directory, original, before, admitted=True)
+        child = self.child_owner(directory)
+        canonical = child.memory.observation()
+        clock = canonical['tasks'][key(child.task_id)]['execution_clock']
+        answer = proposal['approval']
+        self.assertEqual(clock['waiting']['decision'], answer.removeprefix('personal-run:'))
+
+        altered = dict(record, stopped=False)
+        runtime._save(request, altered)
+        child = self.reload_scope_runtime(directory)
+        runtime = self.f.runtime
+        with patch.object(runtime, 'dispatch', wraps=runtime.dispatch) as launches:
+            denied, code = self.command('resume', '--reviewed', answer, '--authorize-execution')
+        self.assertEqual((code, denied['status'], denied['approval']), (4, 'BLOCKED', None), denied)
+        launches.assert_not_called()
+        self.assertEqual(child.memory.observation(), canonical)
+        self.assertEqual(child.workers.records(), [settled])
+        self.assertEqual(runtime._read(request), altered)
+
+        atomic(native, native_bytes)
+        child = self.reload_scope_runtime(directory)
+        self.assertEqual(child.memory.observation(), canonical)
+        self.f.now = child.personal.grant['expires_at'] + 1
+        child = self.apply_interrupted_scope_answer(directory, original, answer, admitted=True, verb='resume')
+        self.assertEqual(child.workers.record(request), settled)
+
+    def test_next_first_scope_revalidates_settled_nonlaunch_with_closed_interval(self):
+        """Contradictory raw stop evidence cannot reopen an already charged interval."""
+        self.revalidate_settled_scope_nonlaunch(interrupted=False)
+
+    def test_next_first_scope_revalidates_settled_nonlaunch_with_open_interval(self):
+        """Contradictory raw stop evidence keeps an interrupted interval uncharged."""
+        self.revalidate_settled_scope_nonlaunch(interrupted=True)
+
+    def revalidate_settled_scope_nonlaunch(self, *, interrupted):
+        from adp.storage import atomic
+
+        directory, answer, original, before = self.interrupted_first_scope('submitted')
+        child = self.child_owner(directory)
+        runtime = self.f.runtime
+        request = original['request']['id']
+        native = runtime._path(request)
+        native_bytes = native.read_bytes()
+        record = runtime._read(request)
+        observed = runtime.observe(request)
+        save = PersonalWorkers.save
+        cuts = []
+
+        def lose_after_settlement(workers, row):
+            save(workers, row)
+            if (not cuts and workers.c.memory.control == child.memory.control
+                    and row['phase'] == 'SETTLED' and row['request']['id'] == request):
+                cuts.append(True)
+                raise OSError('Controlled loss after the private SCOPE settlement')
+
+        with patch.object(runtime, 'dispatch', wraps=runtime.dispatch) as launches:
+            if interrupted:
+                with patch.object(PersonalWorkers, 'save', lose_after_settlement):
+                    denied, code = self.command('preview', '--for-operation', 'run')
+                self.assertEqual((denied['status'], code, denied['approval'], cuts), ('BLOCKED', 4, None, [True]))
+            else:
+                self.assertEqual(self.ok('preview', '--for-operation', 'run', status='PREVIEW')['approval'], answer)
+                self.assert_interrupted_scope_settled(directory, original, before, admitted=True)
+        launches.assert_not_called()
+
+        child = self.child_owner(directory)
+        canonical = child.memory.observation()
+        task = canonical['tasks'][key(child.task_id)]
+        clock = task['execution_clock']
+        self.assertEqual(clock['open'] is not None, interrupted)
+        if interrupted:
+            self.assertEqual((clock['open']['id'], clock['open']['decision'], clock['charged_ms']),
+                (before['open']['id'], before['open']['decision'], before['charged_ms']))
+        worker, = child.workers.records()
+        self.assertEqual(worker['phase'], 'SETTLED')
+        self.assertEqual(task['assignments'][original['assignment']['assignment_id']]['status'], 'incomplete')
+        guard = canonical['state']['progress_guard']['requirements'][original['requirement']]
+        self.assertIsNone(guard['active'])
+        self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], 1)
+        self.assertEqual(guard['last']['settlement']['facts'], worker['attempt']['facts'])
+        worker_file = child.workers.directory / (request + '.json')
+        worker_bytes = worker_file.read_bytes()
+
+        altered = dict(record, stopped=False)
+        runtime._save(request, altered)
+        self.reload_scope_runtime(directory)
+        capture = {}
+        self.assertEqual(self.f.runtime.observe(request, _capture=capture), observed)
+        self.assertEqual(capture['record'], altered)
+        self.assertIs(capture['record']['stopped'], False)
+        self.assert_interrupted_scope_fenced(directory, answer, canonical, worker_file, worker_bytes)
+        self.assertEqual(self.f.runtime._read(request), altered)
+
+        atomic(native, native_bytes)
+        self.apply_restored_scope_answer(directory, answer, original, before, retained_clock=clock, retained_worker=worker)
+
+    def ordinary_next_child(self):
+        _, directory = self.delayed_next_child()
+        f = self.f
+        initial = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+        f.now += 86400
+        self.child_owner(directory)
+        current = f.transport.api.responses[f.prefix + '/issues/2'].body
+        with patch.dict(current, body=current['body'] + '\nChanged before the first approval'), \
+                patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+            denied, code = self.command('run', '--reviewed', initial['approval'], '--authorize-execution')
+        self.assertEqual((code, denied['blockers'][0]['code']), (4, 'WORK_CONTRACT_CHANGED'), denied)
+        launches.assert_not_called()
+        terms = ('--seconds', '3600', '--no-github-ci')
+        consent = self.ok('status', '--for-operation', 'resume', *terms, status='CONTINUATION_PROPOSED')
+        authorized = self.ok('resume', '--reviewed', consent['approval'], '--authorize-execution', *terms,
+            status='CONTINUATION_AUTHORIZED')
+        child = self.child_owner(directory)
+        pending = child.memory.observation()['tasks'][key(child.task_id)]['execution_clock']
+        self.assertEqual(pending['waiting']['choice'], {'operation': 'resume', 'seconds': 3600, 'github_ci': False})
+        self.assertIsNone(pending['open'])
+        self.assertFalse(child.workers.records())
+        ordinary = authorized['result']['execution_preview']['approval']
+        self.assertNotEqual(ordinary, initial['approval'])
+        return directory, initial['approval'], ordinary, terms
+
+    def assert_ordinary_terms_refused(self, directory, verb, *operands):
+        child = self.child_owner(directory)
+        original = child.memory.observation()
+        workers = child.workers.records()
+        runtime = self.f.runtime
+        for override in (('--seconds', '60'), ('--github-ci',)):
+            with self.subTest(verb=verb, override=override), patch.object(runtime, 'dispatch', wraps=runtime.dispatch) as launches:
+                denied, code = self.command(verb, *operands, *override)
+                self.assertEqual((code, denied['blockers'][0]['code']), (4, 'EXECUTION_TERMS_CHANGED'), denied)
+                self.assertIsNone(denied['approval'])
+                launches.assert_not_called()
+                child = self.child_owner(directory)
+                self.assertEqual(child.memory.observation(), original)
+                self.assertEqual(child.workers.records(), workers)
+
+    def test_next_ordinary_continuation_preserves_its_run_route(self):
+        """Conflicting previews cannot replace a parked RESUME or change an ordinary RUN."""
+        directory, initial, _, terms = self.ordinary_next_child()
+        self.assert_ordinary_terms_refused(directory, 'preview', '--for-operation', 'run')
+        ordinary = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+        child = self.child_owner(directory)
+        self.assertEqual(ordinary['result']['continuation'], child.personal.grant['approval'])
+        self.assertNotEqual(ordinary['approval'], initial)
+        waiting = child.memory.observation()['tasks'][key(child.task_id)]['execution_clock']['waiting']
+        self.assertEqual(waiting['choice'], {'operation': 'run', 'seconds': 3600, 'github_ci': False})
+        self.assertEqual(self.ok('preview', '--for-operation', 'run', *terms, status='PREVIEW')['approval'], ordinary['approval'])
+        self.assert_ordinary_terms_refused(directory, 'preview', '--for-operation', 'run')
+        operands = ('--reviewed', ordinary['approval'], '--authorize-execution')
+        self.assert_ordinary_terms_refused(directory, 'run', *operands)
+        with patch.object(self.f.runtime, 'dispatch', wraps=self.f.runtime.dispatch) as launches:
+            self.ok('run', *operands, status='LOCAL_DRAFT_CODE_REVIEWED')
+        self.assertEqual(launches.call_count, 4)
+        self.assert_ordinary_execution(directory)
+
+    def test_next_ordinary_resume_preserves_its_reviewed_terms(self):
+        """The parked ordinary execution answer keeps its own duration and CI choices."""
+        directory, _, answer, terms = self.ordinary_next_child()
+        operands = ('--reviewed', answer, '--authorize-execution')
+        self.assert_ordinary_terms_refused(directory, 'resume', *operands)
+        with patch.object(self.f.runtime, 'dispatch', wraps=self.f.runtime.dispatch) as launches:
+            self.ok('resume', *operands, *terms, status='LOCAL_DRAFT_CODE_REVIEWED')
+        self.assertEqual(launches.call_count, 4)
+        self.assert_ordinary_execution(directory)
+
+    def assert_ordinary_execution(self, directory):
+        child = self.child_owner(directory)
+        grant = child.personal.grant
+        self.assertEqual((grant['expires_at'] - grant['issued_at'], grant['ci']), (3600, False))
+        workers = child.workers.records()
+        self.assertCountEqual([(w['purpose'], w['phase']) for w in workers],
+            [(purpose, 'ACCOUNTED') for purpose in ('original', 'develop', 'candidate', 'code')])
+
+    def test_next_first_run_preserves_exhaustion_and_cancellation(self):
+        """Cold refusal reports the exhausted interval and then the explicit disposition."""
+        from adp.cli import parser
+        from adp.execution_memory import invocation_lock
+        from adp.personal_cli import run
+
+        _, directory = self.delayed_next_child()
+        f = self.f
+        proposed = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+        f.now += 86400
+        child = self.child_owner(directory)
+        at = time.monotonic()
+        with invocation_lock(child.memory.control, memory=child.memory), patch('time.monotonic', return_value=at) as now:
+            child.initialize_run(_factual=True)
+            child.open_task_clock()
+            now.return_value = at + 3601
+            child.close_task_clock()
+        child = self.child_owner(directory)
+        clock = child.memory.observation()['tasks'][key(child.task_id)]['execution_clock']
+        self.assertEqual((clock['charged_ms'], clock['allowance_ms']), (3601000, 3600000))
+        self.assertIsNone(clock['open'])
+        command = ('--reviewed', proposed['approval'], '--authorize-execution')
+
+        def cancellation(verb, *operands):
+            args = parser().parse_args(['personal', verb, '--repo', str(f.a), '--remote', 'forge',
+                '--directory', str(directory), *operands])
+            return run(args, transport=f.transport, runtime=f.runtime, clock=lambda: f.now, publication_transport=f.http)
+
+        with patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+            for verb, operands in (('preview', ('--for-operation', 'run')), ('run', command)):
+                denied, code = self.command(verb, *operands)
+                self.assertEqual((code, denied['blockers'][0]['code']), (4, 'TASK_TIME_EXHAUSTED'), denied)
+            cancel, code = cancellation('preview', '--for-operation', 'cancel')
+            self.assertEqual((code, cancel['status']), (0, 'PREVIEW'), cancel)
+            result, code = cancellation('cancel', '--reviewed', cancel['approval'], '--authorize-execution')
+            self.assertEqual((code, result['status']), (0, 'CANCELLED'), result)
+            denied, code = self.command('run', *command)
+            self.assertEqual((code, denied['blockers'][0]['code']), (4, 'CANCELLED'), denied)
+        launches.assert_not_called()
+        child = self.child_owner(directory)
+        self.assertIsNone(child.personal.grant)
+        self.assertEqual(child.memory.observation()['tasks'][key(child.task_id)]['execution_clock'], clock)
+
+    def test_next_retains_timed_run_with_an_existing_scope_attempt(self):
+        """The genuine older RUN projection keeps its prepared SCOPE and absolute deadline."""
+        _, directory = self.delayed_next_child(delay=0)
+        f = self.f
+        child = self.child_owner(directory)
+        _, timed = child.invocation('run')
+        prepare = CodexExecRuntime.prepare_dispatch
+
+        def lose_after_preparation(runtime, request, bound, **kwargs):
+            self.assertIsNotNone(prepare(runtime, request, bound, **kwargs))
+            raise OSError('Controlled interruption after historical SCOPE preparation')
+
+        with patch.object(CodexExecRuntime, 'prepare_dispatch', lose_after_preparation), \
+                patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+            result, code = self.command('run', '--reviewed', timed, '--authorize-execution')
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+        launches.assert_not_called()
+        child = self.child_owner(directory)
+        worker, = child.workers.records()
+        self.assertEqual((worker['purpose'], worker['phase']), ('original', 'PREPARED'))
+        self.assertIsNone(child.personal.grant)
+        current = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
+        deadline = child.personal.plan['window']['expires_at']
+        self.assertEqual(current['result']['expires_at'], deadline)
+        f.now = deadline
+        with patch.object(f.runtime, 'dispatch', wraps=f.runtime.dispatch) as launches:
+            denied, code = self.command('run', '--reviewed', current['approval'], '--authorize-execution')
+        self.assertEqual((code, denied['blockers'][0]['code']), (4, 'CONSENT_EXPIRED'), denied)
+        launches.assert_not_called()
+        self.assertEqual(self.child_owner(directory).workers.records(), [worker])
+
     def forbid_requalification(self):
         stack = ExitStack()
         for owner, names in ((PersonalTrack, ('__init__', 'accepted')),
@@ -45,7 +1103,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         return self.f.c.track.completion_path(identity)
 
     def test_expired_short_window_refuses_both_cli_routes_without_report_action(self):
-        """Exact expiry and a 902 s delayed answer both keep the accepted task untouched."""
+        """A historical timed approval keeps its original deadline on both CLI routes."""
         self.enterContext(patch.object(self, 'current_authority',
             lambda: LifecycleCLI.current_authority(self, seconds=600)))
         self.accepted()
@@ -56,19 +1114,17 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         workers = deepcopy(f.c.workers.records())
         actions = deepcopy(f.c.memory.observation()['state']['execution']['actions'])
         options = ('--allow-operation', 'REPORT', '--stop-after', 'REPORT', *self.effect)
-        direct = self.ok('report-preview', status='REPORT_PROPOSED')
-        composed = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
-        with self.forbid_requalification(), patch.object(f.http, 'request', wraps=f.http.request) as calls:
+        with patch.object(PersonalCoordinator, 'recoverable', return_value=False), self.forbid_requalification(), \
+                patch.object(f.http, 'request', wraps=f.http.request) as calls:
+            direct = self.ok('report-preview', status='REPORT_PROPOSED')
+            composed = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
             absent = self.ok('report-status', status='NOT_DELEGATED')
             self.assertEqual(absent['result']['report'], 'NOT_DELEGATED')
             self.assertIsNone(absent['approval'])
             f.now = window['expires_at']
-            recoverable = PersonalCoordinator.recoverable
-            for mode in (False, True):
-                with patch.object(PersonalCoordinator, 'recoverable', recoverable if mode else lambda _: False):
-                    for verb, extra in (('report-preview', ()), ('advance-preview', options)):
-                        with self.subTest(mode=mode, command=verb):
-                            self.assert_window_refusal(window, verb, *extra)
+            for verb, extra in (('report-preview', ()), ('advance-preview', options)):
+                with self.subTest(command=verb):
+                    self.assert_window_refusal(window, verb, *extra)
             f.now = window['issued_at'] + 902
             self.assert_window_refusal(window, 'report', '--reviewed', direct['approval'],
                 '--authorize-report', *self.effect)
@@ -80,6 +1136,38 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(f.c.memory.observation()['state']['execution']['actions'], actions)
         self.assertFalse((f.personal.state / 'report.json').exists())
         self.assertEqual(f.all_comments, [])
+
+    def test_retained_timed_report_answer_keeps_its_inner_deadline(self):
+        """The real recoverable owner still authenticates and enforces a timed REPORT answer."""
+        from adp.execution_memory import invocation_lock
+
+        self.accepted()
+        f = self.f
+        report = PersonalReport(f.c, transport=f.http)
+        with invocation_lock(f.c.memory.control, memory=f.c.memory) as lease, f.c.task_clock_boundary(lease):
+            proposed = report.report_preview(_lease=lease)
+            timed = report.token(proposed['result'], proposed['binding'])
+            self.assertEqual(report.report_preview(approved=timed, _lease=lease)['approval'], timed)
+            report.save_report({'view': proposed['result'], 'approval': timed, 'binding': proposed['binding'],
+                'action': report.report_key(), 'before': data(f.c.contract_issue()), 'requirement': None,
+                'reservation': None, 'observation': None, 'after': None, 'comment': None})
+        options = ('--allow-operation', 'REPORT', '--stop-after', 'REPORT', *self.effect)
+        composed = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
+        self.assertEqual(composed['result']['report'], proposed['result'])
+        self.assertGreater(f.personal.plan['window']['expires_at'], proposed['result']['expires_at'])
+        f.now = proposed['result']['expires_at']
+        self.reopen()
+        actions = deepcopy(f.c.memory.observation()['state']['execution']['actions'])
+        with patch.object(f.http, 'request', wraps=f.http.request) as calls:
+            for operation, operands, token in (('report', ('--authorize-report', *self.effect), timed),
+                    ('advance', (*options, '--authorize-execution'), composed['approval'])):
+                result, code = self.command(operation, *operands, '--reviewed', token)
+                self.assertEqual((code, result['blockers'][0]['code']), (4, 'CONSENT_EXPIRED'), result)
+                self.assertEqual(result['blockers'][0]['cause']['expires_at_utc'], proposed['result']['expires_at'])
+            calls.assert_not_called()
+        self.assertEqual(f.c.memory.observation()['state']['execution']['actions'], actions)
+        self.assertEqual(f.all_comments, [])
+        self.assertIsNone(self.clock()['open'])
 
     def assert_window_refusal(self, window, verb, *extra):
         report, code = self.command(verb, *extra)
@@ -397,7 +1485,6 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.accepted(); f = self.f
         # Retain the pre-H8 view shape using real accepted Product operands.
         # No Git history dependency: shallow/archived qualification uses the same legacy schema.
-        from adp.guard_types import data
         from adp.personal_product import ASSENT, ENVELOPE
         from adp.personal_publication import WARRANT
         product = f.product

@@ -72,6 +72,10 @@ class PersonalAuthority:
                _history_capture=None, _source_original=None):
         from .personal_read_frame import forbid_writes
         forbid_writes()
+        require(self.c.operation_preparation is None
+                or kind in ("worker-settlement", "local-settlement", "task-clock")
+                or kind == "product-attempt" and purpose == "settlement",
+                "Operation preparation grants no new proof authority")
         capture = _history_capture if _history_capture is not None else ({} if self.c.episode else None)
         observed = _observed
         if observed is None:
@@ -79,7 +83,7 @@ class PersonalAuthority:
         body = {"schema_version": 1, "purpose": purpose, "subject": subject, "kind": kind,
             "payload": payload, "principal": principal, "approval": self.c.personal.intent["approval"],
             "generation": observed["state"]["generation"],
-            "expires_at": self.c.personal.plan["window"]["expires_at"]}
+            "expires_at": self.c.execution_window()["expires_at"]}
         if not self.c.episode and self.c.personal.grant is not None:
             from .personal_continuation import identity
             body["grant"] = identity(self.c.personal)
@@ -142,7 +146,7 @@ class PersonalAuthority:
         if not self.c.episode:
             from .personal_continuation import identity
             current = identity(self.c.personal) if self.c.personal.grant is not None else None
-            if body.get("grant") == current and self.c.clock() < body["expires_at"] == self.c.personal.plan["window"]["expires_at"]:
+            if body.get("grant") == current and self.c.clock() < body["expires_at"] == self.c.execution_window()["expires_at"]:
                 return True
             if body["kind"] == "progress":
                 row = self.c.worker(body["payload"]["request_id"])
@@ -249,8 +253,14 @@ class PersonalAuthority:
                     and subject == self.c.guard.clock_subject(self.c.task_id, operation, operands),
                     "Current prospective clock admission differs")
             if operation == "admit":
-                self.c.live()
-                require(operands == {"allowance_ms": self.c.personal.plan["execution_semantics"]["task_ms"]},
+                from .personal_continuation import next_run_origin
+                if next_run_origin(self.c):
+                    # Admit the original allowance on the attached task. This
+                    # factual clock transition grants no execution authority.
+                    self.c.track.require_attachment()
+                else:
+                    self.c.live()
+                require(operands == {"allowance_ms": self.c.personal.admission_plan["execution_semantics"]["task_ms"]},
                         "Task clock differs from approved original cumulative allowance")
             elif operation == "reset":
                 observed = _observed or self.c.factual()

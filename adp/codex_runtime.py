@@ -354,10 +354,12 @@ class CodexExecRuntime:
         fingerprint(request_id)
         with locked(self.directory):self._prepared.pop(request_id, None)
 
-    def dispatch(self, request: WorkerRequest, *, dispatch_clock=None, prepared=None, owned_paths=()):
+    def dispatch(self, request: WorkerRequest, *, dispatch_clock=None, prepared=None, owned_paths=(), _launch_fence=None):
         from .personal_read_frame import forbid_writes
         forbid_writes()
         require(type(request) is WorkerRequest and 1 <= request.seconds <= 300, "Invalid bounded worker request")
+        require(_launch_fence is None or dispatch_clock is not None and prepared is not None,
+                "A launch fence requires its original native preparation")
         admitted = self._owned_paths(owned_paths)
         if dispatch_clock is None:
             require(request.deadline is None or type(request.deadline) is int and request.deadline > time.time(),
@@ -435,6 +437,8 @@ class CodexExecRuntime:
                     started = time.monotonic() if dispatch_clock is not None else self.clock()
                     from .execution_supervisor import launch_mask
                     with launch_mask():
+                        if _launch_fence is not None:
+                            _launch_fence()
                         launch_entered = True
                         process = subprocess.Popen([*wrapper, "--", *command], stdin=source, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, start_new_session=True, env=frontend_environment())

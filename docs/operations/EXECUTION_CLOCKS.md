@@ -82,10 +82,9 @@ human consent. Its approved body and preceding-consent identity are preserved;
 the prior machine grant remains immutable in M1 Git history. The existing
 executor consumes its current short-lived invocation token immediately under the
 same invocation lock. No additional human question or operation authority is
-inferred from elapsed time. Product/default invocation projections are unchanged;
-their remaining adapter integration is separately owned. The shared Guard also
-refuses new legacy action admission while this task has a pending clock decision;
-those callers cannot borrow the ordinary operation's waiting consent.
+inferred from elapsed time. A parked ordinary answer must be resolved before a
+different operation can admit work. A separate durable effect can use an
+invocation-local permit under an already retained `pc2` when no answer is parked.
 
 Crash before/after wait persistence uses ordinary M1 exact recovery. A response
 admission crash retains the same active preparation interval; reentry cannot
@@ -112,10 +111,67 @@ If the failed executor invalidates its M1 observation, a cold existing coordinat
 qualifies factual settlement under the same held invocation lease. The revoked
 cache is not revived; no unlocked gap can replace another foreground decision.
 
-The prospective path requires an already admitted Task/clock. Initial setup
-before that boundary and legacy `pc1` continuations keep their existing strict
-expiry semantics; broader setup/lifecycle composition remains separately owned.
-Original enrollment, grants, receipts, budgets and outcomes are never rewritten.
+Ordinary continuation requires an admitted Task/clock. A recoverable NEXT
+successor can preview its separate first RUN after the setup window has elapsed.
+The preview binds the attached enrollment, owner, source and RUN operands.
+Applying the exact answer starts bounded preparation on the original child
+allowance and validates current access, selected Issue, base and governance
+before recording a current machine grant. NEXT setup itself creates zero tasks
+and dispatches zero Workers. Failed RUN preparation charges its actual active
+time. A cold retry needs the same decision on the existing clock. A specified
+duration or CI choice must match the initial proposal. Use ordinary continuation
+to review changed terms. The duration is a bounded operating interval. A stated
+deadline on historical timed authority still limits that authority.
+
+Prospective Personal Workers admit the M1 assignment and Guard ordinal in one
+checkpoint, with the current grant and cumulative task limit checked immediately
+before recording the pending transaction. Worker launch still checks the current
+grant. Product REVIEW also checks its exact operation permit and selector before
+allocation and after native preparation, and its permit at native launch.
+An expired unallocated Worker spends no assignment or ordinal. An allocated
+Worker's positive nonlaunch retains its ordinal and incomplete assignment,
+closes the reservation and costs no role. A later valid approval can select the
+eligible linked successor. A first SCOPE successor reconstructs current material
+against the original frozen observation time before reusing the original logical
+step. An unresolved stop still fences successors. The prior accounted UNKNOWN
+remains the exact subject of any explicit reassessment.
+
+On the original NEXT SCOPE, RUN and continuation proposals can finish the
+original prelaunch accounting under the invocation lock. A private seed with
+verified nonadmission spends no ordinal. The joint M1 and Guard checkpoint can
+supply a missing private projection when it already holds the pending assignment
+and ordinal and issued no dispatch clock. Once a dispatch clock has been issued,
+the exact native receipt must prove nonlaunch. The private SUBMITTED write can
+precede native dispatch. Its original bound and a matching native PREPARED
+record can prove nonlaunch, even if Guard settlement or assignment completion
+already committed. The Worker owner checks the raw stop state, empty owned
+paths and original request output limits at settlement and whenever it relies
+on that proof again. An inconsistent receipt blocks a new execution approval
+and preserves the original clock and settlement. Missing native evidence,
+STARTING without a confirmed stop, contradictory output and unresolved
+deliveries keep the reservation fenced.
+Verified quiescence closes and charges the original interval, preserving its
+decision. The unallocated seed stays available until that charge is durable.
+An ordinary execution answer includes the current Worker history and retains
+the original grant's reviewed terms.
+A preview dispatches no Worker and any successor still requires current
+execution authority.
+
+A bound REVIEW seed has a private Worker file and a separate Product reservation
+projection. The existing journal records the discard before unlinking the proved
+unallocated seed. After a restart it can finish that exact discard before or
+after the unlink, while any admitted or uncertain attempt remains fenced.
+
+An unchanged durable PUSH, PR, delegated MERGE or accepted REPORT answer can
+outlive the enclosing prospective machine window. The existing operation owner
+qualifies its exact source or acceptance, current target, owner and credential
+before admitting the answer. The current permit applies within that invocation
+and leaves the broader grant and cumulative allowance intact. The changing
+HTTP request checks the same UTC permit after credential preparation and before
+starting the native supervisor. Renewal uses the retained prospective pc2
+authority. An original timed setup or legacy continuation still needs its
+existing current-authority admission. Historical timed operation approvals
+retain their deadlines.
 
 ## Explicit local operator reset (#151)
 

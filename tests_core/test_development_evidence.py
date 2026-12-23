@@ -42,10 +42,12 @@ Real prepare_dispatch writes its positive prelaunch record. This dispatch stub
     """
     dispatch = f.dispatch
     f.runtime.observe = NATIVE_OBSERVE.__get__(f.runtime)
-    def stopped(request, *, dispatch_clock, prepared, owned_paths):
-        observed = dispatch(request)
+    def stopped(request, *, dispatch_clock, prepared, owned_paths, _launch_fence=None):
         record = f.runtime._read(request.id)
         assert record['status'] == 'PREPARED' and record['dispatch_clock'] == dispatch_clock and prepared is not None
+        if _launch_fence is not None:
+            _launch_fence()
+        observed = dispatch(request)
         record.update(status='RUNNING', pid=987654321, start_time=None)
         f.runtime._save(request.id, record)
         events = [{'type': 'thread.started', 'thread_id': observed.context_id}]

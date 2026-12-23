@@ -22,7 +22,7 @@ from .git import value
 from .guard_types import Action, ActionKind, DecisionKind, Observation, Outcome, Permit, Progress, ProgressKind, data
 from .personal_storage import LIMIT, PersonalBlocked, create_private, evidence_identity, read_private, runtime_identity
 from .schema import MAX_ASSIGNMENTS, MAX_RESULT, decode, encode, fields, key, require
-from .storage import atomic, interrupted_slot, observing
+from .storage import atomic, interrupted_slot, observing, sync_directory
 
 
 def protocol(context):
@@ -449,6 +449,11 @@ class PersonalWorkers:
         record = capture.get("record") or self.c.runtime._read(request.id) or {}
         require(not record or record["request_digest"] == digest(request) and record["host"] == row["host"],
                 "Original runtime request differs")
+        attempt = row["attempt"]
+        stop = capture.get("stop")
+        if (row["purpose"] == "original" and attempt["dispatch_clock"] is not None
+                and observed.status == RuntimeStatus.NOT_STARTED and observed.stopped is True and stop is None):
+            self._require_native_prelaunch(row, observed, capture)
         unresolved = not native_absence and (observed.stopped is not True or not capture)
         require(native_absence or unresolved or observed.request_digest == digest(request), "Original runtime request differs")
         state = self.c.memory.observation()
@@ -456,9 +461,7 @@ class PersonalWorkers:
         require(assignment is not None and assignment["worker"] == "worker:" + request.id
                 and assignment["generation"] == request.generation and assignment["source_revision"] == request.revision,
                 "Original Worker assignment differs")
-        attempt = row["attempt"]
         predecessor = self.record(attempt["predecessor"])["permit"]["token"] if attempt["predecessor"] is not None else None
-        stop = capture.get("stop")
         not_started = not unresolved and (native_absence or observed.status == RuntimeStatus.NOT_STARTED
             or stop is not None and stop.get("capture", {}).get("cli_started") is False)
         require(unresolved or not_started or stop is not None and "capture" in stop, "Prospective stopped capture is missing")
@@ -507,7 +510,26 @@ class PersonalWorkers:
         proof = self.c.authority.worker_settlement(row, facts)
         self.c.guard.settle(self.c.task_id, row["requirement"], typed(Permit, row["permit"]), facts, proof)
 
-    def settle_failure(self, row, *, allow_unaccepted=False):
+    @staticmethod
+    def _require_native_prelaunch(row, actual, capture):
+        bound = row['attempt']['dispatch_clock']
+        record = capture.get('record')
+        limits = {name: row['request'][name] for name in ('samples', 'payload_bytes')}
+        # PREPARED projects to NOT_STARTED. Qualify the underlying receipt as well.
+        require(bound is not None and record is not None and actual.status == RuntimeStatus.NOT_STARTED
+                and actual.stopped is True and actual.host == row['host']
+                and actual.request_digest == digest(row['request']) and record['dispatch_clock'] == bound
+                and record.get('owned_paths') == [] and record.get('output_limits') == limits
+                and all(type(record['output_limits'][name]) is int for name in limits)
+                and record['pid'] is record['start_time'] is None and capture.get('stop') is None
+                and (record.get('stopped') is None or record.get('stopped') is True)
+                and record.get('stop_clock') is None and record.get('elapsed_ms', 0) == 0
+                and actual.context_id is None and actual.result is None
+                and not (actual.elapsed_seconds or actual.samples or actual.payload_bytes)
+                and row['observation'] in (None, data(actual)),
+                'An issued dispatch clock needs its matching native nonlaunch receipt')
+
+    def settle_failure(self, row, *, allow_unaccepted=False, _nonlaunch=False):
         """Retain unaccepted output and settle positively stopped non-judgment work."""
         require("attempt" in row and row["phase"] in ("PREPARED", "SUBMITTED", "SETTLED"), "Exact unfinished attempt required")
         if row["phase"] == "SETTLED":
@@ -515,11 +537,18 @@ class PersonalWorkers:
             return row
         facts = self.attempt_facts(row, observed_at=(row["attempt"]["facts"]["observed_at"] if row["attempt"]["facts"] is not None
             and row["attempt"]["facts"]["stop"] != "UNKNOWN" else self.c.clock()))
+        if _nonlaunch:
+            require(facts['dispatch'] == 'NOT_DISPATCHED' and facts['stop'] == 'NOT_STARTED'
+                    and row['attempt']['facts'] in (None, facts), 'Original Worker nonlaunch changed')
         require(allow_unaccepted or facts["risk"] is not None or facts["verdict"] is None
                 and facts["outcome"] in (Outcome.ERROR, Outcome.TIMEOUT, Outcome.NOTRUN, Outcome.UNKNOWN),
                 "A genuine judgment cannot become an infrastructure retry")
         capture = {}
         observed = self.c.runtime.observe(row["request"]["id"], _capture=capture)
+        if _nonlaunch and (row['phase'] == 'SUBMITTED' or row['attempt']['dispatch_clock'] is not None):
+            self._require_native_prelaunch(row, observed, capture)
+            require(observed.receipt in facts['evidence'],
+                    'Original native nonlaunch receipt changed before settlement')
         if facts["dispatch"] == "NOT_DISPATCHED":
             snapshot = {"source": row["source"], "administration": row["admin"], "revision": row["request"]["revision"], "outside": row["outside"]}
         else:
@@ -899,8 +928,12 @@ class PersonalWorkers:
 
     def settle_dispatch_refusal(self, row, error):
         from .runtime_limits import causal_details
+        native = self.c.runtime.observe(row["request"]["id"])
+        if (native.status != RuntimeStatus.NOT_STARTED or
+                (native.stopped is not True and not (row["phase"] == "PREPARED" and native.request_digest is None))):
+            return  # Keep the original reservation until its stop can be proved.
         self.settle_failure(row)
-        if (row["purpose"] == "product" and row["attempt"]["facts"]["dispatch"] == "NOT_DISPATCHED"
+        if (row["attempt"]["facts"]["dispatch"] == "NOT_DISPATCHED"
                 and getattr(error, "known_result", None) is None and causal_details(error) is not None):
             # The owning call just authenticated and persisted this settlement.
             error.known_result = {"workers": [{"role": row["purpose"], "phase": row["phase"],
@@ -1060,12 +1093,150 @@ class PersonalWorkers:
         require(source_seal(workspace) == predecessor["result_source"] and admin_seal(workspace) == predecessor["result_admin"],
                 "Retained partial output changed; never overwrite user edits")
 
-    def execute(self, purpose, context, workspace, *, deadline=None, execution=None, _dispatch_fence=None):
+    def discard_unallocated_seed(self, row, reason, *, execution=None):
+        """Remove a proved nonadmission and retain any owning REVIEW disposition."""
+        request = row['request']['id']
+        _, task, item = self.c.guard._snapshot(self.c.task_id, row['requirement'])
+        if item['active'] is not None or any(a['worker'] == 'worker:' + request for a in task['assignments'].values()):
+            return
+        self._not_started(row)
+        require(row == self.record(request) and row['phase'] == 'SEED' and row['permit'] is None,
+                "Original Worker seed cannot be shown unallocated")
+        if execution is None:
+            self.remove_unallocated_seed(request)
+            return
+        flow = self.c.product
+        entry = flow.record()['execution'][-1]
+        binding = flow.review_binding(row)
+        require(entry['approval'] == execution and entry['phase'] == 'PREPARED' and entry['reservation'] == binding,
+                "Original unallocated REVIEW selection changed")
+        previous = row.get('attempt', {}).get('predecessor')
+        entry['reservation'] = flow.review_binding(self.record(previous)) if previous is not None else None
+        entry['seed_discard'] = {'request': request, 'worker': digest(row), 'requirement': row['requirement'], 'reason': reason}
+        flow.save_execution(entry)
+        flow.finish_review_seed_discard(self.c)
+
+    def remove_unallocated_seed(self, request):
+        (self.directory / (request + '.json')).unlink()
+        sync_directory(self.directory)
+        if (scope := self._scope()) is not None:
+            scope['rows'] = None
+
+    def _action_for(self, row, request):
+        actor = 'worker:' + request.id if request.role == Role.DEVELOPER else 'personal:independent-observation'
+        action = Action(actor, ActionKind.CORRECTION if request.role == Role.DEVELOPER else ActionKind.REVIEW,
+            'worker:' + request.id, 'One bounded actual ' + row['purpose'] + ' result', seconds=request.seconds)
+        configure = getattr(self.c, 'worker_action', None)
+        return configure(row, action) if callable(configure) else action
+
+    def quiescent_seed(self, row):
+        scope = self._scope()
+        if scope is None or scope.get('unallocated_seed') != row:
+            return False
+        self._not_started(row)  # Requalify the scoped proof in the clock owner.
+        return True
+
+    def reconcile_prelaunch(self, row, observed, task):
+        """Settle a cold prospective Worker using its original stage and native evidence."""
+        scope = self._scope()
+        require(scope is not None, 'Owning invocation is required for Worker reconciliation')
+        request = typed(WorkerRequest, row['request'])
+        attempt = row['attempt']
+        state = observed['state']
+        require(row['phase'] in ('SEED', 'PREPARED', 'SUBMITTED') and row == self.record(request.id)
+                and (attempt['facts'] is None or attempt['facts']['dispatch'] == 'NOT_DISPATCHED')
+                and request.generation == state['generation'] and request.revision == task['source_revision']
+                and row['requirement'] == self.c.guard._registered(state, task, self.c.specification(row['purpose']))
+                and attempt['logical_step'] == digest({'task': self.c.task_id, 'purpose': row['purpose'],
+                    'context': row['context'], 'workspace': request.workspace}), 'Original prelaunch Worker differs')
+        checkpoint = row['grant_checkpoint']
+        before, tasks = self.c.memory._read_ref(checkpoint)
+        prior = tasks[task['key']]
+        self.c.memory._write_git('merge-base', '--is-ancestor', checkpoint, observed['checkpoint'])
+        clock = task['execution_clock']
+        require(before['generation'] == state['generation'] and before['owner'] == state['owner']
+                and before['execution']['personal_grant'] == self.c.personal.grant
+                and (prior['execution_clock']['open'] or {}).get('id') == (clock['open'] or clock['last'])['id'],
+                'Original prelaunch grant, owner or interval differs')
+        identity = 'worker:' + request.id
+        assigned = [(identifier, a) for identifier, a in task['assignments'].items() if a['worker'] == identity]
+        require(len(assigned) <= 1 and all(a['worker'] != identity for a in prior['assignments'].values()),
+                'Original prelaunch assignment differs')
+        item = self.c.guard._get(state, task, row['requirement'])
+        active = item['active']
+        bound = attempt['dispatch_clock']
+        if bound is None:
+            require(row['phase'] != 'SUBMITTED', 'A submitted Worker needs its original dispatch clock')
+            self._not_started(row)
+            require(not (self.c.runtime.directory / (request.id + '.output')).exists(), 'Unexpected Worker output')
+
+        if not assigned:
+            require(row['phase'] == 'SEED' and row['assignment'] is row['permit'] is row['guard_context'] is None
+                    and active is None and bound is None and attempt['facts'] is None and row['observation'] is None,
+                    'Original Worker has evidence of admission')
+            # Keep the proved seed until the original clock is durably closed.
+            scope['unallocated_seed'] = row
+            try:
+                self.c.close_task_clock()
+            finally:
+                scope.pop('unallocated_seed')
+            self.discard_unallocated_seed(row, None)
+            return
+
+        require(clock['open'] is not None, 'An unsettled original reservation requires its active interval')
+        ((identifier, assignment),) = assigned
+        require(assignment['status'] in ('pending', 'incomplete') and assignment['result'] is None
+                and assignment['generation'] == request.generation and assignment['source_revision'] == request.revision,
+                'Original prelaunch assignment is no longer undelivered')
+        binding = {'assignment_id': identifier, 'task_key': task['key'],
+            **{name: assignment[name] for name in ('generation', 'worker', 'source_revision')}}
+        if active is not None:
+            previous = self.record(attempt['predecessor'])['permit']['token'] if attempt['predecessor'] is not None else None
+            require(active['action'] == data(self._action_for(row, request))
+                    and active['context'] == self.c.guard._context(state, task)
+                    and active['lineage']['logical_step'] == attempt['logical_step']
+                    and active['lineage']['predecessor'] == previous and active['dispatch_clock'] == bound,
+                    'Original prelaunch Guard reservation differs')
+        else:
+            require(row['phase'] in ('PREPARED', 'SUBMITTED') and attempt['facts'] is not None
+                    and (item['last'] or {}).get('settlement', {}).get('facts') == attempt['facts'],
+                    'No original prelaunch reservation or settlement')
+
+        if row['phase'] == 'SEED':
+            require(row['assignment'] in (None, binding) and row['permit'] is row['guard_context'] is None
+                    and assignment['status'] == 'pending' and bound is None and attempt['facts'] is None
+                    and row['observation'] is None, 'Original joint admission is already projected')
+            permit = Permit(active['id'], self.c.guard.inspect(self.c.task_id, row['requirement']))
+            row.update(assignment=binding, permit=data(permit), guard_context=active['context'], phase='PREPARED')
+            self._undelivered(row)
+            self.save(row)
+        else:
+            require(row['assignment'] == binding and (active is None or row['permit']['token'] == active['id']
+                    and row['guard_context'] == active['context']), 'Projected original prelaunch reservation differs')
+        self.settle_failure(row, _nonlaunch=True)
+
+    def execute(self, purpose, context, workspace, *, deadline=None, execution=None, _dispatch_fence=None,
+                _dispatch_window=None):
+        from .runtime_limits import causal_details, causal_require, check_consent_window
+        unallocated_seed = None
+        timed_review = purpose == 'product' and deadline is not None and not self.c.episode
+        prospective = self.c.recoverable()
+        fenced = prospective or timed_review
         try:
             self.c.live()
             require(purpose in ROLES and type(self.c.runtime) is CodexExecRuntime, "Unsupported personal worker/runtime")
-            require(_dispatch_fence is None or purpose == 'product' and execution is not None and self.c.recoverable(),
-                    'Product recovery dispatch needs its original attempt')
+            require((_dispatch_fence is None) == (_dispatch_window is None)
+                    and (_dispatch_fence is None or purpose == 'product' and execution is not None and self.c.recoverable()),
+                    'Product dispatch needs its exact operation permit')
+
+            def window_at_use(boundary):
+                now = self.c.clock()
+                check_consent_window(self.c.personal.plan["window"], now, boundary="worker_grant_" + boundary)
+                if _dispatch_window is not None:
+                    check_consent_window(_dispatch_window, now, boundary="review_" + boundary)
+                if timed_review:
+                    causal_require(now < deadline, "Original REVIEW permit expired", reason="CONSENT_EXPIRED",
+                        phase="ADMISSION", clock="CONSENT_UTC", invariant="CONSENT_VALIDITY", expires_at_utc=deadline)
             message = prompt(purpose, context)
             if len(message.encode()) > 32768:
                 raise PersonalBlocked("REQUIRED_CONTEXT_EXCEEDS_WORKER_BOUND", "Narrow the actual task or explicitly required references within the original context allowance; do not truncate requirements or raise the bound.")
@@ -1124,8 +1295,12 @@ class PersonalWorkers:
                     requirement = self.c.requirement(purpose, _admit=purpose in ("original", "candidate", "develop"))
                 if recoverable:
                     self.c.allowed(requirement)  # Exhaustion cannot leave a fourth unadmitted Worker seed.
+                now = self.c.clock()
+                if not recoverable and deadline is not None:
+                    seconds = min(seconds, deadline - now)
+                    require(seconds > 0, "The original containment deadline expired")
                 request = WorkerRequest(secrets.token_hex(32), self.c.task_id, state["generation"], role, revision,
-                    str(workspace), message, seconds, self.c.clock() + seconds)
+                    str(workspace), message, seconds, now + seconds)
                 full_source = source_seal(workspace)
                 row = {"schema_version": 1, "purpose": purpose, "request": data(request), "context": context,
                     "assignment": None, "requirement": requirement, "permit": None,
@@ -1141,6 +1316,8 @@ class PersonalWorkers:
                         "predecessor": predecessor["request"]["id"] if predecessor else None, "dispatch_clock": None, "facts": None, "checkpoint": None}
                 if _dispatch_fence is not None:
                     _dispatch_fence(row)
+                if fenced:
+                    window_at_use("allocation")
                 self.save(row)  # Count the request before M1/M2 allocation or launch.
                 if execution is not None:
                     self.c.product.bind_review_execution(execution, row)
@@ -1148,13 +1325,17 @@ class PersonalWorkers:
             require(request.workspace == str(workspace) and request.generation == self.c.memory.observation()["state"]["generation"],
                     "Worker workspace/generation changed")
             if row["phase"] == "SEED":
+                if fenced:
+                    unallocated_seed = deepcopy(row)
+                    window_at_use("allocation")
                 observed = self.c.memory.observation()
                 existing = [(identifier, a) for identifier, a in observed["tasks"][key(self.c.task_id)]["assignments"].items()
                             if a["worker"] == "worker:" + request.id]
                 require(len(existing) <= 1, "Ambiguous M1 worker assignment")
-                if not existing:
+                joint = not existing and fenced
+                if not existing and not joint:
                     row["assignment"] = self.c.assign_worker(row)
-                else:
+                elif existing:
                     identifier, assignment = existing[0]
                     require(assignment["status"] == "pending" and assignment["generation"] == request.generation
                             and assignment["source_revision"] == request.revision, "Stale M1 worker assignment")
@@ -1162,34 +1343,42 @@ class PersonalWorkers:
                         "task_key": key(self.c.task_id), "worker": assignment["worker"], "source_revision": request.revision}
                 self.save(row)
                 _, _, item = self.c.guard._snapshot(self.c.task_id, row["requirement"])
-                actor = "worker:" + request.id if request.role == Role.DEVELOPER else "personal:independent-observation"
-                action = Action(actor, ActionKind.CORRECTION if request.role == Role.DEVELOPER else ActionKind.REVIEW,
-                    "worker:" + request.id, "One bounded actual " + purpose + " result", seconds=request.seconds)
-                configure = getattr(self.c, "worker_action", None)
-                if callable(configure):
-                    action = configure(row, action)
+                action = self._action_for(row, request)
                 if item["active"] is None:
+                    authority = {}
+                    if fenced:
+                        authority["_allocation_fence"] = lambda: window_at_use("allocation")
+                        if joint:
+                            authority["_assign_worker"] = "worker:" + request.id
                     if "attempt" in row:
                         if row["attempt"]["predecessor"] is not None:
                             previous = self.record(row["attempt"]["predecessor"])
                             proof = self.c.authority.worker_attempt("successor", self.c.guard.successor_subject(self.c.task_id, row["requirement"], previous["permit"]["token"], action),
                                 {"request_id": request.id, "action": data(action)})
-                            permit = self.c.guard.successor(self.c.task_id, row["requirement"], previous["permit"]["token"], action, proof)
+                            permit = self.c.guard.successor(self.c.task_id, row["requirement"], previous["permit"]["token"], action, proof, **authority)
                         else:
                             subject = self.c.guard.logical_stage_subject(self.c.task_id, row["requirement"], row["attempt"]["logical_step"], action)
                             proof = self.c.authority.worker_attempt("logical-stage", subject, {"request_id": request.id, "action": data(action)})
                             permit = self.c.guard.begin(self.c.task_id, row["requirement"], action,
-                                logical_step=row["attempt"]["logical_step"], stage_evidence=proof)
+                                logical_step=row["attempt"]["logical_step"], stage_evidence=proof, **authority)
                     else:
-                        permit = self.c.guard.begin(self.c.task_id, row["requirement"], action)
+                        permit = self.c.guard.begin(self.c.task_id, row["requirement"], action, **authority)
                 else:
                     require(item["active"]["action"] == data(action), "Unrelated guard reservation cannot be adopted")
                     permit = Permit(item["active"]["id"], self.c.guard.inspect(self.c.task_id, row["requirement"]))
-                _, _, item = self.c.guard._snapshot(self.c.task_id, row["requirement"])
+                _, task, item = self.c.guard._snapshot(self.c.task_id, row["requirement"])
+                if joint:
+                    identifier, assignment = next((identifier, assignment) for identifier, assignment in task["assignments"].items()
+                        if assignment["worker"] == "worker:" + request.id)
+                    require(assignment["status"] == "pending" and assignment["generation"] == request.generation
+                            and assignment["source_revision"] == request.revision, "Original joint Worker assignment differs")
+                    row["assignment"] = {"assignment_id": identifier, "generation": request.generation,
+                        "task_key": task["key"], "worker": assignment["worker"], "source_revision": request.revision}
                 # The seed deadline is stricter than M2's allocation-time deadline.
                 require("attempt" in row or request.deadline <= item["active"]["deadline"], "Worker deadline exceeds M2")
                 row.update(permit=data(permit), guard_context=item["active"]["context"], phase="PREPARED")
                 self.save(row)
+                unallocated_seed = None
             actual = self.c.runtime.observe(request.id)
             require(actual.host == row["host"] == self.c.runtime.host, "Runtime execution context changed")
             if "attempt" in row and actual.status == RuntimeStatus.NOT_STARTED and row["phase"] == "SUBMITTED" and actual.request_digest is None:
@@ -1205,37 +1394,45 @@ class PersonalWorkers:
                         and source_seal(workspace) == row["source"] and admin_seal(workspace) == row["admin"],
                         "Source or containment changed before worker dispatch")
                 try:
+                    if fenced:
+                        window_at_use("launch")
                     if _dispatch_fence is None:
                         self.c.authorize_worker(row)
                     else:
                         self.c.authorize_worker(row, _dispatch_fence=_dispatch_fence)
+                    prepared = None
+                    if "attempt" in row:
+                        require(self.c.personal.plan["execution_semantics"]["version"] == 3,
+                            "Historical Worker dispatch keeps its original contract; operator disposition required")
+                        permit = typed(Permit, row["permit"])
+                        subject = self.c.guard.dispatch_clock_subject(self.c.task_id, row["requirement"], permit, "WORKER", request.seconds)
+                        proof = self.c.authority.worker_attempt("dispatch-clock", subject, {"request_id": request.id})
+                        bound = self.c.guard.bind_dispatch_clock(self.c.task_id, row["requirement"], permit, "WORKER", request.seconds, proof)
+                        row["attempt"]["dispatch_clock"] = bound
+                        self.save(row)
+                        owned_paths = tuple(self.c.personal.plan["paths"]) if purpose == "develop" else ()
+                        prepared = self.c.runtime.prepare_dispatch(request, bound, owned_paths=owned_paths)
+                        require(prepared is not None, "Original native preparation needs factual settlement")
+                    if _dispatch_fence is not None:
+                        _dispatch_fence(row)
+                        require(source_seal(workspace) == row["source"] and admin_seal(workspace) == row["admin"],
+                                "Product source or containment changed during native preparation")
+                    if fenced:
+                        window_at_use("launch")
                 except ADPError as error:
                     if "attempt" in row:self.settle_dispatch_refusal(row, error)
                     else:self.retire(row)
                     raise
-                prepared = None
-                if "attempt" in row:
-                    require(self.c.personal.plan["execution_semantics"]["version"] == 3,
-                        "Historical Worker dispatch keeps its original contract; operator disposition required")
-                    permit = typed(Permit, row["permit"])
-                    subject = self.c.guard.dispatch_clock_subject(self.c.task_id, row["requirement"], permit, "WORKER", request.seconds)
-                    proof = self.c.authority.worker_attempt("dispatch-clock", subject, {"request_id": request.id})
-                    bound = self.c.guard.bind_dispatch_clock(self.c.task_id, row["requirement"], permit, "WORKER", request.seconds, proof)
-                    row["attempt"]["dispatch_clock"] = bound
-                    self.save(row)
-                    owned_paths = tuple(self.c.personal.plan["paths"]) if purpose == "develop" else ()
-                    prepared = self.c.runtime.prepare_dispatch(request, bound, owned_paths=owned_paths)
-                    require(prepared is not None, "Original native preparation needs factual settlement")
-                if _dispatch_fence is not None:
-                    try:
-                        _dispatch_fence(row)
-                    except ADPError as error:
-                        self.settle_dispatch_refusal(row, error)
-                        raise
                 row["phase"] = "SUBMITTED"
                 self.save(row)
-                actual = (self.c.runtime.dispatch(request, dispatch_clock=row["attempt"]["dispatch_clock"], prepared=prepared, owned_paths=owned_paths)
-                    if "attempt" in row else self.c.runtime.dispatch(request))
+                try:
+                    actual = (self.c.runtime.dispatch(request, dispatch_clock=row["attempt"]["dispatch_clock"],
+                        prepared=prepared, owned_paths=owned_paths, _launch_fence=lambda: window_at_use("launch"))
+                        if "attempt" in row else self.c.runtime.dispatch(request))
+                except ADPError as error:
+                    if "attempt" in row:
+                        self.settle_dispatch_refusal(row, error)
+                    raise
             if actual.status == RuntimeStatus.RUNNING:
                 actual = self.c.runtime.wait(request.id)
             if "attempt" in row and (actual.status != RuntimeStatus.COMPLETED or actual.stopped is not True):
@@ -1296,6 +1493,11 @@ class PersonalWorkers:
                 result_source=source_seal(workspace) if request.role == Role.DEVELOPER else outside, result_admin=post_admin)
             self.save(row)
             return self.finish(row)
-        except BaseException:
-            self._invalidate()
+        except BaseException as error:
+            try:
+                reason = (causal_details(error) or {}).get('reason')
+                if unallocated_seed is not None and reason in ('CONSENT_EXPIRED', 'TASK_TIME_EXHAUSTED'):
+                    self.discard_unallocated_seed(unallocated_seed, reason, execution=execution)
+            finally:
+                self._invalidate()
             raise
