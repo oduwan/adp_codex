@@ -8,6 +8,7 @@ from adp.cli import parser
 from adp.discovery_github import Response
 from adp.discovery_schema import digest
 from adp.git import git
+from adp.network_http import Response as ProductResponse
 from adp.personal_cli import run
 from adp.personal_runner import PersonalCoordinator
 from adp.schema import key
@@ -140,10 +141,27 @@ class PostProductResumeTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(len(f.all_pulls), 1)
         for path, raw in files.items():
             self.assertEqual(path.read_bytes(), raw, str(path))
+        # A native merge claim still needs the actual commit and ancestry.
+        original_pull = f.all_pulls[0]
+        missing = f.prefix + '/git/commits/' + 'f' * 40
+        request = f.http.request
+        merge_reads = []
+        def absent_commit(method, path, body, **kwargs):
+            if method == 'GET' and path == missing:
+                merge_reads.append(path)
+                return ProductResponse(404, b'{}')
+            return request(method, path, body, **kwargs)
+        with patch.dict(original_pull, merged=True, state='closed', draft=False, merged_by={'id':91},
+                        merge_commit_sha='f' * 40), patch.object(f.http, 'request', absent_commit), +                patch.object(PersonalCoordinator, '_run', side_effect=AssertionError('No local fallback for a merge claim')):
+            proposal = self.ok('status', '--for-operation', 'resume', status='PREVIEW')
+            refused, code = self.command('resume', '--reviewed', proposal['approval'], '--authorize-execution')
+        self.assertEqual((code, refused['status']), (4, 'BLOCKED'), refused)
+        self.assertEqual(merge_reads, [missing])
+        self.assertEqual(f.c.memory.observation()['state']['execution']['actions'], before['state']['execution']['actions'])
+        self.assertFalse(any(f.c.track.root.joinpath('accepted').glob('*.json')))
         # Reuse the same genuine stopped fixture to challenge admission without
         # repeating its five native participants for each negative condition.
         f.now = f.personal.plan['window']['expires_at'] + 10000
-        original_pull = f.all_pulls[0]
         conflicting = {**deepcopy(original_pull), 'id': 9876, 'node_id': 'PR_other', 'number': 9876,
             'url': 'https://api.github.com' + f.prefix + '/pulls/9876'}
         f.all_pulls.append(conflicting)
