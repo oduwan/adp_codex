@@ -256,6 +256,7 @@ class ProductCorrectionTests(ProductFixture):
         proposal = pub.preview()
         published = pub.publish(reviewed=proposal["approval"], authorized=True, assume_quiescence=True, confirm_project_rules=True)
         self.assertEqual(published["status"], "PUBLISHED_UNACCEPTED")
+        self.assertEqual(published["next_decision"], "OBSERVE_PRODUCT_AND_CHECK_REQUIREMENTS")
         self.product = f = self.reconnect_product()
         self.http.conclusion = "success"
         self.assertEqual(self.execute_product("CI", accept_native=True)["status"], "PASS")

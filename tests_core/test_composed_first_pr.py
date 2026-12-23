@@ -148,7 +148,9 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
     def reviewed(self):
         self.enroll()
         preview = self.ok('preview', status='PREVIEW')
-        self.ok('run', '--reviewed', preview['approval'], '--authorize-execution', status='LOCAL_DRAFT_CODE_REVIEWED')
+        reviewed = self.ok('run', '--reviewed', preview['approval'], '--authorize-execution',
+            status='LOCAL_DRAFT_CODE_REVIEWED')
+        self.assertEqual(reviewed['controller']['next_step'], 'REVIEW_PUBLICATION_PREVIEW')
         c = self.cold();rows = deepcopy(c.workers.records())
         self.assertEqual(len(rows), 4)
         self.assertEqual({r['purpose'] for r in rows}, {'original','develop','candidate','code'})
@@ -191,7 +193,8 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
     def test_ordinary_cli_run_and_advance_to_one_first_pr(self):
         c, rows, revision, tree = self.reviewed()
         before = self.task_usage(c)
-        self.first_pr()
+        created = self.first_pr()
+        self.assertEqual(created['controller']['next_step'], 'OBSERVE_PRODUCT_AND_CHECK_REQUIREMENTS')
         self.assertGreater(self.task_usage(self.assert_first_pr(rows, revision, tree)), before)
 
     @staticmethod
@@ -218,6 +221,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             return request(method, path, body, **kwargs)
         with patch.object(self.http, 'request', partial):report, code = self.publish(approval)
         self.assertEqual((code, report['status']), (4, 'NETWORK_ATTEMPT_STOPPED'), report)
+        self.assertEqual(report['controller']['next_step'], 'REVIEW_ORIGINAL_ATTEMPT_DISPOSITION')
         self.assertEqual((report['result']['facts']['stop'], report['result']['facts']['effect']), ('STOPPED','ABSENT'))
         original = pub.record();first = original['action_id']
         predecessor = deepcopy(pub.journal.effect_row(first));claim = pub.port._claim_path(first).read_bytes()
@@ -229,6 +233,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.restart()
         report, code = self.publish(approval)
         self.assertEqual((code, report['status']), (0, 'PUBLISHED_UNACCEPTED'), report)
+        self.assertEqual(report['controller']['next_step'], 'REVIEW_PR_PREVIEW')
         fresh = PersonalPublication(self.cold(), transport=self.http);second = fresh.record()['action_id']
         self.assertNotEqual(first, second)
         self.assertEqual(fresh.journal.effect_row(first), predecessor)

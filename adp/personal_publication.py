@@ -804,12 +804,19 @@ class PersonalPublication:
         require(provider._decide(current, replace(current, safety=provider._safety(current.task)), authorization).effect == Effect.ALLOW, "Current checkpoint-bound M3 refused publication")
         return current, authorization
 
+    def published_next_decision(self, actions):
+        task = key(self.c.task_id)
+        if any(action["task_key"] == task and action["operation"] == "PR" for action in actions.values()):
+            return "OBSERVE_PRODUCT_AND_CHECK_REQUIREMENTS"
+        return "REVIEW_PR_PREVIEW"
+
     def settle(self, observation):
         require(not self._dispatching, "Settlement cannot carry a mutation capability")
         row = self.record()
         require(observation.status == "PRESENT" and observation.revision == row["view"]["revision"] and not self.service.unconfirmed_contexts(),
                 "Publication outcome is uncertain; never retry the write")
-        action = self.journal.inspect()["state"]["execution"]["actions"][row["action_id"]]
+        actions = self.journal.inspect()["state"]["execution"]["actions"]
+        action = actions[row["action_id"]]
         permit = typed(Permit, row["reservation"]["permit"])
         binding = self.effect_binding(row, action)
         if action["status"] != "OBSERVED":
@@ -828,6 +835,7 @@ class PersonalPublication:
         if measured is not None:
             reached("effect.settled")
         return {"status": "PUBLISHED_UNACCEPTED" if decision.kind == DecisionKind.ALLOW else "PUBLISHED_GUARD_STOPPED",
+            "next_decision": self.published_next_decision(actions) if decision.kind == DecisionKind.ALLOW else None,
             "progress_guard": decision.kind, "independent_publication_progress": "NOT_CLAIMED", "repository_id": self.personal.repository_id,
             "ref": self.target.ref, "revision": observation.revision, "product_acceptance": "NOT_ACCEPTED", "other_external_rights": "NOT_DELEGATED",
             "accounting": "RECORDED" if measured is not None else "UNRESOLVED_TERMINAL",
@@ -843,7 +851,9 @@ class PersonalPublication:
 
     def stopped(self, row):
         facts = self.journal.settle_effect(row['action_id'],self.guard,self.service,self.attempt_proof)
-        return dict(status='NETWORK_ATTEMPT_STOPPED' if self.guard.retryable(facts) else 'NETWORK_UNRESOLVED',
+        safe = self.guard.retryable(facts)
+        return dict(status='NETWORK_ATTEMPT_STOPPED' if safe else 'NETWORK_UNRESOLVED',
+            next_decision='REVIEW_ORIGINAL_ATTEMPT_DISPOSITION' if safe else 'RECONCILE_ORIGINAL_EFFECT',
             attempt=facts['attempt'],facts=facts,product_acceptance='NOT_ACCEPTED',
             factual_settlement='RECORDED',
             operation_succeeded=False if facts['effect'] in ('NONE', 'ABSENT', 'REJECTED') else None)

@@ -388,7 +388,7 @@ class ReportAdvanceCorrections(unittest.TestCase):
                         SimpleNamespace(snapshot=SimpleNamespace(issues=(), coverage=())), {})),
                     present_status=PersonalTrack.present_status,
                     next_preview=Mock(return_value={"status": "NEXT_PROPOSED", "approval": "exact-next",
-                        "setup_approval": "exact-setup"}))
+                        "setup_approval": "exact-setup", "next_decision": "REVIEW_SUCCESSOR_SCOPE"}))
                 selected = replace(choices, stop_after=stop_after, next_choices=SimpleNamespace())
                 with patch("adp.personal_product.PersonalProduct", return_value=product) as upstream, \
                         patch.object(PersonalReport, "report", autospec=True, side_effect=admitted_report):

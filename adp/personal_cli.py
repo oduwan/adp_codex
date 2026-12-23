@@ -753,7 +753,8 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                             authorized=args.authorize_memory_write, transport=transport, ci_transport=ci_transport, clock=clock)
                         report.update(status="ENROLLED", plan=None, result={"directory": str(personal.directory),
                             "repository_id": personal.repository_id, "issue": p["issue"], "source": p["checkout"]["head"],
-                            "feature_preparation": "DEFERRED_UNTIL_SEPARATE_RUN_AND_INDEPENDENT_POLICY_REVIEW", "execution": "NOT_STARTED"})
+                            "feature_preparation": "DEFERRED_UNTIL_SEPARATE_RUN_AND_INDEPENDENT_POLICY_REVIEW",
+                            "execution": "NOT_STARTED", "next_decision": "REVIEW_RUN_PREVIEW"})
         else:
             personal = retained(args)
             if (action in ("status", "reconnect", "doctor", "resume") and personal.intent["kind"] == "PERSONAL"

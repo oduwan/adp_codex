@@ -26,31 +26,6 @@ class ControllerResult(TypedDict):
     invocation: InvocationResult
 
 
-_NEXT = {
-    "CONTINUATION_AUTHORIZED": "REVIEW_EXECUTION_PREVIEW",
-    "CONTINUATION_RETAINED": "REVIEW_EXECUTION_PREVIEW",
-    "ACCEPTED_COMPLETION": "REVIEW_ORIGINAL_REPORT",
-    "REPORTED": "OBSERVE_TRACK_STATUS",
-    "NEXT_SCOPE_REQUIRED": "REVIEW_SUCCESSOR_SCOPE",
-    "NEXT_PROPOSED": "REVIEW_SUCCESSOR_SCOPE",
-    "NEXT_PROPOSED_RETAINED": "REVIEW_SUCCESSOR_SCOPE",
-    "NEXT_ALREADY_ENROLLED": "RECONNECT_ORIGINAL_SUCCESSOR",
-    "NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED": "REVIEW_RUN_PREVIEW",
-    "NOT_REQUIRED": "REVIEW_PRODUCT_PREVIEW",
-    "PRODUCT_REVIEWED": "ASSESS_EXACT_MERGE",
-    "MERGED_EXTERNALLY_VERIFIED": "REVIEW_PROJECT_ACCEPTANCE",
-    "MERGED_DELEGATED_VERIFIED": "REVIEW_PROJECT_ACCEPTANCE",
-    "LOCAL_DRAFT_CODE_REVIEWED": "REVIEW_PUBLICATION_PREVIEW",
-    "PUBLISHED_UNACCEPTED": "REVIEW_PR_PREVIEW",
-    "PR_PRESENT": "OBSERVE_PRODUCT_AND_CHECK_REQUIREMENTS",
-    "WAITING_HUMAN_APPROVAL": "WAIT_FOR_EXPLICIT_DECISION",
-    "AWAITING_ACCEPTANCE": "REVIEW_PROJECT_ACCEPTANCE",
-    "NETWORK_UNRESOLVED": "RECONCILE_ORIGINAL_EFFECT",
-    "NETWORK_ATTEMPT_STOPPED": "REVIEW_ORIGINAL_ATTEMPT_DISPOSITION",
-    "REPORT_INTENT_UNADMITTED": "REVIEW_ORIGINAL_REPORT_INTENT",
-}
-
-
 def controller_result(report, exit_code, started_at, ended_at, elapsed) -> ControllerResult:
     """Keep process return, authority and an original attempt's stop independent."""
     status = report["status"]
@@ -83,19 +58,10 @@ def controller_result(report, exit_code, started_at, ended_at, elapsed) -> Contr
     stop = attempt.get("attempt_stop") or attempt.get("stop")
     if stop is None and (result.get("stopped") is True or last.get("stopped") is True):
         stop = "STOPPED"
-    if foreground == "WORKER_ACTIVE":
-        step = "WAIT_FOR_SAME_INVOCATION"
-    elif blocker:
-        step = attempt.get("next_decision") or result.get("next_decision") or permission.get("next_action") or "RESOLVE_BLOCKER"
-    elif proposal:
-        step = _NEXT.get(status, "REVIEW_EXACT_PROPOSAL")
-    elif status == "ENROLLED" and report.get("command") == "apply":
-        step = "REVIEW_RUN_PREVIEW"
-    elif status == "COMPLETE" and any(row["native_issue"].get("next_decision") == "MANUAL_ISSUE_CLOSURE"
-            for row in result.get("issues", ()) if "native_issue" in row):
-        step = "MANUAL_ISSUE_CLOSURE"
-    else:
-        step = attempt.get("next_decision") or result.get("next_decision") or _NEXT.get(status) or permission.get("next_action")
+    step = (attempt.get("next_decision") or result.get("next_decision") or report.get("next_decision")
+        or permission.get("next_action") or result.get("next_action"))
+    if step is None:
+        step = "RESOLVE_BLOCKER" if blocker else "REVIEW_EXACT_PROPOSAL" if proposal else None
     action = result.get("action") or last.get("action")
     return {"status": result.get("status", status) if status == "OBSERVED" else status,
         "exit_code": exit_code, "proposal": proposal, "stage": last.get("stage") or result.get("phase"),

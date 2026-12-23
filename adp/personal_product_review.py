@@ -87,7 +87,8 @@ class ProductCoordinator(PersonalCoordinator):
                 "next_action": "PROPOSE_CURRENT_NEXT", "successor_execution": "NOT_AUTHORIZED"}, None, None
         accepted = self.track.accepted(typed(Issue, self.personal.intent["original"]).identity) if self.track is not None else None
         if accepted is not None and choices.stop_after not in ("REPORT", "NEXT"):
-            return {"status": "ACCEPTED_COMPLETION", "result": accepted}, None, None
+            return {"status": "ACCEPTED_COMPLETION", "result": accepted,
+                "next_decision": "REVIEW_ORIGINAL_REPORT"}, None, None
         if choices.stop_after == "NEXT" and (choices.operations == ("NEXT",) or accepted is not None):
             return self._advance_next_proposal(choices, transport)
         if "PR" in choices.operations:
@@ -230,6 +231,8 @@ class ProductCoordinator(PersonalCoordinator):
                         "approval": retained["approval"], "setup_approval": retained["setup"],
                         "recovery": "Reconnect to the original successor or use original manual NEXT recovery; no new grant."},
                     "approval": None}
+                if complete:
+                    result["next_decision"] = "RECONNECT_ORIGINAL_SUCCESSOR"
             return result, None, None
         self.factual() if self.recoverable() else self.live()  # handoff is descriptive; original execution expiry still applies.
         current_owner = self.memory.observation()
@@ -296,7 +299,8 @@ class ProductCoordinator(PersonalCoordinator):
         if choices.stop_after not in ('REPORT', 'NEXT') and self.track is not None:
             accepted = self.track.accepted(typed(Issue, self.personal.intent['original']).identity)
             if accepted is not None:
-                return {'status': 'ACCEPTED_COMPLETION', 'result': accepted, 'approval': None}
+                return {'status': 'ACCEPTED_COMPLETION', 'result': accepted, 'approval': None,
+                    'next_decision': 'REVIEW_ORIGINAL_REPORT'}
         return None
 
     def advance_preview(self, choices, *, transport=None):
@@ -505,9 +509,12 @@ class ProductCoordinator(PersonalCoordinator):
         stages = "RUN PUSH PR CI REVIEW MERGE COMPLETE REPORT NEXT".split()
         through = stages.index(choices.stop_after)
         history = []
-        def stop(status, detail=None):
-            return {"status": status, "result": detail, "stages": history,
+        def stop(status, detail=None, *, next_decision=None):
+            result = {"status": status, "result": detail, "stages": history,
                 "expires_at": self.personal.plan["window"]["expires_at"], "successor_execution": "NOT_AUTHORIZED"}
+            if next_decision is not None:
+                result["next_decision"] = next_decision
+            return result
         if view.get("subject") == "NEXT":
             if view["track"]["status"] != "NEXT_SCOPE_REQUIRED" or choices.next_choices is None:
                 return stop(view["track"]["status"], view["track"])
@@ -597,11 +604,11 @@ class ProductCoordinator(PersonalCoordinator):
             result = self.run(reviewed=run_token, authorized="RUN" in choices.operations, _lease=lease,
                 _work=view["original"], replan_code=choices.replan_code, resolve_development=choices.resolve_development)
             reached_stage("RUN", result)
-            if result["status"] != "LOCAL_DRAFT_CODE_REVIEWED":
+            if result["status"] != "LOCAL_DRAFT_CODE_REVIEWED" or through == 0:
                 return stop(result["status"], result)
         revision, old = self.revision(), view["external"]["expected_old"]
         if through == 0:
-            return stop("LOCAL_DRAFT_CODE_REVIEWED")
+            return stop("LOCAL_DRAFT_CODE_REVIEWED", next_decision=self.reviewed_source_step(actions, revision))
         effect = dict(authorize_memory=choices.authorize_memory, assume_quiescence=choices.assume_quiescence,
             confirm_rules=choices.confirm_rules, accept_plan_unavailable=choices.accept_plan_unavailable, _lease=lease)
         for attempt in range(self.personal.plan["window"]["developers"]):
@@ -631,7 +638,7 @@ class ProductCoordinator(PersonalCoordinator):
             f = PersonalProduct(self, transport=transport)  # Actual current stage writer/authority.
             f.predecessors()
             if through == 1:
-                return stop("PUBLISHED_UNACCEPTED")
+                return stop("PUBLISHED_UNACCEPTED", next_decision=pub.published_next_decision(actions))
             row = f.record()
             if row is None or row["pull"] is None:
                 if not permitted("PR"):
@@ -644,7 +651,7 @@ class ProductCoordinator(PersonalCoordinator):
                     return stop(result["status"], result)
             f.predecessors()
             if through == 2:
-                return stop("PR_PRESENT")
+                return stop("PR_PRESENT", next_decision="OBSERVE_PRODUCT_AND_CHECK_REQUIREMENTS")
             merge_status = None
             merged = any(a["task_key"] == key(self.task_id) and a["operation"] == Operation.MERGE and a["status"] == "OBSERVED"
                 for a in self.memory.observation()["state"]["execution"]["actions"].values())
@@ -665,6 +672,7 @@ class ProductCoordinator(PersonalCoordinator):
                 failed = latest is not None and gate_revision == revision and latest["status"] == "FAIL"
                 needs_ci = ci_required and (choices.operations == ('CI',) or latest is None or gate_revision != revision or latest["status"] not in ("PASS", "NOT_REQUIRED")
                     or not 0 <= self.clock() - latest["observed_at"] <= 300)
+                ci_result = latest
                 if needs_ci and not failed:
                     if not permitted("CI"):
                         return stop("NOT_DELEGATED", "CI")
@@ -673,11 +681,14 @@ class ProductCoordinator(PersonalCoordinator):
                     result = f.execute("CI", reviewed=proposal["approval"], authorized="CI" in choices.operations,
                         accept_native=choices.accept_native, confirm_no_checks=choices.confirm_no_checks, _lease=lease)
                     reached_stage("CI", result)
+                    ci_result = result
                     failed = result["status"] == "FAIL"
                     if not failed and result["status"] not in ("PASS", "NOT_REQUIRED"):
                         return stop(result["status"], result)
                 if through == 3:
-                    return stop(f.record()["gates"][-1]["status"] if ci_required else "NOT_REQUIRED")
+                    if not ci_required:
+                        return stop("NOT_REQUIRED", next_decision="REVIEW_PRODUCT_PREVIEW")
+                    return stop(ci_result["status"], next_decision=f.ci_next_decision(ci_result))
                 review = f.record()["review"]
                 changed_review = (review is not None and self.personal.grant is not None
                     and self.worker(review)["context"]["validation_binding"] != f.validation_binding())
@@ -714,7 +725,7 @@ class ProductCoordinator(PersonalCoordinator):
                     return stop("UNKNOWN", f.review_status())
                 f.verify_review()
                 if through == 4:
-                    return stop("PRODUCT_REVIEWED")
+                    return stop("PRODUCT_REVIEWED", next_decision="ASSESS_EXACT_MERGE")
                 if through > 4:
                     current_status = f.status(manual_method=choices.merge_method)
                     if current_status['status'] in ('MERGED_DELEGATED_VERIFIED','MERGED_EXTERNALLY_VERIFIED'):
@@ -737,20 +748,22 @@ class ProductCoordinator(PersonalCoordinator):
                 if result["status"] != "MERGED_DELEGATED_VERIFIED":
                     return stop(result["status"], result)
             if through == 5:
-                return stop(f.status(manual_method=choices.merge_method)["status"])
+                current = f.status(manual_method=choices.merge_method)
+                return stop(current["status"], next_decision=current.get("next_decision"))
             require(self.track is not None, "Completion/REPORT/NEXT require the current selector and retained track")
             identity = typed(Issue, self.personal.intent["original"]).identity
             accepted = self.track.accepted(identity, transport=transport, runtime=self.runtime)
             if accepted is None:
                 completion = self.track.completion_preview(f,_lease=lease)
                 if not permitted("COMPLETE") or not choices.confirm_acceptance:
-                    return stop("AWAITING_ACCEPTANCE", completion)
+                    return stop("AWAITING_ACCEPTANCE", completion, next_decision="REVIEW_PROJECT_ACCEPTANCE")
                 require(completion["approval"] == choices.completion_reviewed, "Actual completion changed; new acceptance decision required")
                 result = self.track.accept_completion(f, reviewed=choices.completion_reviewed,
                     authorized=choices.authorize_memory, confirm_acceptance=choices.confirm_acceptance, _lease=lease)
                 reached_stage("COMPLETE", result)
             else:
-                result = {"status": "ACCEPTED_COMPLETION", "evidence": digest(accepted)}
+                result = {"status": "ACCEPTED_COMPLETION", "evidence": digest(accepted),
+                    "next_decision": "REVIEW_ORIGINAL_REPORT"}
             if through == 6:
                 return stop("ACCEPTED_COMPLETION", result)
             report = PersonalReport(self, transport=transport)
@@ -769,7 +782,8 @@ class ProductCoordinator(PersonalCoordinator):
                 if result["status"] != "REPORTED":
                     return stop("RECONCILIATION_REQUIRED", result)
             if through == 7:
-                return stop(result["status"], result)
+                detail = result.get("result", result)
+                return stop(result["status"], result, next_decision=detail.get("next_decision"))
             track, observation, completed = self.track.status(transport=transport)
             if track["status"] != "NEXT_SCOPE_REQUIRED" or choices.next_choices is None:
                 return stop(track["status"], self.track.present_status(track, observation.snapshot, completed))

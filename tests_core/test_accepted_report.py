@@ -1346,6 +1346,11 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         effects = deepcopy(f.http.effects)
         witnesses = {path: retained, response: response_bytes, claim: claim_bytes, receipt: accepted_bytes}
         next_scope = ('--next-issue', '2', '--path', 'product', '--feature-branch', 'work/issue-2', '--no-github-ci')
+        next_previews = (
+            ('next-preview', (*next_scope, '--seconds', '3600')),
+            ('advance-preview', ('--allow-operation', 'NEXT', '--stop-after', 'NEXT',
+                '--authorize-memory-write', *next_scope, '--next-seconds', '3600')),
+        )
         calls.clear()
         with patch.object(f.http, 'request', counted):
             for label, changes, blocker in (
@@ -1378,9 +1383,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                                 ('report', ('--reviewed', proposed['approval'], '--authorize-report', *self.effect)),
                                 ('advance', (*options, '--reviewed', advance['approval'], '--authorize-execution')),
                                 ('advance-preview', ('--allow-operation', 'NEXT', '--stop-after', 'NEXT')),
-                                ('advance-preview', ('--allow-operation', 'NEXT', '--stop-after', 'NEXT',
-                                    '--authorize-memory-write', *next_scope, '--next-seconds', '3600')),
-                                ('next-preview', (*next_scope, '--seconds', '3600'))):
+                                *next_previews):
                             refused, code = self.command(verb, *operands)
                             self.assertEqual((code, refused['status']), (4, 'BLOCKED'), refused)
                             self.assertEqual(refused['blockers'][0]['code'], blocker)
@@ -1433,6 +1436,26 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
             finally:
                 response.write_bytes(response_bytes)
                 response.chmod(0o600)
+            # The local preflight and the check after discovery protect different observations.
+            from adp.personal_track_cli import next_choices
+            def lost_after_choices(*args, **kwargs):
+                choices = next_choices(*args, **kwargs)
+                path.unlink()
+                return choices
+            for verb, operands in next_previews:
+                calls.clear()
+                discovery_calls = len(f.transport.calls)
+                try:
+                    with patch('adp.personal_track_cli.next_choices', lost_after_choices):
+                        refused, code = self.command(verb, *operands)
+                    self.assertEqual((code, refused['blockers'][0]['code']), (4, 'REPORT_RECEIPT_MISSING'))
+                    self.assertIsNone(refused['approval'])
+                    self.assertFalse(refused['controller']['proposal'])
+                    self.assertGreater(len(f.transport.calls), discovery_calls)
+                    self.assertEqual(calls, [])
+                finally:
+                    path.write_bytes(retained)
+                    path.chmod(0o600)
             calls.clear()
             verified = self.ok('report-status', status='REPORTED')['result']
             self.assertEqual(verified['native_evidence']['verification'], 'EXACT')
@@ -1456,6 +1479,28 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                 self.assertEqual(len(f.transport.calls), discovery_calls)
                 self.assertEqual({witness: witness.read_bytes() for witness in witnesses}, witnesses)
                 self.assertEqual(f.c.memory.inspect(), state)
+                for verb, operands in next_previews:
+                    calls.clear()
+                    refused, code = self.command(verb, *operands)
+                    self.assertEqual((code, refused['blockers'][0]['code']), (4, 'REPORT_COMMENT_UNVERIFIED'))
+                    self.assertIsNone(refused['approval'])
+                    self.assertFalse(refused['controller']['proposal'])
+                    self.assertEqual(calls, [('GET', f.prefix + '/issues/comments/500')])
+            # Make the original canonical head move after the actual comment read.
+            observe = PersonalReport.observed_report
+            with ExitStack() as fault:
+                def changed_head(owner, *args, **kwargs):
+                    native = observe(owner, *args, **kwargs)
+                    fault.enter_context(patch.object(owner.c.memory, '_head',
+                        return_value=json.loads(accepted_bytes)['checkpoint']))
+                    return native
+                fault.enter_context(patch.object(PersonalReport, 'observed_report', changed_head))
+                calls.clear()
+                refused, code = self.command('report-status')
+                self.assertEqual((code, refused['blockers'][0]['code']), (4, 'REPORT_OBSERVATION_INCOHERENT'))
+                self.assertEqual(refused['result']['current_verification'], 'UNKNOWN')
+                self.assertIsNone(refused['approval'])
+                self.assertEqual(calls, [('GET', f.prefix + '/issues/comments/500')])
             calls.clear()
             restored = self.ok('report-status', status='REPORTED')['result']
             self.assertEqual(restored, verified)

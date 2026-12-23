@@ -419,7 +419,8 @@ class CIConsumers(TrackFixture):
         for ordinal in range(3):
             proposal = self.product.execution_preview('CI',accept_native=True)
             if ordinal < 2:
-                self.assertEqual(self.product.execute('CI',reviewed=proposal['approval'],authorized=True,accept_native=True)['status'],'FAIL')
+                result = self.product.execute('CI', reviewed=proposal['approval'], authorized=True, accept_native=True)
+                self.assertEqual((result['status'], result.get('next_decision')), ('FAIL', None))
             else:
                 with self.assertRaises(ADPError):self.product.execute('CI',reviewed=proposal['approval'],authorized=True,accept_native=True)
             self.assertEqual(self.product.record()['execution'][-1]['phase'],'COMPLETE')
@@ -537,6 +538,7 @@ class CIConsumers(TrackFixture):
         self.http.denial = lambda method,path: method == 'GET' and ('/check-runs' in path or '/check-suites' in path)
         result = self.execute_product('CI',accept_native=True)
         self.assertEqual((result['status'],result['qualified']),('UNKNOWN',False))
+        self.assertIsNone(result.get('next_decision'))
         self.assertEqual(self.product.record()['review'],review)
         self.assertIsNone(self.product.correction_feedback())
         self.assertEqual(self.c.workers.records(),workers)

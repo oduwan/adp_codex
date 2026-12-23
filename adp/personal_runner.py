@@ -1982,6 +1982,13 @@ class PersonalCoordinator:
                 'Current SCOPE material differs from the original nonlaunch')
         return context
 
+    def reviewed_source_step(self, actions, revision):
+        """A current reviewed draft can seek fresh publication while its source has no original effect."""
+        return ("OBSERVE_CURRENT_ACTION_BOUNDARY" if any(
+            action["task_key"] == key(self.task_id) and action["revision"] == revision
+            and action["operation"] in ("PUSH", "PR") for action in actions.values())
+            else "REVIEW_PUBLICATION_PREVIEW")
+
     def _run(self, *, _work=None, replan_code=None, resolve_development=None):
         require(self.record() is None or "disposition" not in self.record(), "The owning attempt is explicitly cancelled/superseded; no new dispatch")
         self.workers.fence()
@@ -2763,9 +2770,14 @@ class PersonalCoordinator:
         if all(w['accounting'] in ('ACCOUNTED', 'SETTLED_INFRASTRUCTURE', 'SETTLED_NONEXECUTION') for w in workers):
             usage = self.workers.role_usage(_observed=observed, _historical=True)
             remaining['roles'] = {name:max(0,self.personal.plan['window'][name] - used) for name,used in usage.items()}
+        next_decision = None
+        if worker_active:
+            next_decision = "WAIT_FOR_SAME_INVOCATION"
+        elif status == "LOCAL_DRAFT_CODE_REVIEWED" and permission["next_action"] == "OBSERVE_CURRENT_ACTION_BOUNDARY":
+            next_decision = self.reviewed_source_step(observed["state"]["execution"]["actions"], revision)
         self.memory._view_boundary(observed)  # Close after every original-fact read.
         return {"mode": "PERSONAL", "status": status, "phase": phase, "progress_guard": decisions, "guard_observations": guards,
-            "foreground": "WORKER_ACTIVE" if worker_active else "UNKNOWN",
+            "foreground": "WORKER_ACTIVE" if worker_active else "UNKNOWN", "next_decision": next_decision,
             "code_review": code_review, "remote_scope": "NOT_REOBSERVED_BY_STATUS",
             "repository_id": self.personal.repository_id, "issue": self.personal.plan["issue"],
             "local_owner": observed["local_owner"], "generation": observed["state"]["generation"],
