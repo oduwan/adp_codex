@@ -1918,7 +1918,7 @@ class PersonalProduct:
                 # The proposal shares this lease and checkpoint. Worker admission
                 # and the Product facts and PR checks still observe current GitHub.
                 if reassess_review is not None:
-                    self.c.verify_local_review(_observation_only=True)
+                    self.c.verify_local_review()
                 observed = self.c.live()
                 view = proposal["result"]
                 require(view["checkpoint"] == observed["checkpoint"] and view["generation"] == observed["state"]["generation"]
