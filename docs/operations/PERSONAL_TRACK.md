@@ -209,7 +209,10 @@ native prerequisites cannot fall back to standalone execution after a crash.
 REPORT is deterministic informational publication of the stored accepted COMPLETE
 receipt (#167). It reads that receipt and the selected task identity directly;
 its source, merge, checks and review claims describe the accepted historical
-result. It does not replay `accepted()`, Workers/runtime, Product/CI, original
+result. The stored pull identity must agree with the merge payload and task
+repository before renewal or reporting can consume the receipt. Any existing
+continuation binding still requires the exact receipt. It does not replay
+`accepted()`, Workers/runtime, Product/CI, original
 discovery, checkout/feature availability, governance or developer M3 policy.
 The preview, direct CLI, accepted-result advance, final callback and reconciliation
 share this path. COMPLETE and ordinary NEXT keep their existing qualifications.

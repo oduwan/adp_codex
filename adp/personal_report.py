@@ -18,7 +18,7 @@ from .personal_product_http import PersonalProductTransport
 from .personal_product_policy import product_text
 from .personal_report_child import validate_report
 from .personal_storage import LIMIT, PersonalBlocked, read_private
-from .personal_track import immutable
+from .personal_track import PersonalTrack, immutable
 from .network_git import GitHubTarget
 from .schema import encode, fields, key, require
 from .storage import atomic
@@ -118,28 +118,26 @@ class PersonalReport(PersonalProduct):
         """COMPLETE is terminal authority; reporting reads, never requalifies it."""
         identity = typed(Identity, self.personal.intent['original']['identity'])
         result = read_private(self.completion_path(self.personal), optional=True)
-        causal_require(result is not None and result['identity'] == data(identity)
-            and result['setup'] == self.personal.intent['approval']
-            and result['directory'] == str(self.personal.directory)
-            and result['acceptance'] == 'OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE',
+        causal_require(result is not None,
             "Only actual accepted completion can produce a product report", invariant="HISTORY_IDENTITY")
+        PersonalTrack.validate_acceptance(result, identity, str(self.personal.directory),
+            self.personal.intent["approval"], self.personal.plan["repository"])
+        bound = (self.personal.grant or {}).get("subject", {}).get("completion")
+        if bound is not None and bound != digest(result):
+            raise PersonalBlocked("ACCEPTED_COMPLETION_UNVERIFIED",
+                "Restore the exact accepted completion receipt bound to this task's continuation.")
         return result
 
     def resume_acceptance(self, observed):
         """Bind ordinary resume to the original terminal receipt and task."""
-        from .personal_track import PersonalTrack
         try:
             accepted = self.accepted_result()
-            identity = typed(Identity, self.personal.intent["original"]["identity"])
-            PersonalTrack.validate_acceptance(accepted, identity, str(self.personal.directory), self.personal.intent["approval"])
             task = observed["tasks"][key(self.c.task_id)]
-            bound = (self.personal.grant or {}).get("subject", {}).get("completion")
-            require(accepted["schema_version"] == 1 and task["source_revision"] == accepted["source"]
-                    and accepted["merge_payload"]["revision"] == accepted["source"]
-                    and accepted["merge_payload"]["source_tree"] == accepted["tree"]
-                    and type(accepted["actor"]) is int and accepted["actor"] > 0
-                    and (bound is None or bound == digest(accepted)), "Accepted completion differs")
+            require(accepted["schema_version"] == 1 and task["source_revision"] == accepted["source"],
+                    "Accepted completion differs")
             return accepted
+        except PersonalBlocked:
+            raise
         except (ADPError, OSError, TypeError, ValueError, KeyError) as error:
             raise PersonalBlocked("ACCEPTED_COMPLETION_UNVERIFIED",
                 "Restore the exact accepted completion receipt for this task before resuming REPORT.") from error

@@ -207,6 +207,7 @@ def _subject(c, *, _fence=True, _clock=False):
         if name == "product.json":
             from .personal_product import PersonalProduct
             private = PersonalProduct.retained_record(c, _observed=observed)
+            PersonalProduct.require_resume_review_pointer(c, private, observed, workers=workers)
             if any(e['phase'] not in ('COMPLETE', 'INTERRUPTED') for e in private['execution']):
                 require(PersonalProduct.settled_review(c, private, observed, workers=workers) is not None,
                         'Reconcile retained execution first')

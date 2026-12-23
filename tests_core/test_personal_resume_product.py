@@ -11,7 +11,9 @@ from adp.git import git
 from adp.network_http import Response as ProductResponse
 from adp.personal_cli import run
 from adp.personal_runner import PersonalCoordinator
-from adp.schema import key
+from adp.personal_storage import LIMIT
+from adp.schema import encode, key
+from adp.storage import atomic
 import adp.personal_continuation as continuation
 from test_personal_hotfix_lifecycle import LifecycleCLI
 
@@ -58,6 +60,68 @@ class PostProductResumeTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(f.c.memory.observation()['state']['execution']['actions'][action]['status'], 'OBSERVED')
         self.assertIsNone(self.clock()['open'])
         return product
+
+    def test_missing_current_review_pointer_refuses_without_local_resume(self):
+        product = self.retained_product()
+        f = self.f
+        path = f.product.path
+        original = path.read_bytes()
+        workers = deepcopy(f.c.workers.records())
+        current = product['execution'][-1]
+        self.assertEqual(current['reservation']['request_id'], product['review'])
+        self.assertEqual(current['view']['revision'], f.c.revision())
+        changed = encode({**product, 'review': None}, LIMIT)
+        before = f.c.memory.observation()
+        effects, requests = deepcopy(f.http.effects), len(f.requests)
+        terms = ('--for-operation', 'resume', '--seconds', '3600')
+
+        def refuse(*commands):
+            grant = deepcopy(f.c.memory.observation()['state']['execution']['personal_grant'])
+            atomic(path, changed)
+            try:
+                self.reopen()
+                for verb, operands in commands:
+                    result, code = self.command(verb, *operands)
+                    self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+                    self.assertEqual(result['blockers'][0]['code'], 'PRODUCT_REVIEW_UNVERIFIED', result)
+                    self.assertIsNone(result.get('approval'))
+                    self.assertEqual(path.read_bytes(), changed)
+                    self.assertEqual(f.c.memory.observation()['state']['execution']['personal_grant'], grant)
+            finally:
+                atomic(path, original)
+            self.reopen()
+
+        with (patch.object(PersonalCoordinator, '_run', side_effect=AssertionError('No ordinary engineering resume')) as local,
+              patch.object(PersonalCoordinator, 'original_approval', side_effect=AssertionError('No local qualification')) as qualification,
+              patch.object(f.runtime, 'dispatch', side_effect=AssertionError('No replacement Worker')) as dispatch):
+            for family in ('codex', 'personal'):
+                with self.subTest(family=family):
+                    self.family = family
+                    f.now = f.personal.plan['window']['expires_at'] + 1
+                    consent = self.ok('status', *terms, status='CONTINUATION_PROPOSED')
+                    apply = ('--reviewed', consent['approval'], '--authorize-execution')
+                    refuse(('status', terms), ('resume', apply))
+                    decision = self.ok('resume', *apply, status='CONTINUATION_AUTHORIZED')
+                    execution = ('--reviewed', decision['result']['execution_preview']['approval'], '--authorize-execution')
+                    refuse(('resume', execution))
+                    charged = self.clock()['charged_ms']
+                    restored = self.ok('resume', *execution, status='PR_DRAFT')
+                    self.assertEqual(restored['controller']['next_step'], 'ASSESS_EXACT_MERGE')
+                    self.reopen()
+                    self.assertIsNone(self.clock()['open'])
+                    self.assertGreaterEqual(self.clock()['charged_ms'], charged)
+        local.assert_not_called()
+        qualification.assert_not_called()
+        dispatch.assert_not_called()
+        after = f.c.memory.observation()
+        task = key(f.c.task_id)
+        self.assertEqual({k: v for k, v in after['tasks'][task].items() if k != 'execution_clock'},
+                         {k: v for k, v in before['tasks'][task].items() if k != 'execution_clock'})
+        self.assertEqual(after['state']['progress_guard'], before['state']['progress_guard'])
+        self.assertEqual(after['state']['execution']['actions'], before['state']['execution']['actions'])
+        self.assertEqual((path.read_bytes(), f.c.workers.records(), len(f.requests), f.http.effects),
+                         (original, workers, requests, effects))
+        self.assertEqual(len(f.all_pulls), 1)
 
     def test_expired_consent_after_pr_and_product_pass_resumes_without_repeating_work(self):
         product = self.retained_product()

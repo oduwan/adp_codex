@@ -73,7 +73,7 @@ class ReportAdvanceCorrections(unittest.TestCase):
         self.c.personal = SimpleNamespace(directory=root / "personal", state=root / "personal" / "state",
             feature=root / "feature", repository_id="17", grant=None,
             intent={"approval": "setup", "original": data(self.issue)},
-            plan={"repository": {"name": "personal/project", "node_id": "R1", "database_id": 17},
+            plan={"repository": {"name": "personal/project", "node_id": "R1", "database_id": 17, "repository_id": "17"},
                 "feature": {"branch": "work/issue-1"}, "checkout": {"path": str(root / "checkout")},
                 "owner": {"account_id": 91}, "issue": 1,
                 "window": {"issued_at": self.now, "expires_at": self.now + 600, "developers": 1}})
@@ -88,10 +88,14 @@ class ReportAdvanceCorrections(unittest.TestCase):
         self.c.track = None
         self.c.record = lambda: {"phase": "LOCAL_DRAFT_CODE_REVIEWED", "coordination": None}
         self.c.workers = SimpleNamespace(records=lambda: [])
+        pull = {"id": "505", "number": 5, "repository_id": "17", "url": "https://github.com/personal/project/pull/5"}
         self.receipt = {"schema_version": 2, "identity": data(self.issue.identity), "setup": "setup",
             "directory": str(self.c.personal.directory), "acceptance": "OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE",
-            "source": "b" * 40, "tree": "d" * 40, "pull": {"url": "https://github.com/personal/project/pull/5"},
-            "ci": {"status": "PASS"}, "merge": "e" * 40, "actor": 91}
+            "source": "b" * 40, "tree": "d" * 40, "pull": {**pull, "node_id": "PR5"},
+            "ci": {"status": "PASS"}, "merge": "e" * 40, "actor": 91,
+            "checkpoint": self.observed["checkpoint"], "accepted_at": self.now, "original": {"issue": data(self.issue)},
+            "packet": "a" * 64, "workers": {}, "run": "b" * 64, "product": "c" * 64, "files": {},
+            "lineage": {}, "origin": {}, "merge_payload": {"pull": pull, "revision": "b" * 40, "source_tree": "d" * 40}}
         self.accepted_path = root / "track" / "accepted" / (digest(self.issue.identity) + ".json")
         self.accepted_path.parent.mkdir(parents=True, mode=0o700)
         self.write(self.accepted_path, self.receipt)

@@ -19,11 +19,12 @@ from adp.network_http import NetworkTransportError, native_request_facts
 from adp.personal_product import PersonalProduct
 from adp.personal_report import PersonalReport, PersonalReportTransport
 from adp.personal_runner import PersonalCoordinator
-from adp.personal_storage import load_state
+from adp.personal_storage import LIMIT, load_state
 from adp.personal_track import PersonalTrack
 from adp.personal_workers import PersonalWorkers
 from adp.runtime_limits import current_budget, current_request
-from adp.schema import key
+from adp.schema import encode, key
+from adp.storage import atomic
 from network_fixtures import gv
 from test_general_effect_corrections import nonlaunch
 from test_personal_hotfix_diagnostics import controlled_request_deadline
@@ -1227,6 +1228,82 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
             calls.assert_not_called()
         self.assertFalse((f.personal.state / 'report.json').exists())
         self.assertEqual(f.c.workers.records(), workers)
+
+    def test_terminal_pull_conflict_refuses_before_and_after_first_binding(self):
+        self.accepted()
+        f = self.f
+        path = self.receipt()
+        raw = path.read_bytes()
+        accepted = json.loads(raw)
+        self.assertNotIn('completion', f.personal.grant['subject'])
+        f.now = f.personal.plan['window']['expires_at'] + 1
+        terms = ('--for-operation', 'resume', '--seconds', '3600')
+        options = ('--allow-operation', 'REPORT', '--stop-after', 'REPORT', *self.effect)
+        effects, workers = deepcopy(f.http.effects), deepcopy(f.c.workers.records())
+        self.assertFalse((f.personal.state / 'report.json').exists())
+        task = f.c.task_id
+
+        def verify_conflicts(routes, *, bound):
+            state = f.c.memory.observation()['state']['execution']
+            self.assertEqual('completion' in state['personal_grant']['subject'], bound)
+            fields = ('id', 'number', 'repository_id', 'url') + (('accepted_at',) if bound else ())
+            for name in fields:
+                with self.subTest(field=name, bound=bound):
+                    changed = deepcopy(accepted)
+                    pull = changed['pull']
+                    if name == 'accepted_at':
+                        changed[name] += 1  # Pull bindings still agree. Only the prior receipt digest can refuse.
+                    else:
+                        pull[name] = {'id': '99999', 'number': 999, 'repository_id': '999',
+                            'url': pull['url'].rsplit('/', 1)[0] + '/999'}[name]
+                    self.assertEqual(changed['merge_payload']['pull'], accepted['merge_payload']['pull'])
+                    tampered = encode(changed, LIMIT)
+                    atomic(path, tampered)
+                    try:
+                        for verb, operands in routes:
+                            result, code = self.command(verb, *operands)
+                            self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+                            self.assertEqual(result['blockers'][0]['code'], 'ACCEPTED_COMPLETION_UNVERIFIED', result)
+                            self.assertIsNone(result.get('approval'))
+                            self.assertEqual(path.read_bytes(), tampered)
+                            current = f.c.memory.observation()['state']['execution']
+                            self.assertEqual(current['personal_grant'], state['personal_grant'])
+                            self.assertEqual(current['actions'], state['actions'])
+                            self.assertFalse((f.personal.state / 'report.json').exists())
+                    finally:
+                        atomic(path, raw)
+            self.assertEqual(path.read_bytes(), raw)
+            self.assertEqual(f.http.effects, effects)
+            self.assertEqual(f.c.workers.records(), workers)
+            self.assertFalse(f.all_comments)
+
+        with (self.forbid_requalification(), patch.object(PersonalCoordinator, '_run',
+                side_effect=AssertionError('Terminal resume must stay with REPORT'))):
+            consent = self.ok('status', *terms, status='CONTINUATION_PROPOSED')
+            admit = ('--reviewed', consent['approval'], '--authorize-execution')
+            verify_conflicts((('status', terms), ('resume', admit), ('report-preview', ()),
+                              ('advance-preview', options)), bound=False)
+            authorized = self.ok('resume', *admit, status='CONTINUATION_AUTHORIZED')
+            execution = authorized['result']['execution_preview']['approval']
+            original = self.ok('resume', '--reviewed', execution, '--authorize-execution', status='REPORT_PROPOSED')
+            direct = self.ok('report-preview', status='REPORT_PROPOSED')
+            composed = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
+            self.assertEqual(original['approval'], direct['approval'])
+            pending = self.ok('status', '--for-operation', 'resume', status='PREVIEW')
+            verify_conflicts((('status', terms), ('resume', ('--reviewed', pending['approval'], '--authorize-execution')),
+                ('report-preview', ()), ('report', ('--reviewed', direct['approval'], '--authorize-report', *self.effect)),
+                ('advance-preview', options), ('advance', (*options, '--reviewed', composed['approval'], '--authorize-execution'))),
+                bound=True)
+        self.reopen()
+        with (self.forbid_requalification(), patch.object(PersonalCoordinator, '_run',
+                side_effect=AssertionError('Restored COMPLETE must stay with REPORT'))):
+            restored = self.ok('resume', '--reviewed', pending['approval'], '--authorize-execution', status='REPORT_PROPOSED')
+        self.assertEqual(restored['approval'], original['approval'])
+        self.assertEqual(restored['result']['completion'], digest(accepted))
+        self.assertIn(accepted['pull']['url'], restored['result']['body'])
+        self.assertEqual(f.c.memory.observation()['state']['execution']['personal_grant']['subject']['completion'], digest(accepted))
+        self.assertEqual((path.read_bytes(), f.http.effects, f.c.workers.records()), (raw, effects, workers))
+        self.assertFalse(f.all_comments)
 
     def test_terminal_result_cli_and_advance_ignore_deleted_feature_and_governance(self):
         self.accepted(); f = self.f

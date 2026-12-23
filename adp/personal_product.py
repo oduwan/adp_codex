@@ -48,6 +48,7 @@ TOKEN = re.compile(r"product[12]\.([0-9]{1,12})\.([0-9]{1,12})\.([0-9a-f]{32})\.
 DECISION = re.compile(r"product3\.[0-9a-f]{64}\Z")
 ASSENT = "I reviewed the current supplied project governance and approve this exact operation without waiving any project requirement."
 ENVELOPE = "HEAD_ATOMIC_BASE_OBSERVED"
+CI_REVIEW_INVALIDATION = ("FAIL", "ERROR", "TIMEOUT", "CANCELLED")
 
 
 class PersonalProduct:
@@ -175,6 +176,46 @@ class PersonalProduct:
     def record(self, *, _observed=None):
         return self.retained_record(self.c, _observed=_observed)
 
+    @staticmethod
+    def require_resume_review_pointer(c, row, observed, *, workers=None):
+        """An accounted current PASS needs its projection until a later invalidation."""
+        if c.episode or row["review"] is not None:
+            return
+        task = observed["tasks"].get(key(c.task_id))
+        if task is None:
+            return
+        for entry in reversed(row["execution"]):
+            view, result = entry["view"], entry["result"]
+            if view["revision"] != task["source_revision"]:
+                continue
+            if (view["operation"] == "CI" and result is not None
+                    and result["status"] in CI_REVIEW_INVALIDATION and result in row["gates"]):
+                return  # retain_ci deliberately cleared the pointer.
+            correction = row["correction"]
+            if (view["operation"] == "CORRECT" and correction is not None
+                    and correction["from"] == view["revision"] and correction["approval"] == entry["approval"]):
+                return  # correct deliberately cleared the pointer before changing source.
+            if view["operation"] != "REVIEW" or entry["phase"] != "COMPLETE":
+                continue
+            try:
+                worker = c.worker(entry["reservation"]["request_id"], _records=workers)
+                assignment = task["assignments"][worker["assignment"]["assignment_id"]]
+                require(worker["purpose"] == "product" and worker["phase"] == "ACCOUNTED"
+                        and worker["request"]["revision"] == view["revision"]
+                        and worker["request"]["generation"] == view["generation"] == row["generation"]
+                        and worker["context"]["pull"] == view["pull"] == row["pull"]
+                        and worker["context"]["validation_binding"] == view["validation"]
+                        and entry["reservation"] == PersonalProduct.review_binding(worker)
+                        and assignment["status"] == "accepted" and assignment["result"] == c.workers.result(worker)
+                        and result == PersonalProduct.review_result(worker), "Current Product result binding differs")
+            except (ADPError, OSError, TypeError, ValueError, KeyError) as error:
+                raise PersonalBlocked("PRODUCT_REVIEW_UNVERIFIED",
+                    "Restore the original current Product review and its accounted Worker evidence.") from error
+            if result["status"] == "PRODUCT_REVIEWED":
+                raise PersonalBlocked("PRODUCT_REVIEW_UNVERIFIED",
+                    "Restore the retained review pointer for the accounted current Product PASS.")
+            return
+
     def resume_subject(self, observed):
         """Bind an ordinary resume to the retained Product decision and effects."""
         row = self.record(_observed=observed)
@@ -184,6 +225,7 @@ class PersonalProduct:
             if actions:
                 raise PersonalBlocked("PRODUCT_RECEIPT_MISSING", "Restore the original Product receipt before resuming.")
             return None
+        self.require_resume_review_pointer(self.c, row, observed)
         revision = observed["tasks"][key(self.c.task_id)]["source_revision"]
         if (row["review"] is not None
                 or any(entry["view"]["operation"] == "REVIEW" and entry["view"]["revision"] == revision
@@ -2229,7 +2271,7 @@ class PersonalProduct:
         if not row["gates"] or row["gates"][-1] != result:
             require(len(row["gates"]) < self.personal.plan["window"]["maximum_check_observations"], "Original CI disposition history exhausted")
             row["gates"].append(result)
-        if result["status"] in ('FAIL', 'ERROR', 'TIMEOUT', 'CANCELLED'):
+        if result["status"] in CI_REVIEW_INVALIDATION:
             row["review"] = None
         self.save(row)
 
