@@ -159,9 +159,12 @@ class EffectProgressionTests(unittest.TestCase):
         args = parser().parse_args(["personal", "check-ci", "--repo", str(f.a), "--remote", "forge",
             "--directory", str(f.personal.directory), "--reviewed", ci["approval"],
             "--authorize-execution", "--confirm-no-required-checks"])
-        with patch.object(type(p.guard), "begin", side_effect=AssertionError("Only the original CI permit may settle")), \
+        # Reuse the seeded Product owner so CLI dispatch keeps this fixture's
+        # synthetic stopped Worker and authority bindings.
+        with patch("adp.personal_product_cli.PersonalProduct", return_value=p), \
+                patch.object(type(p.guard), "begin", side_effect=AssertionError("Only the original CI permit may settle")), \
                 patch.object(f.http, "request", wraps=f.http.request) as calls:
-            checked, code = run(args, transport=f.transport, runtime=f.runtime, clock=lambda: f.now,
+            checked, code = run(args, transport=f.transport, clock=f.c.clock,
                 publication_transport=f.http)
         calls.assert_not_called()
         self.assertEqual((checked["status"], code), ("NOT_REQUIRED", 0))
