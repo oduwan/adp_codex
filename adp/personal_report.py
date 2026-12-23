@@ -121,11 +121,7 @@ class PersonalReport(PersonalProduct):
         causal_require(result is not None,
             "Only actual accepted completion can produce a product report", invariant="HISTORY_IDENTITY")
         PersonalTrack.validate_acceptance(result, identity, str(self.personal.directory),
-            self.personal.intent["approval"], self.personal.plan["repository"])
-        bound = (self.personal.grant or {}).get("subject", {}).get("completion")
-        if bound is not None and bound != digest(result):
-            raise PersonalBlocked("ACCEPTED_COMPLETION_UNVERIFIED",
-                "Restore the exact accepted completion receipt bound to this task's continuation.")
+            self.personal.intent["approval"], self.personal.plan["repository"], grant=self.personal.grant)
         return result
 
     def resume_acceptance(self, observed):

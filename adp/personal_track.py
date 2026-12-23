@@ -410,8 +410,11 @@ class PersonalTrack:
             return None
         pointer = next((r for r in self.links() if r["identity"] == data(identity)), None)
         require(pointer is not None, "Accepted completion identity or owner conflicts")
+        current = (pointer["directory"] == str(self.personal.directory)
+                   and pointer["setup"] == self.personal.intent["approval"]
+                   and pointer["identity"] == self.personal.intent["original"]["identity"])
         self.validate_acceptance(receipt, identity, pointer["directory"], pointer["setup"],
-                                 self.personal.plan["repository"])
+                                 self.personal.plan["repository"], grant=self.personal.grant if current else None)
         next_intent = read_private(Path(receipt["directory"]) / "private" / "next-intent.json", optional=True)
         if next_intent is not None:
             require(next_intent["view"]["completions"].get(digest(identity)) == digest(receipt),
@@ -419,7 +422,7 @@ class PersonalTrack:
         return receipt
 
     @staticmethod
-    def validate_acceptance(receipt, identity, directory, setup, repository):
+    def validate_acceptance(receipt, identity, directory, setup, repository, *, grant=None):
         """Check immutable receipt bindings without reopening historical execution."""
         fields(receipt, "schema_version identity directory setup checkpoint accepted_at original packet source tree merge actor pull merge_payload workers run product ci files acceptance" +
                (" lineage origin" if receipt["schema_version"] == 2 else ""))
@@ -446,6 +449,10 @@ class PersonalTrack:
                 "Restore the original COMPLETE pull identity recorded in the accepted merge evidence.")
         require(payload.get("revision") == receipt["source"] and payload.get("source_tree") == receipt["tree"]
                 and type(receipt["actor"]) is int and receipt["actor"] > 0, "Accepted merge source, tree or actor differs")
+        bound = (grant or {}).get("subject", {}).get("completion")
+        if bound is not None and bound != digest(receipt):
+            raise PersonalBlocked("ACCEPTED_COMPLETION_UNVERIFIED",
+                "Restore the exact accepted completion receipt bound to this task's continuation.")
 
     @with_reads
     def audit_accepted(self, identity, *, transport=None, runtime=None, _history_capture=None, _capture=None):
@@ -459,14 +466,10 @@ class PersonalTrack:
         if not path.exists():
             return None
         receipt = read_private(path)
-        fields(receipt, "schema_version identity directory setup checkpoint accepted_at original packet source tree merge actor pull merge_payload workers run product ci files acceptance" +
-               (" lineage origin" if receipt["schema_version"] == 2 else ""))
-        for field in ("checkpoint", "source", "tree", "merge"):
-            sha(receipt[field])
-        for field in ("run", "product"):
-            fingerprint(receipt[field])
-        original = self.archive.original(self.archive.packet(receipt["packet"]).original_reference)
         personal = load_state(Path(receipt["directory"]))
+        self.validate_acceptance(receipt, identity, str(personal.directory), personal.intent["approval"],
+                                 personal.plan["repository"], grant=personal.grant)
+        original = self.archive.original(self.archive.packet(receipt["packet"]).original_reference)
         if personal.intent["kind"] == "PERSONAL" and personal.grant is not None:
             from dataclasses import replace
             state_at_acceptance, _ = personal.memory()._read_ref(receipt["checkpoint"])
@@ -481,10 +484,8 @@ class PersonalTrack:
         for identifier, hashed in receipt["workers"].items():
             fingerprint(identifier); fingerprint(hashed)
         episode = personal.intent["kind"] == "ACCOUNTING_EPISODE"
-        require(receipt["schema_version"] == (2 if episode else 1) and receipt["identity"] == data(identity)
-                and receipt["setup"] == personal.intent["approval"] and receipt["original"] == data(original)
-                and personal.plan["window"]["issued_at"] <= receipt["accepted_at"] < personal.plan["window"]["expires_at"]
-                and receipt["acceptance"] == "OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE",
+        require(receipt["schema_version"] == (2 if episode else 1) and receipt["original"] == data(original)
+                and personal.plan["window"]["issued_at"] <= receipt["accepted_at"] < personal.plan["window"]["expires_at"],
                 "Accepted original/window/project acceptance evidence differs")
         memory = personal.memory()
         now = memory.inspect()

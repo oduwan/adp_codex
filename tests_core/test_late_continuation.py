@@ -167,6 +167,7 @@ class LateContinuationTests(AdvanceFixture):
             self.assertEqual(proposal['status'], 'COMPLETION_PROPOSED')
             self.assertFalse(path.exists())
             if composed:
+                self.assertEqual(waiting['result']['approval'], proposal['approval'])
                 confirmed = replace(completion, confirm_acceptance=True, completion_reviewed=proposal['approval'])
                 accepted = self.advance(confirmed)
                 self.assertEqual(accepted['status'], 'ACCEPTED_COMPLETION')
@@ -177,7 +178,7 @@ class LateContinuationTests(AdvanceFixture):
                 accepted = self.track.complete(self.c.product, reviewed=proposal['approval'], authorized=True, confirm_acceptance=True)
             receipt_bytes = path.read_bytes(); receipt = json.loads(receipt_bytes)
             self.assertEqual(receipt['ci']['status'], 'PASS' if required else 'NOT_REQUIRED')
-            charged = self.c.memory.observation()['tasks'][key(self.c.task_id)]['execution_clock']['charged_ms']
+            clock = deepcopy(self.c.memory.observation()['tasks'][key(self.c.task_id)].get('execution_clock'))
             self.reconnect()
             if composed:
                 replay = self.advance(confirmed)
@@ -187,7 +188,7 @@ class LateContinuationTests(AdvanceFixture):
                 self.assertEqual(self.track.complete(self.c.product, reviewed=proposal['approval'], authorized=True,
                     confirm_acceptance=True), receipt)
             self.assertEqual(path.read_bytes(), receipt_bytes)
-            self.assertEqual(self.c.memory.observation()['tasks'][key(self.c.task_id)]['execution_clock']['charged_ms'], charged)
+            self.assertEqual(self.c.memory.observation()['tasks'][key(self.c.task_id)].get('execution_clock'), clock)
             self.assertEqual(self.usage(), usage)
             self.assertEqual(self.http.effects, effects)
             self.assertFalse(self.all_comments)

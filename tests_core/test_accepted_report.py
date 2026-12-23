@@ -19,7 +19,7 @@ from adp.network_http import NetworkTransportError, native_request_facts
 from adp.personal_product import PersonalProduct
 from adp.personal_report import PersonalReport, PersonalReportTransport
 from adp.personal_runner import PersonalCoordinator
-from adp.personal_storage import LIMIT, load_state
+from adp.personal_storage import LIMIT, PersonalBlocked, load_state
 from adp.personal_track import PersonalTrack
 from adp.personal_workers import PersonalWorkers
 from adp.runtime_limits import current_budget, current_request
@@ -1241,11 +1241,11 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         options = ('--allow-operation', 'REPORT', '--stop-after', 'REPORT', *self.effect)
         effects, workers = deepcopy(f.http.effects), deepcopy(f.c.workers.records())
         self.assertFalse((f.personal.state / 'report.json').exists())
-        task = f.c.task_id
 
         def verify_conflicts(routes, *, bound):
-            state = f.c.memory.observation()['state']['execution']
-            self.assertEqual('completion' in state['personal_grant']['subject'], bound)
+            state = f.c.memory.observation()['state']
+            execution = state['execution']
+            self.assertEqual('completion' in execution['personal_grant']['subject'], bound)
             fields = ('id', 'number', 'repository_id', 'url') + (('accepted_at',) if bound else ())
             for name in fields:
                 with self.subTest(field=name, bound=bound):
@@ -1266,9 +1266,10 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                             self.assertEqual(result['blockers'][0]['code'], 'ACCEPTED_COMPLETION_UNVERIFIED', result)
                             self.assertIsNone(result.get('approval'))
                             self.assertEqual(path.read_bytes(), tampered)
-                            current = f.c.memory.observation()['state']['execution']
-                            self.assertEqual(current['personal_grant'], state['personal_grant'])
-                            self.assertEqual(current['actions'], state['actions'])
+                            current = f.c.memory.observation()['state']
+                            self.assertEqual(current['execution']['personal_grant'], execution['personal_grant'])
+                            self.assertEqual(current['execution']['actions'], execution['actions'])
+                            self.assertEqual(current['progress_guard'], state['progress_guard'])
                             self.assertFalse((f.personal.state / 'report.json').exists())
                     finally:
                         atomic(path, raw)
@@ -1295,6 +1296,29 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                 ('advance-preview', options), ('advance', (*options, '--reviewed', composed['approval'], '--authorize-execution'))),
                 bound=True)
         self.reopen()
+        completion = ('--allow-operation', 'COMPLETE', '--stop-after', 'COMPLETE')
+        identity = next(i for i, original in f.c.track.originals.items() if original.issue.number == 1)
+        for field in ('url', 'accepted_at'):
+            with self.subTest(field=field, route='COMPLETE re-entry and audit'):
+                changed = deepcopy(accepted)
+                if field == 'url':
+                    changed['pull']['url'] = changed['pull']['url'].rsplit('/', 1)[0] + '/999'
+                else:
+                    changed['accepted_at'] += 1
+                atomic(path, encode(changed, LIMIT))
+                try:
+                    with patch.object(f.http, 'request', side_effect=AssertionError('Contradictory COMPLETE receipt must refuse locally')):
+                        for verb, operands in (('completion-preview', ()), ('advance-preview', completion)):
+                            result, code = self.command(verb, *operands)
+                            self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+                            self.assertEqual(result['blockers'][0]['code'], 'ACCEPTED_COMPLETION_UNVERIFIED', result)
+                            self.assertIsNone(result.get('approval'))
+                        with self.assertRaises(PersonalBlocked) as refused:
+                            f.c.track.audit_accepted(identity, transport=f.http, runtime=f.runtime)
+                        self.assertEqual(refused.exception.reason, 'ACCEPTED_COMPLETION_UNVERIFIED')
+                finally:
+                    atomic(path, raw)
+        self.assertEqual(self.ok('completion-preview', status='ACCEPTED_COMPLETION')['result']['evidence'], digest(accepted))
         with (self.forbid_requalification(), patch.object(PersonalCoordinator, '_run',
                 side_effect=AssertionError('Restored COMPLETE must stay with REPORT'))):
             restored = self.ok('resume', '--reviewed', pending['approval'], '--authorize-execution', status='REPORT_PROPOSED')

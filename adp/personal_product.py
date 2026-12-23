@@ -178,7 +178,7 @@ class PersonalProduct:
 
     @staticmethod
     def require_resume_review_pointer(c, row, observed, *, workers=None):
-        """An accounted current PASS needs its projection until a later invalidation."""
+        """An accounted current review needs its projection until a later invalidation."""
         if c.episode or row["review"] is not None:
             return
         task = observed["tasks"].get(key(c.task_id))
@@ -211,10 +211,8 @@ class PersonalProduct:
             except (ADPError, OSError, TypeError, ValueError, KeyError) as error:
                 raise PersonalBlocked("PRODUCT_REVIEW_UNVERIFIED",
                     "Restore the original current Product review and its accounted Worker evidence.") from error
-            if result["status"] == "PRODUCT_REVIEWED":
-                raise PersonalBlocked("PRODUCT_REVIEW_UNVERIFIED",
-                    "Restore the retained review pointer for the accounted current Product PASS.")
-            return
+            raise PersonalBlocked("PRODUCT_REVIEW_UNVERIFIED",
+                "Restore the retained pointer for the accounted current Product verdict.")
 
     def resume_subject(self, observed):
         """Bind an ordinary resume to the retained Product decision and effects."""
