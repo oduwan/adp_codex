@@ -1,4 +1,5 @@
 """Current Product accounting, real M1/M2 and controlled stopped runtime."""
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 import json
@@ -6,6 +7,7 @@ from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.extend((str(ROOT / 'tests'), str(ROOT / 'tests_m7')))
@@ -45,6 +47,61 @@ class ProductAccountingTests(ProductFixture):
         proposal = self.product.execution_preview('REVIEW', **options)
         result = self.product.execute('REVIEW', reviewed=proposal['approval'], authorized=True, **options)
         return proposal, result
+
+    @contextmanager
+    def close_pr_during_accounting(self, entry, worker):
+        prefix = self.http.target.api + '/pulls'
+        identity = self.product.record()['pull']
+        pull, = [item for item in self.http.pulls if str(item['id']) == identity['id']]
+        source = self.product.target.owner + ':' + self.product.target.branch
+        request = self.http.request
+        execute = self.product._execute_selected
+        roles = self.c.workers.role_usage()
+        requests = len(self.requests)
+        observations = []
+        observing = False
+
+        def execute_selected(operation, selected, *args, **kwargs):
+            nonlocal observing
+            self.assertEqual((operation, selected), ('REVIEW', entry))
+            observing = True
+            try:
+                return execute(operation, selected, *args, **kwargs)
+            finally:
+                observing = False
+
+        def observe(method, path, body, **kwargs):
+            response = request(method, path, body, **kwargs)
+            if not observing or method != 'GET':
+                return response
+            if path == prefix + '/' + str(identity['number']):
+                item = json.loads(response.body)
+                self.assertEqual((response.status, item), (200, pull))
+                self.assertEqual((item['node_id'], item['state'], item['head']['sha']),
+                    (identity['node_id'], 'open', entry['view']['revision']))
+                observations.append('open')
+                pull['state'] = 'closed'
+            elif observations == ['open']:
+                route = urlsplit(path)
+                if route.path != prefix or parse_qs(route.query).get('head') != [source]:
+                    return response
+                self.assertEqual((response.status, json.loads(response.body)), (200, [pull]))
+                self.assertEqual(pull['state'], 'closed')
+                observations.append('closed')
+            else:
+                return response
+            self.assertEqual(self.product.record()['execution'][-1], entry)
+            self.assertEqual(self.c.worker(worker['request']['id']), worker)
+            self.assertEqual((len(self.requests), self.c.workers.role_usage()), (requests, roles))
+            return response
+
+        try:
+            with patch.object(self.product, '_execute_selected', side_effect=execute_selected), \
+                    patch.object(self.http, 'request', side_effect=observe):
+                yield
+        finally:
+            pull['state'] = 'open'
+        self.assertEqual(observations, ['open', 'closed'])
 
     def terminal(self, outcome):
         self.ready_product()
@@ -246,8 +303,9 @@ class ProductAccountingTests(ProductFixture):
             if candidate['approval'] == selected['approval'] and candidate['phase'] == 'COMPLETE':
                 raise OSError('Controlled after-accounting before atomic projection')
             return save(flow, row)
-        with patch.object(PersonalProduct, 'save', interrupt), self.assertRaisesRegex(OSError, 'atomic projection'):
-            self.product.execute('REVIEW', **options)
+        with self.close_pr_during_accounting(entry, new):
+            with patch.object(PersonalProduct, 'save', interrupt), self.assertRaisesRegex(OSError, 'atomic projection'):
+                self.product.execute('REVIEW', **options)
         new = self.c.worker(new['request']['id'])
         entry = self.product.record()['execution'][-1]
         self.assertEqual((new['phase'], entry['phase'], entry['result']), ('ACCOUNTED', 'PREPARED', None))
@@ -310,6 +368,54 @@ class ProductAccountingTests(ProductFixture):
         print('ACTUAL_CURRENT_REASSESSMENT', json.dumps({'old': old['request']['id'], 'new': new['request']['id'],
             'source': old_source, 'historical_source': later, 'requests': requests, 'old_verdict': old['observation']['result'],
             'new_verdict': new['observation']['result'], 'retained': historical}, sort_keys=True), flush=True)
+
+    def test_submitted_review_with_native_stop_accounts_while_pr_inventory_changes(self):
+        self.product_outcome = Outcome.PASS
+        self.ready_product()
+        proposal = self.product.execution_preview('REVIEW')
+        options = dict(reviewed=proposal['approval'], authorized=True)
+        save_worker = self.c.workers.save
+
+        def interrupt(worker):
+            if worker['purpose'] == 'product' and worker['phase'] == 'STOPPED':
+                raise OSError('Controlled original native stop before Worker save')
+            return save_worker(worker)
+
+        with patch.object(self.c.workers, 'save', side_effect=interrupt):
+            with self.assertRaisesRegex(OSError, 'native stop before Worker save'):
+                self.product.execute('REVIEW', **options)
+        entry = self.product.record()['execution'][-1]
+        worker = self.c.worker(entry['reservation']['request_id'])
+        identifier = worker['request']['id']
+        self.assertEqual((entry['phase'], worker['phase'], worker['observation']), ('PREPARED', 'SUBMITTED', None))
+        observed = self.runtime.observe(identifier)
+        self.assertTrue(observed.stopped)
+        self.assertEqual(observed.result.outcome, Outcome.PASS)
+        stop = self.runtime.directory / (identifier + '.stop.json')
+        stop_bytes = stop.read_bytes()
+        requests, effects = len(self.requests), deepcopy(self.http.effects)
+        roles = self.c.workers.role_usage()
+        prefix = self.product.record()['execution'][:-1]
+
+        self.c = ProductCoordinator(self.personal, self.transport, None, runtime=self.runtime, clock=lambda: self.now)
+        self.product = self.reconnect_product()
+        with self.close_pr_during_accounting(entry, worker):
+            result = self.product.execute('REVIEW', **options)
+        final = self.product.record()
+        self.assertEqual((result['status'], result['accounting'], result['receipt']),
+            ('PRODUCT_REVIEWED', 'ACCOUNTED', observed.receipt))
+        self.assertEqual((final['review'], final['execution'][:-1]), (identifier, prefix))
+        self.assertEqual((final['execution'][-1]['phase'], final['execution'][-1]['reservation']),
+            ('COMPLETE', entry['reservation']))
+        accounted = self.c.worker(identifier)
+        self.assertEqual((accounted['phase'], accounted['request'], accounted['permit'], accounted['assignment']),
+            ('ACCOUNTED', worker['request'], worker['permit'], worker['assignment']))
+        self.assertEqual(stop.read_bytes(), stop_bytes)
+        before = self.c.memory.inspect()
+        repeated = self.product.execute('REVIEW', **options)
+        self.assertEqual(repeated['execution'], 'NOT_REPEATED')
+        self.assertEqual((self.c.memory.inspect(), len(self.requests), self.c.workers.role_usage(), self.http.effects),
+            (before, requests, roles, effects))
 
     def test_expired_unaccounted_stopped_work_is_not_completed_by_observation(self):
         self.ready_product()

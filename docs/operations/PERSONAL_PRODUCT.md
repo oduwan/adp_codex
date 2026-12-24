@@ -117,7 +117,9 @@ facts, linked PR and CI binding. PR detail and scoped inventory must agree on
 identity, disposition, head, base, title and marked body. Fresh reassessment
 also checks that agreement before the append. A refusal after persistence
 retains the entry for reconciliation. The Worker dispatch checks still run
-before launch.
+before launch. An exact approval can also resume accounting for its own
+authenticated, stopped request. This uses the existing factual recovery
+checks and cannot admit a new Worker or a physical successor.
 Applying a separately issued Product execution approval in a new invocation
 reconstructs its exact proposal.
 

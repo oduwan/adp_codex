@@ -1986,12 +1986,18 @@ class PersonalProduct:
                 return {"status": "RETAINED_OBSERVATION", "observation": observation,
                     "freshness": "NOT_REOBSERVED", "observed_revision": entry["view"]["revision"],
                     "execution": "NOT_REPEATED"}
+            accounting_review = False
             if operation == "REVIEW" and entry["reservation"] is not None:
                 worker = self.c.worker(entry["reservation"]["request_id"])
                 if worker["phase"] == "ACCOUNTED":
                     self.finalize_review(worker)
                     entry = next(e for e in self.record()["execution"] if e["approval"] == reviewed)
                     return self.review_response(entry)
+                # The Worker fence authenticated the stop on this original request.
+                # A submitted or stopped request cannot dispatch or take a successor.
+                accounting_review = (self.c.recoverable() and worker["purpose"] == "product"
+                    and worker["phase"] in ("SUBMITTED", "STOPPED")
+                    and entry["reservation"] == self.review_binding(worker))
             if operation == 'CI' and entry['phase'] == 'SUBMITTED':
                 result = self.observe_ci(entry)  # Original facts; no new observation.
                 observed = self.c.memory.observation()
@@ -2023,9 +2029,10 @@ class PersonalProduct:
                 if deferred_admission:
                     row["execution"].append(entry)
                     self.save(row)
-                return self._execute_selected(operation, entry, reviewed, _admitted=admitted)
+                return self._execute_selected(operation, entry, reviewed, _admitted=admitted,
+                    _accounting_review=accounting_review)
 
-    def _execute_selected(self, operation, entry, reviewed, *, _admitted=False,
+    def _execute_selected(self, operation, entry, reviewed, *, _admitted=False, _accounting_review=False,
                           _dispatch_fence=None, _dispatch_window=None):
         if operation == "CI":
             if entry["phase"] == "PREPARED" and not _admitted:
@@ -2042,7 +2049,7 @@ class PersonalProduct:
                     with self.service.bounded():
                         self.c.prepare_task_clock()
                         require(self.facts() == entry["view"]["facts"], "Current product policy or base changed")
-                        self.pull(expected_base=entry["view"]["facts"]["base_sha"], _match_inventory=True)
+                        self.pull(expected_base=entry["view"]["facts"]["base_sha"], _match_inventory=not _accounting_review)
                     require(self.validation_binding() == entry["view"]["validation"], "Approved CI binding changed")
                     worker = (self.c.resume_product_review(entry) if _dispatch_fence is None else
                         self.c.resume_product_review(entry, _dispatch_fence=_dispatch_fence, _dispatch_window=_dispatch_window))
