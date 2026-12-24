@@ -23,9 +23,10 @@ from adp.git import value
 from adp.personal_product import PersonalProduct
 from adp.personal_product_review import ProductCoordinator
 from adp.personal_publication import PersonalPublication
+from adp.personal_rules import PERSONAL_REF_QUERY
 from adp.personal_storage import PersonalBlocked, load_state
 from adp.personal_workers import PersonalWorkers
-from adp.runtime_limits import RuntimeLimits, RuntimeSettings, causal_details, current_budget
+from adp.runtime_limits import RuntimeLimits, RuntimeSettings, causal_details, current_budget, current_request
 from adp.schema import key
 from test_personal_hotfix_lifecycle import LifecycleCLI
 import test_personal_plan_material as private_plan
@@ -233,16 +234,23 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         row = dict(phase=phase, **facts); self.proofs.append(row)
         print('H6_COMPOSED ' + json.dumps(row, sort_keys=True), flush=True)
 
-    def published(self):
+    def published(self, *, script_publication=False):
         p = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
         self.ok('run', '--reviewed', p['approval'], '--authorize-execution', status='LOCAL_DRAFT_CODE_REVIEWED')
         p = self.ok('publication-preview', status='PUBLICATION_PROPOSED')
-        self.ok('publish', '--reviewed', p['approval'], '--authorize-publication', '--accept-plan-unavailable',
-            '--assume-administrative-quiescence', '--confirm-project-publication-rules', status='PUBLISHED_UNACCEPTED')
+        publication_clock = nullcontext()
+        if script_publication:
+            # Keep setup host latency separate from the measured REVIEW fault.
+            publication = ProductReadTrace(self.f.http)
+            publication.request_ms = 50
+            publication_clock = publication.capture(self.f.runtime)
+        with publication_clock:
+            self.ok('publish', '--reviewed', p['approval'], '--authorize-publication', '--accept-plan-unavailable',
+                '--assume-administrative-quiescence', '--confirm-project-publication-rules', status='PUBLISHED_UNACCEPTED')
         self.current_authority()
 
-    def published_pr(self):
-        self.published()
+    def published_pr(self, *, script_publication=False):
+        self.published(script_publication=script_publication)
         p = self.ok('pr-preview', '--title', self.title, '--body', self.body, status='PR_PROPOSED')
         self.ok('pr-create', '--reviewed', p['approval'], '--title', self.title, '--body', self.body,
             '--authorize-pr', '--accept-plan-unavailable', *self.effect, status='PR_PRESENT')
@@ -255,8 +263,278 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             trace.at_ms = interval['open']['started_ms'] + interval['allowance_ms'] - interval['charged_ms'] - remaining_ms
             self.f.c.close_task_clock()
 
+    @contextmanager
+    def final_review_inventory(self, trace, *, close=True):
+        """Observe the final Product pull and change just its external disposition."""
+        f = self.f
+        before_entries = len(trace.calls)
+        workers = deepcopy(f.c.workers.records())
+        launches = len(f.requests)
+        roles = f.c.workers.role_usage()
+        final = PersonalProduct._execute_selected
+        pull = PersonalProduct.pull
+        request = f.http.request
+        observations = {}
+        owner = None
+        observing = False
+        linked = None
+
+        def snapshot(product):
+            observed = product.c.memory.observation()
+            return deepcopy({
+                'journal': product.record(_observed=observed),
+                'workers': product.c.workers.records(),
+                'assignments': observed['tasks'][key(product.c.task_id)]['assignments'],
+                'guard': observed['state']['progress_guard'],
+                'roles': product.c.workers.role_usage(), 'launches': len(f.requests),
+                'receipts': {p.name: p.read_bytes() for p in f.runtime.directory.glob('*.stop.json')},
+                'forge': (f.http.effects, f.http.server.mutations),
+            })
+
+        def selected(product, operation, entry, *args, **kwargs):
+            nonlocal owner
+            if operation != 'REVIEW':
+                return final(product, operation, entry, *args, **kwargs)
+            self.assertIsNone(owner)
+            owner = product
+            try:
+                return final(product, operation, entry, *args, **kwargs)
+            finally:
+                owner = None
+
+        def inspect_pull(product, **kwargs):
+            nonlocal observing, linked
+            if owner is not product or 'before' in observations:
+                return pull(product, **kwargs)
+            before = snapshot(product)
+            entry = before['journal']['execution'][-1]
+            self.assertEqual((entry['view']['operation'], entry['phase']), ('REVIEW', 'PREPARED'))
+            self.assertEqual((before['workers'], before['launches'], before['roles']), (workers, launches, roles))
+            identity = before['journal']['pull']
+            linked, = [item for item in f.all_pulls if str(item['id']) == identity['id']]
+            observations['before'] = before
+            observing = True
+            try:
+                return pull(product, **kwargs)
+            finally:
+                observing = False
+
+        def observe(method, path, body, **kwargs):
+            response = request(method, path, body, **kwargs)
+            if not observing or method != 'GET':
+                return response
+            before = observations['before']
+            identity = before['journal']['pull']
+            base = before['journal']['execution'][-1]['view']['facts']
+            prefix = f.prefix + '/pulls'
+            if path == prefix + '/' + str(identity['number']):
+                self.assertNotIn('detail', observations)
+                item = json.loads(response.body)
+                self.assertEqual((response.status, str(item['id']), item['node_id'], item['state']),
+                    (200, identity['id'], identity['node_id'], 'open'))
+                self.assertEqual((item['head']['ref'], item['head']['sha']),
+                    (owner.target.branch, before['journal']['execution'][-1]['view']['revision']))
+                self.assertEqual((item['base']['ref'], item['base']['sha']),
+                    (base['base_ref'].removeprefix('refs/heads/'), base['base_sha']))
+                self.assertEqual(snapshot(owner), before)
+                observations.update(detail=item, detail_at=len(trace.calls) - before_entries,
+                    writes_at_detail=trace.mutations)
+                if close:
+                    linked['state'] = 'closed'
+            elif 'detail' in observations:
+                route = urlsplit(path)
+                head_filter = owner.target.owner + ':' + owner.target.branch
+                if route.path == prefix and dict(parse_qsl(route.query)).get('head') == head_filter:
+                    item, = json.loads(response.body)
+                    state = 'closed' if close else 'open'
+                    detail = observations['detail']
+                    self.assertEqual((response.status, item['state']), (200, state))
+                    for field in ('id', 'node_id', 'head', 'base', 'title', 'body'):
+                        self.assertEqual(item[field], detail[field])
+                    self.assertEqual(snapshot(owner), before)
+                    observations['inventory_at'] = len(trace.calls) - before_entries
+            return response
+
+        try:
+            with patch.object(f.http, 'request', observe), patch.object(PersonalProduct, '_execute_selected', selected), \
+                    patch.object(PersonalProduct, 'pull', inspect_pull):
+                yield observations
+        finally:
+            if linked is not None and close:
+                linked['state'] = 'open'
+        self.assertIn('detail_at', observations)
+        self.assertIn('inventory_at', observations)
+        self.assertGreater(observations['inventory_at'], observations['detail_at'])
+        observations['transport'] = len(trace.calls) - before_entries
+        observations['writes'] = trace.mutations
+        self.reopen()
+        observations['after'] = snapshot(f.product)
+
+    def assert_final_inventory_refusal(self, trace, observations, *, transport, writes=0, reservation=None):
+        self.assertIn('detail_at', observations)
+        self.assertEqual((observations['transport'], observations['inventory_at'], observations['writes']),
+            (transport, transport, writes))
+        self.assertEqual(observations['writes_at_detail'], writes)
+        self.assertEqual(observations['after'], observations['before'])
+        self.assertEqual(observations['after']['journal']['execution'][-1]['reservation'], reservation)
+        self.assertIsNone(trace.dispatch_clock)
+        self.assertIsNone(self.clock()['open'])
+        self.emit('FINAL_REVIEW_PR_REFUSED', detail=observations['detail_at'], inventory=observations['inventory_at'],
+            transport=transport, writes=writes, reason='REQUIRED_PR_OBSERVATION_UNVERIFIED')
+
+    def test_composed_review_refuses_closed_final_pr_inventory(self):
+        self.published(script_publication=True)
+        f = self.f
+        trace = ProductReadTrace(f.http)
+        options = ('--allow-operation', 'PR', '--allow-operation', 'REVIEW', '--stop-after', 'REVIEW',
+            '--title', self.title, '--body', self.body, '--accept-plan-unavailable', *self.effect)
+        with trace.capture(f.runtime):
+            self.spend_until(trace, 79 * trace.request_ms + 171657)
+            proposed = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
+            self.assertEqual((len(trace.calls), trace.mutations), (17, 0))
+            with self.final_review_inventory(trace) as observations:
+                result, code = self.command('advance', *options, '--reviewed', proposed['approval'], '--authorize-execution')
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+        self.assertEqual([b['code'] for b in result['blockers']], ['REQUIRED_PR_OBSERVATION_UNVERIFIED'])
+        self.assertEqual(trace.proposals, [('PR', 'initial', 18), ('REVIEW', 'initial', 20)])
+        self.assert_final_inventory_refusal(trace, observations, transport=111, writes=1)
+
+    def test_first_review_refuses_closed_final_pr_inventory(self):
+        self.first_review_inventory(close=True)
+
+    def test_first_review_accepts_matching_final_pr_inventory(self):
+        self.first_review_inventory(close=False)
+
+    def first_review_inventory(self, *, close):
+        self.published_pr(script_publication=True)
+        f = self.f
+        options = ('--for-operation', 'review')
+        proposed = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+        self.reopen()
+        trace = ProductReadTrace(f.http)
+        args = (*options, '--reviewed', proposed['approval'], '--authorize-execution')
+        with trace.capture(f.runtime), self.final_review_inventory(trace, close=close) as observations:
+            result, code = self.command('product-resume', *args)
+        if close:
+            self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+            self.assertEqual([b['code'] for b in result['blockers']], ['REQUIRED_PR_OBSERVATION_UNVERIFIED'])
+            self.assert_final_inventory_refusal(trace, observations, transport=66)
+            return
+        self.assertEqual((code, result['status'], len(trace.calls), trace.mutations), (0, 'PRODUCT_REVIEWED', 85, 0), result)
+        before, after = observations['before'], observations['after']
+        self.assertEqual(after['launches'], before['launches'] + 1)
+        self.assertEqual(after['roles'], {**before['roles'], 'code_reviewers': before['roles']['code_reviewers'] + 1})
+        self.assertEqual(after['forge'], before['forge'])
+        new, = [w for w in after['workers'] if w not in before['workers']]
+        self.assertEqual((new['phase'], new['attempt']['facts']['stop'], new['observation']['result']['outcome']),
+            ('ACCOUNTED', 'STOPPED', 'PASS'))
+        self.assertEqual(after['journal']['review'], new['request']['id'])
+        self.assertIsNone(self.clock()['open'])
+        replay, code = self.command('product-resume', *args)
+        self.assertEqual(code, 4, replay)
+        self.reopen()
+        self.assertEqual(f.c.workers.records(), after['workers'])
+        self.assertEqual(f.product.record(), after['journal'])
+        self.assertEqual(len(f.requests), after['launches'])
+        self.assertEqual(f.c.workers.role_usage(), after['roles'])
+        self.assertEqual((f.http.effects, f.http.server.mutations), after['forge'])
+        self.emit('FINAL_REVIEW_PR_MATCHED', detail=observations['detail_at'], inventory=observations['inventory_at'],
+            transport=len(trace.calls), writes=trace.mutations, native_stop_ms=trace.native_elapsed_ms)
+
+    def test_cold_review_refuses_closed_final_pr_inventory(self):
+        self.published_pr(script_publication=True)
+        f = self.f
+        proposed = f.product.execution_preview('REVIEW')
+        self.reopen()
+        trace = ProductReadTrace(f.http)
+        with trace.capture(f.runtime), self.final_review_inventory(trace) as observations, self.assertRaises(PersonalBlocked) as refused:
+            f.product.execute('REVIEW', reviewed=proposed['approval'], authorized=True)
+        self.assertEqual(refused.exception.reason, 'REQUIRED_PR_OBSERVATION_UNVERIFIED')
+        self.assertEqual(trace.proposals, [('REVIEW', 'reconstructed', 20)])
+        self.assert_final_inventory_refusal(trace, observations, transport=30)
+
+    def test_submitted_review_accounts_with_closed_final_pr_inventory(self):
+        self.account_stopped_review('SUBMITTED')
+
+    def test_stopped_review_accounts_with_closed_final_pr_inventory(self):
+        self.account_stopped_review('STOPPED')
+
+    def account_stopped_review(self, phase):
+        self.published_pr(script_publication=True)
+        f = self.f
+        proposed = f.product.execution_preview('REVIEW')
+        options = dict(reviewed=proposed['approval'], authorized=True)
+        self.reopen()
+        save_worker = f.c.workers.save
+        interrupted = 'Controlled Product stop before accounting'
+
+        def prevent_stop_save(worker):
+            if worker['purpose'] == 'product' and worker['phase'] == 'STOPPED':
+                raise OSError(interrupted)
+            return save_worker(worker)
+
+        if phase == 'SUBMITTED':
+            fault = patch.object(f.c.workers, 'save', side_effect=prevent_stop_save)
+        else:
+            fault = patch.object(f.c.workers, 'finish', side_effect=OSError(interrupted))
+        initial = ProductReadTrace(f.http)
+        with initial.capture(f.runtime), fault, self.assertRaisesRegex(OSError, interrupted):
+            f.product.execute('REVIEW', **options)
+        self.assertEqual(initial.mutations, 0)
+        self.assertIsNotNone(initial.native_elapsed_ms)
+        original_clock = self.clock()
+        self.assertIsNotNone(original_clock['open'])
+        journal = f.product.record()
+        entry = journal['execution'][-1]
+        identifier = entry['reservation']['request_id']
+        worker = f.c.worker(identifier)
+        self.assertEqual((entry['phase'], journal['review'], worker['phase']), ('PREPARED', None, phase))
+        self.assertEqual(worker['observation'] is None, phase == 'SUBMITTED')
+        self.assertEqual(f.c.workers.role_usage()['code_reviewers'], 2)
+        self.reopen()
+        self.assertEqual(self.clock(), original_clock)
+
+        trace = ProductReadTrace(f.http)
+        trace.at_ms = max(trace.at_ms, initial.at_ms)
+        with trace.capture(f.runtime), self.final_review_inventory(trace) as observations:
+            stopped = f.runtime.observe(identifier)
+            self.assertTrue(stopped.stopped)
+            self.assertEqual(stopped.result.outcome, 'PASS')
+            result = f.product.execute('REVIEW', **options)
+        before, after = observations['before'], observations['after']
+        self.assertEqual(before['journal'], journal)
+        self.assertIn(identifier + '.stop.json', before['receipts'])
+        for field in ('launches', 'roles', 'receipts', 'forge'):
+            self.assertEqual(after[field], before[field])
+        accounted = f.c.worker(identifier)
+        self.assertEqual(tuple(accounted[field] for field in ('request', 'permit', 'assignment')),
+            tuple(worker[field] for field in ('request', 'permit', 'assignment')))
+        self.assertEqual((accounted['phase'], accounted['attempt']['facts']['stop']), ('ACCOUNTED', 'STOPPED'))
+        self.assertEqual(after['workers'], [accounted if row == worker else row for row in before['workers']])
+        assignment = worker['assignment']['assignment_id']
+        self.assertEqual((before['assignments'][assignment]['status'], after['assignments'][assignment]['status']),
+            ('pending', 'accepted'))
+        self.assertEqual((after['journal']['review'], after['journal']['execution'][:-1]),
+            (identifier, journal['execution'][:-1]))
+        settled = after['journal']['execution'][-1]
+        self.assertEqual((settled['phase'], settled['reservation']), ('COMPLETE', entry['reservation']))
+        self.assertEqual((result['status'], result['accounting'], result['receipt'], result['permission_to_continue']),
+            ('PRODUCT_REVIEWED', 'ACCOUNTED', stopped.receipt, 'NOT_GRANTED_BY_RESULT'))
+        self.assertIsNone(trace.dispatch_clock)
+        self.assertEqual(trace.mutations, 0)
+        closed_clock = self.clock()
+        self.assertIsNone(closed_clock['open'])
+        self.assertGreater(closed_clock['charged_ms'], original_clock['charged_ms'])
+        observed = f.c.memory.inspect()
+        replay = f.product.execute('REVIEW', **options)
+        self.assertEqual((replay['execution'], replay['observation']['receipt']), ('NOT_REPEATED', stopped.receipt))
+        self.assertEqual((f.c.memory.inspect(), f.product.record(), len(f.requests), f.http.effects, f.http.server.mutations),
+            (observed, after['journal'], after['launches'], *after['forge']))
+        self.emit('FINAL_REVIEW_STOP_ACCOUNTED', retained_phase=phase, transport=observations['transport'],
+            detail=observations['detail_at'], inventory=observations['inventory_at'])
+
     def test_composed_pr_review_read_counts(self):
-        self.published()
+        self.published(script_publication=True)
         f = self.f
         earlier = deepcopy(f.c.workers.records())
         trace = ProductReadTrace(f.http)
@@ -308,7 +586,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.assertIsNone(self.clock()['open'])
 
     def test_separate_review_approval_cold_apply_reobserves_changed_operands(self):
-        self.published_pr()
+        self.published_pr(script_publication=True)
         f = self.f
         preview = f.product.execution_preview('REVIEW')
         self.reopen()
@@ -357,6 +635,16 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.assertEqual(result['status'], 'PRODUCT_REVIEWED')
         self.assertEqual([p[:2] for p in trace.proposals], [('REVIEW', 'reconstructed')])
         self.assertEqual([w for w in f.c.workers.records() if w['purpose'] != 'product'], workers)
+        self.assertEqual((len(trace.calls), trace.mutations), (49, 0))
+        records = f.c.workers.records()
+        launches, roles = len(f.requests), f.c.workers.role_usage()
+        forge = deepcopy((f.http.effects, f.http.server.mutations))
+        self.reopen()
+        replay = apply(authorized=True)
+        self.assertEqual((replay['status'], replay['execution']), ('RETAINED_OBSERVATION', 'NOT_REPEATED'))
+        self.assertEqual(f.c.workers.records(), records)
+        self.assertEqual((len(f.requests), f.c.workers.role_usage()), (launches, roles))
+        self.assertEqual((f.http.effects, f.http.server.mutations), forge)
 
     def test_composed_review_checks_late_conflicting_pr_and_direct_blocker(self):
         self.published_pr()
@@ -439,28 +727,579 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
     def test_ordinary_resume_preserves_product_nonlaunch_until_separately_approved_recovery(self):
         self.fresh_review_expiry(reassess=False, after_preparation=True, ordinary_resume=True)
 
+    def accounted_unknown_review(self, *, script_publication=False):
+        f = self.f
+        marker = "print(json.dumps({'type':'item.completed'"
+        script = f.command.read_text()
+        self.assertEqual(script.count(marker), 1)
+        f.command.write_text(script.replace(marker,
+            "if purpose=='product' and 'reassessment' not in context:"
+            "result.update(approved=False,outcome='UNKNOWN',criteria=[])\n" + marker))
+        self.published_pr(script_publication=script_publication)
+        options = ('--for-operation', 'review')
+        initial = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+        unknown, code = self.command('product-resume', *options, '--reviewed', initial['approval'], '--authorize-execution')
+        self.assertEqual((code, unknown['status']), (4, 'UNKNOWN'), unknown)
+        self.reopen()
+        prior = self.ok('product-status', status='PR_DRAFT')['result']['product_review']
+        self.assertEqual((prior['accounting'], prior['verdict']['outcome']), ('ACCOUNTED', 'UNKNOWN'))
+        return prior
+
+    def test_explicit_reassessment_admits_the_validated_proposal_once(self):
+        """Cold advance approval yields one inner proposal and preserves the stopped predecessor."""
+        f = self.f
+        prior_id = self.accounted_unknown_review()['request_id']
+        options = ('--for-operation', 'review', '--reassess-review', prior_id)
+        proposal = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+        self.reopen()
+        journal = deepcopy(f.product.record()['execution'])
+        workers = deepcopy(f.c.workers.records())
+        stop = f.runtime.directory / (prior_id + '.stop.json')
+        receipt = stop.read_bytes()
+        launches = len(f.requests)
+        roles = f.c.workers.role_usage()
+        forge = deepcopy((f.http.effects, f.http.server.mutations))
+        validated = []
+        advance_stage = ProductCoordinator._advance_stage
+
+        def capture_stage(owner, view, *args):
+            advance_stage(owner, view, *args)
+            validated.append(deepcopy(view))
+
+        delayed = []
+        trace = ProductReadTrace(f.http)
+        request = f.http.request
+
+        def delay_closing_issue(method, path, body, **kwargs):
+            observation = current_request() or {}
+            if (validated and not delayed and method == 'GET' and path == f.prefix + '/issues/1'
+                    and observation.get('purpose') == 'ISSUE_STABILITY_CHECK'):
+                seconds = kwargs['seconds']
+                self.assertGreater(current_budget().end - time.monotonic(), seconds + trace.request_ms / 1000)
+                trace.at_ms += int(seconds * 1000) + 1
+                delayed.append(observation['ordinal'])
+            return request(method, path, body, **kwargs)
+
+        with patch.object(f.http, 'request', delay_closing_issue), trace.capture(f.runtime), \
+                patch.object(ProductCoordinator, '_advance_stage', capture_stage):
+            denied, code = self.command('product-resume', *options, '--reviewed', proposal['approval'], '--authorize-execution')
+        self.assertEqual(len(delayed), 1)
+        self.assertEqual((code, denied['status'], denied['blockers'][0]['code']),
+            (4, 'BLOCKED', 'REQUEST_DEADLINE_EXHAUSTED'), denied)
+        cause = denied['blockers'][0]['cause']
+        self.assertEqual((cause['request_ordinal'], cause['method'], cause['route_category']), (delayed[0], 'GET', 'ISSUE'))
+        self.reopen()
+        self.assertEqual(f.product.record()['execution'], journal)
+        self.assertEqual(f.c.workers.records(), workers)
+        self.assertEqual((len(f.requests), f.c.workers.role_usage()), (launches, roles))
+        self.assertEqual((f.http.effects, f.http.server.mutations), forge)
+
+        proposal = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+        self.reopen()
+        validated.clear()
+        trace = ProductReadTrace(f.http)
+        args = (*options, '--reviewed', proposal['approval'], '--authorize-execution')
+        with trace.capture(f.runtime), patch.object(ProductCoordinator, '_advance_stage', capture_stage):
+            result = self.ok('product-resume', *args, status='PRODUCT_REVIEWED')
+        self.reopen()
+        self.assertEqual(trace.proposals, [('REVIEW', 'initial', 20)])
+        self.assertEqual((len(trace.calls), trace.discovery_reads, trace.mutations), (105, 0, 0))
+        report_sha = result['runtime_diagnostics']['sha256']
+        diagnostics = json.loads((f.personal.state / 'runtime-diagnostics' / (report_sha + '.json')).read_bytes())
+        accounting = diagnostics['request_accounting']
+        self.assertEqual(accounting['completed']['transport_calls'], len(trace.calls))
+        self.assertEqual(accounting['completed']['adapter_only_records'], trace.discovery_reads)
+        self.assertEqual(sum(accounting['detail'][part]['transport_calls']
+            for part in ('outside', 'omitted_inside', 'retained')), len(trace.calls))
+        self.assertTrue(any(row[1] == 'personal.worker_admission' for row in trace.calls))
+        execution = f.product.record()['execution']
+        self.assertEqual(validated, [execution[-1]['view']])
+        self.assertEqual(execution[:-1], journal)
+        self.assertEqual(stop.read_bytes(), receipt)
+        current = f.c.workers.records()
+        new, = [w for w in current if w not in workers]
+        self.assertCountEqual(current, [*workers, new])
+        self.assertEqual((new['purpose'], new['phase'], new['attempt']['predecessor']), ('product', 'ACCOUNTED', None))
+        self.assertEqual(new['context']['reassessment']['request_id'], prior_id)
+        self.assertEqual((new['attempt']['facts']['stop'], new['observation']['result']['outcome']), ('STOPPED', 'PASS'))
+        self.assertEqual(f.c.workers.role_usage(), {**roles, 'code_reviewers': roles['code_reviewers'] + 1})
+        self.assertEqual(len(f.requests), launches + 1)
+        closed = self.clock()
+        self.assertIsNone(closed['open'])
+        denied, code = self.command('product-resume', *args)
+        self.assertEqual((code, denied['status']), (4, 'BLOCKED'), denied)
+        self.reopen()
+        self.assertEqual(f.c.workers.records(), current)
+        self.assertEqual(f.product.record()['execution'], execution)
+        self.assertEqual(len(f.requests), launches + 1)
+        self.assertEqual((f.http.effects, f.http.server.mutations), forge)
+        replayed = self.clock()
+        self.assertIsNone(replayed['open'])
+        # Fresh advance parks the exact outer response across success and refusal.
+        decision = proposal['approval'].removeprefix('personal-advance:')
+        self.assertEqual([(clock['waiting'] or {}).get('decision') for clock in (closed, replayed)], [decision, decision])
+
+    def test_explicit_reassessment_account_deadline_allows_immediate_new_decision(self):
+        """A request-only account timeout leaves the prior review ready for a new decision."""
+        self.reassessment_admission_refusal('account')
+
+    def test_explicit_reassessment_closed_pr_allows_immediate_new_decision(self):
+        """A closed PR at admission refuses before the Product journal changes."""
+        self.reassessment_admission_refusal('pr')
+
+    def test_reassessment_refuses_closed_pr_in_inventory(self):
+        """A newer closed inventory contradicts healthy PR detail before the save."""
+        self.reassessment_admission_refusal('pr', timing='inventory')
+
+    def test_reassessment_refuses_superseded_tip_in_inventory(self):
+        """A newer head SHA contradicts healthy PR detail before the save."""
+        self.reassessment_admission_refusal('head', timing='inventory')
+
+    def test_reassessment_refuses_closed_pr_after_journal_save(self):
+        """A closure after the real journal save must refuse before allocating a Worker."""
+        self.reassessment_admission_refusal('pr', timing='save')
+
+    def test_reassessment_refuses_superseded_tip_after_journal_save(self):
+        """The final Product facts must see a published-ref change across the save."""
+        self.reassessment_admission_refusal('head', timing='save')
+
+    def test_explicit_reassessment_ref_deadline_allows_immediate_new_decision(self):
+        """A stopped exact-ref request refuses before recording the reassessment."""
+        self.reassessment_admission_refusal('ref')
+
+    def test_explicit_reassessment_policy_deadline_allows_immediate_new_decision(self):
+        """A stopped policy request refuses before recording the reassessment."""
+        self.reassessment_admission_refusal('policy')
+
+    def test_reassessment_refuses_changed_pr_title_after_journal_save(self):
+        """A new inventory title contradicts the qualified detail after the save."""
+        self.reassessment_admission_refusal('title', timing='saved_inventory')
+
+    def test_reassessment_refuses_changed_pr_body_after_journal_save(self):
+        """Changing only PR prose invalidates the last observation before allocation."""
+        self.reassessment_admission_refusal('body', timing='saved_inventory')
+
+    def test_reassessment_pre_save_reads_share_one_budget(self):
+        """Individually timely reads exhaust the single bounded operation before the save."""
+        self.reassessment_pre_save_budget(expire=False)
+
+    def test_reassessment_expires_on_final_pre_save_read(self):
+        """Expiry after the last network response leaves no admission or ordinal."""
+        self.reassessment_pre_save_budget(expire=True)
+
+    def reassessment_state(self, prior_id):
+        f = self.f
+        observed = f.c.memory.observation()
+        return deepcopy({
+            'product': f.product.record(_observed=observed),
+            'stop': (f.runtime.directory / (prior_id + '.stop.json')).read_bytes(),
+            'workers': f.c.workers.records(), 'roles': f.c.workers.role_usage(), 'launches': len(f.requests),
+            'assignments': observed['tasks'][key(f.c.task_id)]['assignments'],
+            'guard': observed['state']['progress_guard'], 'forge': (f.http.effects, f.http.server.mutations),
+        })
+
+    def reassessment_pre_save_budget(self, *, expire):
+        f = self.f
+        prior_id = self.accounted_unknown_review()['request_id']
+        options = ('--for-operation', 'review', '--reassess-review', prior_id)
+        settings = RuntimeSettings(RuntimeLimits(operation_timeout_seconds=60, request_timeout_seconds=10))
+        self.enterContext(patch('adp.runtime_limits.load_runtime_limits', return_value=settings))
+        f.http.runtime_settings = f.http.server.runtime_settings = settings
+        proposed = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+        self.reopen()
+        before = self.reassessment_state(prior_id)
+        now = f.now
+        parked = deepcopy(self.clock())
+        self.assertIsNone(parked['open'])
+        head_filter = f.product.target.owner + ':' + f.product.target.branch
+        advance_stage = ProductCoordinator._advance_stage
+        save = PersonalProduct.save
+        validation_binding = PersonalProduct.validation_binding
+        request = f.http.request
+
+        def apply(approval, *, healthy=False):
+            trace = ProductReadTrace(f.http)
+            trace.request_ms = 250 if healthy or expire else 0
+            validated, pre, post, writes, expiries, bindings = [], [], [], [], [], []
+
+            def validate(owner, view, *args):
+                advance_stage(owner, view, *args)
+                self.assertIsNone(current_budget(), 'No outer operation on the ordinary pc2 REVIEW')
+                self.assertEqual(view['reassessment']['request_id'], prior_id)
+                self.assertEqual(view['runtime_limits'], settings.limits.values())
+                validated.append(deepcopy(view))
+
+            def persist(owner, row):
+                save(owner, row)
+                if validated and not writes and len(row['execution']) == len(before['product']['execution']) + 1:
+                    self.assertIsNone(current_budget())
+                    self.assertEqual(owner.record(), row)
+                    self.assertEqual(row['execution'][:-1], before['product']['execution'])
+                    self.assertEqual((row['execution'][-1]['phase'], row['execution'][-1]['reservation']), ('PREPARED', None))
+                    writes.append(len(trace.calls))
+
+            def observe_binding(owner, **kwargs):
+                if validated and pre and not writes:
+                    bindings.append(current_budget())
+                return validation_binding(owner, **kwargs)
+
+            def observation(method, path, body, **kwargs):
+                response = request(method, path, body, **kwargs)
+                if not validated:
+                    return response
+                active, req = current_budget(), current_request()
+                (post if writes else pre).append((active, active.started, active.end, req['ordinal'],
+                    req.get('purpose'), len(trace.calls)))
+                if healthy or writes:
+                    return response
+                if not expire:
+                    self.assertGreater(kwargs['seconds'], 0)
+                    self.assertLessEqual(kwargs['seconds'], 10)
+                    trace.at_ms += 5000
+                else:
+                    route = urlsplit(path)
+                    if method == 'GET' and route.path == f.prefix + '/pulls' and dict(parse_qsl(route.query)).get('head') == head_filter:
+                        pull, = json.loads(response.body)
+                        self.assertEqual((response.status, str(pull['id']), pull['state']),
+                            (200, before['product']['pull']['id'], 'open'))
+                        self.assertEqual(f.product.record(), before['product'])
+                        self.assertGreater(active.end - time.monotonic(), 0)
+                        self.assertGreater(f.c.guard._task_remaining(
+                            f.c.memory.observation()['tasks'][key(f.c.task_id)], require_active=True), 60_000)
+                        self.assertGreater(f.personal.grant['expires_at'], validated[0]['expires_at'])
+                        f.now = validated[0]['expires_at']
+                        expiries.append(len(trace.calls))
+                return response
+
+            with patch.object(f.http, 'request', observation), trace.capture(f.runtime), \
+                    patch.object(ProductCoordinator, '_advance_stage', validate), patch.object(PersonalProduct, 'save', persist), \
+                    patch.object(PersonalProduct, 'validation_binding', observe_binding):
+                result, code = self.command('product-resume', *options, '--reviewed', approval, '--authorize-execution')
+            self.assertEqual(len(validated), 1)
+            self.assertTrue(pre)
+            root = pre[0][0]
+            self.assertTrue(all(budget is root and (start, end) == (root.started, root.end)
+                for budget, start, end, _, _, _ in pre))
+            self.assertEqual([ordinal for _, _, _, ordinal, _, _ in pre], list(range(1, len(pre) + 1)))
+            self.assertEqual(root.end - root.started, 60)
+            self.assertIn('ISSUE_STABILITY_CHECK', [purpose for _, _, _, _, purpose, _ in pre])
+            if healthy or expire:
+                self.assertTrue(bindings)
+                self.assertTrue(all(budget is root for budget in bindings))
+            else:
+                self.assertEqual(bindings, [])
+            if healthy:
+                self.assertEqual((code, result['status'], writes, expiries), (0, 'PRODUCT_REVIEWED', [pre[-1][-1]], []))
+                self.assertEqual(len(pre), 20)
+                self.assertEqual(len(post), 29)
+                live = next(b for b, _, _, _, purpose, _ in post if purpose == 'PRODUCT_SOURCE_BASE')
+                worker = next(b for b, _, _, _, _, _ in post if b.name == 'personal.worker_admission')
+                self.assertIsNot(live, root)
+                self.assertIsNot(worker, root)
+                self.assertIsNot(worker, live)
+                self.assertEqual((len(trace.calls), trace.proposals, trace.mutations), (105, [('REVIEW', 'initial', 20)], 0))
+            else:
+                self.assertEqual((code, result['status'], writes, post), (4, 'BLOCKED', [], []))
+                self.assertIsNone(trace.dispatch_clock)
+                expected = 'CONSENT_EXPIRED' if expire else 'OPERATION_TIME_EXHAUSTED'
+                self.assertEqual(result['blockers'][0]['code'], expected, result)
+                cause = result['blockers'][0]['cause']
+                if expire:
+                    self.assertEqual(len(pre), 20)
+                    self.assertEqual(expiries, [pre[-1][-1]])
+                    self.assertEqual((cause['phase'], cause['causal_clock'], cause['expires_at_utc']),
+                        ('ADMISSION', 'CONSENT_UTC', f.now))
+                    checks = result['runtime_diagnostics']['permit_checks']
+                    self.assertEqual(checks['review_admission']['remaining_seconds'], 0)
+                    self.assertNotIn('review_allocation', checks)
+                else:
+                    self.assertEqual(expiries, [])
+                    self.assertEqual(f.now, now)
+                    self.assertEqual((cause['request_ordinal'], cause['stop_disposition']), (pre[-1][3], 'CONFIRMED'))
+                    self.assertLessEqual(cause['operation_remaining_seconds'], 0)
+                    self.assertEqual(len(pre), 12)
+                self.assertEqual(trace.mutations, 0)
+                self.emit('REASSESSMENT_ADMISSION_LIMIT', reason=expected, preflight_reads=len(pre),
+                    operation_seconds=root.end - root.started, transport=len(trace.calls))
+            return result
+
+        apply(proposed['approval'])
+        self.reopen()
+        self.assertEqual(self.reassessment_state(prior_id), before)
+        clock = self.clock()
+        self.assertIsNone(clock['open'])
+        self.assertGreater(clock['charged_ms'], parked['charged_ms'])
+        if expire:
+            return
+
+        self.assertEqual(clock['waiting']['decision'], parked['waiting']['decision'])
+        fresh = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+        self.assertNotEqual(proposed['approval'], fresh['approval'])
+        self.reopen()
+        apply(fresh['approval'], healthy=True)
+        self.reopen()
+        after = self.reassessment_state(prior_id)
+        self.assertEqual(after['product']['execution'][:-1], before['product']['execution'])
+        self.assertEqual(after['stop'], before['stop'])
+        self.assertEqual(after['forge'], before['forge'])
+        self.assertEqual(after['launches'], before['launches'] + 1)
+        self.assertEqual(after['roles'], {**before['roles'], 'code_reviewers': before['roles']['code_reviewers'] + 1})
+        new, = [w for w in after['workers'] if w not in before['workers']]
+        self.assertEqual((new['phase'], new['attempt']['facts']['stop']), ('ACCOUNTED', 'STOPPED'))
+        self.assertIsNone(self.clock()['open'])
+        replay, code = self.command('product-resume', *options, '--reviewed', fresh['approval'], '--authorize-execution')
+        self.assertEqual((code, replay['status']), (4, 'BLOCKED'), replay)
+        self.reopen()
+        self.assertEqual(self.reassessment_state(prior_id), after)
+
+    def reassessment_admission_refusal(self, operand, *, timing='stage'):
+        f = self.f
+        prior = self.accounted_unknown_review(script_publication=timing in ('save', 'saved_inventory'))
+        prior_id = prior['request_id']
+        options = ('--for-operation', 'review', '--reassess-review', prior_id)
+        proposed = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+        self.reopen()
+        now = f.now
+        def snapshot():
+            return self.reassessment_state(prior_id)
+
+        before = snapshot()
+        first_clock = deepcopy(self.clock())
+        decision = proposed['approval'].removeprefix('personal-advance:')
+        self.assertIsNone(first_clock['open'])
+        self.assertEqual(first_clock['waiting']['decision'], decision)
+        trace = ProductReadTrace(f.http)
+        advance_stage = ProductCoordinator._advance_stage
+        facts = PersonalProduct.facts
+        save = PersonalProduct.save
+        request = f.http.request
+        pull = f.all_pulls[0]
+        ref = f.product.target.ref
+        source = value(f.store, 'rev-parse', ref)
+        other = value(f.store, 'rev-parse', 'refs/heads/trunk')
+        self.assertNotEqual(source, other)
+        self.assertEqual((pull['state'], pull['head']['sha']), ('open', source))
+        self.assertEqual(value(f.personal.feature, 'rev-parse', 'HEAD'), source)
+        pulls_path = f.prefix + '/pulls'
+        detail = pulls_path + '/' + str(pull['number'])
+        head_filter = f.product.target.owner + ':' + f.product.target.branch
+        validated, delivered, received, saved = [], [], [], []
+        saved_inventory = timing == 'saved_inventory'
+        retain_row = timing == 'save' or saved_inventory
+        timeout = operand in ('account', 'ref', 'policy')
+        request_ordinal = None
+        in_facts = False
+        linked = deepcopy(pull)
+        healthy_detail = []
+
+        def drift():
+            if operand == 'head':
+                value(f.store, 'update-ref', ref, other, source)
+            elif saved_inventory:
+                # The leading prose changes while the original marker is retained.
+                pull[operand] = 'Edited outside ADP: ' + linked[operand]
+            else:
+                pull['state'] = 'closed'
+            delivered.append(len(trace.calls))
+
+        def after_stage(owner, view, *args):
+            advance_stage(owner, view, *args)
+            self.assertEqual(view['reassessment']['request_id'], prior_id)
+            validated.append(deepcopy(view))
+            if timing == 'stage' and operand == 'pr':
+                drift()
+
+        def observe_facts(owner, **kwargs):
+            nonlocal in_facts
+            in_facts = True
+            try:
+                return facts(owner, **kwargs)
+            finally:
+                in_facts = False
+
+        def after_save(owner, row):
+            save(owner, row)
+            if not validated or saved or len(row['execution']) != len(before['product']['execution']) + 1:
+                return
+            entry = row['execution'][-1]
+            self.assertEqual(entry['view'], validated[0])
+            self.assertGreater(entry['view']['expires_at'], f.now)
+            self.assertEqual((entry['phase'], entry['reservation'], entry['checks'], entry['result']),
+                ('PREPARED', None, [], None))
+            self.assertEqual({**row, 'execution': row['execution'][:-1]}, before['product'])
+            self.assertEqual(snapshot(), {**before, 'product': row})
+            saved.append(deepcopy(row))
+            if not saved_inventory:
+                drift()
+
+        def observe(method, path, body, **kwargs):
+            nonlocal request_ordinal
+            response = request(method, path, body, **kwargs)
+            if validated and not delivered and timeout and in_facts:
+                exact_ref = (method == 'POST' and path == '/graphql' and body['query'] == PERSONAL_REF_QUERY
+                    and body['variables']['ref'] == ref)
+                policy_route = f.prefix + '/branches/' + f.personal.plan['repository']['default_branch']
+                exact_read = {
+                    'account': (method, path) == ('GET', '/user'),
+                    'ref': exact_ref,
+                    'policy': (method, path) == ('GET', policy_route),
+                }[operand]
+                if exact_read:
+                    self.assertEqual(response.status, 200)
+                    self.assertGreater(current_budget().end - time.monotonic(), kwargs['seconds'] + trace.request_ms / 1000)
+                    self.assertGreater(validated[0]['expires_at'] - f.now, kwargs['seconds'])
+                    self.assertGreater(f.c.guard._task_remaining(
+                        f.c.memory.observation()['tasks'][key(f.c.task_id)], require_active=True), kwargs['seconds'] * 1000)
+                    self.assertEqual(f.product.record(), before['product'])
+                    trace.at_ms += int(kwargs['seconds'] * 1000) + 1
+                    request_ordinal = current_request()['ordinal']
+                    delivered.append(len(trace.calls))
+                    return response
+            if not validated:
+                return response
+            inventory_boundary = timing == 'inventory' or saved_inventory and saved
+            if inventory_boundary and not delivered and method == 'GET' and path == detail:
+                item = json.loads(response.body)
+                self.assertEqual((response.status, item['id'], item['state'], item['head']['sha']), (200, pull['id'], 'open', source))
+                self.assertEqual(f.product.record(), saved[0] if saved else before['product'])
+                if saved_inventory:
+                    self.assertEqual((item['title'], item['body']), (linked['title'], linked['body']))
+                    healthy_detail.append(item)
+                drift()
+                return response
+            if not delivered or received:
+                return response
+            if inventory_boundary and method == 'GET':
+                route = urlsplit(path)
+                if route.path == pulls_path and dict(parse_qsl(route.query)).get('head') == head_filter:
+                    item, = json.loads(response.body)
+                    if saved_inventory:
+                        original, = healthy_detail
+                        self.assertEqual(response.status, 200)
+                        self.assertEqual(item[operand], pull[operand])
+                        self.assertNotEqual(item[operand], original[operand])
+                        unchanged = ('id', 'node_id', 'state', 'head', 'base', 'body' if operand == 'title' else 'title')
+                        self.assertEqual([item[name] for name in unchanged], [original[name] for name in unchanged])
+                        if operand == 'body':
+                            self.assertEqual(item['body'].split('\n\n')[-1], original['body'].split('\n\n')[-1])
+                    else:
+                        state, sha = ('open', other) if operand == 'head' else ('closed', source)
+                        self.assertEqual((response.status, item['id'], item['state'], item['head']['sha']), (200, pull['id'], state, sha))
+                    self.assertEqual(f.product.record(), saved[0] if saved else before['product'])
+                    received.append(len(trace.calls))
+            elif operand == 'pr' and method == 'GET' and path == detail:
+                item = json.loads(response.body)
+                self.assertEqual((response.status, item['id'], item['state'], item['head']['sha']), (200, pull['id'], 'closed', source))
+                received.append(len(trace.calls))
+            elif timing == 'save' and operand == 'head' and method == 'POST' and path == '/graphql' and body['variables'].get('ref') == ref:
+                repo = json.loads(response.body)['data']['node']
+                self.assertEqual((response.status, repo['ref']['target']['oid']), (200, other))
+                received.append(len(trace.calls))
+            return response
+
+        save_observation = patch.object(PersonalProduct, 'save', after_save) if retain_row else nullcontext()
+        fact_observation = patch.object(PersonalProduct, 'facts', observe_facts) if timeout else nullcontext()
+        try:
+            with patch.object(f.http, 'request', observe), trace.capture(f.runtime), save_observation, fact_observation, \
+                    patch.object(ProductCoordinator, '_advance_stage', after_stage):
+                refused, code = self.command('product-resume', *options, '--reviewed', proposed['approval'], '--authorize-execution')
+        finally:
+            if delivered and operand == 'head':
+                value(f.store, 'update-ref', ref, source, other)
+                pull['head']['sha'] = source
+            if saved_inventory:
+                pull[operand] = linked[operand]
+            pull['state'] = 'open'
+        self.assertEqual(len(validated), 1)
+        self.assertEqual(len(delivered), 1)
+        self.assertEqual(len(received), int(not timeout))
+        if timing == 'inventory' or saved_inventory:
+            self.assertGreater(received[0], delivered[0])
+        self.assertEqual(len(saved), int(retain_row))
+        reason = 'REQUEST_DEADLINE_EXHAUSTED' if timeout else 'REQUIRED_PR_OBSERVATION_UNVERIFIED'
+        if timing == 'save' and operand == 'head':
+            reason = 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED'
+        self.assertEqual((code, refused['status'], refused['blockers'][0]['code']), (4, 'BLOCKED', reason), refused)
+        if timeout:
+            cause = refused['blockers'][0]['cause']
+            method, route = {'account': ('GET', 'ACCOUNT'), 'ref': ('POST', 'GRAPHQL'), 'policy': ('GET', 'REF')}[operand]
+            self.assertEqual((cause['request_ordinal'], cause['method'], cause['route_category'], cause['stop_disposition']),
+                (request_ordinal, method, route, 'CONFIRMED'))
+            self.assertGreater(cause['operation_remaining_seconds'], 0)
+        elif timing == 'save' and operand == 'head':
+            self.assertEqual(self.rejections[-1][2], 'Exact published HEAD and current base required')
+        if timing == 'inventory' or saved_inventory:
+            self.assertIn('Current pull request detail and inventory differ.', self.rejections[-1][2])
+        self.assertEqual(f.now, now)
+        self.reopen()
+        state = {**before, 'product': saved[0]} if saved else before
+        self.assertEqual(snapshot(), state)
+        self.assertEqual(value(f.personal.feature, 'rev-parse', 'HEAD'), source)
+        parked = self.clock()
+        self.assertIsNone(parked['open'])
+        self.assertGreater(parked['charged_ms'], first_clock['charged_ms'])
+        self.assertIsNone(trace.dispatch_clock)
+        self.assertEqual(trace.mutations, 0)
+        self.emit('REASSESSMENT_REFUSED', timing=timing, operand=operand, reason=reason,
+            fault=delivered[0], changed_response=received[0] if received else None, transport=len(trace.calls))
+        if saved:
+            # Keep the actual unreserved execution for the existing cold reconciliation.
+            blocked, code = self.command('product-preview', *options)
+            self.assertEqual((code, blocked['status'], blocked['blockers'][0]['code']),
+                (4, 'BLOCKED', 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED'), blocked)
+            self.assertEqual(self.rejections[-1][2], 'Reconcile retained execution first')
+            self.reopen()
+            self.assertEqual(snapshot(), state)
+            self.assertEqual(f.now, now)
+            return
+
+        self.assertEqual(parked['waiting']['decision'], decision)
+        fresh = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+        self.assertEqual(f.now, now)
+        self.assertNotEqual(fresh['approval'], proposed['approval'])
+        self.reopen()
+        self.assertEqual(snapshot(), before)
+        if timing == 'inventory':
+            return
+        trace = ProductReadTrace(f.http)
+        args = (*options, '--reviewed', fresh['approval'], '--authorize-execution')
+        with trace.capture(f.runtime):
+            self.ok('product-resume', *args, status='PRODUCT_REVIEWED')
+        self.reopen()
+        after = snapshot()
+        self.assertEqual((trace.proposals, len(trace.calls), trace.mutations), ([('REVIEW', 'initial', 20)], 105, 0))
+        self.assertEqual(after['product']['execution'][:-1], before['product']['execution'])
+        self.assertEqual(after['product']['execution'][-1]['phase'], 'COMPLETE')
+        self.assertEqual(after['stop'], before['stop'])
+        new, = [w for w in after['workers'] if w not in before['workers']]
+        self.assertCountEqual(after['workers'], [*before['workers'], new])
+        self.assertEqual((new['purpose'], new['phase'], new['attempt']['predecessor']), ('product', 'ACCOUNTED', None))
+        self.assertEqual(new['context']['reassessment']['request_id'], prior_id)
+        self.assertEqual((new['attempt']['facts']['stop'], new['observation']['result']['outcome']), ('STOPPED', 'PASS'))
+        _, _, guard = f.c.guard._snapshot(f.c.task_id, new['requirement'])
+        self.assertIsNone(guard['active'])
+        self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], 1)
+        self.assertEqual(after['roles'], {**before['roles'], 'code_reviewers': before['roles']['code_reviewers'] + 1})
+        self.assertEqual(after['launches'], before['launches'] + 1)
+        self.assertEqual(after['forge'], before['forge'])
+        closed = self.clock()
+        self.assertIsNone(closed['open'])
+        replay, code = self.command('product-resume', *args)
+        self.assertEqual((code, replay['status']), (4, 'BLOCKED'), replay)
+        self.reopen()
+        self.assertEqual(snapshot(), after)
+        self.assertIsNone(self.clock()['open'])
+        self.assertEqual(self.clock()['waiting']['decision'], fresh['approval'].removeprefix('personal-advance:'))
+
     def fresh_review_expiry(self, *, reassess, after_preparation, during_guard=False, discard_gap=None,
                             at_launch=False, ordinary_resume=False):
         f = self.f
         if reassess:
-            marker = "print(json.dumps({'type':'item.completed'"
-            script = f.command.read_text()
-            self.assertEqual(script.count(marker), 1)
-            f.command.write_text(script.replace(marker,
-                "if purpose=='product' and 'reassessment' not in context:"
-                "result.update(approved=False,outcome='UNKNOWN',criteria=[])\n" + marker))
-        self.published_pr()
-        if reassess:
-            options = ('--for-operation', 'review')
+            prior = self.accounted_unknown_review()
+            options = ('--for-operation', 'review', '--reassess-review', prior['request_id'])
             preview, apply = 'product-preview', 'product-resume'
-            initial = self.ok(preview, *options, status='ADVANCE_PROPOSED')
-            unknown, code = self.command(apply, *options, '--reviewed', initial['approval'], '--authorize-execution')
-            self.assertEqual((code, unknown['status']), (4, 'UNKNOWN'), unknown)
-            self.reopen()
-            prior = self.ok('product-status', status='PR_DRAFT')['result']['product_review']
-            self.assertEqual((prior['accounting'], prior['verdict']['outcome']), ('ACCOUNTED', 'UNKNOWN'))
-            options += ('--reassess-review', prior['request_id'])
         else:
+            self.published_pr()
             options = ('--allow-operation', 'REVIEW', '--stop-after', 'REVIEW')
             preview, apply = 'advance-preview', 'advance'
         proposal = self.ok(preview, *options, status='ADVANCE_PROPOSED')
@@ -768,22 +1607,13 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
     def test_reassessment_recovery_fences_expiry_before_and_after_allocation(self):
         self.recover_reassessment(expire_original=True, expire_recovery=True)
 
-    def recover_reassessment(self, *, expire_original, expire_recovery=False):
+    def test_reassessment_recovery_refuses_closed_final_pr_inventory(self):
+        self.recover_reassessment(expire_original=False, close_final_inventory=True)
+
+    def recover_reassessment(self, *, expire_original, expire_recovery=False, close_final_inventory=False):
         f = self.f
-        script = f.command.read_text()
-        marker = "print(json.dumps({'type':'item.completed'"
-        self.assertEqual(script.count(marker), 1)
-        f.command.write_text(script.replace(marker,
-            "if purpose=='product' and 'reassessment' not in context:"
-            "result.update(approved=False,outcome='UNKNOWN',criteria=[])\n" + marker))
-        self.published_pr()
+        prior = self.accounted_unknown_review(script_publication=close_final_inventory or not expire_original)
         review = ('--for-operation', 'review')
-        proposal = self.ok('product-preview', *review, status='ADVANCE_PROPOSED')
-        initial, _ = self.command('product-resume', *review, '--reviewed', proposal['approval'], '--authorize-execution')
-        self.assertEqual(initial['status'], 'UNKNOWN', initial)
-        self.reopen()
-        prior = self.ok('product-status', status='PR_DRAFT')['result']['product_review']
-        self.assertEqual((prior['accounting'], prior['verdict']['outcome']), ('ACCOUNTED', 'UNKNOWN'))
         options = (*review, '--reassess-review', prior['request_id'])
         workers = deepcopy(f.c.workers.records())
         roles = f.c.workers.role_usage()
@@ -850,7 +1680,21 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
                 approved = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
                 self.assertEqual(approved['result']['product_recovery'], recovery)
                 self.reopen()
-        final, code = self.command('product-resume', *options, '--reviewed', approved['approval'], '--authorize-execution')
+        args = (*options, '--reviewed', approved['approval'], '--authorize-execution')
+        trace = ProductReadTrace(f.http)
+        with trace.capture(f.runtime):
+            if close_final_inventory:
+                with self.final_review_inventory(trace) as observations:
+                    final, code = self.command('product-resume', *args)
+                self.assertEqual((code, final['status']), (4, 'BLOCKED'), final)
+                self.assertEqual([b['code'] for b in final['blockers']], ['REQUIRED_PR_OBSERVATION_UNVERIFIED'])
+                self.assert_final_inventory_refusal(trace, observations, transport=66, reservation=f.product.review_binding(first))
+                self.assertEqual(f.product.record()['execution'], execution)
+                self.assertEqual(f.c.worker(first['request']['id']), first)
+                self.assert_review_nonlaunch(first, ordinal=1)
+                return
+            final, code = self.command('product-resume', *args)
+        self.assertEqual((len(trace.calls), trace.mutations), (95, 0))
         self.reopen()
         records = f.c.workers.records()
         successor, = [w for w in records if w.get('attempt', {}).get('predecessor') == first['request']['id']]

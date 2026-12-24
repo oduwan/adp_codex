@@ -1,4 +1,5 @@
 """Current Product accounting, real M1/M2 and controlled stopped runtime."""
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 import json
@@ -6,6 +7,7 @@ from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.extend((str(ROOT / 'tests'), str(ROOT / 'tests_m7')))
@@ -13,6 +15,7 @@ from adp.errors import ADPError
 from adp.guard_types import Outcome
 from adp.personal_product import PersonalProduct
 from adp.personal_product_review import ProductCoordinator
+from adp.personal_storage import PersonalBlocked
 from adp.schema import encode
 from personal_product_fixtures import ProductFixture
 from test_config import run
@@ -44,6 +47,61 @@ class ProductAccountingTests(ProductFixture):
         proposal = self.product.execution_preview('REVIEW', **options)
         result = self.product.execute('REVIEW', reviewed=proposal['approval'], authorized=True, **options)
         return proposal, result
+
+    @contextmanager
+    def close_pr_during_accounting(self, entry, worker):
+        prefix = self.http.target.api + '/pulls'
+        identity = self.product.record()['pull']
+        pull, = [item for item in self.http.pulls if str(item['id']) == identity['id']]
+        source = self.product.target.owner + ':' + self.product.target.branch
+        request = self.http.request
+        execute = self.product._execute_selected
+        roles = self.c.workers.role_usage()
+        requests = len(self.requests)
+        observations = []
+        observing = False
+
+        def execute_selected(operation, selected, *args, **kwargs):
+            nonlocal observing
+            self.assertEqual((operation, selected), ('REVIEW', entry))
+            observing = True
+            try:
+                return execute(operation, selected, *args, **kwargs)
+            finally:
+                observing = False
+
+        def observe(method, path, body, **kwargs):
+            response = request(method, path, body, **kwargs)
+            if not observing or method != 'GET':
+                return response
+            if path == prefix + '/' + str(identity['number']):
+                item = json.loads(response.body)
+                self.assertEqual((response.status, item), (200, pull))
+                self.assertEqual((item['node_id'], item['state'], item['head']['sha']),
+                    (identity['node_id'], 'open', entry['view']['revision']))
+                observations.append('open')
+                pull['state'] = 'closed'
+            elif observations == ['open']:
+                route = urlsplit(path)
+                if route.path != prefix or parse_qs(route.query).get('head') != [source]:
+                    return response
+                self.assertEqual((response.status, json.loads(response.body)), (200, [pull]))
+                self.assertEqual(pull['state'], 'closed')
+                observations.append('closed')
+            else:
+                return response
+            self.assertEqual(self.product.record()['execution'][-1], entry)
+            self.assertEqual(self.c.worker(worker['request']['id']), worker)
+            self.assertEqual((len(self.requests), self.c.workers.role_usage()), (requests, roles))
+            return response
+
+        try:
+            with patch.object(self.product, '_execute_selected', side_effect=execute_selected), \
+                    patch.object(self.http, 'request', side_effect=observe):
+                yield
+        finally:
+            pull['state'] = 'open'
+        self.assertEqual(observations, ['open', 'closed'])
 
     def terminal(self, outcome):
         self.ready_product()
@@ -245,8 +303,9 @@ class ProductAccountingTests(ProductFixture):
             if candidate['approval'] == selected['approval'] and candidate['phase'] == 'COMPLETE':
                 raise OSError('Controlled after-accounting before atomic projection')
             return save(flow, row)
-        with patch.object(PersonalProduct, 'save', interrupt), self.assertRaisesRegex(OSError, 'atomic projection'):
-            self.product.execute('REVIEW', **options)
+        with self.close_pr_during_accounting(entry, new):
+            with patch.object(PersonalProduct, 'save', interrupt), self.assertRaisesRegex(OSError, 'atomic projection'):
+                self.product.execute('REVIEW', **options)
         new = self.c.worker(new['request']['id'])
         entry = self.product.record()['execution'][-1]
         self.assertEqual((new['phase'], entry['phase'], entry['result']), ('ACCOUNTED', 'PREPARED', None))
@@ -277,7 +336,10 @@ class ProductAccountingTests(ProductFixture):
         default = self.product.execution_preview('REVIEW')
         self.assertEqual(self.product.execute('REVIEW', reviewed=default['approval'], authorized=True)['status'], 'PRODUCT_REVIEWED')
         self.assertEqual((self.c.memory.inspect(), len(self.requests), self.http.effects), (before, requests, effects))
-        self.assertEqual(self.product.record()['execution'][-1]['reservation'], self.product.review_binding(new))
+        execution = self.product.record()['execution']
+        self.assertNotIn(default['approval'], [entry['approval'] for entry in execution])
+        self.assertEqual((execution[-1]['phase'], execution[-1]['approval'], execution[-1]['reservation']),
+            ('COMPLETE', selected['approval'], self.product.review_binding(new)))
         self.assertEqual(old_path.read_bytes(), old_bytes)
         run(self.personal.feature, 'commit', '--allow-empty', '-m', 'Controlled later source')
         later = run(self.personal.feature, 'rev-parse', 'HEAD')
@@ -285,9 +347,16 @@ class ProductAccountingTests(ProductFixture):
         row = self.c.record(); row['revision'] = later; self.c.save(row)
         row = self.product.record(); row['review'] = None; self.product.save(row)
         before = self.c.memory.inspect(); private = self.product.path.read_bytes()
-        historical = self.product.execute('REVIEW', reviewed=default['approval'], authorized=True)
+        # A prospective default answer has no retained execution to observe after a source change.
+        with self.assertRaises(PersonalBlocked) as blocked:
+            self.product.execute('REVIEW', reviewed=default['approval'], authorized=True)
+        self.assertEqual(blocked.exception.reason, 'LOCAL_SOURCE_OR_REVIEW_CHANGED')
+        self.assertEqual((self.c.memory.inspect(), self.product.path.read_bytes(), len(self.requests), self.http.effects),
+            (before, private, requests, effects))
+        historical = self.product.execute('REVIEW', **options)
         self.assertEqual(historical['execution'], 'NOT_REPEATED')
         self.assertEqual(historical['observation']['verdict'], new['observation']['result'])
+        self.assertEqual(historical['observation']['receipt'], new['observation']['receipt'])
         self.assertIn({'code': 'SOURCE_CHANGED'}, historical['observation']['blockers'])
         self.assertEqual(historical['observation']['permission_to_continue'], 'NOT_GRANTED_BY_RESULT')
         status = self.product.review_status()
