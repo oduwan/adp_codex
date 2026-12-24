@@ -1995,9 +1995,13 @@ class PersonalProduct:
                     return self.review_response(entry)
                 # The Worker fence authenticated the stop on this original request.
                 # A submitted or stopped request cannot dispatch or take a successor.
-                accounting_review = (self.c.recoverable() and worker["purpose"] == "product"
+                accounting_review = (worker["purpose"] == "product"
                     and worker["phase"] in ("SUBMITTED", "STOPPED")
                     and entry["reservation"] == self.review_binding(worker))
+                if accounting_review and not self.c.recoverable():
+                    # The legacy owner resumes only its exact active permit.
+                    active = self.guard._snapshot(self.c.task_id, worker["requirement"])[2]["active"]
+                    accounting_review = active is not None and active["id"] == worker["permit"]["token"]
             if operation == 'CI' and entry['phase'] == 'SUBMITTED':
                 result = self.observe_ci(entry)  # Original facts; no new observation.
                 observed = self.c.memory.observation()
@@ -2054,6 +2058,7 @@ class PersonalProduct:
                     worker = (self.c.resume_product_review(entry) if _dispatch_fence is None else
                         self.c.resume_product_review(entry, _dispatch_fence=_dispatch_fence, _dispatch_window=_dispatch_window))
                     if worker is None:
+                        require(not _accounting_review, "Original stopped Product request is unavailable")
                         if not _admitted:
                             with self.service.bounded():
                                 self.c.prepare_task_clock()

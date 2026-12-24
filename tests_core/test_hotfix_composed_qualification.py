@@ -453,6 +453,82 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.assertEqual(trace.proposals, [('REVIEW', 'reconstructed', 20)])
         self.assert_final_inventory_refusal(trace, observations, transport=30)
 
+    def test_submitted_review_accounts_with_closed_final_pr_inventory(self):
+        self.account_stopped_review('SUBMITTED')
+
+    def test_stopped_review_accounts_with_closed_final_pr_inventory(self):
+        self.account_stopped_review('STOPPED')
+
+    def account_stopped_review(self, phase):
+        self.published_pr(script_publication=True)
+        f = self.f
+        proposed = f.product.execution_preview('REVIEW')
+        options = dict(reviewed=proposed['approval'], authorized=True)
+        self.reopen()
+        save_worker = f.c.workers.save
+        interrupted = 'Controlled Product stop before accounting'
+
+        def prevent_stop_save(worker):
+            if worker['purpose'] == 'product' and worker['phase'] == 'STOPPED':
+                raise OSError(interrupted)
+            return save_worker(worker)
+
+        if phase == 'SUBMITTED':
+            fault = patch.object(f.c.workers, 'save', side_effect=prevent_stop_save)
+        else:
+            fault = patch.object(f.c.workers, 'finish', side_effect=OSError(interrupted))
+        initial = ProductReadTrace(f.http)
+        with initial.capture(f.runtime), fault, self.assertRaisesRegex(OSError, interrupted):
+            f.product.execute('REVIEW', **options)
+        self.assertEqual(initial.mutations, 0)
+        self.assertIsNotNone(initial.native_elapsed_ms)
+        self.assertIsNone(self.clock()['open'])
+        journal = f.product.record()
+        entry = journal['execution'][-1]
+        identifier = entry['reservation']['request_id']
+        worker = f.c.worker(identifier)
+        self.assertEqual((entry['phase'], journal['review'], worker['phase']), ('PREPARED', None, phase))
+        self.assertEqual(worker['observation'] is None, phase == 'SUBMITTED')
+        self.assertEqual(f.c.workers.role_usage()['code_reviewers'], 2)
+        self.reopen()
+
+        trace = ProductReadTrace(f.http)
+        trace.at_ms = max(trace.at_ms, initial.at_ms)
+        with trace.capture(f.runtime), self.final_review_inventory(trace) as observations:
+            stopped = f.runtime.observe(identifier)
+            self.assertTrue(stopped.stopped)
+            self.assertEqual(stopped.result.outcome, 'PASS')
+            result = f.product.execute('REVIEW', **options)
+        before, after = observations['before'], observations['after']
+        self.assertEqual(before['journal'], journal)
+        self.assertIn(identifier + '.stop.json', before['receipts'])
+        for field in ('launches', 'roles', 'receipts', 'forge'):
+            self.assertEqual(after[field], before[field])
+        accounted = f.c.worker(identifier)
+        self.assertEqual(tuple(accounted[field] for field in ('request', 'permit', 'assignment')),
+            tuple(worker[field] for field in ('request', 'permit', 'assignment')))
+        self.assertEqual((accounted['phase'], accounted['attempt']['facts']['stop']), ('ACCOUNTED', 'STOPPED'))
+        self.assertEqual(after['workers'], [accounted if row == worker else row for row in before['workers']])
+        assignment = worker['assignment']['assignment_id']
+        self.assertEqual((before['assignments'][assignment]['status'], after['assignments'][assignment]['status']),
+            ('pending', 'accepted'))
+        self.assertEqual((after['journal']['review'], after['journal']['execution'][:-1]),
+            (identifier, journal['execution'][:-1]))
+        settled = after['journal']['execution'][-1]
+        self.assertEqual((settled['phase'], settled['reservation']), ('COMPLETE', entry['reservation']))
+        self.assertEqual((result['status'], result['accounting'], result['receipt'], result['permission_to_continue']),
+            ('PRODUCT_REVIEWED', 'ACCOUNTED', stopped.receipt, 'NOT_GRANTED_BY_RESULT'))
+        self.assertIsNone(trace.dispatch_clock)
+        self.assertEqual(trace.mutations, 0)
+        self.assertIsNone(self.clock()['open'])
+        observed = f.c.memory.inspect()
+        replay = f.product.execute('REVIEW', **options)
+        self.assertEqual((replay['execution'], replay['observation']['receipt']), ('NOT_REPEATED', stopped.receipt))
+        self.assertEqual((f.c.memory.inspect(), f.product.record(), len(f.requests), f.http.effects, f.http.server.mutations),
+            (observed, after['journal'], after['launches'], *after['forge']))
+        self.emit('FINAL_REVIEW_STOP_ACCOUNTED', retained_phase=phase, transport=observations['transport'],
+            detail=observations['detail_at'], inventory=observations['inventory_at'])
+
     def test_composed_pr_review_read_counts(self):
         self.published(script_publication=True)
         f = self.f
