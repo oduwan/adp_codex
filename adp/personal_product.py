@@ -2023,10 +2023,9 @@ class PersonalProduct:
                 if deferred_admission:
                     row["execution"].append(entry)
                     self.save(row)
-                return self._execute_selected(operation, entry, reviewed, _admitted=admitted,
-                    _match_inventory=deferred_admission)
+                return self._execute_selected(operation, entry, reviewed, _admitted=admitted)
 
-    def _execute_selected(self, operation, entry, reviewed, *, _admitted=False, _match_inventory=False,
+    def _execute_selected(self, operation, entry, reviewed, *, _admitted=False,
                           _dispatch_fence=None, _dispatch_window=None):
         if operation == "CI":
             if entry["phase"] == "PREPARED" and not _admitted:
@@ -2043,7 +2042,7 @@ class PersonalProduct:
                     with self.service.bounded():
                         self.c.prepare_task_clock()
                         require(self.facts() == entry["view"]["facts"], "Current product policy or base changed")
-                        self.pull(expected_base=entry["view"]["facts"]["base_sha"], _match_inventory=_match_inventory)
+                        self.pull(expected_base=entry["view"]["facts"]["base_sha"], _match_inventory=True)
                     require(self.validation_binding() == entry["view"]["validation"], "Approved CI binding changed")
                     worker = (self.c.resume_product_review(entry) if _dispatch_fence is None else
                         self.c.resume_product_review(entry, _dispatch_fence=_dispatch_fence, _dispatch_window=_dispatch_window))

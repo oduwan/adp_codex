@@ -110,12 +110,14 @@ credential binding. Before recording a reused reassessment, Product checks the
 exact local source, selected Issue, account, repository, published ref, policy,
 linked PR and retained CI binding under one operation budget. It checks the
 current consent window before appending PREPARED. A refusal before the
-append leaves the journal ready for a fresh decision. PR detail and inventory
-must agree on identity, disposition, head, base, title and marked body.
+append leaves the journal ready for a fresh decision.
 
-After the append, Product independently checks the live facts, linked PR and
-CI binding again before Worker allocation. A refusal there retains the entry
-for reconciliation. The Worker dispatch checks still run before launch.
+Before Worker allocation on every REVIEW admission, Product checks the live
+facts, linked PR and CI binding. PR detail and scoped inventory must agree on
+identity, disposition, head, base, title and marked body. Fresh reassessment
+also checks that agreement before the append. A refusal after persistence
+retains the entry for reconciliation. The Worker dispatch checks still run
+before launch.
 Applying a separately issued Product execution approval in a new invocation
 reconstructs its exact proposal.
 
