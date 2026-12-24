@@ -1001,14 +1001,19 @@ class PersonalProduct:
         row = PersonalProduct.retained_record(c)
         return row is None or not row['intents'] or 'material' in row['intents'][0]['view']['facts']['policy']
 
-    @measured("product.facts")
-    def facts(self, *, merge=False):
+    def _owned_repository(self):
         p = self.personal.plan
         repo = {}
         owner = owned_repository(self.read, p["repository"]["name"], self.personal.repository_id, _repository=repo)
         require(type(repo) is dict and owner == p["owner"] and owner["push_access"]
                 and repo.get("node_id") == self.target.node_id and repo.get("default_branch") == p["repository"]["default_branch"],
                 "Repository, account, permissions or default branch changed")
+        return repo, owner
+
+    @measured("product.facts")
+    def facts(self, *, merge=False):
+        p = self.personal.plan
+        repo, owner = self._owned_repository()
         base_ref = "refs/heads/" + p["repository"]["default_branch"]
         from .personal_rules import product_refs
         refs = product_refs(self.service, base_ref)
@@ -1033,7 +1038,16 @@ class PersonalProduct:
         require(len(rows) == 1, 'Exact contributing PR intent is missing or ambiguous')
         return rows[0]
 
-    def pull(self, *, expected_base=None, allow_merged=False, published_revision=None):
+    @staticmethod
+    def _pull_unverified(identity, explanation=""):
+        blocker = PersonalBlocked("REQUIRED_PR_OBSERVATION_UNVERIFIED",
+            explanation + "Verify the original linked pull request, source, base and disposition in GitHub before proceeding. "
+            "Preserve the original publication and review evidence.")
+        blocker.known_result = {"pull": identity, "current_pr_verification": "UNKNOWN",
+            "next_decision": "VERIFY_ORIGINAL_PULL_REQUEST"}
+        return blocker
+
+    def pull(self, *, expected_base=None, allow_merged=False, published_revision=None, _match_inventory=False):
         row = self.record()
         require(row is not None and row["pull"] is not None, "Existing exact PR identity required")
         identity = row["pull"]
@@ -1042,12 +1056,7 @@ class PersonalProduct:
             base_ref="refs/heads/" + self.personal.plan["repository"]["default_branch"], expected_base=expected_base)
         if (item is None or item.get("node_id") != identity["node_id"]
                 or not (item["state"] == "open" and not item["merged"] or allow_merged and item["merged"])):
-            blocker = PersonalBlocked("REQUIRED_PR_OBSERVATION_UNVERIFIED",
-                "Verify the original linked pull request, source, base and disposition in GitHub before proceeding. "
-                "Preserve the original publication and review evidence.")
-            blocker.known_result = {"pull": identity, "current_pr_verification": "UNKNOWN",
-                "next_decision": "VERIFY_ORIGINAL_PULL_REQUEST"}
-            raise blocker
+            raise self._pull_unverified(identity)
         original = self.pr_intent(row)
         require(item.get("title") == original["view"]["title"]
                 and item.get("body") == original["view"]["body"] + "\n\n" + self.forge.marker(original["action"]),
@@ -1057,6 +1066,13 @@ class PersonalProduct:
         matches = [p for p in inventory if p["head"].get("ref") == self.target.branch]
         require(len(matches) == 1 and type(matches[0].get("id")) is int
                 and str(matches[0]["id"]) == identity["id"], "Alternate or duplicate source PR")
+        if _match_inventory:
+            listed = matches[0]
+            base = listed.get("base")
+            if (listed.get("node_id") != item["node_id"] or listed.get("state") != item["state"]
+                    or listed["head"].get("sha") != item["head"]["sha"] or type(base) is not dict
+                    or any(base.get(field) != item["base"][field] for field in ("ref", "sha"))):
+                raise self._pull_unverified(identity, "Current pull request detail and inventory differ. ")
         return item
 
     def merge_ready(self, item, facts):
@@ -2021,15 +2037,24 @@ class PersonalProduct:
             try:
                 if operation == "REVIEW":
                     require(entry["view"]["revision"] == self.c.revision(), "Original review consent source changed")
-                    with self.service.bounded():
-                        self.c.prepare_task_clock()
-                        require(self.facts() == entry["view"]["facts"], "Current product policy or base changed")
-                        self.pull(expected_base=entry["view"]["facts"]["base_sha"])
-                    require(self.validation_binding() == entry["view"]["validation"], "Approved CI binding changed")
-                    if _admission_row is not None:
+                    expected_base = entry["view"]["facts"]["base_sha"]
+                    reused_reassessment = _admission_row is not None
+                    if reused_reassessment:
+                        # Refuse known account and PR faults before recording the review.
+                        with self.service.bounded(name="product.review_admission"):
+                            self.c.prepare_task_clock()
+                            self._owned_repository()
+                            self.pull(expected_base=expected_base, _match_inventory=True)
+                        require(self.validation_binding() == entry["view"]["validation"], "Approved CI binding changed")
                         _admission_row["execution"].append(entry)
                         self.save(_admission_row)
                         _admission_row = None
+                    # The external repository can change across the journal write.
+                    with self.service.bounded():
+                        self.c.prepare_task_clock()
+                        require(self.facts() == entry["view"]["facts"], "Current product policy or base changed")
+                        self.pull(expected_base=expected_base, _match_inventory=reused_reassessment)
+                    require(self.validation_binding() == entry["view"]["validation"], "Approved CI binding changed")
                     worker = (self.c.resume_product_review(entry) if _dispatch_fence is None else
                         self.c.resume_product_review(entry, _dispatch_fence=_dispatch_fence, _dispatch_window=_dispatch_window))
                     if worker is None:

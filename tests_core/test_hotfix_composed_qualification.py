@@ -515,7 +515,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             result = self.ok('product-resume', *args, status='PRODUCT_REVIEWED')
         self.reopen()
         self.assertEqual(trace.proposals, [('REVIEW', 'initial', 20)])
-        self.assertEqual((len(trace.calls), trace.discovery_reads, trace.mutations), (95, 0, 0))
+        self.assertEqual((len(trace.calls), trace.discovery_reads, trace.mutations), (100, 0, 0))
         report_sha = result['runtime_diagnostics']['sha256']
         diagnostics = json.loads((f.personal.state / 'runtime-diagnostics' / (report_sha + '.json')).read_bytes())
         accounting = diagnostics['request_accounting']
@@ -553,13 +553,29 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
 
     def test_explicit_reassessment_account_deadline_allows_immediate_new_decision(self):
         """A request-only account timeout leaves the prior review ready for a new decision."""
-        self.reassessment_admission_refusal('REQUEST_DEADLINE_EXHAUSTED')
+        self.reassessment_admission_refusal('account')
 
     def test_explicit_reassessment_closed_pr_allows_immediate_new_decision(self):
-        """A late closed PR refuses before admission and can be reobserved immediately."""
-        self.reassessment_admission_refusal('REQUIRED_PR_OBSERVATION_UNVERIFIED')
+        """A closed PR at admission refuses before the Product journal changes."""
+        self.reassessment_admission_refusal('pr')
 
-    def reassessment_admission_refusal(self, reason):
+    def test_reassessment_refuses_closed_pr_in_inventory(self):
+        """A newer closed inventory contradicts healthy PR detail before the save."""
+        self.reassessment_admission_refusal('pr', timing='inventory')
+
+    def test_reassessment_refuses_superseded_tip_in_inventory(self):
+        """A newer head SHA contradicts healthy PR detail before the save."""
+        self.reassessment_admission_refusal('head', timing='inventory')
+
+    def test_reassessment_refuses_closed_pr_after_journal_save(self):
+        """A closure after the real journal save must refuse before allocating a Worker."""
+        self.reassessment_admission_refusal('pr', timing='save')
+
+    def test_reassessment_refuses_superseded_tip_after_journal_save(self):
+        """The final Product facts must see a published-ref change across the save."""
+        self.reassessment_admission_refusal('head', timing='save')
+
+    def reassessment_admission_refusal(self, operand, *, timing='stage'):
         f = self.f
         prior_id = self.accounted_unknown_review()['request_id']
         options = ('--for-operation', 'review', '--reassess-review', prior_id)
@@ -584,76 +600,162 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.assertEqual(first_clock['waiting']['decision'], decision)
         trace = ProductReadTrace(f.http)
         advance_stage = ProductCoordinator._advance_stage
-        facts = PersonalProduct.facts
+        owned_repository = PersonalProduct._owned_repository
+        save = PersonalProduct.save
         request = f.http.request
         pull = f.all_pulls[0]
-        self.assertEqual(pull['state'], 'open')
-        proposed_review = []
-        hit = []
-        in_facts = False
-        timeout = reason == 'REQUEST_DEADLINE_EXHAUSTED'
+        ref = f.product.target.ref
+        source = value(f.store, 'rev-parse', ref)
+        other = value(f.store, 'rev-parse', 'refs/heads/trunk')
+        self.assertNotEqual(source, other)
+        self.assertEqual((pull['state'], pull['head']['sha']), ('open', source))
+        self.assertEqual(value(f.personal.feature, 'rev-parse', 'HEAD'), source)
+        pulls_path = f.prefix + '/pulls'
+        detail = pulls_path + '/' + str(pull['number'])
+        head_filter = f.product.target.owner + ':' + f.product.target.branch
+        validated, delivered, received, saved = [], [], [], []
+        account_ordinal = None
+        in_repository = False
+
+        def drift():
+            if operand == 'head':
+                value(f.store, 'update-ref', ref, other, source)
+            else:
+                pull['state'] = 'closed'
+            delivered.append(len(trace.calls))
 
         def after_stage(owner, view, *args):
             advance_stage(owner, view, *args)
             self.assertEqual(view['reassessment']['request_id'], prior_id)
-            proposed_review.append(view)
-            if not timeout:
-                pull['state'] = 'closed'
+            validated.append(deepcopy(view))
+            if timing == 'stage' and operand == 'pr':
+                drift()
 
-        def during_facts(owner, **kwargs):
-            nonlocal in_facts
-            in_facts = True
+        def during_repository(owner):
+            nonlocal in_repository
+            in_repository = True
             try:
-                return facts(owner, **kwargs)
+                return owned_repository(owner)
             finally:
-                in_facts = False
+                in_repository = False
 
-        def inject(method, path, body, **kwargs):
-            if proposed_review and not hit and method == 'GET':
-                if timeout and in_facts and path == '/user':
-                    seconds = kwargs['seconds']
-                    self.assertGreater(current_budget().end - time.monotonic(), seconds + trace.request_ms / 1000)
-                    trace.at_ms += int(seconds * 1000) + 1
-                    hit.append((len(trace.calls), current_request()['ordinal']))
-                elif not timeout and path == f.prefix + '/pulls/' + str(pull['number']):
-                    hit.append((len(trace.calls), current_request()['ordinal']))
-            return request(method, path, body, **kwargs)
+        def after_save(owner, row):
+            save(owner, row)
+            if not validated or saved or len(row['execution']) != len(before['product']['execution']) + 1:
+                return
+            entry = row['execution'][-1]
+            self.assertEqual(entry['view'], validated[0])
+            self.assertGreater(entry['view']['expires_at'], f.now)
+            self.assertEqual((entry['phase'], entry['reservation'], entry['checks'], entry['result']),
+                ('PREPARED', None, [], None))
+            self.assertEqual({**row, 'execution': row['execution'][:-1]}, before['product'])
+            self.assertEqual(snapshot(), {**before, 'product': row})
+            saved.append(deepcopy(row))
+            drift()
 
+        def observe(method, path, body, **kwargs):
+            nonlocal account_ordinal
+            if validated and not delivered and operand == 'account' and in_repository and method == 'GET' and path == '/user':
+                seconds = kwargs['seconds']
+                self.assertGreater(current_budget().end - time.monotonic(), seconds + trace.request_ms / 1000)
+                trace.at_ms += int(seconds * 1000) + 1
+                account_ordinal = current_request()['ordinal']
+                delivered.append(len(trace.calls))
+            response = request(method, path, body, **kwargs)
+            if not validated:
+                return response
+            if timing == 'inventory' and not delivered and method == 'GET' and path == detail:
+                item = json.loads(response.body)
+                self.assertEqual((response.status, item['id'], item['state'], item['head']['sha']), (200, pull['id'], 'open', source))
+                self.assertEqual(f.product.record(), before['product'])
+                drift()
+                return response
+            if not delivered or received:
+                return response
+            if timing == 'inventory' and method == 'GET':
+                route = urlsplit(path)
+                if route.path == pulls_path and dict(parse_qsl(route.query)).get('head') == head_filter:
+                    item, = json.loads(response.body)
+                    state, sha = ('open', other) if operand == 'head' else ('closed', source)
+                    self.assertEqual((response.status, item['id'], item['state'], item['head']['sha']), (200, pull['id'], state, sha))
+                    self.assertEqual(f.product.record(), before['product'])
+                    received.append(len(trace.calls))
+            elif operand == 'pr' and method == 'GET' and path == detail:
+                item = json.loads(response.body)
+                self.assertEqual((response.status, item['id'], item['state'], item['head']['sha']), (200, pull['id'], 'closed', source))
+                received.append(len(trace.calls))
+            elif timing == 'save' and operand == 'head' and method == 'POST' and path == '/graphql' and body['variables'].get('ref') == ref:
+                repo = json.loads(response.body)['data']['node']
+                self.assertEqual((response.status, repo['ref']['target']['oid']), (200, other))
+                received.append(len(trace.calls))
+            return response
+
+        save_observation = patch.object(PersonalProduct, 'save', after_save) if timing == 'save' else nullcontext()
+        account_observation = patch.object(PersonalProduct, '_owned_repository', during_repository) if operand == 'account' else nullcontext()
         try:
-            with patch.object(f.http, 'request', inject), trace.capture(f.runtime), \
-                    patch.object(ProductCoordinator, '_advance_stage', after_stage), \
-                    patch.object(PersonalProduct, 'facts', during_facts):
+            with patch.object(f.http, 'request', observe), trace.capture(f.runtime), save_observation, account_observation, \
+                    patch.object(ProductCoordinator, '_advance_stage', after_stage):
                 refused, code = self.command('product-resume', *options, '--reviewed', proposed['approval'], '--authorize-execution')
         finally:
+            if delivered and operand == 'head':
+                value(f.store, 'update-ref', ref, source, other)
+                pull['head']['sha'] = source
             pull['state'] = 'open'
-        self.assertEqual(len(proposed_review), 1)
-        (position, ordinal), = hit
-        self.assertEqual(position, 67 if timeout else 74)
+        self.assertEqual(len(validated), 1)
+        self.assertEqual(len(delivered), 1)
+        self.assertEqual(len(received), int(operand != 'account'))
+        if timing == 'inventory':
+            self.assertGreater(received[0], delivered[0])
+        self.assertEqual(len(saved), int(timing == 'save'))
+        reason = {'account': 'REQUEST_DEADLINE_EXHAUSTED'}.get(operand, 'REQUIRED_PR_OBSERVATION_UNVERIFIED')
+        if timing == 'save' and operand == 'head':
+            reason = 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED'
         self.assertEqual((code, refused['status'], refused['blockers'][0]['code']), (4, 'BLOCKED', reason), refused)
-        if timeout:
+        if operand == 'account':
             cause = refused['blockers'][0]['cause']
-            self.assertEqual((cause['request_ordinal'], cause['method'], cause['route_category']), (ordinal, 'GET', 'ACCOUNT'))
+            self.assertEqual((cause['request_ordinal'], cause['method'], cause['route_category']), (account_ordinal, 'GET', 'ACCOUNT'))
+        elif timing == 'save' and operand == 'head':
+            self.assertEqual(self.rejections[-1][2], 'Exact published HEAD and current base required')
+        if timing == 'inventory':
+            self.assertIn('Current pull request detail and inventory differ.', self.rejections[-1][2])
+        self.assertEqual(f.now, now)
         self.reopen()
-        self.assertEqual(snapshot(), before)
+        state = {**before, 'product': saved[0]} if saved else before
+        self.assertEqual(snapshot(), state)
+        self.assertEqual(value(f.personal.feature, 'rev-parse', 'HEAD'), source)
         parked = self.clock()
         self.assertIsNone(parked['open'])
-        self.assertEqual(parked['waiting']['decision'], decision)
         self.assertGreater(parked['charged_ms'], first_clock['charged_ms'])
         self.assertIsNone(trace.dispatch_clock)
         self.assertEqual(trace.mutations, 0)
+        self.emit('REASSESSMENT_REFUSED', timing=timing, operand=operand, reason=reason,
+            fault=delivered[0], changed_response=received[0] if received else None, transport=len(trace.calls))
+        if saved:
+            # Keep the actual unreserved execution for the existing cold reconciliation.
+            blocked, code = self.command('product-preview', *options)
+            self.assertEqual((code, blocked['status'], blocked['blockers'][0]['code']),
+                (4, 'BLOCKED', 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED'), blocked)
+            self.assertEqual(self.rejections[-1][2], 'Reconcile retained execution first')
+            self.reopen()
+            self.assertEqual(snapshot(), state)
+            self.assertEqual(f.now, now)
+            return
 
+        self.assertEqual(parked['waiting']['decision'], decision)
         fresh = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
         self.assertEqual(f.now, now)
         self.assertNotEqual(fresh['approval'], proposed['approval'])
         self.reopen()
         self.assertEqual(snapshot(), before)
+        if timing == 'inventory':
+            return
         trace = ProductReadTrace(f.http)
         args = (*options, '--reviewed', fresh['approval'], '--authorize-execution')
         with trace.capture(f.runtime):
             self.ok('product-resume', *args, status='PRODUCT_REVIEWED')
         self.reopen()
         after = snapshot()
-        self.assertEqual((trace.proposals, len(trace.calls), trace.mutations), ([('REVIEW', 'initial', 20)], 95, 0))
+        self.assertEqual((trace.proposals, len(trace.calls), trace.mutations), ([('REVIEW', 'initial', 20)], 100, 0))
         self.assertEqual(after['product']['execution'][:-1], before['product']['execution'])
         self.assertEqual(after['product']['execution'][-1]['phase'], 'COMPLETE')
         self.assertEqual(after['stop'], before['stop'])

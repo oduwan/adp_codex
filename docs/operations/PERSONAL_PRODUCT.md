@@ -108,11 +108,15 @@ validated Product proposal under the existing invocation lease. Admission
 verifies the checkpoint, generation, journal, Worker records, limits and
 credential binding. Reassessment checks the exact local source again at
 admission and retains the targeted Issue read that preserves its transport
-refusal before allocation. Product checks current facts, PR and CI before
-recording the reused reassessment. If these checks refuse, no execution entry
-is added and a fresh decision can be requested immediately. The Worker dispatch
-checks still run before launch. Applying a separately issued Product execution
-approval in a new invocation reconstructs its exact proposal.
+refusal before allocation. Before recording the reused reassessment, Product
+checks the account, repository, linked PR and retained CI binding. A refusal
+there leaves the journal ready for a fresh decision. PR detail and inventory
+must agree on identity, disposition, head and base. After recording the PREPARED
+entry, Product checks the current facts, including the published ref and policy,
+the linked PR and the CI binding again before Worker allocation. A refusal
+there retains the entry for reconciliation. The Worker dispatch checks still
+run before launch. Applying a separately issued Product execution approval in
+a new invocation reconstructs its exact proposal.
 
 After a positively settled Product nonlaunch, `product-preview --for-operation review`
 can propose a single physical successor. Its public `product_recovery` identifies
