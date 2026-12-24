@@ -1001,19 +1001,14 @@ class PersonalProduct:
         row = PersonalProduct.retained_record(c)
         return row is None or not row['intents'] or 'material' in row['intents'][0]['view']['facts']['policy']
 
-    def _owned_repository(self):
+    @measured("product.facts")
+    def facts(self, *, merge=False):
         p = self.personal.plan
         repo = {}
         owner = owned_repository(self.read, p["repository"]["name"], self.personal.repository_id, _repository=repo)
         require(type(repo) is dict and owner == p["owner"] and owner["push_access"]
                 and repo.get("node_id") == self.target.node_id and repo.get("default_branch") == p["repository"]["default_branch"],
                 "Repository, account, permissions or default branch changed")
-        return repo, owner
-
-    @measured("product.facts")
-    def facts(self, *, merge=False):
-        p = self.personal.plan
-        repo, owner = self._owned_repository()
         base_ref = "refs/heads/" + p["repository"]["default_branch"]
         from .personal_rules import product_refs
         refs = product_refs(self.service, base_ref)
@@ -1069,7 +1064,7 @@ class PersonalProduct:
         if _match_inventory:
             listed = matches[0]
             base = listed.get("base")
-            if (listed.get("node_id") != item["node_id"] or listed.get("state") != item["state"]
+            if (any(listed.get(field) != item[field] for field in ("node_id", "state", "title", "body"))
                     or listed["head"].get("sha") != item["head"]["sha"] or type(base) is not dict
                     or any(base.get(field) != item["base"][field] for field in ("ref", "sha"))):
                 raise self._pull_unverified(identity, "Current pull request detail and inventory differ. ")
@@ -1930,26 +1925,28 @@ class PersonalProduct:
                 self.finish_review_seed_discard(self.c)
             row = self.record()
             require(row is not None and row["pull"] is not None, "Original PR required")
+            reused_reassessment = proposal is not None and reassess_review is not None
             if proposal is not None:
-                # The proposal shares this lease and checkpoint. Worker admission
-                # and the Product facts and PR checks still observe current GitHub.
-                if reassess_review is not None:
-                    with self.service.bounded():
-                        self.c.prepare_task_clock()
-                        bind_consent(proposal["result"], self.clock())
-                        self.c.verify_local_review()
-                        # Keep the selected Issue's exact refusal before admission.
-                        self.original()
-                observed = self.c.live()
+                # The proposal shares this lease and checkpoint. Reobserve
+                # current inputs under one deadline before durable admission.
                 view = proposal["result"]
+                if reused_reassessment:
+                    with self.service.bounded(name="product.review_admission"):
+                        self.c.prepare_task_clock()
+                        bind_consent(view, self.clock())
+                        self.c.verify_local_review()
+                        self.original()
+                        require(self.facts() == view["facts"], "Current product policy or base changed")
+                        self.pull(expected_base=view["facts"]["base_sha"], _match_inventory=True)
+                    require(self.validation_binding() == view["validation"], "Approved CI binding changed")
+                observed = self.c.live()
                 require(view["checkpoint"] == observed["checkpoint"] and view["generation"] == observed["state"]["generation"]
                     and view["journal"] == digest(row) and view["workers"] == digest(self.c.workers.records())
                     and view["runtime_limits"] == self.service.limits.values()
                     and proposal["binding"] == self.transport.credential_binding, "Execution proposal changed")
             entry = next((r for r in row["execution"] if r["approval"] == reviewed), None)
             admitted = entry is None
-            # A reused reassessment still needs current Product checks before it enters the journal.
-            admission_row = row if admitted and proposal is not None and reassess_review is not None else None
+            deferred_admission = admitted and reused_reassessment
             if entry is None:
                 require(not self.c.episode or row["schema_version"] == 2, "Legacy execution is observation-only")
                 if proposal is None:
@@ -1972,7 +1969,7 @@ class PersonalProduct:
                 require(all(e["phase"] in ("COMPLETE", "INTERRUPTED") for e in row["execution"]), "Reconcile the original local execution first")
                 entry = {"view": proposal["result"], "approval": reviewed, "binding": proposal["binding"],
                     "phase": "PREPARED", "checks": [], "result": None, "reservation": None}
-                if admission_row is None:
+                if not deferred_admission:
                     row["execution"].append(entry); self.save(row)
             require(entry["view"]["operation"] == operation and entry["approval"] == self.token(entry["view"], entry["binding"]), "Execution identity changed")
             require((entry["view"].get("reassessment") or {}).get("request_id") == reassess_review,
@@ -2016,15 +2013,19 @@ class PersonalProduct:
                 try:
                     check_consent_window(entry["view"], self.clock(), boundary="review_admission")
                 except ADPError:
-                    if admission_row is None:
+                    if not deferred_admission:
                         self.interrupt_unallocated_review(entry)
                     raise
             else:
                 require(entry["view"]["issued_at"] <= self.clock() < entry["view"]["expires_at"], "Original execution consent expired")
             with consent_scope(entry["view"]):
-                return self._execute_selected(operation, entry, reviewed, _admitted=admitted, _admission_row=admission_row)
+                if deferred_admission:
+                    row["execution"].append(entry)
+                    self.save(row)
+                return self._execute_selected(operation, entry, reviewed, _admitted=admitted,
+                    _match_inventory=deferred_admission)
 
-    def _execute_selected(self, operation, entry, reviewed, *, _admitted=False, _admission_row=None,
+    def _execute_selected(self, operation, entry, reviewed, *, _admitted=False, _match_inventory=False,
                           _dispatch_fence=None, _dispatch_window=None):
         if operation == "CI":
             if entry["phase"] == "PREPARED" and not _admitted:
@@ -2037,23 +2038,11 @@ class PersonalProduct:
             try:
                 if operation == "REVIEW":
                     require(entry["view"]["revision"] == self.c.revision(), "Original review consent source changed")
-                    expected_base = entry["view"]["facts"]["base_sha"]
-                    reused_reassessment = _admission_row is not None
-                    if reused_reassessment:
-                        # Refuse known account and PR faults before recording the review.
-                        with self.service.bounded(name="product.review_admission"):
-                            self.c.prepare_task_clock()
-                            self._owned_repository()
-                            self.pull(expected_base=expected_base, _match_inventory=True)
-                        require(self.validation_binding() == entry["view"]["validation"], "Approved CI binding changed")
-                        _admission_row["execution"].append(entry)
-                        self.save(_admission_row)
-                        _admission_row = None
                     # The external repository can change across the journal write.
                     with self.service.bounded():
                         self.c.prepare_task_clock()
                         require(self.facts() == entry["view"]["facts"], "Current product policy or base changed")
-                        self.pull(expected_base=expected_base, _match_inventory=reused_reassessment)
+                        self.pull(expected_base=entry["view"]["facts"]["base_sha"], _match_inventory=_match_inventory)
                     require(self.validation_binding() == entry["view"]["validation"], "Approved CI binding changed")
                     worker = (self.c.resume_product_review(entry) if _dispatch_fence is None else
                         self.c.resume_product_review(entry, _dispatch_fence=_dispatch_fence, _dispatch_window=_dispatch_window))
@@ -2101,7 +2090,7 @@ class PersonalProduct:
             except (ADPError, OSError) as error:
                 original_failure = error
                 cause = causal_details(error)
-                if (operation == 'REVIEW' and _admitted and _admission_row is None
+                if (operation == 'REVIEW' and _admitted
                         and cause is not None and cause['reason'] in ('CONSENT_EXPIRED', 'TASK_TIME_EXHAUSTED')
                         and self.c.recoverable() and self.personal.plan['execution_semantics']['version'] == 3):
                     self.interrupt_unallocated_review(entry, cause['reason'])
