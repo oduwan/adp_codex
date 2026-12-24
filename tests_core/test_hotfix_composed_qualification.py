@@ -551,6 +551,132 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         decision = proposal['approval'].removeprefix('personal-advance:')
         self.assertEqual([(clock['waiting'] or {}).get('decision') for clock in (closed, replayed)], [decision, decision])
 
+    def test_explicit_reassessment_account_deadline_allows_immediate_new_decision(self):
+        """A request-only account timeout leaves the prior review ready for a new decision."""
+        self.reassessment_admission_refusal('REQUEST_DEADLINE_EXHAUSTED')
+
+    def test_explicit_reassessment_closed_pr_allows_immediate_new_decision(self):
+        """A late closed PR refuses before admission and can be reobserved immediately."""
+        self.reassessment_admission_refusal('REQUIRED_PR_OBSERVATION_UNVERIFIED')
+
+    def reassessment_admission_refusal(self, reason):
+        f = self.f
+        prior_id = self.accounted_unknown_review()['request_id']
+        options = ('--for-operation', 'review', '--reassess-review', prior_id)
+        proposed = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+        self.reopen()
+        now = f.now
+        stop = f.runtime.directory / (prior_id + '.stop.json')
+
+        def snapshot():
+            observed = f.c.memory.observation()
+            return deepcopy({
+                'product': f.product.record(_observed=observed), 'stop': stop.read_bytes(),
+                'workers': f.c.workers.records(), 'roles': f.c.workers.role_usage(), 'launches': len(f.requests),
+                'assignments': observed['tasks'][key(f.c.task_id)]['assignments'],
+                'guard': observed['state']['progress_guard'], 'forge': (f.http.effects, f.http.server.mutations),
+            })
+
+        before = snapshot()
+        first_clock = deepcopy(self.clock())
+        decision = proposed['approval'].removeprefix('personal-advance:')
+        self.assertIsNone(first_clock['open'])
+        self.assertEqual(first_clock['waiting']['decision'], decision)
+        trace = ProductReadTrace(f.http)
+        advance_stage = ProductCoordinator._advance_stage
+        facts = PersonalProduct.facts
+        request = f.http.request
+        pull = f.all_pulls[0]
+        self.assertEqual(pull['state'], 'open')
+        proposed_review = []
+        hit = []
+        in_facts = False
+        timeout = reason == 'REQUEST_DEADLINE_EXHAUSTED'
+
+        def after_stage(owner, view, *args):
+            advance_stage(owner, view, *args)
+            self.assertEqual(view['reassessment']['request_id'], prior_id)
+            proposed_review.append(view)
+            if not timeout:
+                pull['state'] = 'closed'
+
+        def during_facts(owner, **kwargs):
+            nonlocal in_facts
+            in_facts = True
+            try:
+                return facts(owner, **kwargs)
+            finally:
+                in_facts = False
+
+        def inject(method, path, body, **kwargs):
+            if proposed_review and not hit and method == 'GET':
+                if timeout and in_facts and path == '/user':
+                    seconds = kwargs['seconds']
+                    self.assertGreater(current_budget().end - time.monotonic(), seconds + trace.request_ms / 1000)
+                    trace.at_ms += int(seconds * 1000) + 1
+                    hit.append((len(trace.calls), current_request()['ordinal']))
+                elif not timeout and path == f.prefix + '/pulls/' + str(pull['number']):
+                    hit.append((len(trace.calls), current_request()['ordinal']))
+            return request(method, path, body, **kwargs)
+
+        try:
+            with patch.object(f.http, 'request', inject), trace.capture(f.runtime), \
+                    patch.object(ProductCoordinator, '_advance_stage', after_stage), \
+                    patch.object(PersonalProduct, 'facts', during_facts):
+                refused, code = self.command('product-resume', *options, '--reviewed', proposed['approval'], '--authorize-execution')
+        finally:
+            pull['state'] = 'open'
+        self.assertEqual(len(proposed_review), 1)
+        (position, ordinal), = hit
+        self.assertEqual(position, 67 if timeout else 74)
+        self.assertEqual((code, refused['status'], refused['blockers'][0]['code']), (4, 'BLOCKED', reason), refused)
+        if timeout:
+            cause = refused['blockers'][0]['cause']
+            self.assertEqual((cause['request_ordinal'], cause['method'], cause['route_category']), (ordinal, 'GET', 'ACCOUNT'))
+        self.reopen()
+        self.assertEqual(snapshot(), before)
+        parked = self.clock()
+        self.assertIsNone(parked['open'])
+        self.assertEqual(parked['waiting']['decision'], decision)
+        self.assertGreater(parked['charged_ms'], first_clock['charged_ms'])
+        self.assertIsNone(trace.dispatch_clock)
+        self.assertEqual(trace.mutations, 0)
+
+        fresh = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+        self.assertEqual(f.now, now)
+        self.assertNotEqual(fresh['approval'], proposed['approval'])
+        self.reopen()
+        self.assertEqual(snapshot(), before)
+        trace = ProductReadTrace(f.http)
+        args = (*options, '--reviewed', fresh['approval'], '--authorize-execution')
+        with trace.capture(f.runtime):
+            self.ok('product-resume', *args, status='PRODUCT_REVIEWED')
+        self.reopen()
+        after = snapshot()
+        self.assertEqual((trace.proposals, len(trace.calls), trace.mutations), ([('REVIEW', 'initial', 20)], 95, 0))
+        self.assertEqual(after['product']['execution'][:-1], before['product']['execution'])
+        self.assertEqual(after['product']['execution'][-1]['phase'], 'COMPLETE')
+        self.assertEqual(after['stop'], before['stop'])
+        new, = [w for w in after['workers'] if w not in before['workers']]
+        self.assertCountEqual(after['workers'], [*before['workers'], new])
+        self.assertEqual((new['purpose'], new['phase'], new['attempt']['predecessor']), ('product', 'ACCOUNTED', None))
+        self.assertEqual(new['context']['reassessment']['request_id'], prior_id)
+        self.assertEqual((new['attempt']['facts']['stop'], new['observation']['result']['outcome']), ('STOPPED', 'PASS'))
+        _, _, guard = f.c.guard._snapshot(f.c.task_id, new['requirement'])
+        self.assertIsNone(guard['active'])
+        self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], 1)
+        self.assertEqual(after['roles'], {**before['roles'], 'code_reviewers': before['roles']['code_reviewers'] + 1})
+        self.assertEqual(after['launches'], before['launches'] + 1)
+        self.assertEqual(after['forge'], before['forge'])
+        closed = self.clock()
+        self.assertIsNone(closed['open'])
+        replay, code = self.command('product-resume', *args)
+        self.assertEqual((code, replay['status']), (4, 'BLOCKED'), replay)
+        self.reopen()
+        self.assertEqual(snapshot(), after)
+        self.assertIsNone(self.clock()['open'])
+        self.assertEqual(self.clock()['waiting']['decision'], fresh['approval'].removeprefix('personal-advance:'))
+
     def fresh_review_expiry(self, *, reassess, after_preparation, during_guard=False, discard_gap=None,
                             at_launch=False, ordinary_resume=False):
         f = self.f

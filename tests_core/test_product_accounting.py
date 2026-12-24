@@ -13,6 +13,7 @@ from adp.errors import ADPError
 from adp.guard_types import Outcome
 from adp.personal_product import PersonalProduct
 from adp.personal_product_review import ProductCoordinator
+from adp.personal_storage import PersonalBlocked
 from adp.schema import encode
 from personal_product_fixtures import ProductFixture
 from test_config import run
@@ -277,7 +278,10 @@ class ProductAccountingTests(ProductFixture):
         default = self.product.execution_preview('REVIEW')
         self.assertEqual(self.product.execute('REVIEW', reviewed=default['approval'], authorized=True)['status'], 'PRODUCT_REVIEWED')
         self.assertEqual((self.c.memory.inspect(), len(self.requests), self.http.effects), (before, requests, effects))
-        self.assertEqual(self.product.record()['execution'][-1]['reservation'], self.product.review_binding(new))
+        execution = self.product.record()['execution']
+        self.assertNotIn(default['approval'], [entry['approval'] for entry in execution])
+        self.assertEqual((execution[-1]['phase'], execution[-1]['approval'], execution[-1]['reservation']),
+            ('COMPLETE', selected['approval'], self.product.review_binding(new)))
         self.assertEqual(old_path.read_bytes(), old_bytes)
         run(self.personal.feature, 'commit', '--allow-empty', '-m', 'Controlled later source')
         later = run(self.personal.feature, 'rev-parse', 'HEAD')
@@ -285,9 +289,16 @@ class ProductAccountingTests(ProductFixture):
         row = self.c.record(); row['revision'] = later; self.c.save(row)
         row = self.product.record(); row['review'] = None; self.product.save(row)
         before = self.c.memory.inspect(); private = self.product.path.read_bytes()
-        historical = self.product.execute('REVIEW', reviewed=default['approval'], authorized=True)
+        # A prospective default answer has no retained execution to observe after a source change.
+        with self.assertRaises(PersonalBlocked) as blocked:
+            self.product.execute('REVIEW', reviewed=default['approval'], authorized=True)
+        self.assertEqual(blocked.exception.reason, 'LOCAL_SOURCE_OR_REVIEW_CHANGED')
+        self.assertEqual((self.c.memory.inspect(), self.product.path.read_bytes(), len(self.requests), self.http.effects),
+            (before, private, requests, effects))
+        historical = self.product.execute('REVIEW', **options)
         self.assertEqual(historical['execution'], 'NOT_REPEATED')
         self.assertEqual(historical['observation']['verdict'], new['observation']['result'])
+        self.assertEqual(historical['observation']['receipt'], new['observation']['receipt'])
         self.assertIn({'code': 'SOURCE_CHANGED'}, historical['observation']['blockers'])
         self.assertEqual(historical['observation']['permission_to_continue'], 'NOT_GRANTED_BY_RESULT')
         status = self.product.review_status()

@@ -1932,6 +1932,8 @@ class PersonalProduct:
                     and proposal["binding"] == self.transport.credential_binding, "Execution proposal changed")
             entry = next((r for r in row["execution"] if r["approval"] == reviewed), None)
             admitted = entry is None
+            # A reused reassessment still needs current Product checks before it enters the journal.
+            admission_row = row if admitted and proposal is not None and reassess_review is not None else None
             if entry is None:
                 require(not self.c.episode or row["schema_version"] == 2, "Legacy execution is observation-only")
                 if proposal is None:
@@ -1954,7 +1956,8 @@ class PersonalProduct:
                 require(all(e["phase"] in ("COMPLETE", "INTERRUPTED") for e in row["execution"]), "Reconcile the original local execution first")
                 entry = {"view": proposal["result"], "approval": reviewed, "binding": proposal["binding"],
                     "phase": "PREPARED", "checks": [], "result": None, "reservation": None}
-                row["execution"].append(entry); self.save(row)
+                if admission_row is None:
+                    row["execution"].append(entry); self.save(row)
             require(entry["view"]["operation"] == operation and entry["approval"] == self.token(entry["view"], entry["binding"]), "Execution identity changed")
             require((entry["view"].get("reassessment") or {}).get("request_id") == reassess_review,
                     "Original reassessment selection changed")
@@ -1997,14 +2000,16 @@ class PersonalProduct:
                 try:
                     check_consent_window(entry["view"], self.clock(), boundary="review_admission")
                 except ADPError:
-                    self.interrupt_unallocated_review(entry)
+                    if admission_row is None:
+                        self.interrupt_unallocated_review(entry)
                     raise
             else:
                 require(entry["view"]["issued_at"] <= self.clock() < entry["view"]["expires_at"], "Original execution consent expired")
             with consent_scope(entry["view"]):
-                return self._execute_selected(operation, entry, reviewed, _admitted=admitted)
+                return self._execute_selected(operation, entry, reviewed, _admitted=admitted, _admission_row=admission_row)
 
-    def _execute_selected(self, operation, entry, reviewed, *, _admitted=False, _dispatch_fence=None, _dispatch_window=None):
+    def _execute_selected(self, operation, entry, reviewed, *, _admitted=False, _admission_row=None,
+                          _dispatch_fence=None, _dispatch_window=None):
         if operation == "CI":
             if entry["phase"] == "PREPARED" and not _admitted:
                 self.local()
@@ -2021,6 +2026,10 @@ class PersonalProduct:
                         require(self.facts() == entry["view"]["facts"], "Current product policy or base changed")
                         self.pull(expected_base=entry["view"]["facts"]["base_sha"])
                     require(self.validation_binding() == entry["view"]["validation"], "Approved CI binding changed")
+                    if _admission_row is not None:
+                        _admission_row["execution"].append(entry)
+                        self.save(_admission_row)
+                        _admission_row = None
                     worker = (self.c.resume_product_review(entry) if _dispatch_fence is None else
                         self.c.resume_product_review(entry, _dispatch_fence=_dispatch_fence, _dispatch_window=_dispatch_window))
                     if worker is None:
@@ -2067,7 +2076,8 @@ class PersonalProduct:
             except (ADPError, OSError) as error:
                 original_failure = error
                 cause = causal_details(error)
-                if (operation == 'REVIEW' and _admitted and cause is not None and cause['reason'] in ('CONSENT_EXPIRED', 'TASK_TIME_EXHAUSTED')
+                if (operation == 'REVIEW' and _admitted and _admission_row is None
+                        and cause is not None and cause['reason'] in ('CONSENT_EXPIRED', 'TASK_TIME_EXHAUSTED')
                         and self.c.recoverable() and self.personal.plan['execution_semantics']['version'] == 3):
                     self.interrupt_unallocated_review(entry, cause['reason'])
                 raise
