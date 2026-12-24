@@ -6,7 +6,7 @@ this module reports/closes issues, marks a Draft ready or admits another task.
 from __future__ import annotations
 
 from dataclasses import replace
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import re
 import secrets
@@ -1930,20 +1930,21 @@ class PersonalProduct:
                 # The proposal shares this lease and checkpoint. Reobserve
                 # current inputs under one deadline before durable admission.
                 view = proposal["result"]
-                if reused_reassessment:
-                    with self.service.bounded(name="product.review_admission"):
+                scope = self.service.bounded(name="product.review_admission") if reused_reassessment else nullcontext()
+                with scope:
+                    if reused_reassessment:
                         self.c.prepare_task_clock()
                         bind_consent(view, self.clock())
                         self.c.verify_local_review()
                         self.original()
                         require(self.facts() == view["facts"], "Current product policy or base changed")
                         self.pull(expected_base=view["facts"]["base_sha"], _match_inventory=True)
-                    require(self.validation_binding() == view["validation"], "Approved CI binding changed")
-                observed = self.c.live()
-                require(view["checkpoint"] == observed["checkpoint"] and view["generation"] == observed["state"]["generation"]
-                    and view["journal"] == digest(row) and view["workers"] == digest(self.c.workers.records())
-                    and view["runtime_limits"] == self.service.limits.values()
-                    and proposal["binding"] == self.transport.credential_binding, "Execution proposal changed")
+                        require(self.validation_binding() == view["validation"], "Approved CI binding changed")
+                    observed = self.c.live()
+                    require(view["checkpoint"] == observed["checkpoint"] and view["generation"] == observed["state"]["generation"]
+                        and view["journal"] == digest(row) and view["workers"] == digest(self.c.workers.records())
+                        and view["runtime_limits"] == self.service.limits.values()
+                        and proposal["binding"] == self.transport.credential_binding, "Execution proposal changed")
             entry = next((r for r in row["execution"] if r["approval"] == reviewed), None)
             admitted = entry is None
             deferred_admission = admitted and reused_reassessment

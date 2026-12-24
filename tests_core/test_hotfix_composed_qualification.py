@@ -627,12 +627,13 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         head_filter = f.product.target.owner + ':' + f.product.target.branch
         advance_stage = ProductCoordinator._advance_stage
         save = PersonalProduct.save
+        validation_binding = PersonalProduct.validation_binding
         request = f.http.request
 
         def apply(approval, *, healthy=False):
             trace = ProductReadTrace(f.http)
             trace.request_ms = 250 if healthy or expire else 0
-            validated, pre, post, writes, expiries = [], [], [], [], []
+            validated, pre, post, writes, expiries, bindings = [], [], [], [], [], []
 
             def validate(owner, view, *args):
                 advance_stage(owner, view, *args)
@@ -649,6 +650,11 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
                     self.assertEqual(row['execution'][:-1], before['product']['execution'])
                     self.assertEqual((row['execution'][-1]['phase'], row['execution'][-1]['reservation']), ('PREPARED', None))
                     writes.append(len(trace.calls))
+
+            def observe_binding(owner, **kwargs):
+                if validated and pre and not writes:
+                    bindings.append(current_budget())
+                return validation_binding(owner, **kwargs)
 
             def observation(method, path, body, **kwargs):
                 response = request(method, path, body, **kwargs)
@@ -679,7 +685,8 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
                 return response
 
             with patch.object(f.http, 'request', observation), trace.capture(f.runtime), \
-                    patch.object(ProductCoordinator, '_advance_stage', validate), patch.object(PersonalProduct, 'save', persist):
+                    patch.object(ProductCoordinator, '_advance_stage', validate), patch.object(PersonalProduct, 'save', persist), \
+                    patch.object(PersonalProduct, 'validation_binding', observe_binding):
                 result, code = self.command('product-resume', *options, '--reviewed', approval, '--authorize-execution')
             self.assertEqual(len(validated), 1)
             self.assertTrue(pre)
@@ -689,6 +696,11 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             self.assertEqual([ordinal for _, _, _, ordinal, _, _ in pre], list(range(1, len(pre) + 1)))
             self.assertEqual(root.end - root.started, 60)
             self.assertIn('ISSUE_STABILITY_CHECK', [purpose for _, _, _, _, purpose, _ in pre])
+            if healthy or expire:
+                self.assertTrue(bindings)
+                self.assertTrue(all(budget is root for budget in bindings))
+            else:
+                self.assertEqual(bindings, [])
             if healthy:
                 self.assertEqual((code, result['status'], writes, expiries), (0, 'PRODUCT_REVIEWED', [pre[-1][-1]], []))
                 self.assertEqual(len(pre), 20)
@@ -708,7 +720,8 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
                 if expire:
                     self.assertEqual(len(pre), 20)
                     self.assertEqual(expiries, [pre[-1][-1]])
-                    self.assertEqual((cause['clock'], cause['expires_at_utc']), ('CONSENT_UTC', f.now))
+                    self.assertEqual((cause['phase'], cause['causal_clock'], cause['expires_at_utc']),
+                        ('ADMISSION', 'CONSENT_UTC', f.now))
                     checks = result['runtime_diagnostics']['permit_checks']
                     self.assertEqual(checks['review_admission']['remaining_seconds'], 0)
                     self.assertNotIn('review_allocation', checks)

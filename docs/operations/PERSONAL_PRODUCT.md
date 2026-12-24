@@ -107,9 +107,9 @@ accounted unsuccessful verdict under current execution semantics, admits its
 validated Product proposal under the existing invocation lease. Admission
 verifies the checkpoint, generation, journal, Worker records, limits and
 credential binding. Before recording a reused reassessment, Product checks the
-exact local source, selected Issue, account, repository, published ref, policy
-and linked PR under one operation budget. It verifies the retained CI binding
-and the current consent window before appending PREPARED. A refusal before the
+exact local source, selected Issue, account, repository, published ref, policy,
+linked PR and retained CI binding under one operation budget. It checks the
+current consent window before appending PREPARED. A refusal before the
 append leaves the journal ready for a fresh decision. PR detail and inventory
 must agree on identity, disposition, head, base, title and marked body.
 
