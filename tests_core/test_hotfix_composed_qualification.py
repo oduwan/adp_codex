@@ -234,16 +234,23 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         row = dict(phase=phase, **facts); self.proofs.append(row)
         print('H6_COMPOSED ' + json.dumps(row, sort_keys=True), flush=True)
 
-    def published(self):
+    def published(self, *, script_publication=False):
         p = self.ok('preview', '--for-operation', 'run', status='PREVIEW')
         self.ok('run', '--reviewed', p['approval'], '--authorize-execution', status='LOCAL_DRAFT_CODE_REVIEWED')
         p = self.ok('publication-preview', status='PUBLICATION_PROPOSED')
-        self.ok('publish', '--reviewed', p['approval'], '--authorize-publication', '--accept-plan-unavailable',
-            '--assume-administrative-quiescence', '--confirm-project-publication-rules', status='PUBLISHED_UNACCEPTED')
+        publication_clock = nullcontext()
+        if script_publication:
+            # Keep setup host latency separate from the measured REVIEW fault.
+            publication = ProductReadTrace(self.f.http)
+            publication.request_ms = 50
+            publication_clock = publication.capture(self.f.runtime)
+        with publication_clock:
+            self.ok('publish', '--reviewed', p['approval'], '--authorize-publication', '--accept-plan-unavailable',
+                '--assume-administrative-quiescence', '--confirm-project-publication-rules', status='PUBLISHED_UNACCEPTED')
         self.current_authority()
 
-    def published_pr(self):
-        self.published()
+    def published_pr(self, *, script_publication=False):
+        self.published(script_publication=script_publication)
         p = self.ok('pr-preview', '--title', self.title, '--body', self.body, status='PR_PROPOSED')
         self.ok('pr-create', '--reviewed', p['approval'], '--title', self.title, '--body', self.body,
             '--authorize-pr', '--accept-plan-unavailable', *self.effect, status='PR_PRESENT')
@@ -440,7 +447,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
     def test_ordinary_resume_preserves_product_nonlaunch_until_separately_approved_recovery(self):
         self.fresh_review_expiry(reassess=False, after_preparation=True, ordinary_resume=True)
 
-    def accounted_unknown_review(self):
+    def accounted_unknown_review(self, *, script_publication=False):
         f = self.f
         marker = "print(json.dumps({'type':'item.completed'"
         script = f.command.read_text()
@@ -448,7 +455,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         f.command.write_text(script.replace(marker,
             "if purpose=='product' and 'reassessment' not in context:"
             "result.update(approved=False,outcome='UNKNOWN',criteria=[])\n" + marker))
-        self.published_pr()
+        self.published_pr(script_publication=script_publication)
         options = ('--for-operation', 'review')
         initial = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
         unknown, code = self.command('product-resume', *options, '--reviewed', initial['approval'], '--authorize-execution')
@@ -767,7 +774,8 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
 
     def reassessment_admission_refusal(self, operand, *, timing='stage'):
         f = self.f
-        prior_id = self.accounted_unknown_review()['request_id']
+        prior = self.accounted_unknown_review(script_publication=timing in ('save', 'saved_inventory'))
+        prior_id = prior['request_id']
         options = ('--for-operation', 'review', '--reassess-review', prior_id)
         proposed = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
         self.reopen()
