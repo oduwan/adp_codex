@@ -10,6 +10,7 @@ from adp.cli import parser
 from adp.errors import ADPError
 from adp.execution_memory import invocation_lock
 from adp.personal_cli import run
+from adp.personal_product_review import ProductCoordinator
 from adp.personal_storage import load_state
 import adp.personal_track as track
 from test_personal_hotfix_lifecycle import LifecycleCLI
@@ -100,6 +101,8 @@ class Handoff(LifecycleCLI):
         approved = (*self.outer, '--next-reviewed', p['approval'], '--setup-approved', p['setup_approval'])
         outer = self.ok('advance-preview', *approved, status='ADVANCE_PROPOSED')
         advance = (*approved, '--reviewed', outer['approval'], '--authorize-execution')
+        with patch.object(ProductCoordinator, 'status', side_effect=AssertionError('No old Worker status')):
+            self.refused('advance', *approved, '--reviewed', outer['approval'])  # Missing execution authorization.
         before, files, workers, effects, comments = self.evidence()
         held = self.path.with_suffix('.held')
         self.path.rename(held)
@@ -237,7 +240,9 @@ class Handoff(LifecycleCLI):
         self.assertIsNone(released['state']['owner'])
         self.assertFalse(self.child.exists())
         self.reopen()
-        self.ok('next', *apply, status='NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
+        with patch.object(track.PersonalTrack, 'native_base', wraps=native) as bases:
+            self.ok('next', *apply, status='NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
+        self.assertEqual(bases.call_count, 1)  # Already released. One fresh ref check covers attachment.
         child = load_state(self.child).memory().inspect()
         self.assertTrue(child['local_owner'])
         self.assertEqual(child['state']['generation'], 1)

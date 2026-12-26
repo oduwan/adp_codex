@@ -1426,8 +1426,10 @@ class PersonalTrack:
                 else:
                     _, token = self.c.invocation("handoff")
                     self.c.run(reviewed=token, authorized=True, operation="handoff")
+                # A cold, already-released replay checked this ref in _check_retained.
+                require(self.native_base(self.c, current=True) == view["plan"]["checkout"]["head"],
+                        "Current native base changed after previous owner release")
             plan = view["plan"]
-            require(self.native_base(self.c, current=True) == plan["checkout"]["head"], "Current native base changed after previous owner release")
             if self.c.episode:
                 # Handoff is a permitted canonical transition, not permission
                 # to reinterpret the historical reader or next intent.

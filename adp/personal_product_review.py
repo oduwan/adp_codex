@@ -385,7 +385,7 @@ class ProductCoordinator(PersonalCoordinator):
 
     def advance(self, choices, *, reviewed, authorized, transport=None):
         result = None
-        handoff = False
+        handoff = choices.stop_after == "NEXT"
         try:
             from .execution_memory import invocation_lock
             require(authorized is True, "Separately approve the exact conditional foreground invocation")
@@ -406,8 +406,7 @@ class ProductCoordinator(PersonalCoordinator):
                 return report.report(reviewed=approval, authorized=True,
                     authorize_memory=choices.authorize_memory, assume_quiescence=choices.assume_quiescence,
                     confirm_rules=choices.confirm_rules, _check_retained_binding=True)
-            if choices.stop_after == "NEXT" and self.track is not None:
-                handoff = True
+            if handoff and self.track is not None:
                 if self.track.next_record() is not None:
                     # Validate the selection without a released-owner lease or automatic retry.
                     return self.advance_preview(choices, transport=transport)
