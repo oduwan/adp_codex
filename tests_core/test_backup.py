@@ -169,7 +169,7 @@ class BackupTests(unittest.TestCase):
             authorize_memory_write=True,assume_administrative_quiescence=True,confirm_project_rules=True)
         c=SimpleNamespace()
         p=SimpleNamespace(record=lambda:None,intent=lambda *a,**kw:{'status':'PR_PRESENT','accounting':'RECORDED'},
-            status=lambda **kw:{'status':'PR_DRAFT'})
+            status=lambda **kw:{'status':'PR_DRAFT'}, review_status=lambda:{'status':'NOTRUN'})
         from types import MethodType
         p.c=c
         p.create_pr=MethodType(PersonalProduct.create_pr,p)
