@@ -63,7 +63,7 @@ class ReportAdvanceCorrections(unittest.TestCase):
         self.c.task_id = "original"
         self.c.episode = True
         self.c.runtime = None
-        self.observed = {"checkpoint": "c" * 40, "health": "SYNCED", "local_owner": True, "state": {"schema_version": 3, "generation": 1,
+        self.observed = {"checkpoint": "c" * 40, "inbox_count": 0, "health": "SYNCED", "local_owner": True, "state": {"schema_version": 3, "generation": 1,
             "execution": {"actions": {}}, "progress_guard": {"requirements": {}}},
             "tasks": {key(self.c.task_id): {"key": key(self.c.task_id), "iteration": 1, "execution_clock": {
                 "allowance_ms": 3600000, "charged_ms": 123456, "open": None, "waiting": None}}}}

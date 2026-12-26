@@ -895,7 +895,7 @@ class PersonalTrack:
             if not all(ProgressGuard(personal.memory()).settled_action(a) for a in state["state"]["execution"]["actions"].values()):
                 raise PersonalBlocked("TRACK_EFFECT_UNSETTLED", "", status="PENDING", subreason="UNSETTLED_EFFECT")
             retained_run = read_private(personal.state / "run.json", optional=True)
-            cancelled = retained_run is not None and retained_run.get("disposition") is not None
+            cancelled = accepted is None and retained_run is not None and retained_run.get("disposition") is not None
             if cancelled:
                 from .personal_runner import PersonalCoordinator
                 PersonalCoordinator(personal, transport, None, runtime=(runtimes or {}).get(identity),
@@ -1208,7 +1208,7 @@ class PersonalTrack:
             require(state["health"] == "SYNCED" and state["local_owner"] and state["state"]["generation"] == 1,
                     "Reconcile the original successor M1 owner/state; do not reenroll")
             from .personal_runner import PersonalCoordinator
-            inspector = PersonalCoordinator(child, self.c.transport, self.c.ci_transport, clock=self.c.clock)
+            inspector = PersonalCoordinator(child, None, None, clock=self.c.clock)
             inspector.track.require_attachment()
             return child, True
         return child, False
@@ -1272,7 +1272,11 @@ class PersonalTrack:
     def _next_plan(self, observation, choices, approved):
         p = self.personal.plan
         self.check_next_source(observation.checkout, self.native_base(self.c, current=True))
-        expected_directory = self.root / "windows" / digest(next(i.identity for i in observation.snapshot.issues if i.number == choices.issue))
+        from .discovery import classify_pulls
+        selected = next(i for i in observation.snapshot.issues if i.number == choices.issue)
+        if any(kind in ("ACTIVE_WORK", "UNVERIFIED") for _, kind in classify_pulls(selected, observation.snapshot)):
+            raise PersonalBlocked("ACTIVE_PR_RECONCILIATION_REQUIRED", "Resolve the current linked PR before NEXT.")
+        expected_directory = self.root / "windows" / digest(selected.identity)
         require(choices.directory == expected_directory, "Next window has one immutable deterministic evidence destination")
         contract = None
         if self.c.recoverable():
@@ -1288,13 +1292,24 @@ class PersonalTrack:
                 and all(t.get("execution_clock", {}).get("open") is None for t in parent["tasks"].values()),
                 "Handoff requires the current synchronized owner without active work")
 
+    def _next_status(self, product, transport, capture):
+        try:
+            return self.status(transport=transport or getattr(product, "transport", None), _history_capture=capture)
+        except PersonalBlocked as error:
+            # Preserve the specific REPORT recovery evidence when an unfinished
+            # effect would otherwise be reported only as a generic Track stop.
+            if (error.reason in ("TRACK_EFFECT_UNSETTLED", "TRACK_GUARD_UNSETTLED")
+                    and self.c.memory.observation()["local_owner"]
+                    and self.accepted(typed(Identity, self.link["identity"])) is not None):
+                self.require_report(product, transport)
+            raise
+
     def _check_retained(self, product, choices, retained, transport):
         """Reobserve mutable selection after persistence, including on a cold replay."""
         view = retained["view"]
         require(not self.c.episode or view["schema_version"] == 2, "Legacy NEXT is observation-only")
         capture = {} if self.c.episode else None
-        current, observation, completed = self.status(transport=transport or getattr(product, "transport", None),
-            _history_capture=capture)
+        current, observation, completed = self._next_status(product, transport, capture)
         self.next_binding(capture, view)
         completions = {digest(i): digest(r) for i, r in completed.items()}
         require(current["status"] == "NEXT_SCOPE_REQUIRED" and current["next_issue"] == choices.issue
@@ -1342,13 +1357,12 @@ class PersonalTrack:
         require(self.selection is not None and len(self.links()) < self.selection.maximum_tasks,
                 "Finite admitted task count exhausted; no new successor authority")
         capture = {} if self.c.episode else None
-        state, observation, completed = self.status(transport=_report_transport or getattr(product, "transport", None),
-            _history_capture=capture)
+        state, observation, completed = self._next_status(product, _report_transport, capture)
         require(state["status"] == "NEXT_SCOPE_REQUIRED" and state["next_issue"] == choices.issue,
                 "The current first eligible Issue needs its exact scope/window")
-        plan, original, docs = self._next_plan(observation, choices, approved)
         if typed(Identity, self.link["identity"]) in completed:
             self.require_report(product, _report_transport)
+        plan, original, docs = self._next_plan(observation, choices, approved)
         checkpoint = self.c.memory.observation()
         self._require_next_owner(checkpoint)
         view = {"schema_version": 2 if self.c.episode else 1, "index": self.link["index"], "parent": self.link["identity"],
@@ -1395,6 +1409,12 @@ class PersonalTrack:
                 if typed(Identity, self.link["identity"]) in completed:
                     with invocation_lock(self.c.memory.control, memory=self.c.memory):
                         self.require_report(product, _report_transport)
+                        from .personal_enrollment import local_checkout
+                        checkout = view["plan"]["checkout"]
+                        root = Path(checkout["path"])
+                        require(local_checkout(root, checkout["remote"]) == checkout
+                                and not value(root, "status", "--porcelain", "--untracked-files=all"),
+                                "Current NEXT checkout changed before release")
                         current_parent = self.c.memory.observation()
                         require(self.next_record() == retained, "Original NEXT consent changed before release")
                         self._require_next_owner(current_parent)
@@ -1420,7 +1440,7 @@ class PersonalTrack:
                 _track_link=link)
             from .personal_runner import PersonalCoordinator
             from .personal_track_preparation import unsigned_policy
-            c = PersonalCoordinator(personal, self.c.transport, self.c.ci_transport, clock=self.c.clock)
+            c = PersonalCoordinator(personal, None, None, clock=self.c.clock)
             _, source, claims = unsigned_policy(c)
             summaries = [{"identity": r["identity"], "original": digest(r["original"]), "packet": r["packet"],
                 "source": r["source"], "merge": r["merge"], "actor": r["actor"], "pull": r["pull"],

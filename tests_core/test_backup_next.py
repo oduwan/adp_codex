@@ -11,7 +11,10 @@ from personal_track_fixtures import TrackFixture
 
 class BackupNextTests(TrackFixture):
     def test_uncertain_optional_export_does_not_block_actual_next_owner_transition(self):
-        self.enroll_track();completed=self.merged();self.synchronize(completed['merge'])
+        self.enroll_track()
+        completed = self.merged()
+        self.settle_report()
+        self.synchronize(completed['merge'])
         old=self.c.memory;before=old.inspect()
         service=GitHubCAS(replace(self.product.target,branch=backup.BRANCH),
             ExportTransport(target=replace(self.product.target,branch=backup.BRANCH),failure=OSError('Synthetic optional uncertainty')))

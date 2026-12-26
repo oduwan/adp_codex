@@ -79,6 +79,17 @@ class PersonalTrackAttachmentTests(TrackFixture):
         incomplete = PersonalCoordinator(child, self.c.transport, None, clock=lambda: self.now)
         with self.assertRaises(ADPError):
             incomplete.live()
+        local = child.state / "track-link.json"
+        original = local.read_bytes()
+        local.write_bytes(b"{}")
+        try:
+            with self.assertRaisesRegex(ADPError, "Conflicting successor attachment"):
+                self.c.track.next(self.product, choices, reviewed=proposed["approval"],
+                    setup_approval=proposed["setup_approval"], authorized=True)
+            self.assertEqual(local.read_bytes(), b"{}")
+            self.assertEqual(child.memory().inspect(), state)
+        finally:
+            local.write_bytes(original)
         held = self.c.track.next_preview(self.product, choices)
         self.assertEqual(held["status"], "NEXT_PROPOSED_RETAINED")
         self.assertEqual(held["approval"], proposed["approval"])

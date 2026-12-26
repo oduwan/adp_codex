@@ -172,8 +172,7 @@ class ResidualProductCoverageTests(ResidualStageFixture):
         choices = replace(self.choices, issue=2, directory=self.c.track.root / 'windows' / digest(successor), branch='work/issue-2')
         with self.assertRaises(PersonalBlocked) as next_status:
             self.c.track.next_preview(report, choices)
-        self.assertEqual(next_status.exception.reason,
-            'REPORT_COMMENT_UNVERIFIED' if self.c.recoverable() else 'TRACK_EFFECT_UNSETTLED')
+        self.assertEqual(next_status.exception.reason, 'REPORT_COMMENT_UNVERIFIED')
         current = self.c.memory.inspect()
         self.assertEqual(current['state'], pending['state'])
         self.assertEqual(report.report_path.read_bytes(), original)

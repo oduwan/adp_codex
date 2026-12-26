@@ -878,7 +878,6 @@ class PersonalReport(PersonalProduct):
         except (ADPError, OSError) as error:
             raise self.evidence_blocker("REPORT_OBSERVATION_INCOHERENT", subject, row["action"],
                 execution["actions"], cause=error) from error
-        require(self.report_record(_observed=subject) == row, "Original REPORT evidence changed during readback")
         self._verified_at = self.clock()
         projection = (row["after"] is not None and row["comment"] is not None and row["observation"] == data(observed)
             and action["status"] == "OBSERVED" and action["observation"] == data(observed)
@@ -901,3 +900,7 @@ class PersonalReport(PersonalProduct):
             blocker = PersonalBlocked("ORIGINAL_REPORT_UNSETTLED", "NEXT requires the settled original REPORT")
             blocker.known_result = {"next_decision": "REVIEW_ORIGINAL_REPORT", **result["result"]}
             raise blocker
+        # The native read can outlive a local receipt or credential change.
+        row = self.report_record()
+        require(row["action"] == result["result"]["action"] and row["binding"] == self.transport.credential_binding,
+                "Original REPORT credential or action changed")

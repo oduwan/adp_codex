@@ -77,6 +77,20 @@ class CurrentTrackTests(TrackFixture):
             branch='work/issue-4', checks=('unit',), accept_native_job_records=True)
         product = None
         proposal = self.track.next_preview(product, choices)
+        # A linked active PR precludes transfer even when the selected task
+        # otherwise needs only its first independent scope review.
+        from discovery_fixtures import pull
+        pr = pull(10, name=self.name, rid=self.rid, state="open")
+        linked = dict(pr, pull_request={'url': self.prefix + '/pulls/10'})
+        active = {path: response for path, response in responses([], [pr], name=self.name, rid=self.rid).items()
+                  if '/pulls' in path}
+        active[self.prefix + '/issues/4/timeline?per_page=100&page=1'] = Response(200,
+            [{'event': 'cross-referenced', 'source': {'issue': linked}}])
+        with patch.dict(self.transport.api.responses, active):
+            with self.assertRaises(PersonalBlocked) as conflict:
+                self.track.next_preview(None, choices)
+            self.assertEqual(conflict.exception.reason, 'ACTIVE_PR_RECONCILIATION_REQUIRED')
+            self.assertIsNone(self.track.next_record())
         future['updated_at'] = '2026-12-07T01:02:03Z'
         self.assertEqual(self.track.next_preview(product, choices, approved=proposal['setup_approval'])['approval'], proposal['approval'])
         future['body'] += ' New required acceptance.'

@@ -70,8 +70,29 @@ class Handoff(LifecycleCLI):
         self.assertEqual(f.all_comments, [])
 
         report = self.ok('report-preview', status='REPORT_PROPOSED')
-        self.ok('report', '--reviewed', report['approval'], '--authorize-report', *self.effect, status='REPORTED')
+        write = ('--reviewed', report['approval'], '--authorize-report', *self.effect)
+        def pending(path, row):
+            track.immutable(path, row)
+            if path == self.path:
+                raise OSError('Interrupted before REPORT admission')
+        with patch('adp.personal_report.immutable', pending):
+            self.assertEqual(self.command('report', *write)[1], 4)
+        unadmitted, code = self.command('report-status')
+        self.assertEqual((code, unadmitted['status']), (4, 'REPORT_INTENT_UNADMITTED'))
+        self.refused('next-preview', *self.direct, reason='ORIGINAL_REPORT_UNSETTLED')
+        self.assertFalse(f.all_comments)
+        self.ok('report', *write, status='REPORTED')
         self.reopen()
+        if f.c.recoverable():
+            # A different operation owns this live interval. NEXT cannot close it.
+            first = self.ok('advance-preview', *self.outer, status='ADVANCE_PROPOSED')
+            original = self.ok('next-preview', *self.direct, status='NEXT_PROPOSED')
+            f.c.open_task_clock()
+            self.refused('advance', *self.outer, '--reviewed', first['approval'], '--authorize-execution')
+            self.refused('next-preview', *self.direct)
+            f.c.close_task_clock()
+            self.refused('next', *self.direct, '--reviewed', original['approval'], '--setup-approved',
+                original['setup_approval'], '--authorize-memory-write')  # Stale checkpoint.
         p = self.ok('next-preview', *self.direct, status='NEXT_PROPOSED')
         apply = (*self.direct, '--reviewed', p['approval'], '--setup-approved', p['setup_approval'],
             '--authorize-memory-write')
@@ -114,16 +135,61 @@ class Handoff(LifecycleCLI):
             self.refused('next', *apply, reason='REPORT_COMMENT_UNVERIFIED')
 
         # Original consent also binds the current work, setup and exclusive owner.
+        # A synchronized second clone of the same upstream has no claim on the
+        # enrolled directory, even when both refs have identical commit IDs.
+        gv(f.b, 'remote', 'add', 'forge', gv(f.a, 'remote', 'get-url', 'forge'))
+        gv(f.b, 'fetch', '--no-tags', str(f.store), 'trunk')
+        gv(f.b, 'merge', '--ff-only', 'FETCH_HEAD')
+        self.assertEqual(gv(f.b, 'rev-parse', 'HEAD'), gv(f.a, 'rev-parse', 'HEAD'))
+        with patch.object(f, 'a', f.b):
+            self.refused('next', *apply)
         with invocation_lock(f.c.memory.control, memory=f.c.memory):
             self.refused('next', *apply)
+        credential = f.c.memory.control / 'owner.json'
+        credential.rename(credential.with_suffix('.held'))
+        try:
+            foreign = self.evidence()
+            self.assertFalse(foreign[0]['local_owner'])
+            self.assertEqual(self.command('next', *apply)[1], 4)
+            self.assertEqual(self.evidence(), foreign)
+        finally:
+            credential.with_suffix('.held').rename(credential)
+        inbox = f.c.memory.inbox / ('a' * 64 + '.json')
+        inbox.write_text('{}')
+        try:
+            self.refused('next', *apply)
+        finally:
+            inbox.unlink()
         gv(f.a, 'branch', 'work/issue-2')
         self.refused('next', *apply)
         gv(f.a, 'branch', '-d', 'work/issue-2')
         issue = f.transport.api.responses[f.prefix + '/issues/2'].body
         with patch.dict(issue, body=issue['body'] + ' New obligation.'):
             self.refused('next', *apply)
+        with patch.dict(issue, state='closed', state_reason='completed'):
+            self.refused('next', *apply)
+        blockers = f.transport.api.responses[f.prefix + '/issues/2/dependencies/blocked_by?per_page=100&page=1'].body
+        blockers.append(f.transport.api.responses[f.prefix + '/issues/3'].body)
+        try:
+            self.refused('next', *apply)
+        finally:
+            blockers.pop()
+        workspace = Path(p['result']['plan']['feature']['workspace'])
+        workspace.mkdir()
+        try:
+            self.refused('next', *apply)
+        finally:
+            workspace.rmdir()
+        permissions = f.transport.api.responses[f.prefix].body['permissions']
+        with patch.dict(permissions, push=False):
+            self.refused('next', *apply)
+        with patch.object(f.http, 'credential_binding', 'f' * 64):
+            self.refused('next', *apply)
         self.reopen()
-        self.ok('advance', *advance, status='NEXT_PROPOSED_RETAINED')
+        retained, code = self.command('advance', *advance)
+        self.assertEqual((code, retained['status']), (4, 'NEXT_PROPOSED_RETAINED'), retained)
+        self.assertEqual((retained['approval'], retained['setup_approval']), (p['approval'], p['setup_approval']))
+        self.assertEqual(retained['controller']['next_step'], 'REVIEW_SUCCESSOR_SCOPE')
         self.assertEqual(self.evidence(), (before, {**files, self.intent: original}, workers, effects, comments))
 
         # A changed native ref after the single release cannot start a child.

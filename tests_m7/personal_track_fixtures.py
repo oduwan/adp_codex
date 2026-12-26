@@ -138,7 +138,7 @@ class TrackFixture(ProductFixture):
         self.track = PersonalTrack.register(self.c, numbers, reviewed=token, authorized=True, selector=selector)
         identity = next(i for i, o in self.track.originals.items() if o.issue.number == 1)
         self.runtime_by_identity[identity] = self.runtime
-        patch.object(CodexExecRuntime, "observe", lambda runtime, identity: self.observed.get(identity,
+        patch.object(CodexExecRuntime, "observe", lambda runtime, identity, *, _capture=None: self.observed.get(identity,
             RuntimeObservation(identity, runtime.host, RuntimeStatus.NOT_STARTED, None, None, "runtime:not-started", 0))).start()
         self.store = self.base / "track-forge.git"
         self.store.mkdir()
