@@ -2816,6 +2816,7 @@ class PersonalProduct:
                 qualified = intent is not None
                 guard_kind = None
                 if intent is not None:
+                    typed(Permit, intent["reservation"])  # Authenticate the original reservation schema.
                     _, _, item_guard = self.guard._snapshot(self.c.task_id, intent["requirement"])
                     unresolved = unresolved or item_guard["active"] is not None
                     guard_kind = self.guard.inspect(self.c.task_id, intent["requirement"]).kind
