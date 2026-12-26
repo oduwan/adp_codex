@@ -432,9 +432,12 @@ print('ready', flush=True)
 for _ in sys.stdin:
     try:
         with invocation_lock(Path(sys.argv[1])):
-            print('acquired', flush=True)
+            pass
     except Conflict:
         print('blocked', flush=True)
+    else:
+        # Acknowledge only after releasing the queue for the next parent probe.
+        print('acquired', flush=True)
 """
         with subprocess.Popen([sys.executable, '-u', '-c', competitor, str(f.c.memory.control)],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
