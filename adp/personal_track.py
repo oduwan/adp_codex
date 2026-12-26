@@ -1360,9 +1360,9 @@ class PersonalTrack:
         state, observation, completed = self._next_status(product, _report_transport, capture)
         require(state["status"] == "NEXT_SCOPE_REQUIRED" and state["next_issue"] == choices.issue,
                 "The current first eligible Issue needs its exact scope/window")
+        plan, original, docs = self._next_plan(observation, choices, approved)
         if typed(Identity, self.link["identity"]) in completed:
             self.require_report(product, _report_transport)
-        plan, original, docs = self._next_plan(observation, choices, approved)
         checkpoint = self.c.memory.observation()
         self._require_next_owner(checkpoint)
         view = {"schema_version": 2 if self.c.episode else 1, "index": self.link["index"], "parent": self.link["identity"],
@@ -1409,12 +1409,15 @@ class PersonalTrack:
                 if typed(Identity, self.link["identity"]) in completed:
                     with invocation_lock(self.c.memory.control, memory=self.c.memory):
                         self.require_report(product, _report_transport)
-                        from .personal_enrollment import local_checkout
+                        from .enrollment import local_checkout
+                        from .personal_enrollment import require_feature_destination
                         checkout = view["plan"]["checkout"]
                         root = Path(checkout["path"])
                         require(local_checkout(root, checkout["remote"]) == checkout
                                 and not value(root, "status", "--porcelain", "--untracked-files=all"),
                                 "Current NEXT checkout changed before release")
+                        feature = view["plan"]["feature"]
+                        require_feature_destination(root, Path(feature["workspace"]), feature["branch"])
                         current_parent = self.c.memory.observation()
                         require(self.next_record() == retained, "Original NEXT consent changed before release")
                         self._require_next_owner(current_parent)

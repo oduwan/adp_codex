@@ -1,6 +1,7 @@
 """Public NEXT must still have proof and an eligible child when it releases M1."""
 from copy import deepcopy
 from dataclasses import replace
+import json
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -111,6 +112,31 @@ class Handoff(LifecycleCLI):
             self.refused('next', *apply, reason='REPORT_COMMENT_UNVERIFIED')
         self.assertFalse(self.intent.exists())
 
+        # Final setup and comment reads can each cross a proof change. Neither
+        # can authorize a fresh durable intent from mixed observations.
+        plan = track.plan_personal
+        def lose_proof(*args, **kw):
+            result = plan(*args, **kw)
+            self.path.rename(held)
+            return result
+        with patch.object(track, 'plan_personal', lose_proof):
+            result, code = self.command('next', *apply)
+        self.assertEqual((code, result['blockers'][0]['code']), (4, 'REPORT_RECEIPT_MISSING'))
+        held.rename(self.path)
+        request = f.http.request
+        def change_witness(method, path, body, **kw):
+            response = request(method, path, body, **kw)
+            if path.endswith('/issues/comments/500'):
+                row = json.loads(files[self.path])
+                row['comment']['updated_at'] = '2026-11-09T08:00:02Z'
+                self.path.write_text(json.dumps(row))
+            return response
+        with patch.object(f.http, 'request', change_witness):
+            result, code = self.command('next', *apply)
+        self.assertEqual((code, result['blockers'][0]['code']), (4, 'REPORT_OBSERVATION_INCOHERENT'))
+        self.path.write_bytes(files[self.path])
+        self.assertEqual(self.evidence(), (before, files, workers, effects, comments))
+
         # Withhold the receipt at the durable-write boundary. A fresh call must
         # refuse before handoff even if there is no intervening process crash.
         immutable = track.immutable
@@ -175,17 +201,24 @@ class Handoff(LifecycleCLI):
         finally:
             blockers.pop()
         workspace = Path(p['result']['plan']['feature']['workspace'])
-        workspace.mkdir()
-        try:
+        def occupy(method, path, body, **kw):
+            result = request(method, path, body, **kw)
+            if path.endswith('/issues/comments/500'):
+                workspace.mkdir()
+            return result
+        with patch.object(f.http, 'request', occupy):
             self.refused('next', *apply)
-        finally:
-            workspace.rmdir()
+        self.assertTrue(workspace.is_dir())
+        workspace.rmdir()
         permissions = f.transport.api.responses[f.prefix].body['permissions']
         with patch.dict(permissions, push=False):
             self.refused('next', *apply)
         with patch.object(f.http, 'credential_binding', 'f' * 64):
             self.refused('next', *apply)
         self.reopen()
+        with patch.object(f.runtime, 'observe', side_effect=AssertionError('No predecessor requalification')):
+            self.refused('advance', *self.outer, '--next-reviewed', p['approval'],
+                '--reviewed', outer['approval'], '--authorize-execution')
         retained, code = self.command('advance', *advance)
         self.assertEqual((code, retained['status']), (4, 'NEXT_PROPOSED_RETAINED'), retained)
         self.assertEqual((retained['approval'], retained['setup_approval']), (p['approval'], p['setup_approval']))

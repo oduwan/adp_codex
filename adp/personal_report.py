@@ -848,7 +848,7 @@ class PersonalReport(PersonalProduct):
             "personal:report:" + row["action"], observed=subject)
 
     @network_operation("product.report_status")
-    def report_status(self):
+    def report_status(self, *, _for_next=False):
         subject = self.journal.inspect()
         row, response = self._report_evidence(_observed=subject)
         if row is None:
@@ -887,6 +887,13 @@ class PersonalReport(PersonalProduct):
         status = "REPORTED" if projection and accounting == "RECORDED" and decision == DecisionKind.ALLOW else (
             "REPORT_PRESENT_GUARD_STOPPED" if accounting == "UNRESOLVED_TERMINAL" or accounting == "RECORDED" and decision != DecisionKind.ALLOW
             else "REPORT_OBSERVED_UNACCOUNTED")
+        if _for_next and status == "REPORTED":
+            # The GET can outlive a local evidence or credential change. Keep
+            # the original causal refusal for a missing/damaged witness.
+            if self.report_record(_observed=subject) != row:
+                raise self.evidence_blocker("REPORT_OBSERVATION_INCOHERENT", subject, row["action"],
+                    execution["actions"], history=(facts, accounting), receipt=response)
+            require(row["binding"] == self.transport.credential_binding, "Original REPORT credential changed")
         return {"status": status, "result": {**self.comment_evidence(row, observed, comment, facts=facts, receipt=response),
             "canonical_status": action["status"], "accounting": accounting,
             "publication_recording": "RECORDED" if projection else "PENDING", "progress_guard": decision,
@@ -895,12 +902,8 @@ class PersonalReport(PersonalProduct):
             "product_acceptance": self.accepted_result()["acceptance"]}}
 
     def require_settled(self):
-        result = self.report_status()
+        result = self.report_status(_for_next=True)
         if result["status"] != "REPORTED":
             blocker = PersonalBlocked("ORIGINAL_REPORT_UNSETTLED", "NEXT requires the settled original REPORT")
             blocker.known_result = {"next_decision": "REVIEW_ORIGINAL_REPORT", **result["result"]}
             raise blocker
-        # The native read can outlive a local receipt or credential change.
-        row = self.report_record()
-        require(row["action"] == result["result"]["action"] and row["binding"] == self.transport.credential_binding,
-                "Original REPORT credential or action changed")

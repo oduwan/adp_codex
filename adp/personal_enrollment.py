@@ -92,6 +92,13 @@ def marker(checkout, repository_id, issue_id):
     return common / "adp-personal" / (digest({"repository": repository_id, "issue": issue_id}) + ".json")
 
 
+def require_feature_destination(root, feature, selected_branch):
+    """Check mutable destination occupancy at planning and before release."""
+    require(not feature.exists(), "Do not adopt or overwrite an existing feature destination")
+    known = value(root, "for-each-ref", "--format=%(refname)", "refs/heads/" + selected_branch)
+    require(not known, "The proposed feature branch already exists; select it explicitly or choose another")
+
+
 def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None,
                   ci_transport=None, clock=None, _execution_contract=None, _admitted=False):
     read_clock = clock or (lambda: int(time.time()))
@@ -155,9 +162,7 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
             "Keep feature and private/engine roots separate")
     if prepare_feature:
         require(all(disjoint(feature, candidate) for candidate in roots), "Use an isolated feature workspace")
-        require(not feature.exists(), "Do not adopt or overwrite an existing feature destination")
-        known = value(root, "for-each-ref", "--format=%(refname)", "refs/heads/" + selected_branch)
-        require(not known, "The proposed feature branch already exists; select it explicitly or choose another")
+        require_feature_destination(root, feature, selected_branch)
     else:
         require(feature == root, "Existing feature selection cannot redirect the workspace")
     admitted = False

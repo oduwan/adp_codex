@@ -430,6 +430,10 @@ class LateEffectProgressionTests(unittest.TestCase):
         self.assertEqual(status["result"]["accounting"], "RECORDED")
         self.assertEqual(status["result"]["publication_recording"], "PENDING")
         self.assertEqual(self.sealed(report), before)
+        from test_config import run
+        merge = f.all_pulls[0]["merge_commit_sha"]
+        run(f.a, "fetch", "--no-tags", "--no-write-fetch-head", str(f.store), merge)
+        run(f.a, "merge", "--ff-only", merge)
         self.refuse(report, "settled original REPORT",
             lambda: f.c.track.next_preview(report, self.choices(f)))
         self.assertEqual(self.send(report, proposed, reconcile=True)["status"], "REPORTED")

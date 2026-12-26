@@ -407,9 +407,10 @@ class ProductCoordinator(PersonalCoordinator):
                     authorize_memory=choices.authorize_memory, assume_quiescence=choices.assume_quiescence,
                     confirm_rules=choices.confirm_rules, _check_retained_binding=True)
             if choices.stop_after == "NEXT" and self.track is not None:
+                handoff = True
                 if self.track.next_record() is not None:
-                    # No old-owner lease, clock settlement or retry for a retained transfer.
-                    return self._advance_next_proposal(choices, transport)[0]
+                    # Validate the selection without a released-owner lease or automatic retry.
+                    return self.advance_preview(choices, transport=transport)
                 handoff = (choices.operations == ("NEXT",) or (self.record() or {}).get("disposition") is not None
                     or self.track.accepted(typed(Issue, self.personal.intent["original"]).identity) is not None)
                 if handoff and transport is None:
