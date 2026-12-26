@@ -189,12 +189,14 @@ class BackupTests(unittest.TestCase):
             args.enroll_command='product-status';args.merge_method='merge'
             dispatch(args,None);export.assert_not_called()
         completion=self.root/'accepted.json';identity={'repository_id':self.m.repository_id,'issue_id':'issue-1','forge':'github'}
+        receipt={'identity':identity,'source':'a'*40,'merge':'b'*40,'actor':1}
         def complete(*a,**kw):
             if not completion.exists():
                 completion.write_text('immutable existing completion receipt')
                 kw['_written'].append(True)
-            return {'identity':identity,'source':'a'*40,'merge':'b'*40,'actor':1}
-        track=SimpleNamespace(link={'identity':identity},completion_path=lambda i:completion,complete=complete)
+            return receipt
+        track=SimpleNamespace(link={'identity':identity},completion_path=lambda i:completion,complete=complete,
+            accepted=lambda i:receipt if completion.exists() else None)
         c.track=track
         track.c=c
         track.accept_completion=MethodType(__import__('adp.personal_track',fromlist=['PersonalTrack']).PersonalTrack.accept_completion,track)
