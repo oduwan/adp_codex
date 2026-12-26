@@ -2,8 +2,10 @@
 
 No live model/provider/pilot qualification is claimed by these fixtures.
 """
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
+import json
 from pathlib import Path
 from select import select
 import subprocess
@@ -125,6 +127,45 @@ class LifecycleCLI:
             '--confirm-project-acceptance',status='ACCEPTED_COMPLETION')
         self.reopen()
 
+    @contextmanager
+    def merged_inventory(self, path, change, *, after_commit=True):
+        """Intercept the exact scoped list following the linked detail."""
+        from urllib.parse import parse_qs
+        from adp.network_http import Response
+        from adp.schema import encode
+
+        f = self.f
+        pull = f.all_pulls[0]
+        api = f.product.target.api
+        commit = api + '/git/commits/' + pull['merge_commit_sha']
+        detail = api + '/pulls/' + str(pull['number'])
+        request = f.http.request
+        seen = []
+
+        def intercept(method, route, body, *, seconds):
+            result = request(method, route, body, seconds=seconds)
+            if route == commit and after_commit:
+                self.assertEqual(json.loads(result.body)['sha'], pull['merge_commit_sha'])
+                seen.append('merge')
+            elif route == detail and seen == (['merge'] if after_commit else []):
+                self.assertEqual(json.loads(result.body), pull)
+                seen.append('detail')
+            elif route.startswith(api + '/pulls?') and seen[-1:] == ['detail']:
+                self.assertFalse(path.exists())
+                self.assertEqual(parse_qs(route.split('?')[1])['head'],
+                    [f.product.target.owner + ':' + pull['head']['ref']])
+                rows = json.loads(result.body)
+                self.assertEqual(rows, [pull])
+                change(rows[0])
+                seen.append('list')
+                self.assertEqual(seen, ['merge', 'detail', 'list'] if after_commit else ['detail', 'list'])
+                return Response(200, encode(rows))
+            return result
+
+        with patch.object(f.http, 'request', intercept):
+            yield
+        self.assertEqual(seen, ['merge', 'detail', 'list'] if after_commit else ['detail', 'list'])
+
 class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
     def pending_report_projection(self):
         from adp.personal_report import PersonalReport
@@ -217,8 +258,134 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
             '--confirm-project-acceptance',status='ACCEPTED_COMPLETION')
         self.reopen();self.assertIsNone(self.clock()['open']);self.assertEqual(f.c.workers.records(),workers)
 
+    def test_completion_reconciles_merged_detail_and_scoped_list(self):
+        """A newer contradictory list stops admission even after a valid merge GET."""
+        from adp.personal_storage import PersonalBlocked
+
+        self.reviewed()
+        merge = self.manual_merge()
+        f = self.f
+        track, product = f.c.track, f.product
+        pull = f.all_pulls[0]
+        identity = next(i for i, original in track.originals.items() if original.issue.number == 1)
+        path = track.completion_path(identity)
+        proposed = track.completion_preview(product)
+        effects, workers = deepcopy(f.http.effects), deepcopy(f.c.workers.records())
+        alternate = gv(f.store, 'commit-tree', gv(f.store, 'rev-parse', merge + '^{tree}'),
+            '-p', pull['base']['sha'], '-p', pull['head']['sha'], '-m', 'Different valid merge')
+        self.assertNotEqual(alternate, merge)
+        self.assertEqual(gv(f.store, 'show', '-s', '--format=%T %P', merge),
+                         gv(f.store, 'show', '-s', '--format=%T %P', alternate))
+
+        def apply():
+            return track.complete(product, reviewed=proposed['approval'], authorized=True, confirm_acceptance=True)
+
+        # Cover the status read separately from the last pull at acceptance.
+        for field, value in (('title', pull['title'] + ' edited'), ('body', pull['body'] + ' edited'),
+                ('merge_commit_sha', alternate), ('merged_by', {'id': 92}), ('merged', False),
+                ('state', 'open'), ('draft', True), ('merged_at', None), ('user', {'id': 92}),
+                ('number', pull['number'] + 1), ('html_url', pull['html_url'] + '1'),
+                ('base', {**pull['base'], 'repo': {**pull['base']['repo'], 'id': 99}}),
+                ('head', {**pull['head'], 'repo': {**pull['head']['repo'], 'node_id': 'another'}})):
+            with self.subTest(field=field):
+                def change(listed):
+                    self.assertNotEqual(listed.get(field, 'omitted'), value)
+                    listed[field] = value
+                with self.merged_inventory(path, change, after_commit=field != 'draft'):
+                    with self.assertRaisesRegex(PersonalBlocked, 'detail and inventory differ') as caught:
+                        apply()
+                self.assertEqual(caught.exception.reason, 'REQUIRED_PR_OBSERVATION_UNVERIFIED')
+                self.assertFalse(path.exists())
+                self.assertEqual((f.http.effects, f.c.workers.records(), f.all_comments), (effects, workers, []))
+
+        def omit_detail_only(listed):
+            for name in ('merged_by', 'merged', 'mergeable', 'mergeable_state'):
+                listed.pop(name)
+
+        with self.merged_inventory(path, omit_detail_only):
+            receipt = apply()
+        self.assertEqual(receipt['merge'], merge)
+        saved = path.read_bytes()
+        self.reopen()
+        self.assertEqual(f.c.track.complete(f.product, reviewed=proposed['approval'], authorized=True,
+            confirm_acceptance=True), receipt)
+        self.assertEqual(path.read_bytes(), saved)
+        self.assertEqual(tuple(path.parent.glob('*.json')), (path,))
+        self.assertEqual((f.http.effects, f.c.workers.records(), f.all_comments), (effects, workers, []))
+
+    def test_completion_authenticates_the_selected_prepared_packet(self):
+        """Reusing Track cannot substitute another packet for the approved original."""
+        from adp.personal_storage import read_private
+        from adp.schema import encode
+        from adp.storage import atomic
+        from adp.ticket_preparation import PACKET
+
+        self.reviewed()
+        self.manual_merge()
+        f = self.f
+        track, product = f.c.track, f.product
+        prepared = f.personal.state / 'prepared-track.json'
+        original = prepared.read_bytes()
+        pointer = read_private(prepared)
+        packet = track.archive.packet(pointer['packet'])
+        path = track.completion_path(packet.identity)
+        proposed = track.completion_preview(product)
+        self.assertEqual(proposed['result']['packet'], pointer['packet'])
+        effects, workers = deepcopy(f.http.effects), deepcopy(f.c.workers.records())
+
+        def apply():
+            return track.complete(product, reviewed=proposed['approval'], authorized=True, confirm_acceptance=True)
+
+        missing = PACKET + 'f' * 64
+        atomic(prepared, encode(dict(pointer, packet=missing)))
+        try:
+            with self.assertRaises(FileNotFoundError) as cold:
+                ProductCoordinator(load_state(f.personal.directory), f.transport, None,
+                    runtime=f.runtime, clock=lambda: f.now)
+            with self.assertRaises(FileNotFoundError) as reused:
+                apply()
+            self.assertEqual(cold.exception.filename, reused.exception.filename)
+            self.assertEqual(Path(cold.exception.filename).name, 'packet-' + 'f' * 64 + '.json')
+            self.assertFalse(path.exists())
+        finally:
+            atomic(prepared, original)
+
+        atomic(prepared, encode(dict(pointer, packet=None)))
+        try:
+            with self.assertRaisesRegex(ADPError, 'Invalid private packet reference'):
+                apply()
+            self.assertFalse(path.exists())
+        finally:
+            atomic(prepared, original)
+
+        # Both packets resolve by content hash. Neither is the selected judgment.
+        other = next(i for i in track.originals if i != packet.identity)
+        for variant, reason in ((replace(packet, identity=other), 'prepared admission changed'),
+                                (replace(packet, goal='Unreviewed goal'), 'differs from its original reviewed preparation')):
+            with self.subTest(reason=reason):
+                ref = track.archive.save_packet(variant)
+                self.assertEqual(track.archive.packet(ref), variant)
+                atomic(prepared, encode(dict(pointer, packet=ref)))
+                try:
+                    with self.assertRaisesRegex(ADPError, reason):
+                        apply()
+                    self.assertFalse(path.exists())
+                finally:
+                    atomic(prepared, original)
+        self.assertEqual(track.completion_preview(product)['approval'], proposed['approval'])
+        receipt = apply()
+        self.assertEqual(receipt['packet'], pointer['packet'])
+        saved = path.read_bytes()
+        self.reopen()
+        self.assertEqual(f.c.track.complete(f.product, reviewed=proposed['approval'], authorized=True,
+            confirm_acceptance=True), receipt)
+        self.assertEqual(f.c.track.accepted(packet.identity), receipt)
+        self.assertEqual(f.c.track.audit_accepted(packet.identity, transport=f.http, runtime=f.runtime), receipt)
+        self.assertEqual(path.read_bytes(), saved)
+        self.assertEqual(tuple(path.parent.glob('*.json')), (path,))
+        self.assertEqual((f.http.effects, f.c.workers.records(), f.all_comments), (effects, workers, []))
+
     def test_completion_refuses_changed_merge_evidence_and_late_pr_drift(self):
-        import json
         from multiprocessing import get_context
         from adp.network_http import Response
         from adp.schema import encode
