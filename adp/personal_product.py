@@ -1061,14 +1061,41 @@ class PersonalProduct:
         matches = [p for p in inventory if p["head"].get("ref") == self.target.branch]
         require(len(matches) == 1 and type(matches[0].get("id")) is int
                 and str(matches[0]["id"]) == identity["id"], "Alternate or duplicate source PR")
-        if _match_inventory:
+        if _match_inventory or item["merged"]:
             listed = matches[0]
             base = listed.get("base")
             if (any(listed.get(field) != item[field] for field in ("node_id", "state", "title", "body"))
                     or listed["head"].get("sha") != item["head"]["sha"] or type(base) is not dict
-                    or any(base.get(field) != item["base"][field] for field in ("ref", "sha"))):
+                    or any(field not in base or base[field] != item["base"].get(field) for field in ("ref", "sha"))
+                    or item["merged"] and not self._merged_inventory_matches(item, listed)):
                 raise self._pull_unverified(identity, "Current pull request detail and inventory differ. ")
         return item
+
+    @staticmethod
+    def _merged_inventory_matches(item, listed):
+        # A scoped list can omit detail-only fields. When supplied, its
+        # merge, disposition and principals must describe the same result.
+        for field in ("number", "html_url", "draft", "merged", "merge_commit_sha"):
+            if field in listed and (type(listed[field]) is not type(item.get(field)) or listed[field] != item.get(field)):
+                return False
+        if "merged_at" in listed and (not listed["merged_at"]
+                or "merged_at" in item and listed["merged_at"] != item["merged_at"]):
+            return False
+        for field in ("merged_by", "user"):
+            if field in listed:
+                actor = listed[field]
+                if (type(actor) is not dict or type(actor.get("id")) is not int
+                        or type(item.get(field)) is not dict or actor["id"] != item[field].get("id")):
+                    return False
+        for side in ("head", "base"):
+            if "repo" in listed[side]:
+                repo = listed[side]["repo"]
+                expected = item[side]["repo"]
+                if (type(repo) is not dict or any(repo[k] != expected[k] for k in ("id", "node_id") if k in repo)
+                        or "full_name" in repo and (type(repo["full_name"]) is not str
+                            or repo["full_name"].lower() != expected["full_name"].lower())):
+                    return False
+        return True
 
     def merge_ready(self, item, facts):
         # GitHub's unstable state is mergeable with non-passing commit status.

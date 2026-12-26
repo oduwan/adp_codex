@@ -721,6 +721,7 @@ class PersonalTrack:
 
     def _completion_preview(self, product):
         from .personal_episode import settled_guards
+        from .personal_track_preparation import retained_preparation
         c = product.c
         require(c is self.c, "Completion requires the selected Product and Track owner")
         if c.recoverable():c.quiescent()
@@ -731,8 +732,10 @@ class PersonalTrack:
         product.publication.checkout()
         product.local(_history_capture=capture)
         product.original()
-        require(read_private(self.personal.state / "prepared-track.json", optional=True) is not None,
-                "Accepted TicketPreparer packet is required")
+        # Product.local authenticated this run's original Reviewer. Resolve
+        # the selected packet against that judgment in this invocation.
+        worker = c.worker(c.record()["original_review"])
+        _, prepared, _ = retained_preparation(self, worker, self.originals)
         proof = {}
         result = product.status(_completion=proof)
         require(result["status"] in ("MERGED_DELEGATED_VERIFIED", "MERGED_EXTERNALLY_VERIFIED"),
@@ -758,6 +761,7 @@ class PersonalTrack:
             "method": payload["method"], "parents": proof["parents"],
             "current_base": proof["current_base"], "policy": digest(proof["policy"]), "merge_pull": digest(proof["pull"]),
             "original": digest(self.originals[typed(Issue, self.personal.intent["original"]).identity]),
+            "packet": prepared["packet"],
             "checkpoint": current["checkpoint"], "ci": product.validation_binding(_latest=latest), "review": row["review"],
             "ci_receipt": digest(latest), "review_receipt": digest(review),
             "expires_at": self.personal.plan["window"]["expires_at"]}
@@ -818,7 +822,7 @@ class PersonalTrack:
                     files[directory + "/" + file.name] = digest(read_private(file))
             receipt = {"schema_version": 1, "identity": data(identity), "directory": str(self.personal.directory),
                 "setup": self.personal.intent["approval"], "checkpoint": view["checkpoint"], "accepted_at": None,
-                "original": data(self.originals[identity]), "packet": read_private(self.personal.state / "prepared-track.json")["packet"],
+                "original": data(self.originals[identity]), "packet": view["packet"],
                 "source": view["source"], "tree": view["tree"], "merge": view["merge"], "actor": view["actor"], "pull": row["pull"],
                 "merge_payload": evidence["payload"], "workers": {w["request"]["id"]: digest(w) for w in self.c.workers.records()},
                 "run": digest(self.c.record()), "product": digest(row), "ci": evidence["ci"],

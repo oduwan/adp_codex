@@ -63,7 +63,11 @@ checkpoint at the write. The completion approval covers the exact merge method,
 ordered parents, actor, current project policy, CI and Product review. Track
 records the merge payload and CI facts it independently reconstructed for that
 write. The forge verifies ancestry and tree, and Product checks that the current
-linked PR still identifies the same merge and actor. The default manual route
+linked PR still identifies the same merge and actor. Product reconciles the
+linked detail with the scoped list, including any merge and actor fields the
+list supplies. Track authenticates the selected TicketPreparer packet against
+the original Scope judgment on preview and recording. The approved packet
+reference goes directly into the receipt. The default manual route
 continues to require a merge commit. Delegated merges use their original method.
 On an original timed recoverable enrollment, the outer answer also binds the
 canonical state and task material independently of the clock commits from cold

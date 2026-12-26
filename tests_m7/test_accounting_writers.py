@@ -103,7 +103,7 @@ class AccountingWriterTests(unittest.TestCase):
                 track.originals = {original.identity: original}
                 path = state / "completion.json"
                 track.completion_path = lambda identity: path
-                view = {"checkpoint": current["checkpoint"], "source": "a" * 40, "tree": "b" * 40,
+                view = {"checkpoint": current["checkpoint"], "source": "a" * 40, "tree": "b" * 40, "packet": "original",
                     "merge": "c" * 40, "actor": 1, "expires_at": 190, "review": "original", "review_receipt": digest(review)}
                 track.accepted = Mock(return_value={"accepted": True})
                 row = {"pull": {"id": 1, "number": 1, "repository_id": 17, "url": "https://example.invalid/pull/1"},
@@ -116,7 +116,7 @@ class AccountingWriterTests(unittest.TestCase):
                     completion_ci=lambda: (row["gates"][0], review))
                 track._completion_preview = lambda p: ({"approval": "exact", "result": view},
                     {"product": row, "credential": "exact", "payload": {}, "ci": row["gates"][0]})
-                atomic(state / "prepared-track.json", encode({"packet": "original"}))
+                atomic(state / "prepared-track.json", encode({"packet": "changed-after-verification"}))
                 complete = PersonalTrack.complete
                 while hasattr(complete, "__wrapped__"):complete = complete.__wrapped__
                 with patch("adp.personal_track.typed", return_value=original), \
@@ -125,6 +125,7 @@ class AccountingWriterTests(unittest.TestCase):
                         self.assertEqual(complete(track, product, reviewed="exact", authorized=True,
                             confirm_acceptance=True), {"accepted": True})
                         self.assertEqual(read_private(path)["accepted_at"], 100)
+                        self.assertEqual(read_private(path)["packet"], "original")
                         self.assertEqual(source_fence.call_args.args[1]["view"]["revision"], view["source"])
                     else:
                         reason = {"expiry": "Completion consent expired", "owner": "lost synchronized ownership",

@@ -245,6 +245,12 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
                 seen = []
                 def changed_before(method, route, body, *, seconds):
                     result = request(method, route, body, seconds=seconds)
+                    # These changes precede apply and agree across both reads.
+                    if '/pulls?' in route and field in ('actor', 'merge'):
+                        rows = json.loads(result.body)
+                        if field == 'actor': rows[0]['merged_by']['id'] += 1
+                        if field == 'merge': rows[0]['merge_commit_sha'] = alternate
+                        return Response(200, encode(rows))
                     if route != detail:
                         return result
                     seen.append(field)
@@ -284,13 +290,14 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
                         if field == 'policy':
                             f.http.rules = [{'type': 'required_linear_history'}]
                             seen.append(field)
-                    if route == detail and seen and field in ('actor', 'merge', 'disposition'):
-                        current = json.loads(result.body)
+                    if (route == detail or '/pulls?' in route) and seen and field in ('actor', 'merge', 'disposition'):
+                        response = json.loads(result.body)
+                        current = response if route == detail else response[0]
                         seen.append(field)
                         if field == 'actor': current['merged_by']['id'] += 1
                         if field == 'merge': current['merge_commit_sha'] = alternate
                         if field == 'disposition': current.update(merged=False, state='open')
-                        return Response(200, encode(current))
+                        return Response(200, encode(response))
                     return result
 
                 try:

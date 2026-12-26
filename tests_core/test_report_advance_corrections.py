@@ -375,6 +375,12 @@ class ReportAdvanceCorrections(unittest.TestCase):
         view = {"external": {"expected_old": "b" * 40}}
         report, _ = self.preview()
         http = report.transport
+        # Track compares the reconstructed decision at the writer boundary.
+        def accept(product, *, reviewed, authorized, confirm_acceptance, _lease):
+            if reviewed != "completion-token":
+                raise ADPError("Exact completion evidence changed")
+            return {"status": "ACCEPTED_COMPLETION"}
+
         # Preserve the real accepted-result Report composition. Stop only the
         # effectful REPORT boundary; no Worker/runtime or target POST is invoked.
         def admitted_report(instance, **kwargs):
@@ -386,8 +392,8 @@ class ReportAdvanceCorrections(unittest.TestCase):
                 ("NEXT", "NEXT_SCOPE_REQUIRED", "NEXT_PROPOSED"), ("NEXT", "BLOCKED", "BLOCKED")):
             with self.subTest(stop_after=stop_after, next_status=next_status):
                 track = self.c.track = SimpleNamespace(accepted=Mock(return_value=None),
-                    completion_preview=Mock(return_value={"approval": "completion-token"}),
-                    accept_completion=Mock(return_value={"status": "ACCEPTED_COMPLETION"}),
+                    completion_preview=Mock(side_effect=AssertionError("Redundant stage preview")),
+                    accept_completion=Mock(side_effect=accept),
                     status=Mock(return_value=({"status": next_status, "issues": []},
                         SimpleNamespace(snapshot=SimpleNamespace(issues=(), coverage=())), {})),
                     present_status=PersonalTrack.present_status,
@@ -409,14 +415,23 @@ class ReportAdvanceCorrections(unittest.TestCase):
                         self.assertNotIn("exact-next", str(summary))
                         self.assertNotIn("exact-setup", str(summary))
                 self.assertEqual([r["stage"] for r in result["stages"]], ["COMPLETE", "REPORT"])
-                track.accept_completion.assert_called_once()
+                track.accept_completion.assert_called_once_with(product, reviewed="completion-token",
+                    authorized=True, confirm_acceptance=True, _lease="lease")
+                track.completion_preview.assert_not_called()
                 self.assertEqual(track.next_preview.call_count, int(stop_after == "NEXT" and next_status == "NEXT_SCOPE_REQUIRED"))
-        # Existing COMPLETE token equality still refuses before REPORT.
-        with patch("adp.personal_product.PersonalProduct", return_value=product) as upstream:
+        # Forward the changed answer to the same owner. No REPORT preparation.
+        track.accept_completion.reset_mock()
+        with patch("adp.personal_product.PersonalProduct", return_value=product) as upstream, \
+                patch.object(PersonalReport, "report_preview") as prepare_report:
             upstream.retained_record.return_value = {"intents": [], "execution": []}
-            with self.assertRaisesRegex(ADPError, "Actual completion changed"):
+            with self.assertRaisesRegex(ADPError, "Exact completion evidence changed"):
                 self.c._advance_selected(replace(choices, completion_reviewed="changed"), view,
                     http.credential_binding, "lease", http)
+            track.accept_completion.assert_called_once_with(product, reviewed="changed",
+                authorized=True, confirm_acceptance=True, _lease="lease")
+            track.completion_preview.assert_not_called()
+            prepare_report.assert_not_called()
+            self.c.reserve.assert_not_called()
 
 
 if __name__ == "__main__":
