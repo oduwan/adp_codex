@@ -135,6 +135,20 @@ class ReportAdvanceCorrections(unittest.TestCase):
             "action": report.report_key(), "requirement": None, "reservation": None, "observation": None,
             "before": data(self.issue), "after": None, "comment": None}
 
+    def test_mixed_advance_without_track_still_owns_ordinary_execution_cleanup(self):
+        """A NEXT stop point alone cannot exempt an ordinary RUN from cleanup."""
+        choices = AdvanceSelection(operations=("RUN",), stop_after="NEXT")
+        self.assertIsNone(self.c.track)
+        self.c.task_clock_boundary = Mock(return_value=nullcontext())
+        self.c.stop_workers = Mock()
+        self.c._advance_proposal = Mock(return_value=({}, "reviewed", "binding"))
+        self.c._advance_selected = Mock(return_value={"status": "LOCAL_DRAFT_CODE_REVIEWED"})
+        with patch("adp.execution_memory.invocation_lock", return_value=nullcontext("lease")):
+            result = self.c.advance(choices, reviewed="reviewed", authorized=True)
+        self.assertEqual(result["status"], "LOCAL_DRAFT_CODE_REVIEWED")
+        self.c.task_clock_boundary.assert_called_once_with("lease")
+        self.c.stop_workers.assert_called_once_with()
+
     def test_accepted_predecessor_with_cancellation_still_requires_original_report(self):
         report, _ = self.preview()
         self.calls.clear()
