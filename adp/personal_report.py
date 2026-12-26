@@ -894,6 +894,7 @@ class PersonalReport(PersonalProduct):
                 raise self.evidence_blocker("REPORT_OBSERVATION_INCOHERENT", subject, row["action"],
                     execution["actions"], history=(facts, accounting), receipt=response)
             require(row["binding"] == self.transport.credential_binding, "Original REPORT credential changed")
+            return {"status": status, "witness": digest(row)}
         return {"status": status, "result": {**self.comment_evidence(row, observed, comment, facts=facts, receipt=response),
             "canonical_status": action["status"], "accounting": accounting,
             "publication_recording": "RECORDED" if projection else "PENDING", "progress_guard": decision,
@@ -907,3 +908,10 @@ class PersonalReport(PersonalProduct):
             blocker = PersonalBlocked("ORIGINAL_REPORT_UNSETTLED", "NEXT requires the settled original REPORT")
             blocker.known_result = {"next_decision": "REVIEW_ORIGINAL_REPORT", **result["result"]}
             raise blocker
+        return result["witness"]
+
+    def require_unchanged(self, witness, subject):
+        """Local fence after the final NEXT reads, without another comment GET."""
+        row = self.report_record(_observed=subject)
+        require(row is not None and digest(row) == witness and row["binding"] == self.transport.credential_binding
+                and self.c.record()["coordination"] is None, "Original REPORT settlement changed before release")

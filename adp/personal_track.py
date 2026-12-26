@@ -19,13 +19,13 @@ from .git import git, value
 from .guard_types import Outcome, Permit, data
 from .personal_enrollment import PersonalChoices, apply_personal, plan_personal, selection
 from .personal_storage import (LIMIT, PersonalBlocked, approval, create_private, load_state,
-    read_private)
+    read_private, token_parts)
 from .policy_schema import fingerprint, sha
 from .schema import encode, fields, key, require
 from .storage import atomic, locked
 from .ticket_preparation import TicketArchive
 from .personal_history_track import with_reads
-from .runtime_limits import causal_require, network_operation, read_operation
+from .runtime_limits import causal_require, current_budget, network_operation, read_operation
 
 LINK = "track-link.json"
 PULL_IDENTITY_FIELDS = ("id", "number", "repository_id", "url")
@@ -242,6 +242,8 @@ class PersonalTrack:
         parser._halt, parser._requests = False, 0
         response = parser._get("/repos/" + p["repository"]["name"] + "/branches/" + quote(p["repository"]["default_branch"], safe=""))
         row = response.body
+        if response.status != 200:
+            response.raise_cause()
         require(response.status == 200 and not parser._halt and type(row) is dict
                 and row.get("name") == p["repository"]["default_branch"] and type(row.get("commit")) is dict,
                 "UNKNOWN: native default source identity unavailable")
@@ -851,7 +853,6 @@ class PersonalTrack:
                 accepted_at = self.c.clock()
                 require(self.personal.plan["window"]["issued_at"] <= accepted_at < view["expires_at"],
                         "Completion consent expired before recording acceptance")
-                from .runtime_limits import current_budget
                 if (budget := current_budget()) is not None:
                     budget.check()
                 receipt["accepted_at"] = accepted_at
@@ -1232,7 +1233,7 @@ class PersonalTrack:
         if local_only:
             report.report_record()  # Detect local damage, never certify settlement.
         else:
-            report.require_settled()
+            return report, report.require_settled()
 
     def _next_choices(self, choices, retained):
         require(type(choices) is PersonalChoices, "Typed explicit next choices required")
@@ -1269,7 +1270,25 @@ class PersonalTrack:
                 and checkout["ref"] == "refs/heads/" + self.personal.plan["repository"]["default_branch"],
                 "Select the clean current native default/base source; tree equivalence is insufficient")
 
-    def _next_plan(self, observation, choices, approved):
+    def _check_release_source(self, plan):
+        """The REPORT read can straddle a direct edge or default ref change."""
+        from .discovery_types import Target
+        from .personal_discovery import PersonalGitHubDiscoveryAdapter
+        reader = PersonalGitHubDiscoveryAdapter(plan["repository"]["name"], self.c.transport)
+        expected = {typed(Target, edge["target"]) for edge in plan["native_prerequisites"]}
+        if reader.direct_blockers(plan["issue"]) != expected:
+            raise PersonalBlocked("WORK_CONTRACT_CHANGED", "Current direct blockers changed before NEXT release.")
+        if self.native_base(self.c, current=True) != plan["checkout"]["head"]:
+            raise PersonalBlocked("NEXT_BASE_UNAVAILABLE", "Restore the approved native base before NEXT release.")
+
+    def _check_setup_window(self, setup, *, admitted):
+        # Execution expiry does not revoke safe attachment. An accounting
+        # episode has explicit limits on both its own authority and NEXT.
+        if self.c.episode:
+            self.c.episode_fence()
+        token_parts(setup, self.c.clock(), admitted=self.c.recoverable() or (admitted and not self.c.episode))
+
+    def _next_plan(self, observation, choices, approved, *, admitted=False):
         p = self.personal.plan
         self.check_next_source(observation.checkout, self.native_base(self.c, current=True))
         from .discovery import classify_pulls
@@ -1284,7 +1303,7 @@ class PersonalTrack:
             contract = {**p['execution_semantics'], 'task_ms':choices.seconds * 1000}
         return plan_personal(observation, p["owner"], choices, approved=approved,
             ci_transport=self.c.ci_transport, clock=self.c.clock,_execution_contract=contract,
-            _admitted=self.c.recoverable() and approved is not None)
+            _admitted=admitted or (self.c.recoverable() and approved is not None))
 
     @staticmethod
     def _require_next_owner(parent):
@@ -1308,6 +1327,7 @@ class PersonalTrack:
         """Reobserve mutable selection after persistence, including on a cold replay."""
         view = retained["view"]
         require(not self.c.episode or view["schema_version"] == 2, "Legacy NEXT is observation-only")
+        self._check_setup_window(retained["setup"], admitted=True)
         capture = {} if self.c.episode else None
         current, observation, completed = self._next_status(product, transport, capture)
         self.next_binding(capture, view)
@@ -1325,7 +1345,8 @@ class PersonalTrack:
         if parent["local_owner"]:
             self._require_next_owner(parent)
             require(parent["checkpoint"] == view["parent_checkpoint"], "Previous window changed before release")
-            self._next_plan(observation, choices, retained["setup"])
+            # Durable NEXT consent admits this exact setup before a child marker exists.
+            self._next_plan(observation, choices, retained["setup"], admitted=not self.c.episode)
         else:
             require(parent["state"]["owner"] is None, "Previous owner is uncertain")
             require(self.native_base(self.c, current=True) == view["plan"]["checkout"]["head"],
@@ -1347,7 +1368,6 @@ class PersonalTrack:
                     "snapshot": retained["view"]["snapshot"], "completions": retained["view"]["completions"],
                     "recovery": "Reconnect to the original next directory/window; no new authority or budget."},
                     "approval": None, "setup_approval": None}
-            require(not self.c.episode or self.c.clock() < plan["window"]["expires_at"], "Historical NEXT window expired")
             parent, completed = self._check_retained(product, choices, retained, _report_transport)
             if parent["local_owner"] and typed(Identity, self.link["identity"]) in completed:
                 self.require_report(product, _report_transport)
@@ -1386,17 +1406,19 @@ class PersonalTrack:
         path = self.personal.state / "next-intent.json"
         with locked(self.root):
             retained = self.next_record()
-            if retained is None:
+            fresh = retained is None
+            if fresh:
                 proposal = self.next_preview(product, choices, approved=setup_approval, _report_transport=_report_transport)
-                require(proposal["approval"] == reviewed and proposal["setup_approval"] == setup_approval,
-                        "Next source, original, policy, completion or window changed")
-                retained = {"view": proposal["result"], "approval": reviewed, "setup": setup_approval}
-                immutable(path, retained)  # before releasing old ownership or claiming another Issue
+                retained = {"view": proposal["result"], "approval": proposal["approval"], "setup": proposal["setup_approval"]}
             choices = self._next_choices(choices, retained)
-            require(retained["approval"] == reviewed and retained["setup"] == setup_approval
-                    and retained["view"]["plan"]["effects"]["directory"] == str(choices.directory),
-                    "Resume only the original next intent; no replacement window")
+            require(retained["approval"] == reviewed and retained["setup"] == setup_approval,
+                    "Approve the exact next intent, source, scope and window")
             view = retained["view"]
+            if fresh:
+                # The last REPORT read can outlive a fresh legacy setup window.
+                current_budget().check()
+                self._check_setup_window(setup_approval, admitted=False)
+                immutable(path, retained)
             child, complete = self.successor(view)
             if complete:
                 return {"status": "NEXT_ALREADY_ENROLLED", "next_decision": "RECONNECT_ORIGINAL_SUCCESSOR",
@@ -1408,7 +1430,8 @@ class PersonalTrack:
             if parent["local_owner"]:
                 if typed(Identity, self.link["identity"]) in completed:
                     with invocation_lock(self.c.memory.control, memory=self.c.memory):
-                        self.require_report(product, _report_transport)
+                        report, witness = self.require_report(product, _report_transport)
+                        self._check_release_source(view["plan"])
                         from .enrollment import local_checkout
                         from .personal_enrollment import require_feature_destination
                         checkout = view["plan"]["checkout"]
@@ -1418,10 +1441,13 @@ class PersonalTrack:
                                 "Current NEXT checkout changed before release")
                         feature = view["plan"]["feature"]
                         require_feature_destination(root, Path(feature["workspace"]), feature["branch"])
-                        current_parent = self.c.memory.observation()
+                        current_parent = report.c.live() if self.c.episode else report.c.factual()
+                        report.require_unchanged(witness, current_parent)
                         require(self.next_record() == retained, "Original NEXT consent changed before release")
                         self._require_next_owner(current_parent)
                         require(current_parent["checkpoint"] == parent["checkpoint"], "Handoff changed")
+                        self._check_setup_window(setup_approval, admitted=True)
+                        current_budget().check()
                         self.c.memory.handoff()
                 else:
                     _, token = self.c.invocation("handoff")
@@ -1434,6 +1460,7 @@ class PersonalTrack:
                 # Handoff is a permitted canonical transition, not permission
                 # to reinterpret the historical reader or next intent.
                 self.next_binding(None, view)
+                self._check_setup_window(setup_approval, admitted=True)
             require(len(self.links()) < self.selection.maximum_tasks, "Finite admitted task count exhausted")
             self.archive.freeze(typed(Snapshot, view["snapshot"]), typed(Identity, view["original"]["identity"]))
             snapshot_reference = content(self.root / "observations", view["snapshot"])

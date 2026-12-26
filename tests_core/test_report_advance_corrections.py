@@ -135,6 +135,33 @@ class ReportAdvanceCorrections(unittest.TestCase):
             "action": report.report_key(), "requirement": None, "reservation": None, "observation": None,
             "before": data(self.issue), "after": None, "comment": None}
 
+    def test_next_setup_never_waives_explicit_episode_deadlines_or_revocation(self):
+        """Isolate the two UTC limits at the Track fence, without claiming an episode transfer."""
+        from adp.personal_storage import approval
+        track = object.__new__(PersonalTrack)
+        track.c = self.c
+        self.c.personal.root = self.c.personal
+        issued = self.now
+        def setup(seconds):
+            return approval({'schema_version': 3, 'window': {
+                'issued_at': issued, 'expires_at': issued + seconds, 'nonce': '1' * 32}})
+        for admitted in (False, True):
+            self.now = issued + 59
+            track._check_setup_window(setup(60), admitted=admitted)
+            self.now = issued + 60
+            with self.assertRaisesRegex(ADPError, 'approval window'):
+                track._check_setup_window(setup(60), admitted=admitted)
+            self.now = self.c.personal.plan['window']['expires_at']
+            with self.assertRaisesRegex(ADPError, 'Episode consent'):
+                track._check_setup_window(setup(900), admitted=admitted)
+        self.now = issued + 1
+        revoked = self.c.personal.state / 'accounting-recovery' / 'revoked'
+        revoked.mkdir(parents=True, mode=0o700)
+        self.write(revoked / (digest(self.c.personal.intent['approval']) + '.json'), {})
+        for admitted in (False, True):
+            with self.assertRaisesRegex(ADPError, 'Episode consent'):
+                track._check_setup_window(setup(60), admitted=admitted)
+
     def test_mixed_advance_without_track_still_owns_ordinary_execution_cleanup(self):
         """A NEXT stop point alone cannot exempt an ordinary RUN from cleanup."""
         choices = AdvanceSelection(operations=("RUN",), stop_after="NEXT")

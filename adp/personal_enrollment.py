@@ -282,7 +282,9 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
         original_next = read_private(Path(parent_link['directory']) / 'private' / 'next-intent.json')
         require(original_next['setup'] == approved and original_next['view']['plan'] == plan
                 and original_next['view']['original'] == original, 'Original admitted NEXT setup differs')
-        admitted = True
+        # Historical accounting transfers retain their explicit setup deadline,
+        # including across the fresh selection and marker write below.
+        admitted = original_next["view"]["schema_version"] == 1
     token_parts(approved, now, admitted=admitted)
     checkout = plan["checkout"]
     observation, owner = selection(Path(checkout["path"]), checkout["remote"],

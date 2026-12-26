@@ -185,15 +185,31 @@ settlement. An accepted Issue with a later disposition still needs that proof.
 On refusal follow the original REPORT recovery decision. NEXT never posts,
 reconciles or allocates another REPORT.
 
-Track resolves known window locations from existing identities. It checks
-current selection and setup before saving consent and again after the intent
-becomes durable. While the parent still owns the task, even manual recovery
-requires the same approvals, current eligibility and a live settlement check
-under the short parent lease. Preserve the intent and restore exact missing
-evidence. Advance only describes a retained transfer. After release, manual
-NEXT can finish only the original setup against its native base. Reconnect
-to a fully attached child without planning or releasing again. A separate
-RUN decision starts execution.
+Track resolves known window locations from existing identities. Fresh NEXT
+checks both approvals, the submitted choices (including the duration) and
+the applicable setup deadline after its final observation, before saving
+consent. A mismatch or expired legacy setup leaves no new intent. Review a
+fresh proposal immediately. An unchanged recoverable decision retains its
+existing lifetime. Explicit accounting episode deadlines still apply.
+
+A durable NEXT intent admits only the original setup, even before a child
+marker exists. To resume, use the same choices, both approvals and memory
+authorization. The original window, limits and accounting stay fixed across
+an interruption before or after release. Completing an admitted setup late
+does not extend an expired execution right. First RUN needs separate consent.
+
+Track rechecks current eligibility and the exact plan after persistence.
+For accepted work, the short parent lease covers live REPORT verification,
+then the selected Issue's native direct blockers and the exact default ref.
+These reads use the discovery port and the existing operation budget. The
+local REPORT witness, credential, owner, checkout and destination must still
+match before release. Remote reads and local release cannot be atomic. A
+change after an operand's last observation may first be detected by the
+post-release base check or by child setup. Before release, preserve the
+intent and owner on refusal. After release, leave the parent released.
+Restore the original facts and manually finish only the approved attachment.
+Advance only describes a retained transfer. Reconnect to a fully attached
+child without planning or releasing again.
 
 The ordinary next-preview and next CLI paths construct the existing bounded
 native and check readers explicitly. NEXT does not need Product construction:

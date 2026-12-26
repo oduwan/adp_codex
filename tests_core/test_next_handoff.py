@@ -41,6 +41,7 @@ class Handoff(LifecycleCLI):
         f = self.f
         # Include the entire Guard, execution journal, intervals, approvals and physical receipts.
         paths = [self.path, self.intent, f.c.path, *f.c.memory.control.glob('effect*json')]
+        paths.extend((f.personal.state / 'workers').glob('*.json'))
         for folder in ('links', 'admissions', 'accepted'):
             paths.extend((f.c.track.root / folder).glob('*.json'))
         return (f.c.memory.inspect(), {p: p.read_bytes() for p in paths if p.exists()},
@@ -57,6 +58,155 @@ class Handoff(LifecycleCLI):
         self.assertEqual(self.evidence(), before)
         self.assertTrue(before[0]['local_owner'])
         self.assertFalse(self.child.exists())
+
+    def settled_parent(self):
+        self.accepted()
+        f = self.f
+        self.path = f.personal.state / 'report.json'
+        self.intent = f.personal.state / 'next-intent.json'
+        self.child = f.c.track.next_directory(2)
+        f.synchronize(f.all_pulls[0]['merge_commit_sha'])
+        report = self.ok('report-preview', status='REPORT_PROPOSED')
+        request = f.http.request
+        def capture(method, path, body, **kwargs):
+            if method == 'POST' and path == f.prefix + '/issues/1/comments':
+                self.pending = f.c.path.read_bytes()
+            return request(method, path, body, **kwargs)
+        with patch.object(f.http, 'request', capture):
+            self.ok('report', '--reviewed', report['approval'], '--authorize-report', *self.effect, status='REPORTED')
+        self.assertIsNotNone(json.loads(self.pending)['coordination'])
+        self.reopen()
+        self.assertEqual((len(f.requests), len(f.all_comments)), (5, 1))
+        self.target = f.prefix + '/issues/comments/' + str(f.all_comments[0]['id'])
+
+    def finish_original(self, apply, before, original):
+        f = self.f
+        parent, files, workers, effects, comments = before
+        saved = json.loads(original)
+        self.assertEqual(saved['view']['parent_checkpoint'], parent['checkpoint'])
+        self.assertEqual(self.evidence(), (parent, {**files, self.intent: original}, workers, effects, comments))
+        self.assertFalse(self.child.exists())
+        self.reopen()
+        self.ok('next', *apply, status='NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
+        child = load_state(self.child)
+        self.assertEqual(child.admission_plan, saved['view']['plan'])
+        state = child.memory().inspect()
+        self.assertTrue(state['local_owner'])
+        self.assertEqual(state['state']['generation'], 1)
+        self.assertFalse(state['tasks'])
+        self.assertIsNone(state['state']['execution'].get('personal_grant'))
+        released = self.evidence()
+        self.assertIsNone(released[0]['state']['owner'])
+        self.assertEqual(released[0]['tasks'], parent['tasks'])
+        self.assertEqual(released[0]['state']['progress_guard'], parent['state']['progress_guard'])
+        self.assertEqual(released[2:], before[2:])
+        for path, content in files.items():
+            self.assertEqual(released[1][path], content)
+        self.assertEqual(self.intent.read_bytes(), original)
+        self.assertEqual(len(f.c.track.links()), 2)
+        self.assertEqual(len(list((f.c.track.root / 'admissions').glob('*.json'))), 2)
+        self.reopen()
+        readback = self.ok('next', *apply, status='NEXT_ALREADY_ENROLLED')
+        self.assertEqual(readback['controller']['next_step'], 'RECONNECT_ORIGINAL_SUCCESSOR')
+        self.assertEqual(child.memory().inspect(), state)
+        self.assertEqual(self.evidence(), released)
+
+    def test_final_report_read_cannot_release_over_a_new_blocker_or_base(self):
+        """Composed apply and manual replay retain the approved parent through final native drift."""
+        self.settled_parent()
+        f = self.f
+        p = self.ok('next-preview', *self.direct, status='NEXT_PROPOSED')
+        apply = (*self.direct, '--reviewed', p['approval'], '--setup-approved', p['setup_approval'],
+            '--authorize-memory-write')
+        approved = (*self.outer, '--next-reviewed', p['approval'], '--setup-approved', p['setup_approval'])
+        outer = self.ok('advance-preview', *approved, status='ADVANCE_PROPOSED')
+        advance = (*approved, '--reviewed', outer['approval'], '--authorize-execution')
+        before = self.evidence()
+        request = f.http.request
+        branch = f.prefix + '/branches/trunk'
+        direct = f.prefix + '/issues/2/dependencies/blocked_by?per_page=100&page=1'
+        native = f.transport.api.responses
+        base = native[branch].body['commit']['sha']
+        self.assertEqual(gv(f.a, 'rev-parse', 'HEAD'), base)
+        late = native[f.prefix + '/issues/3'].body
+        self.assertEqual(late['state'], 'open')
+        seen = []
+        def change(method, path, body, **kwargs):
+            result = request(method, path, body, **kwargs)
+            if method == 'GET' and path == self.target and self.intent.exists():
+                self.assertEqual(json.loads(result.body), f.all_comments[0])
+                self.assertEqual(f.c.memory.inspect(), before[0])
+                self.assertTrue(before[0]['local_owner'])
+                seen.append((self.intent.read_bytes(), len(f.transport.calls)))
+                if len(seen) == 1:
+                    native[direct].body.append(late)
+                else:
+                    tree = gv(f.store, 'rev-parse', base + '^{tree}')
+                    changed = gv(f.store, 'commit-tree', tree, '-p', base, '-m', 'Same tree, new default commit')
+                    self.assertNotEqual(changed, base)
+                    gv(f.store, 'update-ref', 'refs/heads/trunk', changed, base)
+                    native[branch].body['commit']['sha'] = changed
+            return result
+        with patch.object(f.http, 'request', change):
+            result, code = self.command('advance', *advance)
+        self.assertEqual(len(seen), 1)
+        original, offset = seen[0]
+        self.assertEqual((code, result['status'], result['blockers'][0]['code']), (4, 'BLOCKED', 'WORK_CONTRACT_CHANGED'))
+        self.assertEqual(f.transport.calls[offset:], [direct])
+        self.assertEqual(self.evidence(), (before[0], {**before[1], self.intent: original}, *before[2:]))
+        self.assertFalse(self.child.exists())
+        status, code = self.command('track-status')
+        self.assertEqual((code, status['status'], status['result']['next_issue']), (4, 'BLOCKED', None))
+        rows = {r['issue']: r for r in status['result']['issues']}
+        # Only 1 and 2 have registration witnesses. The new Issue 3 edge has no accepted identity.
+        self.assertEqual(rows[3]['completion'], 'NOT_ACCEPTED')
+        self.assertEqual((rows[2]['status'], rows[2]['native_blockers']), ('BLOCKED_DEPENDENCY', ['UNKNOWN']))
+        native[direct].body.pop()
+        self.reopen()
+        with patch.object(f.http, 'request', change):
+            self.refused('next', *apply, reason='NEXT_BASE_UNAVAILABLE')
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(seen[1][0], original)
+        self.assertEqual(f.transport.calls[seen[1][1]:], [direct, branch])
+        self.assertEqual(gv(f.a, 'rev-parse', 'HEAD'), base)
+        gv(f.store, 'update-ref', 'refs/heads/trunk', base, native[branch].body['commit']['sha'])
+        native[branch].body['commit']['sha'] = base
+
+        # The additional native reads cannot hide local proof or credential loss.
+        get = f.transport.get
+        for loss in ('receipt', 'credential', 'coordination'):
+            refreshed = []
+            def final_ref(method, path, body, **kwargs):
+                response = request(method, path, body, **kwargs)
+                if method == 'GET' and path == self.target:
+                    refreshed.append('report')
+                return response
+            def withdraw(path):
+                response = get(path)
+                if path == branch and refreshed:
+                    refreshed.append('base')
+                    if loss == 'receipt':
+                        self.path.rename(self.path.with_suffix('.held'))
+                    elif loss == 'coordination':
+                        f.c.path.write_bytes(self.pending)
+                    else:
+                        f.http.credential_binding = 'f' * 64
+                return response
+            with patch.object(f.http, 'request', final_ref), patch.object(f.transport, 'get', withdraw), \
+                    patch.object(f.http, 'credential_binding', f.http.credential_binding):
+                result, code = self.command('next', *apply)
+            self.assertEqual(refreshed, ['report', 'base'])
+            self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+            if loss == 'receipt':
+                self.assertEqual(result['blockers'][0]['code'], 'REPORT_RECEIPT_MISSING')
+                self.path.with_suffix('.held').rename(self.path)
+            elif loss == 'coordination':
+                f.c.path.write_bytes(before[1][f.c.path])
+            self.assertEqual(self.evidence(), (before[0], {**before[1], self.intent: original}, *before[2:]))
+            self.assertFalse(self.child.exists())
+        # Safe manual release cannot revive execution of the expired predecessor.
+        f.now = f.personal.plan['window']['expires_at'] + 1
+        self.finish_original(apply, before, original)
 
     def test_settlement_at_preview_cold_apply_and_original_release(self):
         """Neither COMPLETE nor a durable intent replaces the one original REPORT."""
@@ -281,3 +431,51 @@ class LegacyNextTests(Handoff, unittest.TestCase):
         receipt = f.c.track.complete(f.product, reviewed=preview['approval'], authorized=True, confirm_acceptance=True)
         f.transport.api.responses[f.prefix + '/branches/trunk'].body['commit'] = {'sha': receipt['merge']}
         self.reopen()
+
+    def test_only_durable_approved_setup_survives_the_legacy_window(self):
+        """Fresh mismatches and late expiry refuse without intent. Admitted setup alone can finish late."""
+        self.settled_parent()
+        f = self.f
+        before = self.evidence()
+        proposal = self.ok('next-preview', *self.direct, status='NEXT_PROPOSED')
+        for seconds in ('900', '2400'):
+            options = (*self.scope, '--seconds', seconds)
+            self.refused('next', *options, '--reviewed', proposal['approval'], '--setup-approved',
+                proposal['setup_approval'], '--authorize-memory-write')
+            self.ok('next-preview', *options, status='NEXT_PROPOSED')
+        options = (*self.scope, '--seconds', '60')
+        def prepare():
+            p = self.ok('next-preview', *options, status='NEXT_PROPOSED')
+            return p, (*options, '--reviewed', p['approval'], '--setup-approved', p['setup_approval'],
+                '--authorize-memory-write')
+        p, apply = prepare()
+        request = f.http.request
+        expires = p['result']['plan']['window']['expires_at']
+        def expire(method, path, body, **kwargs):
+            result = request(method, path, body, **kwargs)
+            if method == 'GET' and path == self.target:
+                self.assertFalse(self.intent.exists())
+                self.assertEqual(json.loads(result.body), f.all_comments[0])
+                f.now = expires
+            return result
+        with patch.object(f.http, 'request', expire):
+            self.refused('next', *apply)
+        self.assertEqual(f.now, expires)
+        self.assertEqual(self.evidence(), before)
+        p, apply = prepare()
+        immutable = track.immutable
+        def stop(path, row):
+            immutable(path, row)
+            if path == self.intent:
+                raise OSError('Interrupted after admitted setup')
+        with patch.object(track, 'immutable', stop):
+            result, code = self.command('next', *apply)
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+        original = self.intent.read_bytes()
+        f.now = p['result']['plan']['window']['expires_at'] + 1
+        self.assertLess(f.now, f.personal.plan['window']['expires_at'])
+        self.reopen()
+        retained = self.ok('next-preview', *options, status='NEXT_PROPOSED_RETAINED')
+        for key in ('approval', 'setup_approval'):
+            self.assertEqual(retained[key], p[key])
+        self.finish_original(apply, before, original)
