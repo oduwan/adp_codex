@@ -219,6 +219,7 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
 
     def test_completion_refuses_changed_merge_evidence_and_late_pr_drift(self):
         import json
+        from multiprocessing import get_context
         from adp.network_http import Response
         from adp.schema import encode
         from adp.personal_track import PersonalTrack
@@ -238,6 +239,29 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
 
         def complete():
             return track.complete(product, reviewed=original, authorized=True, confirm_acceptance=True)
+
+        for field in ('repository', 'pull', 'head', 'actor', 'merge'):
+            with self.subTest(changed_before_apply=field):
+                seen = []
+                def changed_before(method, route, body, *, seconds):
+                    result = request(method, route, body, seconds=seconds)
+                    if route != detail:
+                        return result
+                    seen.append(field)
+                    current = json.loads(result.body)
+                    if field == 'repository': current['head']['repo']['id'] += 1
+                    if field == 'pull': current['node_id'] += '-other'
+                    if field == 'head': current['head']['sha'] = 'e' * 40
+                    if field == 'actor': current['merged_by']['id'] += 1
+                    if field == 'merge': current['merge_commit_sha'] = alternate
+                    return Response(200, encode(current))
+
+                with patch.object(f.http, 'request', changed_before):
+                    reason = 'Exact completion evidence changed' if field in ('actor', 'merge') else 'original linked pull request'
+                    with self.assertRaisesRegex(ADPError, reason): complete()
+                self.assertIn(field, seen)
+                self.assertFalse(path.exists())
+                self.assertEqual((f.http.effects, f.c.workers.records(), f.all_comments), (effects, workers, []))
 
         before = ('tree', 'parents', 'base', 'method', 'absent')
         after = ('actor', 'merge', 'disposition')
@@ -281,14 +305,48 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
         marker = f.c.memory.control / 'network-stop-completion-fixture.json'
         with patch.object(PersonalTrack, '_completion_preview', inject_stop):
             try:
-                with self.assertRaises(ADPError): complete()
+                with self.assertRaisesRegex(ADPError, 'Unconfirmed network context'): complete()
             finally:
                 self.assertTrue(marker.exists())
                 marker.unlink()
         self.assertFalse(path.exists())
-        accepted = complete()
+        process_context = get_context('fork')
+        parent, child = process_context.Pipe(duplex=False)
+        def cold_apply():
+            self.reopen()
+            def export(coordinator, operation):
+                self.assertEqual(operation, 'TICKET_COMPLETE')
+                self.assertTrue(path.is_file())
+                return {'status': 'CONTROLLED_BACKUP'}
+            with patch('adp.backup.personal', side_effect=export) as export_once:
+                answer = f.c.track.accept_completion(f.product, reviewed=original,
+                    authorized=True, confirm_acceptance=True)
+                self.assertEqual(answer['status'], 'ACCEPTED_COMPLETION')
+                export_once.assert_called_once_with(f.c, 'TICKET_COMPLETE')
+                self.assertEqual((f.http.effects, f.c.workers.records(), f.all_comments), (effects, workers, []))
+            child.send(path.read_bytes())
+
+        actor = process_context.Process(target=cold_apply)
+        actor.start()
+        child.close()
+        try:
+            self.assertTrue(parent.poll(90), 'Cold process did not record the exact approved acceptance')
+            original_bytes = parent.recv()
+        finally:
+            parent.close()
+            actor.join(10)
+            if actor.is_alive():
+                actor.kill()
+                actor.join()
+        self.assertEqual(actor.exitcode, 0)
+        self.reopen()
+        with patch('adp.backup.personal') as export_again:
+            f.c.track.accept_completion(f.product, reviewed=original, authorized=True, confirm_acceptance=True)
+            export_again.assert_not_called()
+        accepted = f.c.track.accepted(identity)
         self.assertEqual(accepted['merge'], merge)
         self.assertEqual(accepted['ci']['status'], 'NOT_REQUIRED')
+        self.assertEqual(path.read_bytes(), original_bytes)
         self.assertEqual((f.http.effects, f.c.workers.records(), f.all_comments), (effects, workers, []))
 
     def test_composed_completion_retains_queue_and_one_receipt(self):

@@ -190,7 +190,9 @@ class BackupTests(unittest.TestCase):
             dispatch(args,None);export.assert_not_called()
         completion=self.root/'accepted.json';identity={'repository_id':self.m.repository_id,'issue_id':'issue-1','forge':'github'}
         def complete(*a,**kw):
-            completion.write_text('immutable existing completion receipt')
+            if not completion.exists():
+                completion.write_text('immutable existing completion receipt')
+                kw['_written'].append(True)
             return {'identity':identity,'source':'a'*40,'merge':'b'*40,'actor':1}
         track=SimpleNamespace(link={'identity':identity},completion_path=lambda i:completion,complete=complete)
         c.track=track

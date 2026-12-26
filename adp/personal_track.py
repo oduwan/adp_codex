@@ -741,6 +741,8 @@ class PersonalTrack:
         payload = proof["payload"]
         latest, review = product.completion_ci()
         row = product.record()
+        require(row["pull"] == result["pull"] and all(row["pull"][k] == v for k, v in payload["pull"].items()),
+                "Completion Product pull changed after merge verification")
         current = c.memory.observation()
         require(c.quiescent(_observed=current)
                 and settled_guards(self.personal, current["state"])
@@ -748,10 +750,12 @@ class PersonalTrack:
         item = product.pull(allow_merged=True)
         require(product.merged_pull_binding(item) == proof["pull"], "Current PR differs from the verified merge")
         view = {"repository": self.index["repository"], "identity": self.link["identity"],
-            "task": c.task_id, "generation": current["state"]["generation"], "owner": digest(current["state"]["owner"]),
+            "setup": self.personal.intent["approval"], "task": c.task_id,
+            "generation": current["state"]["generation"], "owner": digest(current["state"]["owner"]),
             "source": payload["revision"], "tree": payload["source_tree"],
             "merge": result["revision"], "actor": proof["pull"]["actor"], "pull": result["pull"],
-            "expected_base": payload["expected_base"], "method": payload["method"], "parents": proof["parents"],
+            "source_ref": payload["head_ref"], "base_ref": payload["base_ref"], "expected_base": payload["expected_base"],
+            "method": payload["method"], "parents": proof["parents"],
             "current_base": proof["current_base"], "policy": digest(proof["policy"]), "merge_pull": digest(proof["pull"]),
             "original": digest(self.originals[typed(Issue, self.personal.intent["original"]).identity]),
             "checkpoint": current["checkpoint"], "ci": product.validation_binding(_latest=latest), "review": row["review"],
@@ -767,19 +771,19 @@ class PersonalTrack:
             from .personal_publication import decision_token
             view["runtime_limits"] = product.service.limits.values()
             token = decision_token(view, binding, prefix='personal-completion3')
-        else:token = ("personal-completion2:" if c.episode else "personal-completion:") + digest(view)
+        else:
+            token = ("personal-completion2:" if c.episode else "personal-completion:") + digest({"view": view, "credential": binding})
         return ({"status": "COMPLETION_PROPOSED", "result": view, "approval": token},
                 {"payload": payload, "ci": latest, "product": row, "credential": binding})
 
     def accept_completion(self, product, **choices):
         """Actual separate acceptance; optional export follows mandatory success."""
-        from .discovery_types import Identity
-        existed = self.completion_path(typed(Identity, self.link["identity"])).exists()
-        result = self.complete(product, **choices)
+        written = []
+        result = self.complete(product, _written=written, **choices)
         report = {"status": "ACCEPTED_COMPLETION", "next_decision": "REVIEW_ORIGINAL_REPORT",
             "result": {"identity": result["identity"], "source": result["source"],
                 "merge": result["merge"], "actor": "github-user:" + str(result["actor"]), "evidence": digest(result)}}
-        if not existed:
+        if written:
             from .backup import personal as export
             backup = export(self.c, "TICKET_COMPLETE")
             if backup is not None:
@@ -788,7 +792,7 @@ class PersonalTrack:
 
     @network_operation("track.complete", service=lambda self, product, **k: product.service)
     @historical_operation
-    def complete(self, product, *, reviewed, authorized, confirm_acceptance, _lease=None):
+    def complete(self, product, *, reviewed, authorized, confirm_acceptance, _lease=None, _written=None):
         require(authorized is True and confirm_acceptance is True, "Separately confirm this original's actual project acceptance")
         identity = typed(Issue, self.personal.intent["original"]).identity
         with invocation_lock(self.c.memory.control, lease=_lease, memory=self.c.memory) as lease, \
@@ -828,16 +832,26 @@ class PersonalTrack:
                 current_source(product, source_operand, product=True)  # One acceptance handoff, inside the canonical lock.
                 product.service._check_stop()
                 require(digest(product.record()) == receipt["product"], "Completion Product evidence changed before recording")
-                require(digest(self.c.worker(view["review"])) == view["review_receipt"],
-                        "Completion review changed before recording")
+                current_ci, current_review = product.completion_ci()
+                require(current_ci == receipt["ci"] and digest(current_review) == view["review_receipt"],
+                        "Completion CI or review changed before recording")
                 if self.c.episode:
                     self.c.episode_fence()
+                else:
+                    self.c.live()
+                require(self.c.quiescent(_observed=subject) and not product.service.unconfirmed_contexts(),
+                        "Completion has unresolved process or transport evidence")
                 same_subject(subject, self.c.memory.observation())
                 accepted_at = self.c.clock()
                 require(self.personal.plan["window"]["issued_at"] <= accepted_at < view["expires_at"],
                         "Completion consent expired before recording acceptance")
+                from .runtime_limits import current_budget
+                if (budget := current_budget()) is not None:
+                    budget.check()
                 receipt["accepted_at"] = accepted_at
                 immutable(path, receipt)
+                if _written is not None:
+                    _written.append(True)
             return self.accepted(identity)
 
     @read_operation("track.status", transport=lambda self, **k: k.get("transport") or self.c.transport)

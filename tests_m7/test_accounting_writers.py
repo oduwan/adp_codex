@@ -83,7 +83,6 @@ class AccountingWriterTests(unittest.TestCase):
                 create_private(state)
                 track = PersonalTrack.__new__(PersonalTrack)
                 current = deepcopy(baseline)
-                current["checkpoint"] = current["local_head"]
                 clock = [100]
                 def records():
                     if change == "expiry":clock[0] = 190
@@ -96,7 +95,7 @@ class AccountingWriterTests(unittest.TestCase):
                 review = {"verdict": "PASS"}
                 c = SimpleNamespace(memory=memory, clock=lambda: clock[0], episode=False,
                     workers=SimpleNamespace(records=records), record=lambda: {"feature_administration": {"original": True}},
-                    task_clock_boundary=lambda *a, **k: nullcontext(), worker=lambda _: review)
+                    task_clock_boundary=lambda *a, **k: nullcontext(), live=lambda: current, quiescent=lambda **kw: True)
                 track.c = c
                 track.personal = SimpleNamespace(state=state,
                     intent={"original": {}, "approval": "setup"}, directory=state,
@@ -104,7 +103,7 @@ class AccountingWriterTests(unittest.TestCase):
                 track.originals = {original.identity: original}
                 path = state / "completion.json"
                 track.completion_path = lambda identity: path
-                view = {"checkpoint": current["local_head"], "source": "a" * 40, "tree": "b" * 40,
+                view = {"checkpoint": current["checkpoint"], "source": "a" * 40, "tree": "b" * 40,
                     "merge": "c" * 40, "actor": 1, "expires_at": 190, "review": "original", "review_receipt": digest(review)}
                 track.accepted = Mock(return_value={"accepted": True})
                 row = {"pull": {"id": 1, "number": 1, "repository_id": 17, "url": "https://example.invalid/pull/1"},
@@ -112,7 +111,9 @@ class AccountingWriterTests(unittest.TestCase):
                         "facts": {"base_ref": "trunk", "base_sha": "d" * 40}}}],
                     "gates": [{"status": "PASS"}]}
                 product = SimpleNamespace(record=lambda: row, target=SimpleNamespace(ref="refs/heads/work"),
-                    transport=SimpleNamespace(credential_binding="exact"), service=SimpleNamespace(_check_stop=lambda: None))
+                    transport=SimpleNamespace(credential_binding="exact"),
+                    service=SimpleNamespace(_check_stop=lambda: None, unconfirmed_contexts=lambda: ()),
+                    completion_ci=lambda: (row["gates"][0], review))
                 track._completion_preview = lambda p: ({"approval": "exact", "result": view},
                     {"product": row, "credential": "exact", "payload": {}, "ci": row["gates"][0]})
                 atomic(state / "prepared-track.json", encode({"packet": "original"}))

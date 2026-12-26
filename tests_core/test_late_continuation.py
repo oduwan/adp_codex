@@ -20,6 +20,8 @@ from adp.personal_product_review import ProductCoordinator
 from adp.personal_report import PersonalReport
 from adp.personal_runner import PersonalCoordinator
 from adp.personal_storage import load_state
+from adp.personal_track import PersonalTrack
+from adp.project_validation_types import EvidenceGate
 from adp.schema import key
 from personal_fixtures import NativePersonalReads
 from personal_ci_diagnostic import stage1_operations
@@ -168,6 +170,25 @@ class LateContinuationTests(AdvanceFixture):
             proposal = self.track.completion_preview(self.c.product)
             self.assertEqual(proposal['status'], 'COMPLETION_PROPOSED')
             self.assertFalse(path.exists())
+            if required and not composed:
+                gate = typed(EvidenceGate, self.c.product.record()['gates'][-1]['gate'])
+                ci_path = self.personal.state / 'product-checks' / (digest(gate.request) + '.json')
+                held = ci_path.with_suffix('.controlled-held')
+                reconstruct = PersonalTrack._completion_preview
+                def missing_at_write(track, product):
+                    verified = reconstruct(track, product)
+                    ci_path.rename(held)
+                    return verified
+                with patch.object(PersonalTrack, '_completion_preview', missing_at_write):
+                    try:
+                        with self.assertRaises((ADPError, OSError)):
+                            self.track.complete(self.c.product, reviewed=proposal['approval'], authorized=True,
+                                confirm_acceptance=True)
+                    finally:
+                        self.assertTrue(held.exists(), 'Reached the write after valid CI reconstruction')
+                        held.rename(ci_path)
+                self.assertFalse(path.exists())
+                self.assertEqual((self.usage(), self.http.effects, len(self.requests)), (usage, effects, requests))
             if composed:
                 self.assertEqual(waiting['result']['approval'], proposal['approval'])
                 confirmed = replace(completion, confirm_acceptance=True, completion_reviewed=proposal['approval'])
