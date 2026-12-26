@@ -232,6 +232,7 @@ class GitHubProductForge(GitHubForgeBackend):
         result = item.get("merge_commit_sha")
         try:
             sha(result)
+            require(payload["method"] in ("merge", "squash"), "Unsupported merge method")
             commit = self.service.request("GET", f"/repos/{self.repository}/git/commits/{result}")
             parents = [p["sha"] for p in commit["parents"]]
             require(commit["sha"] == result and commit["tree"]["sha"] == payload["source_tree"], "Merged source differs")

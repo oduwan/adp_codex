@@ -197,7 +197,13 @@ class ProductCoordinator(PersonalCoordinator):
             completion = self.track.completion_preview(PersonalProduct(self, transport=transport), _lease=_lease)
             require(choices.completion_reviewed == completion["approval"], "Actual accepted-completion proposal changed")
             view["completion"] = completion
-        return view, "personal-advance:" + digest({"view": view, "credential": binding}), binding
+        answer = view
+        if _consent is not None and "completion" in view:
+            # Track's material decision already binds the completion evidence.
+            # The displayed checkpoint and machine expiry are observations of
+            # this preparation, which can change when the answer is resumed.
+            answer = {**view, "completion": view["completion"]["approval"]}
+        return view, "personal-advance:" + digest({"view": answer, "credential": binding}), binding
 
     def _advance_next_proposal(self, choices, transport):
         """Accepted predecessor/current successor source, never new RUN consent."""
@@ -759,10 +765,9 @@ class ProductCoordinator(PersonalCoordinator):
             identity = typed(Issue, self.personal.intent["original"]).identity
             accepted = self.track.accepted(identity, transport=transport, runtime=self.runtime)
             if accepted is None:
-                completion = self.track.completion_preview(f,_lease=lease)
                 if not permitted("COMPLETE") or not choices.confirm_acceptance:
+                    completion = self.track.completion_preview(f, _lease=lease)
                     return stop("AWAITING_ACCEPTANCE", completion, next_decision="REVIEW_PROJECT_ACCEPTANCE")
-                require(completion["approval"] == choices.completion_reviewed, "Actual completion changed; new acceptance decision required")
                 result = self.track.accept_completion(f, reviewed=choices.completion_reviewed,
                     authorized=choices.authorize_memory, confirm_acceptance=choices.confirm_acceptance, _lease=lease)
                 reached_stage("COMPLETE", result)

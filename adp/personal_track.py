@@ -671,6 +671,7 @@ class PersonalTrack:
             observed = product.forge.observe(digest(receipt), "MERGE", receipt["merge_payload"], attempted=True)
             item = product.pull(allow_merged=True)
             require(observed.status == "PRESENT" and observed.revision == receipt["merge"]
+                    and item["merged"] and item["merge_commit_sha"] == receipt["merge"]
                     and item.get("merged_by", {}).get("id") == receipt["actor"], "Current exact merged result/actor changed")
         if _capture is not None:
             require(memory.inspect() == now, "Accepted prerequisite changed during qualification")
@@ -715,13 +716,15 @@ class PersonalTrack:
         c = product.c
         with invocation_lock(c.memory.control, lease=_lease, memory=c.memory) as lease, \
                 c.task_clock_boundary(lease,nested=_lease is not None):
-            if c.recoverable():c.quiescent()
-            c.prepare_task_clock()
-            return self._completion_preview(product)
+            proposal, _ = self._completion_preview(product)
+            return proposal
 
     def _completion_preview(self, product):
         from .personal_episode import settled_guards
         c = product.c
+        require(c is self.c, "Completion requires the selected Product and Track owner")
+        if c.recoverable():c.quiescent()
+        c.prepare_task_clock()
         capture = {} if c.episode else None
         # Completion has no publication consent to revive. Qualify the owned
         # checkout and selected native closure, not all future work again.
@@ -730,33 +733,43 @@ class PersonalTrack:
         product.original()
         require(read_private(self.personal.state / "prepared-track.json", optional=True) is not None,
                 "Accepted TicketPreparer packet is required")
-        result = product.status()
+        proof = {}
+        result = product.status(_completion=proof)
         require(result["status"] in ("MERGED_DELEGATED_VERIFIED", "MERGED_EXTERNALLY_VERIFIED"),
                 "Waiting/manual/unqualified merge cannot complete a dependency")
-        latest = product.completion_ci()
+        require(proof, "Exact verified merge evidence is required for completion")
+        payload = proof["payload"]
+        latest, review = product.completion_ci()
+        row = product.record()
         current = c.memory.observation()
         require(c.quiescent(_observed=current)
                 and settled_guards(self.personal, current["state"])
                 and not product.service.unconfirmed_contexts(), "Reconcile all original M1/M2/process/effect evidence")
         item = product.pull(allow_merged=True)
+        require(product.merged_pull_binding(item) == proof["pull"], "Current PR differs from the verified merge")
         view = {"repository": self.index["repository"], "identity": self.link["identity"],
-            "source": c.revision(), "tree": product.port._value("rev-parse", "HEAD^{tree}"),
-            "merge": result["revision"], "actor": item["merged_by"]["id"], "pull": result["pull"],
+            "task": c.task_id, "generation": current["state"]["generation"], "owner": digest(current["state"]["owner"]),
+            "source": payload["revision"], "tree": payload["source_tree"],
+            "merge": result["revision"], "actor": proof["pull"]["actor"], "pull": result["pull"],
+            "expected_base": payload["expected_base"], "method": payload["method"], "parents": proof["parents"],
+            "current_base": proof["current_base"], "policy": digest(proof["policy"]), "merge_pull": digest(proof["pull"]),
             "original": digest(self.originals[typed(Issue, self.personal.intent["original"]).identity]),
-            "checkpoint": current["checkpoint"], "ci": product.validation_binding(_latest=latest), "review": product.record()["review"],
+            "checkpoint": current["checkpoint"], "ci": product.validation_binding(_latest=latest), "review": row["review"],
+            "ci_receipt": digest(latest), "review_receipt": digest(review),
             "expires_at": self.personal.plan["window"]["expires_at"]}
         if capture is not None:
             from .personal_history import _reader_binding
             from .personal_episode import same_observation as same_subject
             same_subject(capture["subject"], current)
             view.update(_reader_binding(capture))
+        binding = product.transport.credential_binding
         if c.recoverable():
             from .personal_publication import decision_token
-            view.update(generation=current['state']['generation'],owner=digest(current['state']['owner']),
-                runtime_limits=product.service.limits.values())
-            token = decision_token(view,product.transport.credential_binding,prefix='personal-completion3')
+            view["runtime_limits"] = product.service.limits.values()
+            token = decision_token(view, binding, prefix='personal-completion3')
         else:token = ("personal-completion2:" if c.episode else "personal-completion:") + digest(view)
-        return {"status": "COMPLETION_PROPOSED", "result": view,"approval": token}
+        return ({"status": "COMPLETION_PROPOSED", "result": view, "approval": token},
+                {"payload": payload, "ci": latest, "product": row, "credential": binding})
 
     def accept_completion(self, product, **choices):
         """Actual separate acceptance; optional export follows mandatory success."""
@@ -783,25 +796,18 @@ class PersonalTrack:
             path = self.completion_path(identity)
             if path.exists():
                 return self.accepted(identity)
-            proposal = self.completion_preview(product,_lease=lease)
+            proposal, evidence = self._completion_preview(product)
             require(proposal["approval"] == reviewed, "Exact completion evidence changed")
-            view, row = proposal["result"], product.record()
+            view, row = proposal["result"], evidence["product"]
             subject = self.c.memory.observation()
             require(subject["checkpoint"] == view["checkpoint"], "Completion checkpoint advanced")
-            intent = next((i for i in reversed(row["intents"]) if i["view"]["operation"] == "MERGE"), None)
-            source = intent or product.pr_intent(row)
-            v = source["view"]
             from .personal_read_frame import current_source
             # Compare the freshly approved completion source, including after
             # correction/manual merge; retained PR consent is not reauthorized.
             source_operand = {"view": {"revision": view["source"], "source_tree": view["tree"],
                 "source_ref": "refs/heads/" + self.personal.plan["feature"]["branch"],
                 "administration": digest(self.c.record()["feature_administration"])},
-                "binding": product.transport.credential_binding}
-            payload = {"pull": {k: row["pull"][k] for k in PULL_IDENTITY_FIELDS},
-                "revision": view["source"], "head_ref": product.target.ref, "base_ref": v["facts"]["base_ref"],
-                "expected_base": v["facts"]["base_sha"], "source_tree": view["tree"],
-                "method": v["method"] if intent else "merge", "envelope": "HEAD_ATOMIC_BASE_OBSERVED"}
+                "binding": evidence["credential"]}
             files = {}
             for directory in ("evidence", "product-checks"):
                 for file in (self.personal.state / directory).glob("*.json"):
@@ -810,8 +816,8 @@ class PersonalTrack:
                 "setup": self.personal.intent["approval"], "checkpoint": view["checkpoint"], "accepted_at": None,
                 "original": data(self.originals[identity]), "packet": read_private(self.personal.state / "prepared-track.json")["packet"],
                 "source": view["source"], "tree": view["tree"], "merge": view["merge"], "actor": view["actor"], "pull": row["pull"],
-                "merge_payload": payload, "workers": {w["request"]["id"]: digest(w) for w in self.c.workers.records()},
-                "run": digest(self.c.record()), "product": digest(row), "ci": product.completion_ci(),
+                "merge_payload": evidence["payload"], "workers": {w["request"]["id"]: digest(w) for w in self.c.workers.records()},
+                "run": digest(self.c.record()), "product": digest(row), "ci": evidence["ci"],
                 "files": files, "acceptance": "OPERATOR_CONFIRMED_CURRENT_PROJECT_ACCEPTANCE"}
             if self.c.episode:
                 from .accounting_policy import entry
@@ -820,6 +826,10 @@ class PersonalTrack:
             from .personal_episode import same_observation as same_subject
             with locked(self.c.memory.control):
                 current_source(product, source_operand, product=True)  # One acceptance handoff, inside the canonical lock.
+                product.service._check_stop()
+                require(digest(product.record()) == receipt["product"], "Completion Product evidence changed before recording")
+                require(digest(self.c.worker(view["review"])) == view["review_receipt"],
+                        "Completion review changed before recording")
                 if self.c.episode:
                     self.c.episode_fence()
                 same_subject(subject, self.c.memory.observation())

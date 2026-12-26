@@ -3,13 +3,18 @@
 No live model/provider/pilot qualification is claimed by these fixtures.
 """
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
+from select import select
+import subprocess
+import sys
 import time
 import traceback
 import unittest
 from unittest.mock import patch
 
 from adp.cli import parser
+from adp.errors import ADPError
 from adp.personal_cli import run
 from adp.personal_product import PersonalProduct
 from adp.personal_report import PersonalReport
@@ -211,6 +216,193 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
         self.ok('complete','--reviewed',p['approval'],'--authorize-memory-write',
             '--confirm-project-acceptance',status='ACCEPTED_COMPLETION')
         self.reopen();self.assertIsNone(self.clock()['open']);self.assertEqual(f.c.workers.records(),workers)
+
+    def test_completion_refuses_changed_merge_evidence_and_late_pr_drift(self):
+        import json
+        from adp.network_http import Response
+        from adp.schema import encode
+        from adp.personal_track import PersonalTrack
+
+        self.reviewed(); merge = self.manual_merge(); f = self.f
+        track, product = f.c.track, f.product
+        identity = next(i for i, original in track.originals.items() if original.issue.number == 1)
+        path = track.completion_path(identity)
+        item = f.all_pulls[0]
+        detail = product.target.api + '/pulls/' + str(item['number'])
+        commit = product.target.api + '/git/commits/' + merge
+        request = f.http.request
+        original = track.completion_preview(product)['approval']
+        effects, workers = deepcopy(f.http.effects), deepcopy(f.c.workers.records())
+        alternate = gv(f.store, 'commit-tree', gv(f.store, 'rev-parse', merge + '^{tree}'),
+            '-p', item['base']['sha'], '-p', item['head']['sha'], '-m', 'Controlled distinct merge commit')
+
+        def complete():
+            return track.complete(product, reviewed=original, authorized=True, confirm_acceptance=True)
+
+        before = ('tree', 'parents', 'base', 'method', 'absent')
+        after = ('actor', 'merge', 'disposition')
+        for field in before + after:
+            with self.subTest(field=field):
+                seen = []
+                def changed(method, route, body, *, seconds):
+                    result = request(method, route, body, seconds=seconds)
+                    if route == commit:
+                        current = json.loads(result.body)
+                        if field in before:
+                            seen.append(field)
+                        if field == 'tree': current['tree']['sha'] = 'e' * 40
+                        if field == 'parents': current['parents'].reverse()
+                        if field == 'base': current['parents'][0]['sha'] = 'e' * 40
+                        if field == 'method': current['parents'].pop()
+                        if field == 'absent': return Response(404, b'{}')
+                        if field in before: return Response(200, encode(current))
+                        seen.append('merge_verified')
+                    if route == detail and seen and field in after:
+                        current = json.loads(result.body)
+                        seen.append(field)
+                        if field == 'actor': current['merged_by']['id'] += 1
+                        if field == 'merge': current['merge_commit_sha'] = alternate
+                        if field == 'disposition': current.update(merged=False, state='open')
+                        return Response(200, encode(current))
+                    return result
+
+                with patch.object(f.http, 'request', changed):
+                    with self.assertRaisesRegex(ADPError, 'External merge result/actor|verified merge|merged PR disposition'):
+                        complete()
+                self.assertIn(field, seen)
+                self.assertFalse(path.exists())
+                self.assertEqual((f.http.effects, f.c.workers.records(), f.all_comments), (effects, workers, []))
+
+        real_preview = PersonalTrack._completion_preview
+        def inject_stop(owner, selected):
+            result = real_preview(owner, selected)
+            marker.write_text('{}')
+            return result
+        marker = f.c.memory.control / 'network-stop-completion-fixture.json'
+        with patch.object(PersonalTrack, '_completion_preview', inject_stop):
+            try:
+                with self.assertRaises(ADPError): complete()
+            finally:
+                self.assertTrue(marker.exists())
+                marker.unlink()
+        self.assertFalse(path.exists())
+        accepted = complete()
+        self.assertEqual(accepted['merge'], merge)
+        self.assertEqual(accepted['ci']['status'], 'NOT_REQUIRED')
+        self.assertEqual((f.http.effects, f.c.workers.records(), f.all_comments), (effects, workers, []))
+
+    def test_composed_completion_retains_queue_and_one_receipt(self):
+        from adp.execution_memory import invocation_lock
+        from adp.personal_runner import AdvanceSelection
+        from adp.personal_track import PersonalTrack, immutable
+
+        self.reviewed(); self.manual_merge(); f = self.f
+        self.assertTrue(f.personal.grant['approval'].startswith('pc2.'))
+        self.assertTrue(f.c.recoverable())
+        track, product = f.c.track, f.product
+        identity = next(i for i, original in track.originals.items() if original.issue.number == 1)
+        path = track.completion_path(identity)
+        workers, effects = deepcopy(f.c.workers.records()), deepcopy(f.http.effects)
+        competitor = """
+import sys
+from pathlib import Path
+from adp.errors import Conflict
+from adp.execution_memory import invocation_lock
+
+print('ready', flush=True)
+for _ in sys.stdin:
+    try:
+        with invocation_lock(Path(sys.argv[1])):
+            print('acquired', flush=True)
+    except Conflict:
+        print('blocked', flush=True)
+"""
+        with subprocess.Popen([sys.executable, '-u', '-c', competitor, str(f.c.memory.control)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+            def receive():
+                self.assertTrue(select([child.stdout], [], [], 10)[0], 'Competitor did not answer')
+                return child.stdout.readline().strip()
+
+            def compete(expected):
+                child.stdin.write('probe\n'); child.stdin.flush()
+                self.assertEqual(receive(), expected)
+
+            try:
+                self.assertEqual(receive(), 'ready')
+                with invocation_lock(f.base) as foreign:
+                    with self.assertRaisesRegex(ADPError, 'exact Conductor invocation lock'):
+                        track.completion_preview(product, _lease=foreign)
+                with invocation_lock(f.c.memory.control) as released:
+                    pass
+                for invalid in (released, object()):
+                    with self.assertRaisesRegex(ADPError, 'exact Conductor invocation lock'):
+                        track.completion_preview(product, _lease=invalid)
+                compete('acquired')
+                selection = AdvanceSelection(('COMPLETE',), 'COMPLETE', authorize_memory=True)
+                preview = PersonalTrack._completion_preview
+                proposal_sites = []
+
+                def qualify(owner, selected):
+                    compete('blocked')
+                    result = preview(owner, selected)
+                    proposal_sites.append(result[0])
+                    return result
+
+                def advance(choices):
+                    question = f.c.advance_preview(choices, transport=f.http)
+                    return f.c.advance(choices, reviewed=question['approval'], authorized=True, transport=f.http)
+
+                with patch.object(PersonalTrack, '_completion_preview', qualify):
+                    cold = track.completion_preview(product)
+                    self.assertEqual(cold['result']['method'], 'merge')
+                    self.assertEqual(cold['result']['parents'], [cold['result']['expected_base'], cold['result']['source']])
+                    waiting = advance(selection)
+                    self.assertEqual(waiting['status'], 'AWAITING_ACCEPTANCE')
+                    self.assertEqual(waiting['result']['approval'], cold['approval'])
+                    self.assertFalse(path.exists())
+                    confirmed = replace(selection, confirm_acceptance=True, completion_reviewed=cold['approval'])
+                    question = f.c.advance_preview(confirmed, transport=f.http)
+                    f.now += 1
+                    def interrupt(destination, receipt):
+                        self.assertEqual(destination, path)
+                        compete('blocked')
+                        raise OSError('Interrupted at the immutable acceptance write')
+
+                    with patch('adp.personal_track.immutable', interrupt):
+                        with self.assertRaisesRegex(OSError, 'Interrupted at the immutable acceptance write'):
+                            f.c.advance(confirmed, reviewed=question['approval'], authorized=True, transport=f.http)
+                    self.assertFalse(path.exists())
+                    self.assertEqual(len(proposal_sites), 5)
+                    shown, reconstructed, recording = proposal_sites[-3:]
+                    self.assertEqual({p['approval'] for p in (shown, reconstructed, recording)}, {cold['approval']})
+                    self.assertEqual({k for k in shown['result'] if shown['result'][k] != reconstructed['result'][k]},
+                                     {'checkpoint'})
+                    self.assertNotEqual(recording['result']['expires_at'], shown['result']['expires_at'])
+                    compete('acquired')
+
+                    self.reopen()
+                    def committed(destination, receipt):
+                        self.assertEqual(destination, path)
+                        compete('blocked')
+                        immutable(destination, receipt)
+                        raise OSError('Interrupted after the immutable acceptance write')
+
+                    with patch('adp.personal_track.immutable', committed):
+                        with self.assertRaisesRegex(OSError, 'Interrupted after the immutable acceptance write'):
+                            advance(confirmed)
+                    restored = path.read_bytes()
+                    compete('acquired')
+                    self.reopen()
+                    clock = deepcopy(self.clock())
+                    replay = f.c.advance(confirmed, reviewed=question['approval'], authorized=True, transport=f.http)
+                    self.assertEqual(replay['status'], 'ACCEPTED_COMPLETION')
+                    self.assertEqual(self.clock(), clock)
+                    self.assertEqual(path.read_bytes(), restored)
+                    self.assertEqual(tuple(path.parent.glob('*.json')), (path,))
+                    self.assertEqual((f.c.workers.records(), f.http.effects, f.all_comments), (workers, effects, []))
+            finally:
+                child.stdin.close()
+                self.assertEqual(child.wait(timeout=10), 0)
 
     def test_manual_merge_cannot_waive_new_native_required_ci(self):
         self.reviewed();self.manual_merge();f=self.f;workers=deepcopy(f.c.workers.records())
