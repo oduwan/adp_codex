@@ -275,28 +275,21 @@ class LateContinuationTests(AdvanceFixture):
     def test_required_ci_composed_late_completion_and_report(self): self.late_positions(True, composed=True)
 
     def test_completion_binds_verified_absence_under_required_ci(self):
-        from urllib.parse import quote
-        from adp.discovery_github import Response
         from adp.personal_storage import approval, create_private, persist_intent
         from adp.schema import encode
         from adp.storage import atomic
-        from network_fixtures import gv
 
-        branch = self.choices.branch
-        gv(self.a, 'switch', '-c', branch)
-        suffix = quote(branch, safe='')
-        self.transport.api.responses[self.prefix + '/branches/' + suffix] = Response(200,
-            {'name': branch, 'protected': False})
-        self.transport.api.responses[self.prefix + '/rules/branches/' + suffix] = Response(200, [])
         enroll = self.enroll
         plan = self.plan
         def enroll_retained_absence(ci_transport=None):
             self.choices = replace(self.choices, checks=(), accept_native_job_records=False)
             prepared, original, docs = plan(ci_transport=ci_transport)
-            self.assertFalse(prepared['feature']['prepare'])
             self.assertTrue(all(rule['rules'] == 'OBSERVED' and not rule['required_check_contexts']
                 for rule in prepared['branch_rules']))
-            prepared['check_requirements'] = 'VERIFIED_ABSENT'
+            # Track requires fresh isolated features. A retained UNKNOWN plan
+            # can reach verified absence through its exact human interpretation
+            # and independent Product review of the observed empty policy.
+            prepared['check_requirements'] = 'UNKNOWN'
             token = approval(prepared)
             directory, marker = (Path(prepared['effects'][k]) for k in ('directory', 'marker'))
             create_private(marker.parent)
@@ -307,7 +300,8 @@ class LateContinuationTests(AdvanceFixture):
 
         with patch.object(self, 'enroll', enroll_retained_absence):
             choices = self.start((1,))
-        self.assertEqual(self.personal.plan['check_requirements'], 'VERIFIED_ABSENT')
+        self.assertEqual(self.personal.plan['check_requirements'], 'UNKNOWN')
+        choices = replace(choices, confirm_no_checks=True)
         self.assertEqual(self.advance(choices)['status'], 'PRODUCT_REVIEWED')
         self.all_pulls[0]['draft'] = False
         merged = self.advance(replace(choices, operations=('MERGE',), stop_after='MERGE',
@@ -319,7 +313,7 @@ class LateContinuationTests(AdvanceFixture):
         self.assertEqual(receipt['ci']['status'], 'NOT_REQUIRED')
         self.assertTrue(receipt['ci']['verified_absence'])
         self.assertFalse(receipt['ci']['qualified'])
-        self.assertEqual(receipt['ci']['interpretation'], 'VERIFIED_ABSENT')
+        self.assertEqual(receipt['ci']['interpretation'], 'EXACT_OPERATOR_INTERPRETATION_PENDING_INDEPENDENT_PRODUCT_REVIEW')
         self.assertEqual(receipt['ci']['revision'], receipt['source'])
         self.assertEqual([method for method, _, _ in self.http.effects], ['POST', 'PUT'])
         self.assertEqual(self.all_comments, [])
