@@ -35,7 +35,6 @@ class AdmissionFixture(TrackFixture):
                 row.update(state='closed', state_reason='completed')
         self.choices = replace(self.choices, issue=2, branch='work/issue-2', github_ci=False, seconds=3600,
             recoverable_execution=prospective)
-        enroll = self.enroll
         authority = Authority()
         fixture = self
         class Prerequisite:
@@ -49,26 +48,14 @@ class AdmissionFixture(TrackFixture):
                     specification='KNOWN', policy='KNOWN', completed=True,
                     observed_at=native.observed_at, expires_at=fixture.now + 3600)
                 return (authority.sign(snapshots, review),)
-        def enroll_with_prerequisite(*args, **kwargs):
-            enroll(*args, **kwargs)
-            self.c.readiness, self.c.readiness_authority = Prerequisite(), authority
-            # Fixed upstream track-attachment entry: initial standalone
-            # enrollment cannot qualify a native prerequisite before attachment.
-            # Use its actual native observation for registration only; subsequent
-            # Scope, preparation, current prerequisite and dispatch gates run.
-            fresh = self.c.fresh
-            def attachment(*args, **kwargs):
-                if self.c.track is not None: return fresh(*args, **kwargs)
-                self.c.live()
-                observation, _ = self.observe()
-                self.c.current_observation = observation
-                return observation
-            self.c.fresh = attachment
-        self.enroll = enroll_with_prerequisite
         self.enroll(NativePersonalReads(self))
+        self.c.readiness, self.c.readiness_authority = Prerequisite(), authority
         _, token = PersonalTrack.registration(self.c, (2, 3))
         self.track = PersonalTrack.register(self.c, (2, 3), reviewed=token, authorized=True)
-        del self.c.fresh
+        # Registration owns the independent prerequisite claim. Execution
+        # consumes that identity and hydrates only the selected Issue.
+        dependencies = tuple(r.identity for r in self.track.admitted_reviews() if r.completed)
+        self.assertEqual(dependencies, (next(i.identity for i in self.track.seed().issues if i.number == 1),))
         self.store = self.base / 'track-forge.git'
         self.store.mkdir()
         gv(self.store, 'init', '--bare', '--initial-branch=trunk')
@@ -86,6 +73,7 @@ class AdmissionFixture(TrackFixture):
         self.c.save(row)
         from adp.personal_track_preparation import prepare
         self.packet = prepare(self.track)
+        self.assertEqual(self.packet.dependencies, dependencies)
         return self.packet
 
 

@@ -1,0 +1,481 @@
+"""Public NEXT must still have proof and an eligible child when it releases M1."""
+from copy import deepcopy
+from dataclasses import replace
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from adp.cli import parser
+from adp.errors import ADPError
+from adp.execution_memory import invocation_lock
+from adp.personal_cli import run
+from adp.personal_product_review import ProductCoordinator
+from adp.personal_storage import load_state
+import adp.personal_track as track
+from test_personal_hotfix_lifecycle import LifecycleCLI
+from personal_track_fixtures import TrackFixture
+from network_fixtures import gv
+
+
+class LegacyTrack(TrackFixture):
+    def native_track(self):
+        self.choices = replace(self.choices, github_ci=False, checks=(),
+            accept_native_job_records=False, seconds=3600)
+        self.enroll_track(numbers=(1, 2))
+
+
+class Handoff(LifecycleCLI):
+    scope = ('--next-issue', '2', '--path', 'product', '--feature-branch', 'work/issue-2', '--no-github-ci')
+    direct = (*scope, '--seconds', '1800')
+    outer = ('--allow-operation', 'NEXT', '--stop-after', 'NEXT', '--authorize-memory-write',
+        *scope, '--next-seconds', '1800')
+
+    def command(self, verb, *extra):
+        f = self.f
+        args = parser().parse_args(['personal', verb, '--repo', str(f.a), '--remote', 'forge',
+            '--directory', str(f.personal.directory), *extra])
+        return run(args, transport=f.transport, runtime=f.runtime, clock=lambda: f.now, publication_transport=f.http)
+
+    def evidence(self):
+        f = self.f
+        # Include the entire Guard, execution journal, intervals, approvals and physical receipts.
+        paths = [self.path, self.intent, f.c.path, *f.c.memory.control.glob('effect*json')]
+        paths.extend((f.personal.state / 'workers').glob('*.json'))
+        for folder in ('links', 'admissions', 'accepted'):
+            paths.extend((f.c.track.root / folder).glob('*.json'))
+        return (f.c.memory.inspect(), {p: p.read_bytes() for p in paths if p.exists()},
+            len(f.requests), deepcopy(f.http.effects), deepcopy(f.all_comments))
+
+    def refused(self, verb, *args, reason=None):
+        before = self.evidence()
+        result, code = self.command(verb, *args)
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+        if reason:
+            self.assertEqual(result['blockers'][0]['code'], reason, result)
+        self.assertIsNone(result.get('approval'))
+        self.assertIsNone(result.get('setup_approval'))
+        self.assertEqual(self.evidence(), before)
+        self.assertTrue(before[0]['local_owner'])
+        self.assertFalse(self.child.exists())
+
+    def settled_parent(self):
+        self.accepted()
+        f = self.f
+        self.path = f.personal.state / 'report.json'
+        self.intent = f.personal.state / 'next-intent.json'
+        self.child = f.c.track.next_directory(2)
+        f.synchronize(f.all_pulls[0]['merge_commit_sha'])
+        report = self.ok('report-preview', status='REPORT_PROPOSED')
+        request = f.http.request
+        def capture(method, path, body, **kwargs):
+            if method == 'POST' and path == f.prefix + '/issues/1/comments':
+                self.pending = f.c.path.read_bytes()
+            return request(method, path, body, **kwargs)
+        with patch.object(f.http, 'request', capture):
+            self.ok('report', '--reviewed', report['approval'], '--authorize-report', *self.effect, status='REPORTED')
+        self.assertIsNotNone(json.loads(self.pending)['coordination'])
+        self.reopen()
+        self.assertEqual((len(f.requests), len(f.all_comments)), (5, 1))
+        self.target = f.prefix + '/issues/comments/' + str(f.all_comments[0]['id'])
+
+    def finish_original(self, apply, before, original):
+        f = self.f
+        parent, files, workers, effects, comments = before
+        saved = json.loads(original)
+        self.assertEqual(saved['view']['parent_checkpoint'], parent['checkpoint'])
+        self.assertEqual(self.evidence(), (parent, {**files, self.intent: original}, workers, effects, comments))
+        self.assertFalse(self.child.exists())
+        self.reopen()
+        self.ok('next', *apply, status='NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
+        child = load_state(self.child)
+        self.assertEqual(child.admission_plan, saved['view']['plan'])
+        state = child.memory().inspect()
+        self.assertTrue(state['local_owner'])
+        self.assertEqual(state['state']['generation'], 1)
+        self.assertFalse(state['tasks'])
+        self.assertIsNone(state['state']['execution'].get('personal_grant'))
+        released = self.evidence()
+        self.assertIsNone(released[0]['state']['owner'])
+        self.assertEqual(released[0]['tasks'], parent['tasks'])
+        self.assertEqual(released[0]['state']['progress_guard'], parent['state']['progress_guard'])
+        self.assertEqual(released[2:], before[2:])
+        for path, content in files.items():
+            self.assertEqual(released[1][path], content)
+        self.assertEqual(self.intent.read_bytes(), original)
+        self.assertEqual(len(f.c.track.links()), 2)
+        self.assertEqual(len(list((f.c.track.root / 'admissions').glob('*.json'))), 2)
+        self.reopen()
+        readback = self.ok('next', *apply, status='NEXT_ALREADY_ENROLLED')
+        self.assertEqual(readback['controller']['next_step'], 'RECONNECT_ORIGINAL_SUCCESSOR')
+        self.assertEqual(child.memory().inspect(), state)
+        self.assertEqual(self.evidence(), released)
+
+    def test_final_report_read_cannot_release_over_a_new_blocker_or_base(self):
+        """Composed apply and manual replay retain the approved parent through final native drift."""
+        self.settled_parent()
+        f = self.f
+        p = self.ok('next-preview', *self.direct, status='NEXT_PROPOSED')
+        apply = (*self.direct, '--reviewed', p['approval'], '--setup-approved', p['setup_approval'],
+            '--authorize-memory-write')
+        approved = (*self.outer, '--next-reviewed', p['approval'], '--setup-approved', p['setup_approval'])
+        outer = self.ok('advance-preview', *approved, status='ADVANCE_PROPOSED')
+        advance = (*approved, '--reviewed', outer['approval'], '--authorize-execution')
+        before = self.evidence()
+        request = f.http.request
+        branch = f.prefix + '/branches/trunk'
+        direct = f.prefix + '/issues/2/dependencies/blocked_by?per_page=100&page=1'
+        native = f.transport.api.responses
+        base = native[branch].body['commit']['sha']
+        self.assertEqual(gv(f.a, 'rev-parse', 'HEAD'), base)
+        late = native[f.prefix + '/issues/3'].body
+        self.assertEqual(late['state'], 'open')
+        seen = []
+        def change(method, path, body, **kwargs):
+            result = request(method, path, body, **kwargs)
+            if method == 'GET' and path == self.target and self.intent.exists():
+                self.assertEqual(json.loads(result.body), f.all_comments[0])
+                self.assertEqual(f.c.memory.inspect(), before[0])
+                self.assertTrue(before[0]['local_owner'])
+                seen.append((self.intent.read_bytes(), len(f.transport.calls)))
+                if len(seen) == 1:
+                    native[direct].body.append(late)
+                else:
+                    tree = gv(f.store, 'rev-parse', base + '^{tree}')
+                    changed = gv(f.store, 'commit-tree', tree, '-p', base, '-m', 'Same tree, new default commit')
+                    self.assertNotEqual(changed, base)
+                    gv(f.store, 'update-ref', 'refs/heads/trunk', changed, base)
+                    native[branch].body['commit']['sha'] = changed
+            return result
+        with patch.object(f.http, 'request', change):
+            result, code = self.command('advance', *advance)
+        self.assertEqual(len(seen), 1)
+        original, offset = seen[0]
+        self.assertEqual((code, result['status'], result['blockers'][0]['code']), (4, 'BLOCKED', 'WORK_CONTRACT_CHANGED'))
+        self.assertEqual(f.transport.calls[offset:], [direct])
+        self.assertEqual(self.evidence(), (before[0], {**before[1], self.intent: original}, *before[2:]))
+        self.assertFalse(self.child.exists())
+        status, code = self.command('track-status')
+        self.assertEqual((code, status['status'], status['result']['next_issue']), (4, 'BLOCKED', None))
+        rows = {r['issue']: r for r in status['result']['issues']}
+        # Only 1 and 2 have registration witnesses. The new Issue 3 edge has no accepted identity.
+        self.assertEqual(rows[3]['completion'], 'NOT_ACCEPTED')
+        self.assertEqual((rows[2]['status'], rows[2]['native_blockers']), ('BLOCKED_DEPENDENCY', ['UNKNOWN']))
+        native[direct].body.pop()
+        self.reopen()
+        with patch.object(f.http, 'request', change):
+            self.refused('next', *apply, reason='NEXT_BASE_UNAVAILABLE')
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(seen[1][0], original)
+        self.assertEqual(f.transport.calls[seen[1][1]:], [direct, branch])
+        self.assertEqual(gv(f.a, 'rev-parse', 'HEAD'), base)
+        gv(f.store, 'update-ref', 'refs/heads/trunk', base, native[branch].body['commit']['sha'])
+        native[branch].body['commit']['sha'] = base
+
+        # The additional native reads cannot hide local proof or credential loss.
+        get = f.transport.get
+        for loss in ('receipt', 'credential', 'coordination'):
+            refreshed = []
+            def final_ref(method, path, body, **kwargs):
+                response = request(method, path, body, **kwargs)
+                if method == 'GET' and path == self.target:
+                    refreshed.append('report')
+                return response
+            def withdraw(path):
+                response = get(path)
+                if path == branch and refreshed:
+                    refreshed.append('base')
+                    if loss == 'receipt':
+                        self.path.rename(self.path.with_suffix('.held'))
+                    elif loss == 'coordination':
+                        f.c.path.write_bytes(self.pending)
+                    else:
+                        f.http.credential_binding = 'f' * 64
+                return response
+            with patch.object(f.http, 'request', final_ref), patch.object(f.transport, 'get', withdraw), \
+                    patch.object(f.http, 'credential_binding', f.http.credential_binding):
+                result, code = self.command('next', *apply)
+            self.assertEqual(refreshed, ['report', 'base'])
+            self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+            if loss == 'receipt':
+                self.assertEqual(result['blockers'][0]['code'], 'REPORT_RECEIPT_MISSING')
+                self.path.with_suffix('.held').rename(self.path)
+            elif loss == 'coordination':
+                f.c.path.write_bytes(before[1][f.c.path])
+            self.assertEqual(self.evidence(), (before[0], {**before[1], self.intent: original}, *before[2:]))
+            self.assertFalse(self.child.exists())
+        # Safe manual release cannot revive execution of the expired predecessor.
+        f.now = f.personal.plan['window']['expires_at'] + 1
+        self.finish_original(apply, before, original)
+
+    def test_settlement_at_preview_cold_apply_and_original_release(self):
+        """Neither COMPLETE nor a durable intent replaces the one original REPORT."""
+        self.accepted()
+        f = self.f
+        self.path = f.personal.state / 'report.json'
+        self.intent = f.personal.state / 'next-intent.json'
+        self.child = f.c.track.next_directory(2)
+        f.synchronize(f.all_pulls[0]['merge_commit_sha'])
+        self.refused('next-preview', *self.direct, reason='ORIGINAL_REPORT_UNSETTLED')
+        self.refused('advance-preview', *self.outer, reason='ORIGINAL_REPORT_UNSETTLED')
+        self.assertFalse(self.intent.exists())
+        self.assertEqual(f.all_comments, [])
+
+        report = self.ok('report-preview', status='REPORT_PROPOSED')
+        write = ('--reviewed', report['approval'], '--authorize-report', *self.effect)
+        def pending(path, row):
+            track.immutable(path, row)
+            if path == self.path:
+                raise OSError('Interrupted before REPORT admission')
+        with patch('adp.personal_report.immutable', pending):
+            self.assertEqual(self.command('report', *write)[1], 4)
+        unadmitted, code = self.command('report-status')
+        self.assertEqual((code, unadmitted['status']), (4, 'REPORT_INTENT_UNADMITTED'))
+        self.refused('next-preview', *self.direct, reason='ORIGINAL_REPORT_UNSETTLED')
+        self.assertFalse(f.all_comments)
+        self.ok('report', *write, status='REPORTED')
+        self.reopen()
+        if f.c.recoverable():
+            # A different operation owns this live interval. NEXT cannot close it.
+            first = self.ok('advance-preview', *self.outer, status='ADVANCE_PROPOSED')
+            original = self.ok('next-preview', *self.direct, status='NEXT_PROPOSED')
+            f.c.open_task_clock()
+            self.refused('advance', *self.outer, '--reviewed', first['approval'], '--authorize-execution')
+            self.refused('next-preview', *self.direct)
+            f.c.close_task_clock()
+            self.refused('next', *self.direct, '--reviewed', original['approval'], '--setup-approved',
+                original['setup_approval'], '--authorize-memory-write')  # Stale checkpoint.
+        p = self.ok('next-preview', *self.direct, status='NEXT_PROPOSED')
+        apply = (*self.direct, '--reviewed', p['approval'], '--setup-approved', p['setup_approval'],
+            '--authorize-memory-write')
+        approved = (*self.outer, '--next-reviewed', p['approval'], '--setup-approved', p['setup_approval'])
+        outer = self.ok('advance-preview', *approved, status='ADVANCE_PROPOSED')
+        advance = (*approved, '--reviewed', outer['approval'], '--authorize-execution')
+        with patch.object(ProductCoordinator, 'status', side_effect=AssertionError('No old Worker status')):
+            self.refused('advance', *approved, '--reviewed', outer['approval'])  # Missing execution authorization.
+        before, files, workers, effects, comments = self.evidence()
+        held = self.path.with_suffix('.held')
+        self.path.rename(held)
+        self.reopen()
+        for verb, opts in (('next', apply), ('advance', advance)):
+            self.refused(verb, *opts, reason='REPORT_RECEIPT_MISSING')
+        held.rename(self.path)
+        with patch.dict(f.all_comments[0], body=f.all_comments[0]['body'] + ' edited'):
+            self.refused('next-preview', *self.direct, reason='REPORT_COMMENT_UNVERIFIED')
+            self.refused('next', *apply, reason='REPORT_COMMENT_UNVERIFIED')
+        self.assertFalse(self.intent.exists())
+
+        # Final setup and comment reads can each cross a proof change. Neither
+        # can authorize a fresh durable intent from mixed observations.
+        plan = track.plan_personal
+        def lose_proof(*args, **kw):
+            result = plan(*args, **kw)
+            self.path.rename(held)
+            return result
+        with patch.object(track, 'plan_personal', lose_proof):
+            result, code = self.command('next', *apply)
+        self.assertEqual((code, result['blockers'][0]['code']), (4, 'REPORT_RECEIPT_MISSING'))
+        held.rename(self.path)
+        request = f.http.request
+        def change_witness(method, path, body, **kw):
+            response = request(method, path, body, **kw)
+            if path.endswith('/issues/comments/500'):
+                row = json.loads(files[self.path])
+                row['comment']['updated_at'] = '2026-11-09T08:00:02Z'
+                self.path.write_text(json.dumps(row))
+            return response
+        with patch.object(f.http, 'request', change_witness):
+            result, code = self.command('next', *apply)
+        self.assertEqual((code, result['blockers'][0]['code']), (4, 'REPORT_OBSERVATION_INCOHERENT'))
+        self.path.write_bytes(files[self.path])
+        self.assertEqual(self.evidence(), (before, files, workers, effects, comments))
+
+        # Withhold the receipt at the durable-write boundary. A fresh call must
+        # refuse before handoff even if there is no intervening process crash.
+        immutable = track.immutable
+        def withdraw(path, row):
+            immutable(path, row)
+            if path == self.intent:
+                self.assertEqual(f.c.memory.inspect(), before)
+                self.path.rename(held)
+        with patch.object(track, 'immutable', withdraw):
+            result, code = self.command('next', *apply)
+        self.assertEqual((code, result['blockers'][0]['code']), (4, 'REPORT_RECEIPT_MISSING'), result)
+        original = self.intent.read_bytes()
+        self.assertEqual(f.c.memory.inspect(), before)
+        self.reopen()
+        with self.assertRaisesRegex(ADPError, 'Restore the exact'):
+            identity = next(i for i, o in f.c.track.originals.items() if o.issue.number == 1)
+            f.c.track.audit_accepted(identity, transport=f.http, runtime=f.runtime)
+        for verb, opts in (('next-preview', self.direct), ('next', apply), ('advance', advance)):
+            self.refused(verb, *opts, reason='REPORT_RECEIPT_MISSING')
+        held.rename(self.path)
+        with patch.dict(f.all_comments[0], body=f.all_comments[0]['body'] + ' edited'):
+            self.refused('next', *apply, reason='REPORT_COMMENT_UNVERIFIED')
+
+        # Original consent also binds the current work, setup and exclusive owner.
+        # A synchronized second clone of the same upstream has no claim on the
+        # enrolled directory, even when both refs have identical commit IDs.
+        gv(f.b, 'remote', 'add', 'forge', gv(f.a, 'remote', 'get-url', 'forge'))
+        gv(f.b, 'fetch', '--no-tags', str(f.store), 'trunk')
+        gv(f.b, 'merge', '--ff-only', 'FETCH_HEAD')
+        self.assertEqual(gv(f.b, 'rev-parse', 'HEAD'), gv(f.a, 'rev-parse', 'HEAD'))
+        with patch.object(f, 'a', f.b):
+            self.refused('next', *apply)
+        with invocation_lock(f.c.memory.control, memory=f.c.memory):
+            self.refused('next', *apply)
+        credential = f.c.memory.control / 'owner.json'
+        credential.rename(credential.with_suffix('.held'))
+        try:
+            foreign = self.evidence()
+            self.assertFalse(foreign[0]['local_owner'])
+            self.assertEqual(self.command('next', *apply)[1], 4)
+            self.assertEqual(self.evidence(), foreign)
+        finally:
+            credential.with_suffix('.held').rename(credential)
+        inbox = f.c.memory.inbox / ('a' * 64 + '.json')
+        inbox.write_text('{}')
+        try:
+            self.refused('next', *apply)
+        finally:
+            inbox.unlink()
+        gv(f.a, 'branch', 'work/issue-2')
+        self.refused('next', *apply)
+        gv(f.a, 'branch', '-d', 'work/issue-2')
+        issue = f.transport.api.responses[f.prefix + '/issues/2'].body
+        with patch.dict(issue, body=issue['body'] + ' New obligation.'):
+            self.refused('next', *apply)
+        with patch.dict(issue, state='closed', state_reason='completed'):
+            self.refused('next', *apply)
+        blockers = f.transport.api.responses[f.prefix + '/issues/2/dependencies/blocked_by?per_page=100&page=1'].body
+        blockers.append(f.transport.api.responses[f.prefix + '/issues/3'].body)
+        try:
+            self.refused('next', *apply)
+        finally:
+            blockers.pop()
+        workspace = Path(p['result']['plan']['feature']['workspace'])
+        def occupy(method, path, body, **kw):
+            result = request(method, path, body, **kw)
+            if path.endswith('/issues/comments/500'):
+                workspace.mkdir()
+            return result
+        with patch.object(f.http, 'request', occupy):
+            self.refused('next', *apply)
+        self.assertTrue(workspace.is_dir())
+        workspace.rmdir()
+        permissions = f.transport.api.responses[f.prefix].body['permissions']
+        with patch.dict(permissions, push=False):
+            self.refused('next', *apply)
+        with patch.object(f.http, 'credential_binding', 'f' * 64):
+            self.refused('next', *apply)
+        self.reopen()
+        with patch.object(f.runtime, 'observe', side_effect=AssertionError('No predecessor requalification')):
+            self.refused('advance', *self.outer, '--next-reviewed', p['approval'],
+                '--reviewed', outer['approval'], '--authorize-execution')
+        retained, code = self.command('advance', *advance)
+        self.assertEqual((code, retained['status']), (4, 'NEXT_PROPOSED_RETAINED'), retained)
+        self.assertEqual((retained['approval'], retained['setup_approval']), (p['approval'], p['setup_approval']))
+        self.assertEqual(retained['controller']['next_step'], 'REVIEW_SUCCESSOR_SCOPE')
+        self.assertEqual(self.evidence(), (before, {**files, self.intent: original}, workers, effects, comments))
+
+        # A changed native ref after the single release cannot start a child.
+        native = track.PersonalTrack.native_base
+        def drift(c, **kw):
+            sha = native(c, **kw)
+            return sha if c.memory.observation()['local_owner'] else '0' * 40
+        with patch.object(track.PersonalTrack, 'native_base', staticmethod(drift)):
+            result, code = self.command('next', *apply)
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+        released = f.c.memory.inspect()
+        self.assertIsNone(released['state']['owner'])
+        self.assertFalse(self.child.exists())
+        self.reopen()
+        with patch.object(track.PersonalTrack, 'native_base', wraps=native) as bases:
+            self.ok('next', *apply, status='NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
+        self.assertEqual(bases.call_count, 1)  # Already released. One fresh ref check covers attachment.
+        child = load_state(self.child).memory().inspect()
+        self.assertTrue(child['local_owner'])
+        self.assertEqual(child['state']['generation'], 1)
+        self.assertFalse(child['tasks'])
+        self.assertIsNone(child['state']['execution'].get('personal_grant'))
+        self.assertEqual(released['state']['progress_guard'], before['state']['progress_guard'])
+        self.assertEqual(released['tasks'], before['tasks'])
+        with patch.object(track.PersonalTrack, 'current', side_effect=AssertionError('No attached replanning')):
+            self.ok('next-preview', *self.direct, status='NEXT_ALREADY_ENROLLED')
+            self.ok('next', *apply, status='NEXT_ALREADY_ENROLLED')
+            self.ok('advance', *advance, status='NEXT_ALREADY_ENROLLED')
+        self.assertEqual(load_state(self.child).memory().inspect(), child)
+        self.assertEqual(f.c.memory.inspect(), released)
+        self.assertEqual(self.intent.read_bytes(), original)
+        self.assertEqual(self.path.read_bytes(), files[self.path])
+        self.assertEqual(len(f.c.track.links()), 2)
+        self.assertEqual((len(f.requests), f.http.effects, f.all_comments), (workers, effects, comments))
+        self.assertEqual(len(comments), 1)
+
+
+class RecoverableNextTests(Handoff, unittest.TestCase):
+    pass
+
+
+class LegacyNextTests(Handoff, unittest.TestCase):
+    fixture_type = LegacyTrack
+
+    def accepted(self):
+        f = self.f
+        f.create_pr()
+        self.assertEqual(f.execute_product('CI')['status'], 'NOT_REQUIRED')
+        self.assertEqual(f.execute_product('REVIEW')['status'], 'PRODUCT_REVIEWED')
+        f.all_pulls[0]['draft'] = False
+        f.merge_product(f.product.proposed('MERGE', method='merge', delegate=True))
+        preview = f.c.track.completion_preview(f.product)
+        receipt = f.c.track.complete(f.product, reviewed=preview['approval'], authorized=True, confirm_acceptance=True)
+        f.transport.api.responses[f.prefix + '/branches/trunk'].body['commit'] = {'sha': receipt['merge']}
+        self.reopen()
+
+    def test_only_durable_approved_setup_survives_the_legacy_window(self):
+        """Fresh mismatches and late expiry refuse without intent. Admitted setup alone can finish late."""
+        self.settled_parent()
+        f = self.f
+        before = self.evidence()
+        proposal = self.ok('next-preview', *self.direct, status='NEXT_PROPOSED')
+        for seconds in ('900', '2400'):
+            options = (*self.scope, '--seconds', seconds)
+            self.refused('next', *options, '--reviewed', proposal['approval'], '--setup-approved',
+                proposal['setup_approval'], '--authorize-memory-write')
+            self.ok('next-preview', *options, status='NEXT_PROPOSED')
+        options = (*self.scope, '--seconds', '60')
+        def prepare():
+            p = self.ok('next-preview', *options, status='NEXT_PROPOSED')
+            return p, (*options, '--reviewed', p['approval'], '--setup-approved', p['setup_approval'],
+                '--authorize-memory-write')
+        p, apply = prepare()
+        request = f.http.request
+        expires = p['result']['plan']['window']['expires_at']
+        def expire(method, path, body, **kwargs):
+            result = request(method, path, body, **kwargs)
+            if method == 'GET' and path == self.target:
+                self.assertFalse(self.intent.exists())
+                self.assertEqual(json.loads(result.body), f.all_comments[0])
+                f.now = expires
+            return result
+        with patch.object(f.http, 'request', expire):
+            self.refused('next', *apply)
+        self.assertEqual(f.now, expires)
+        self.assertEqual(self.evidence(), before)
+        p, apply = prepare()
+        immutable = track.immutable
+        def stop(path, row):
+            immutable(path, row)
+            if path == self.intent:
+                raise OSError('Interrupted after admitted setup')
+        with patch.object(track, 'immutable', stop):
+            result, code = self.command('next', *apply)
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+        original = self.intent.read_bytes()
+        f.now = p['result']['plan']['window']['expires_at'] + 1
+        self.assertLess(f.now, f.personal.plan['window']['expires_at'])
+        self.reopen()
+        retained = self.ok('next-preview', *options, status='NEXT_PROPOSED_RETAINED')
+        for key in ('approval', 'setup_approval'):
+            self.assertEqual(retained[key], p[key])
+        self.finish_original(apply, before, original)

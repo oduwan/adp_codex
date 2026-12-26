@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from .discovery_github import API, GitHubDiscoveryAdapter
+from .discovery_github import API, GitHubDiscoveryAdapter, _target
 from .discovery_schema import NAME
 from .schema import require, string
 
@@ -15,6 +15,22 @@ class PersonalGitHubDiscoveryAdapter(GitHubDiscoveryAdapter):
     Unknown fields and user content remain bound. Historical/default receipts
     are deliberately not migrated to this personal observation contract.
     """
+
+    def direct_blockers(self, number):
+        """Refresh only native edge identities, with the usual complete page checks."""
+        self._halt, self._requests, self._coverage_items = False, 0, []
+        self._now = self.clock()
+        path = f"/repos/{self.name}/issues/{number}/dependencies/blocked_by"
+        causes = {}
+        rows = self._pages(path, "blocked_by", page_causes=causes)
+        if causes:
+            from .errors import ADPError
+            error = ADPError("Current direct blockers are unavailable")
+            error.causal = causes[self._coverage_items[-1]]
+            raise error
+        require(not self._halt and self._coverage_items[-1].status == "COMPLETE",
+                "Current direct blockers are unavailable")
+        return frozenset(_target(row) for row in rows)
 
     def _repository(self, value, *, selected):
         if type(value) is not dict or "temp_clone_token" not in value:

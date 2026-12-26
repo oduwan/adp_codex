@@ -138,7 +138,7 @@ class TrackFixture(ProductFixture):
         self.track = PersonalTrack.register(self.c, numbers, reviewed=token, authorized=True, selector=selector)
         identity = next(i for i, o in self.track.originals.items() if o.issue.number == 1)
         self.runtime_by_identity[identity] = self.runtime
-        patch.object(CodexExecRuntime, "observe", lambda runtime, identity: self.observed.get(identity,
+        patch.object(CodexExecRuntime, "observe", lambda runtime, identity, *, _capture=None: self.observed.get(identity,
             RuntimeObservation(identity, runtime.host, RuntimeStatus.NOT_STARTED, None, None, "runtime:not-started", 0))).start()
         self.store = self.base / "track-forge.git"
         self.store.mkdir()
@@ -244,6 +244,16 @@ class TrackFixture(ProductFixture):
             raise
         preview = self.c.track.completion_preview(self.product)
         return self.c.track.complete(self.product, reviewed=preview["approval"], authorized=True, confirm_acceptance=True)
+
+    def settle_report(self):
+        """Pass the separate REPORT boundary with one original native comment."""
+        from adp.personal_report import PersonalReport
+        report = PersonalReport(self.c, transport=self.http)
+        self.http.authorize_write = report.write_authorized
+        preview = report.report_preview()
+        result = report.report(reviewed=preview["approval"], authorized=True, authorize_memory=True,
+            assume_quiescence=True, confirm_rules=True)
+        self.assertEqual(result["status"], "REPORTED", result)
 
     def synchronize(self, merge):
         # Fixture preparation by the project owner; ADP itself does NOT fetch.

@@ -1,5 +1,5 @@
 """Actual accepted/settled NEXT; only Worker and remote responses are synthetic."""
-from contextlib import nullcontext
+import subprocess
 from copy import deepcopy
 from dataclasses import replace
 import hashlib
@@ -154,6 +154,23 @@ class NextTests(AdvanceFixture):
         self.assertEqual(self.http.effects, effects)
         self.assertFalse((self.personal.state / 'next-intent.json').exists())
 
+    def test_wrong_repository_is_a_stopped_rejection_without_handoff(self):
+        """A modeled 404 must refuse this source without creating an uncertain stop."""
+        receipt, selected = self.predecessor()
+        self.synchronize(receipt['merge'])
+        before, workers, effects = self.c.memory.inspect(), len(self.requests), deepcopy(self.http.effects)
+        request = self.http.request
+        def wrong_repository(method, path, body, **kwargs):
+            if method == 'GET' and path == '/repos/other/wrong':
+                return Response(404, b'{}')
+            return request(method, path, body, **kwargs)
+        gv(self.a, 'remote', 'set-url', 'forge', 'https://github.com/other/wrong.git')
+        with patch.object(self.http, 'request', wrong_repository):
+            with self.assertRaisesRegex(ADPError, 'Authenticate the owning account'):
+                self.c.advance_preview(selected, transport=self.http)
+        self.assertFalse(list(self.c.memory.control.glob('network-stop-*.json')))
+        self.unchanged(before, workers, effects)
+
     @stage1_operations
     def test_actual_settled_predecessor_next_proposal_exact_approvals_and_owner_transition(self):
         receipt, selected = self.predecessor(interrupt_report=True)
@@ -166,47 +183,50 @@ class NextTests(AdvanceFixture):
         with self.assertRaisesRegex(ADPError, 'Synchronize'):
             self.c.advance_preview(selected, transport=self.http)
         self.unchanged(before, workers, effects)
-        self.synchronize(receipt['merge'])  # Explicit separate project owner; never engine fetch/reset.
+        feature = gv(self.personal.feature, 'rev-parse', 'HEAD')
+        self.synchronize(receipt['merge'])  # Explicit project owner fast-forward.
+        self.assertEqual(gv(self.a, 'rev-parse', 'HEAD'), receipt['merge'])
+        self.assertEqual(gv(self.a, 'symbolic-ref', 'HEAD'), 'refs/heads/trunk')
+        self.assertFalse(gv(self.a, 'status', '--porcelain', '--untracked-files=all'))
+        self.assertEqual(gv(self.personal.feature, 'rev-parse', 'HEAD'), feature)
         with self.assertRaisesRegex(ADPError, 'Original checkout or committed governance changed'):
             self.c.invocation()
         self.unchanged(before, workers, effects)
         root = Path(self.personal.plan['checkout']['path'])
-        remote = self.personal.plan['checkout']['remote']
-        endpoint = gv(root, 'remote', 'get-url', remote)
-        request = self.http.request
-
-        def wrong_repository(method, path, body, **kwargs):
-            if method == 'GET' and path == '/repos/other/wrong':
-                return Response(404, b'{}')
-            return request(method, path, body, **kwargs)
-
-        for kind in ('stale', 'wrong_ref', 'dirty', 'wrong_repository'):
-            if kind == 'stale':
-                gv(root, 'read-tree', '--reset', '-u', self.personal.plan['checkout']['head'])
-                gv(root, 'update-ref', 'refs/heads/trunk', self.personal.plan['checkout']['head'])
+        # A same-tree sibling is still a divergent commit. Even explicit
+        # project synchronization must refuse to replace this checkout.
+        base = self.personal.plan['checkout']['head']
+        tree = gv(root, 'rev-parse', receipt['merge'] + '^{tree}')
+        sibling = gv(root, 'commit-tree', tree, '-p', base, '-m', 'Different native history')
+        for kind in ('stale', 'wrong_ref', 'dirty', 'divergent'):
+            if kind in ('stale', 'divergent'):
+                head = base if kind == 'stale' else sibling
+                gv(root, 'read-tree', '--reset', '-u', head)
+                gv(root, 'update-ref', 'refs/heads/trunk', head)
                 self.assertFalse(gv(root, 'status', '--porcelain', '--untracked-files=all'))
-            elif kind == 'wrong_ref': gv(root, 'checkout', '-b', 'fixture-wrong-next-ref')
-            elif kind == 'dirty': (root / 'fixture-untracked-next').write_text('must refuse\n')
-            else: gv(root, 'remote', 'set-url', remote, 'https://github.com/other/wrong.git')
+                if kind == 'divergent':
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        gv(root, 'merge', '--ff-only', receipt['merge'])
+                    self.assertEqual(gv(root, 'rev-parse', 'HEAD'), sibling)
+            elif kind == 'wrong_ref':
+                gv(root, 'checkout', '-b', 'fixture-wrong-next-ref')
+            else:
+                (root / 'fixture-untracked-next').write_text('must refuse\n')
             try:
-                # The wrong repository returns a stopped native rejection.
-                # An unmodeled transport crash would fence later controls.
-                transport = patch.object(self.http, 'request', wrong_repository) if kind == 'wrong_repository' else nullcontext()
-                with transport, self.assertRaises(ADPError) as error:
+                with self.assertRaisesRegex(ADPError, 'clean current native default/base source'):
                     self.c.advance_preview(selected, transport=self.http)
-                if kind == 'wrong_repository':
-                    self.assertIn('Authenticate the owning account', str(error.exception))
-                    self.assertFalse(list(self.c.memory.control.glob('network-stop-*.json')))
-                print('ACTUAL_F3_REFUSAL', json.dumps({'case': kind, 'predicate': str(error.exception)}, sort_keys=True), flush=True)
                 self.unchanged(before, workers, effects)
             finally:
-                if kind == 'stale':
+                if kind in ('stale', 'divergent'):
                     gv(root, 'read-tree', '--reset', '-u', receipt['merge'])
                     gv(root, 'update-ref', 'refs/heads/trunk', receipt['merge'])
-                elif kind == 'wrong_ref': gv(root, 'checkout', 'trunk')
-                elif kind == 'dirty': (root / 'fixture-untracked-next').unlink()
-                else: gv(root, 'remote', 'set-url', remote, endpoint)
+                elif kind == 'wrong_ref':
+                    gv(root, 'checkout', 'trunk')
+                else:
+                    (root / 'fixture-untracked-next').unlink()
+        ports = self.c.product, self.c.transport, self.c.ci_transport, self.c.authority, self.c.guard
         first = self.c.advance_preview(selected, transport=self.http)
+        self.assertEqual((self.c.product, self.c.transport, self.c.ci_transport, self.c.authority, self.c.guard), ports)
         self.assertEqual(first['status'], 'ADVANCE_PROPOSED')
         self.assertEqual(first['result']['subject'], 'NEXT')
         self.assertEqual(first['result']['invocation']['operation'], 'handoff')
@@ -223,6 +243,7 @@ class NextTests(AdvanceFixture):
         with self.assertRaisesRegex(ADPError, 'changed under the original invocation lease'):
             self.c.advance(altered, reviewed=first['approval'], authorized=True, transport=self.http)
         self.unchanged(before, workers, effects)
+        self.assertEqual((self.c.product, self.c.transport, self.c.ci_transport, self.c.authority, self.c.guard), ports)
         proposal = self.c.advance(selected, reviewed=first['approval'], authorized=True, transport=self.http)
         self.assertEqual(proposal['status'], 'NEXT_PROPOSED', proposal)
         self.unchanged(before, workers, effects)

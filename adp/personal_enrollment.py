@@ -92,6 +92,13 @@ def marker(checkout, repository_id, issue_id):
     return common / "adp-personal" / (digest({"repository": repository_id, "issue": issue_id}) + ".json")
 
 
+def require_feature_destination(root, feature, selected_branch):
+    """Check mutable destination occupancy at planning and before release."""
+    require(not feature.exists(), "Do not adopt or overwrite an existing feature destination")
+    known = value(root, "for-each-ref", "--format=%(refname)", "refs/heads/" + selected_branch)
+    require(not known, "The proposed feature branch already exists; select it explicitly or choose another")
+
+
 def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None,
                   ci_transport=None, clock=None, _execution_contract=None, _admitted=False):
     read_clock = clock or (lambda: int(time.time()))
@@ -155,9 +162,7 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
             "Keep feature and private/engine roots separate")
     if prepare_feature:
         require(all(disjoint(feature, candidate) for candidate in roots), "Use an isolated feature workspace")
-        require(not feature.exists(), "Do not adopt or overwrite an existing feature destination")
-        known = value(root, "for-each-ref", "--format=%(refname)", "refs/heads/" + selected_branch)
-        require(not known, "The proposed feature branch already exists; select it explicitly or choose another")
+        require_feature_destination(root, feature, selected_branch)
     else:
         require(feature == root, "Existing feature selection cannot redirect the workspace")
     admitted = False
@@ -277,7 +282,9 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
         original_next = read_private(Path(parent_link['directory']) / 'private' / 'next-intent.json')
         require(original_next['setup'] == approved and original_next['view']['plan'] == plan
                 and original_next['view']['original'] == original, 'Original admitted NEXT setup differs')
-        admitted = True
+        # Historical accounting transfers retain their explicit setup deadline,
+        # including across the fresh selection and marker write below.
+        admitted = original_next["view"]["schema_version"] == 1
     token_parts(approved, now, admitted=admitted)
     checkout = plan["checkout"]
     observation, owner = selection(Path(checkout["path"]), checkout["remote"],
