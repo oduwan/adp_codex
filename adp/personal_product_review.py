@@ -67,7 +67,7 @@ class ProductCoordinator(PersonalCoordinator):
         service.bind_control(self.memory.control)
         return target, http, service
 
-    def _advance_proposal(self, choices, transport, *, _consent=None):
+    def _advance_proposal(self, choices, transport, *, _consent=None, _lease=None):
         from .personal_runner import AdvanceSelection
         from .network_git import GitHubCAS, GitHubTarget
         from .personal_product_http import PersonalProductTransport, PersonalProjectRead
@@ -194,7 +194,7 @@ class ProductCoordinator(PersonalCoordinator):
         elif choices.confirm_acceptance:
             from .personal_product import PersonalProduct
             require(self.track is not None, "Completion requires the current selector and retained track")
-            completion = self.track.completion_preview(PersonalProduct(self, transport=transport))
+            completion = self.track.completion_preview(PersonalProduct(self, transport=transport), _lease=_lease)
             require(choices.completion_reviewed == completion["approval"], "Actual accepted-completion proposal changed")
             view["completion"] = completion
         return view, "personal-advance:" + digest({"view": view, "credential": binding}), binding
@@ -335,7 +335,7 @@ class ProductCoordinator(PersonalCoordinator):
                     if pending is not None:_resume_decision(self, decision)
                     else:self.open_task_clock()
                     self.preparation_ms(self.memory.observation()['tasks'][key(self.task_id)]['execution_clock'])
-                    view, token, _ = self._advance_proposal(choices, transport, _consent=self.personal.grant)
+                    view, token, _ = self._advance_proposal(choices, transport, _consent=self.personal.grant, _lease=lease)
                     _park(self, token.removeprefix('personal-advance:'), choice)
                 except (ADPError, OSError):
                     _park_refusal(self, decision, choice, _lease=lease)
@@ -434,9 +434,9 @@ class ProductCoordinator(PersonalCoordinator):
                         prior = old_tasks[key(self.task_id)].get('execution_clock', {}).get('open')
                         if prior is not None and prior['id'] == clock['open']['id']:
                             consent = old_state['execution']['personal_grant']
-                        view, token, binding = self._advance_proposal(choices, transport, _consent=consent)
+                        view, token, binding = self._advance_proposal(choices, transport, _consent=consent, _lease=lease)
                     else:
-                        view, token, binding = self._advance_proposal(choices, transport)
+                        view, token, binding = self._advance_proposal(choices, transport, _lease=lease)
                     if token is None:
                         return view
                     require(token == reviewed, "Advance changed under the original invocation lease")
