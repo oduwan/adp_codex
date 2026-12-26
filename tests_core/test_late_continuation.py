@@ -318,4 +318,45 @@ class LateContinuationTests(AdvanceFixture):
         self.assertEqual([method for method, _, _ in self.http.effects], ['POST', 'PUT'])
         self.assertEqual(self.all_comments, [])
 
+    def test_completion_refuses_released_owner_and_new_generation(self):
+        from adp.execution_memory import invocation_lock
+
+        self.choices = replace(self.choices, github_ci=False)
+        choices = self.start((1,))
+        choices = replace(choices, operations=tuple(x for x in choices.operations if x != 'CI'))
+        self.assertEqual(self.advance(choices)['status'], 'PRODUCT_REVIEWED')
+        self.all_pulls[0]['draft'] = False
+        merged = self.advance(replace(choices, operations=('MERGE',), stop_after='MERGE',
+            delegate_merge=True, accept_envelope=True))
+        self.assertEqual(merged['status'], 'MERGED_DELEGATED_VERIFIED')
+        product = self.c.product
+        proposal = self.track.completion_preview(product)
+        path = self.track.completion_path(typed(Issue, self.personal.intent['original']).identity)
+        memory = self.personal.memory()
+        canonical = memory.observation()['state']
+        generation = canonical['generation']
+        worker_files = {p.name: p.read_bytes() for p in self.c.workers.directory.glob('*.json')}
+        effects = deepcopy(self.http.effects)
+
+        def apply_exact():
+            return self.track.complete(product, reviewed=proposal['approval'], authorized=True, confirm_acceptance=True)
+
+        with invocation_lock(memory.control, memory=memory):
+            released = memory.handoff()
+        self.assertIsNone(released['state']['owner'])
+        self.assertEqual(released['state']['generation'], generation)
+        with self.assertRaisesRegex(ADPError, 'owner'):
+            apply_exact()
+        self.assertFalse(path.exists())
+        with invocation_lock(memory.control, memory=memory):
+            replacement = memory.claim('controlled replacement owner')
+        self.assertTrue(replacement['local_owner'])
+        self.assertEqual(replacement['state']['generation'], generation + 1)
+        with self.assertRaisesRegex(ADPError, 'generation'):
+            apply_exact()
+        self.assertFalse(path.exists())
+        self.assertEqual({p.name: p.read_bytes() for p in self.c.workers.directory.glob('*.json')}, worker_files)
+        self.assertEqual(replacement['state']['assignment_sequence'], canonical['assignment_sequence'])
+        self.assertEqual((self.http.effects, self.all_comments), (effects, []))
+
 if __name__ == '__main__': unittest.main()

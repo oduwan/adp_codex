@@ -214,6 +214,10 @@ class OptionalLifecycleTests(AdvanceFixture):
             self.assertEqual(receipt['ci'],disposition)
             self.assertEqual(receipt['merge_payload']['method'],'squash')
             self.assertEqual(merged['result']['result']['parents'],[receipt['merge_payload']['expected_base']])
+            with product.service.bounded():
+                unsupported = product.forge.observe(digest(receipt), 'MERGE',
+                    {**receipt['merge_payload'], 'method': 'rebase'}, attempted=True)
+            self.assertEqual(unsupported.status, 'UNKNOWN')
             self.assertIn('NOT_REQUIRED',self.all_comments[0]['body'])
             memory=self.c.memory;original_window=deepcopy(self.personal.plan['window'])
             self.synchronize(receipt['merge'])  # Explicit separate project owner synchronization.

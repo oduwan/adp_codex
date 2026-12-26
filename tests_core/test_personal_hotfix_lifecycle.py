@@ -375,6 +375,7 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
 
     def test_composed_completion_preserves_original_timed_recoverable_answer(self):
         from adp.personal_runner import AdvanceSelection
+        from adp.personal_task_time import preview as reset_preview, reset
 
         self.create_pr()
         self.reopen()
@@ -394,6 +395,13 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
         checkpoint = f.c.memory.observation()['checkpoint']
         proposed = f.c.advance_preview(confirmed, transport=f.http)
         self.assertNotEqual(f.c.memory.observation()['checkpoint'], checkpoint)
+        self.assertEqual(f.c.advance_preview(confirmed, transport=f.http)['approval'], proposed['approval'])
+        reset_choice = reset_preview(f.c)
+        self.assertEqual(reset(f.c, reviewed=reset_choice['approval'], authorized=True)['status'], 'TASK_TIME_RESET')
+        with self.assertRaisesRegex(ADPError, 'Advance changed under the original invocation lease'):
+            f.c.advance(confirmed, reviewed=proposed['approval'], authorized=True, transport=f.http)
+        self.assertFalse(path.exists())
+        proposed = f.c.advance_preview(confirmed, transport=f.http)
         self.reopen()
         workers, effects = f.c.workers.records(), deepcopy(f.http.effects)
         result = f.c.advance(confirmed, reviewed=proposed['approval'], authorized=True, transport=f.http)
