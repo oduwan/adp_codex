@@ -274,5 +274,29 @@ class LateContinuationTests(AdvanceFixture):
     @stage1_operations
     def test_required_ci_composed_late_completion_and_report(self): self.late_positions(True, composed=True)
 
+    def test_completion_binds_verified_absence_under_required_ci(self):
+        enroll = self.enroll
+        def enroll_without_named_checks(*args, **kwargs):
+            self.choices = replace(self.choices, checks=(), accept_native_job_records=False)
+            return enroll(*args, **kwargs)
+
+        with patch.object(self, 'enroll', enroll_without_named_checks):
+            choices = self.start((1,))
+        choices = replace(choices, confirm_no_checks=True)
+        self.assertEqual(self.advance(choices)['status'], 'PRODUCT_REVIEWED')
+        self.all_pulls[0]['draft'] = False
+        merged = self.advance(replace(choices, operations=('MERGE',), stop_after='MERGE',
+            delegate_merge=True, accept_envelope=True))
+        self.assertEqual(merged['status'], 'MERGED_DELEGATED_VERIFIED')
+        product = self.c.product
+        proposal = self.track.completion_preview(product)
+        receipt = self.track.complete(product, reviewed=proposal['approval'], authorized=True, confirm_acceptance=True)
+        self.assertEqual(receipt['ci']['status'], 'NOT_REQUIRED')
+        self.assertTrue(receipt['ci']['verified_absence'])
+        self.assertFalse(receipt['ci']['qualified'])
+        self.assertEqual(receipt['ci']['revision'], receipt['source'])
+        self.assertEqual([method for method, _, _ in self.http.effects], ['POST', 'PUT'])
+        self.assertEqual(self.all_comments, [])
+
 
 if __name__ == '__main__': unittest.main()

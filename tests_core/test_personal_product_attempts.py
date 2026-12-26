@@ -32,8 +32,26 @@ class PersonalProductAttemptTests(ProductFixture):
         wrapped.start();self.addCleanup(wrapped.stop)
         self.c=PersonalCoordinator(self.personal,self.transport,ci_transport,runtime=self.runtime,clock=lambda:self.now)
 
+    def publish(self, *args, **kwargs):
+        from test_hotfix_composed_qualification import ProductReadTrace
+        setup = ProductReadTrace(self.http)
+        setup.request_ms = 50
+        with setup.capture(self.runtime):
+            return super().publish(*args, **kwargs)
+
     def test_native_stopped_product_failure_resumes_one_physical_successor_with_current_consent(self):
-        self.product_ready();self.create_pr()
+        from test_hotfix_composed_qualification import ProductReadTrace
+
+        self.product_ready()
+        setup = ProductReadTrace(self.http)
+        setup.request_ms = 50
+        with setup.capture(self.runtime):
+            self.create_pr()
+        setup.request_ms = ProductReadTrace.request_ms
+        with setup.capture(self.runtime):
+            self.stopped_product_successor()
+
+    def stopped_product_successor(self):
         proposal=self.product.execution_preview('REVIEW')
         original=self.command.read_text()
         self.command.write_text(original.replace("root=Path(sys.argv[sys.argv.index('-C')+1])\n",
