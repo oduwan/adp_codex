@@ -295,8 +295,10 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
 
                 try:
                     with patch.object(f.http, 'request', changed):
-                        with self.assertRaisesRegex(ADPError,
-                                'External merge result/actor|verified merge|merged PR disposition|unqualified merge'):
+                        error = OSError if field == 'absent' else ADPError
+                        reason = ('HTTP 404' if field == 'absent' else
+                            'External merge result/actor|verified merge|merged PR disposition|unqualified merge')
+                        with self.assertRaisesRegex(error, reason):
                             complete()
                 finally:
                     if field == 'policy': f.http.rules = []
@@ -370,6 +372,35 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
         self.assertEqual(accepted['ci']['status'], 'NOT_REQUIRED')
         self.assertEqual(path.read_bytes(), original_bytes)
         self.assertEqual((f.http.effects, f.c.workers.records(), f.all_comments), (effects, workers, []))
+
+    def test_composed_completion_preserves_original_timed_recoverable_answer(self):
+        from adp.personal_runner import AdvanceSelection
+
+        self.create_pr()
+        self.reopen()
+        f = self.f
+        self.assertEqual(f.execute_product('CI')['status'], 'NOT_REQUIRED')
+        self.assertEqual(f.execute_product('REVIEW')['status'], 'PRODUCT_REVIEWED')
+        self.manual_merge()
+        self.assertIsNone(f.personal.grant)
+        selected = AdvanceSelection(('COMPLETE',), 'COMPLETE', authorize_memory=True)
+        proposed = f.c.advance_preview(selected, transport=f.http)
+        waiting = f.c.advance(selected, reviewed=proposed['approval'], authorized=True, transport=f.http)
+        self.assertEqual(waiting['status'], 'AWAITING_ACCEPTANCE')
+        identity = next(i for i, original in f.c.track.originals.items() if original.issue.number == 1)
+        path = f.c.track.completion_path(identity)
+        self.assertFalse(path.exists())
+        confirmed = replace(selected, confirm_acceptance=True, completion_reviewed=waiting['result']['approval'])
+        checkpoint = f.c.memory.observation()['checkpoint']
+        proposed = f.c.advance_preview(confirmed, transport=f.http)
+        self.assertNotEqual(f.c.memory.observation()['checkpoint'], checkpoint)
+        self.reopen()
+        workers, effects = f.c.workers.records(), deepcopy(f.http.effects)
+        result = f.c.advance(confirmed, reviewed=proposed['approval'], authorized=True, transport=f.http)
+        self.assertEqual(result['status'], 'ACCEPTED_COMPLETION')
+        self.assertTrue(path.exists())
+        self.assertIsNone(f.c.personal.grant)
+        self.assertEqual((f.c.workers.records(), f.http.effects, f.all_comments), (workers, effects, []))
 
     def test_composed_completion_retains_queue_and_one_receipt(self):
         from adp.execution_memory import invocation_lock

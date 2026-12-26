@@ -211,6 +211,7 @@ class ProductCoordinator(PersonalCoordinator):
                 task = canonical["tasks"][task_key]
                 clock = task["execution_clock"]
                 terms = {name: clock[name] for name in ("schema_version", "allowance_ms", "waiting", "reset") if name in clock}
+                terms["active_decision"] = (clock["open"] or {}).get("decision")
                 material = {"state": {k: v for k, v in canonical["state"].items() if k != "revision"},
                     "tasks": {**canonical["tasks"], task_key: {**task, "execution_clock": terms}}}
                 answer["invocation"] = {k: v for k, v in invocation.items() if k != "checkpoint"}

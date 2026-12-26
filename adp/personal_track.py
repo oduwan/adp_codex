@@ -671,7 +671,7 @@ class PersonalTrack:
             observed = product.forge.observe(digest(receipt), "MERGE", receipt["merge_payload"], attempted=True)
             item = product.pull(allow_merged=True)
             require(observed.status == "PRESENT" and observed.revision == receipt["merge"]
-                    and item["merged"] and item["merge_commit_sha"] == receipt["merge"]
+                    and item["merged"] and item.get("merge_commit_sha") == receipt["merge"]
                     and item.get("merged_by", {}).get("id") == receipt["actor"], "Current exact merged result/actor changed")
         if _capture is not None:
             require(memory.inspect() == now, "Accepted prerequisite changed during qualification")

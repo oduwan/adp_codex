@@ -127,8 +127,10 @@ class AccountingWriterTests(unittest.TestCase):
                         self.assertEqual(read_private(path)["accepted_at"], 100)
                         self.assertEqual(source_fence.call_args.args[1]["view"]["revision"], view["source"])
                     else:
-                        with self.assertRaises(ADPError):complete(track, product, reviewed="exact", authorized=True,
-                            confirm_acceptance=True)
+                        reason = {"expiry": "Completion consent expired", "owner": "lost synchronized ownership",
+                            "source": "Completion source differs"}.get(change, "Canonical subject advanced")
+                        with self.assertRaisesRegex(ADPError, reason):
+                            complete(track, product, reviewed="exact", authorized=True, confirm_acceptance=True)
                         self.assertFalse(path.exists())
                         track.accepted.assert_not_called()
 

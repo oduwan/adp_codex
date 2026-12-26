@@ -318,33 +318,4 @@ class LateContinuationTests(AdvanceFixture):
         self.assertEqual([method for method, _, _ in self.http.effects], ['POST', 'PUT'])
         self.assertEqual(self.all_comments, [])
 
-    def test_composed_completion_preserves_original_timed_recoverable_answer(self):
-        self.choices = replace(self.choices, github_ci=False, recoverable_execution=True)
-        choices = self.start((1,))
-        choices = replace(choices, operations=tuple(x for x in choices.operations if x != 'CI'))
-        self.assertEqual(self.advance(choices)['status'], 'PRODUCT_REVIEWED')
-        self.assertIsNone(self.personal.grant)
-        self.all_pulls[0]['draft'] = False
-        merged = self.advance(replace(choices, operations=('MERGE',), stop_after='MERGE',
-            delegate_merge=True, accept_envelope=True))
-        self.assertEqual(merged['status'], 'MERGED_DELEGATED_VERIFIED')
-        selected = replace(choices, operations=('COMPLETE',), stop_after='COMPLETE')
-        waiting = self.advance(selected)
-        self.assertEqual(waiting['status'], 'AWAITING_ACCEPTANCE')
-        identity = typed(Issue, self.personal.intent['original']).identity
-        path = self.track.completion_path(identity)
-        self.assertFalse(path.exists())
-        confirmed = replace(selected, confirm_acceptance=True, completion_reviewed=waiting['result']['approval'])
-        checkpoint = self.c.memory.observation()['checkpoint']
-        proposed = self.c.advance_preview(confirmed, transport=self.http)
-        self.assertNotEqual(self.c.memory.observation()['checkpoint'], checkpoint)
-        self.reconnect()
-        workers, effects = self.c.workers.records(), deepcopy(self.http.effects)
-        result = self.c.advance(confirmed, reviewed=proposed['approval'], authorized=True, transport=self.http)
-        self.assertEqual(result['status'], 'ACCEPTED_COMPLETION')
-        self.assertTrue(path.exists())
-        self.assertIsNone(self.c.personal.grant)
-        self.assertEqual((self.c.workers.records(), self.http.effects, self.all_comments), (workers, effects, []))
-
-
 if __name__ == '__main__': unittest.main()
