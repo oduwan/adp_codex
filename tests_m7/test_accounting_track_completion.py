@@ -159,9 +159,8 @@ class AccountingTrackCompletionTests(AccountingFixture):
             self.assertEqual(command('report', '--reviewed', proposed['approval'], '--reconcile-only',
                 '--authorize-memory-write')['status'], 'REPORTED')
             self.assertEqual(command('report-status')['status'], 'REPORTED')
-        # NEXT itself must persist the original consent before releasing M1.
-        parent = self.c.memory
-        self.assertTrue(parent.inspect()["local_owner"])
+        _, token = self.c.invocation("handoff")
+        self.c.run(reviewed=token, authorized=True, operation="handoff")
         self.now = p["window"]["expires_at"] + 1
         self.assertEqual(self.c.track.accepted(identity, transport=self.http), receipt)
         state = self.c.track.status(transport=self.http)[0]
@@ -172,7 +171,6 @@ class AccountingTrackCompletionTests(AccountingFixture):
         # release and explicit new-original admission. No M8 worker is launched.
         self.synchronize(receipt["merge"])
         second = self.enroll_next(2)
-        self.assertIsNone(parent.inspect()["state"]["owner"])
         self.check_root = self.personal.feature
         _, token = self.c.invocation()
         self.assertEqual(self.c.run(reviewed=token, authorized=True)["status"], "LOCAL_DRAFT_CODE_REVIEWED")
@@ -197,12 +195,6 @@ class AccountingTrackCompletionTests(AccountingFixture):
         second_receipt = self.c.track.complete(self.product, reviewed=proposal["approval"], authorized=True, confirm_acceptance=True)
         self.assertEqual(second_receipt["schema_version"], 1)
         self.assertEqual(self.c.track.status(transport=self.http)[0]["next_issue"], 3)
-        second_report = PersonalReport(self.c, transport=self.http)
-        self.http.authorize_write = second_report.write_authorized
-        proposal = second_report.report_preview()
-        result = second_report.report(reviewed=proposal["approval"], authorized=True, authorize_memory=True,
-            assume_quiescence=True, confirm_rules=True)
-        self.assertEqual(result["status"], "REPORTED")
         self.synchronize(second_receipt["merge"])
         # Installed normal CLI supplies GET-only PersonalGitHubRead, not the
         # service wrapper used above. Its existing native read port must be

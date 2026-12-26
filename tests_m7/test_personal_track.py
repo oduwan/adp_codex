@@ -89,7 +89,16 @@ class PersonalTrackTests(TrackFixture):
         with self.assertRaises(PersonalBlocked) as error:
             self.c.track.next_preview(self.product, self.next_choices(2))
         self.assertEqual(error.exception.reason, "NEXT_BASE_UNAVAILABLE")
-        self.assertEqual(self.observation_snapshot(), before)
+        after = self.observation_snapshot()
+        # A stopped native read creates and removes its per-request marker.
+        # Only the target directory mtime may change. Keep mode, inode and contents.
+        marker = self.c.memory.control / "network-requests" / self.product.target.fingerprint
+        key = str(marker.relative_to(self.base))
+        for observed in (before, after):
+            mode, _, kind = observed["tree"][key].split(":", 2)
+            self.assertEqual(kind, "directory")
+            observed["tree"][key] = mode + ":request-mtime:" + kind
+        self.assertEqual(after, before)
         self.assertTrue(self.c.memory.inspect()["local_owner"])
         self.assertNotEqual(result["merge"], self.personal.plan["checkout"]["head"])
 
@@ -115,23 +124,36 @@ class PersonalTrackTests(TrackFixture):
 
     def test_original_version_scope_native_edge_and_permission_drift_stop(self):
         self.enroll_track()
+        accepted = self.merged()
+        self.settle_report()
+        self.synchronize(accepted["merge"])
+        choices = self.next_choices(2)
+        proposal = self.track.next_preview(self.product, choices)
+        parent = self.c.memory.inspect()
+        workers = len(self.requests)
+
+        def refuse_changed_work():
+            # Discovery reports changes. The approved transfer must reject them.
+            with self.assertRaises(ADPError):
+                self.track.next(self.product, choices, reviewed=proposal["approval"],
+                    setup_approval=proposal["setup_approval"], authorized=True)
+            self.assertEqual(self.c.memory.inspect(), parent)
+            self.assertEqual(len(self.requests), workers)
+            self.assertIsNone(self.track.next_record())
+            self.assertFalse(choices.directory.exists())
+
         base = self.prefix + "/issues/2"
         row = self.transport.api.responses[base].body
-        for field, value in (("body", "Unapproved extra functionality"), ("updated_at", "2026-11-23T00:00:00Z")):
-            old = row[field]
-            row[field] = value
-            with self.subTest(field=field), self.assertRaises(ADPError):
-                self.track.current()
-            row[field] = old
+        # A timestamp alone is observational. Changing the actual version is material.
+        with patch.dict(row, updated_at="2026-11-23T00:00:00Z"):
+            self.assertEqual(self.track.next_preview(self.product, choices,
+                approved=proposal["setup_approval"])["approval"], proposal["approval"])
+            for field in ("body", "title"):
+                with self.subTest(field=field), patch.dict(row, {field: "Unapproved extra functionality"}):
+                    refuse_changed_work()
         path = base + "/dependencies/blocked_by?per_page=100&page=1"
-        original = self.transport.api.responses[path]
-        self.transport.api.responses[path] = Response(200, [])
-        with self.assertRaises(ADPError):
-            self.track.current()
-        self.transport.api.responses[path] = original
+        with patch.dict(self.transport.api.responses, {path: Response(200, [])}):
+            refuse_changed_work()
         repo = self.transport.api.responses[self.prefix].body
-        original = repo["permissions"]
-        repo["permissions"] = {"pull": True, "push": False, "admin": True}
-        with self.assertRaises(ADPError):
-            self.track.current()
-        repo["permissions"] = original
+        with patch.dict(repo["permissions"], push=False):
+            refuse_changed_work()
