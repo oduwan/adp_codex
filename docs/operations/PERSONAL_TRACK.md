@@ -114,6 +114,14 @@ proposal. The checkout must be clean, on the actual default ref and at that exac
 SHA; an equal tree or the previous feature SHA is insufficient. This is not a
 zero-intervention or universal source-synchronization claim.
 
+For a separate project-owned fast-forward, first verify the remote, symbolic
+default ref and empty `git status --porcelain --untracked-files=all` in the
+owned source. Fetch the expected native default commit from that remote,
+check `git rev-parse --verify "$expected^{commit}"`, and use
+`git merge --ff-only "$expected"`. Verify that HEAD equals the observed native
+SHA, the default ref is still selected and the source remains clean. Stop on
+divergence or a changed native ref. Leave the reviewed feature checkout alone.
+
 ## Operator protocol
 
 Use the managed launcher already selected by the Skill. Both `adp personal`
@@ -169,6 +177,23 @@ No installation or runtime execution follows from discovering a capability.
    current work can receive NEXT. No terminal Guard or uncertain effect is bypassed.
    NEXT retains exact setup/owner transfer and starts no successor Worker.
    The current selected executable work is COMPLETE only with actual acceptance.
+
+For accepted work, both direct and composed NEXT require the original
+accounted REPORT. A local preflight can identify missing or conflicting
+receipts. Only the REPORT reader verifies the exact native comment and
+settlement. An accepted Issue with a later disposition still needs that proof.
+On refusal follow the original REPORT recovery decision. NEXT never posts,
+reconciles or allocates another REPORT.
+
+Track resolves known window locations from existing identities. It checks
+current selection and setup before saving consent and again after the intent
+becomes durable. While the parent still owns the task, even manual recovery
+requires the same approvals, current eligibility and a live settlement check
+under the short parent lease. Preserve the intent and restore exact missing
+evidence. Advance only describes a retained transfer. After release, manual
+NEXT can finish only the original setup against its native base. Reconnect
+to a fully attached child without planning or releasing again. A separate
+RUN decision starts execution.
 
 The ordinary next-preview and next CLI paths construct the existing bounded
 native and check readers explicitly. NEXT does not need Product construction:

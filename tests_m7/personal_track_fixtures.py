@@ -245,6 +245,16 @@ class TrackFixture(ProductFixture):
         preview = self.c.track.completion_preview(self.product)
         return self.c.track.complete(self.product, reviewed=preview["approval"], authorized=True, confirm_acceptance=True)
 
+    def settle_report(self):
+        """Pass the separate REPORT boundary with one original native comment."""
+        from adp.personal_report import PersonalReport
+        report = PersonalReport(self.c, transport=self.http)
+        self.http.authorize_write = report.write_authorized
+        preview = report.report_preview()
+        result = report.report(reviewed=preview["approval"], authorized=True, authorize_memory=True,
+            assume_quiescence=True, confirm_rules=True)
+        self.assertEqual(result["status"], "REPORTED", result)
+
     def synchronize(self, merge):
         # Fixture preparation by the project owner; ADP itself does NOT fetch.
         run(self.a, "fetch", "--no-tags", "--no-write-fetch-head", str(self.store), merge)

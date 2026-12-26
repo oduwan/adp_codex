@@ -85,8 +85,8 @@ def dispatch(args, personal, *, transport=None, ci_transport=None, publication_t
     reporting = action.startswith('report')
     c = ProductCoordinator(personal, transport, ci_transport, runtime=runtime, clock=clock, _track=not reporting)
     require(reporting or c.track is not None, "Register the bounded current personal track first")
-    accepted = c.track.accepted(typed(Identity, c.track.link["identity"])) if not reporting else None
-    if accepted is not None and action in ("complete", "completion-preview"):
+    accepted = c.track.accepted(typed(Identity, c.track.link["identity"])) if action in ("complete", "completion-preview") else None
+    if accepted is not None:
         if action == "complete":
             require(args.authorize_memory_write and args.confirm_project_acceptance, "Confirm the original completion")
         return {"status": "ACCEPTED_COMPLETION", "next_decision": "REVIEW_ORIGINAL_REPORT",
@@ -129,9 +129,7 @@ def dispatch(args, personal, *, transport=None, ci_transport=None, publication_t
 
 
 def next_choices(args, personal, track, *, seconds):
-    selected = [i.identity for i in track.current().snapshot.issues if i.number == args.next_issue]
-    require(len(selected) == 1, "Next stable Issue identity must be currently observed")
-    directory = track.root / "windows" / digest(selected[0])
+    directory = track.next_directory(args.next_issue)
     return PersonalChoices(args.next_issue, directory, tuple(args.path), branch=args.feature_branch,
         workspace=args.feature_workspace, commit_message=args.commit_message, commit_body=args.commit_body,
         checks=tuple(args.check), accept_native_job_records=args.accept_native_job_records, seconds=seconds,

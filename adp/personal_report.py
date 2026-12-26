@@ -70,6 +70,14 @@ def _attempt_evidence(facts, receipt):
 
 
 class PersonalReport(PersonalProduct):
+    @classmethod
+    def for_next(cls, coordinator, *, transport):
+        """Bind the REPORT reader without replacing the caller's ports or authority."""
+        from copy import copy
+        reader = copy(coordinator)
+        reader.clock = lambda: coordinator.clock()
+        return cls(reader, transport=transport)
+
     def __init__(self, coordinator, *, transport=None):
         # REPORT has no checkout, publication, development-policy or review port.
         from .execution_memory import ExecutionJournal
@@ -560,9 +568,10 @@ class PersonalReport(PersonalProduct):
         self.live()
 
     @network_operation("product.report_observation")
-    def observed_report(self, row, *, on_observation=None):
+    def observed_report(self, row, *, on_observation=None, _subject=None):
         bind_consent(row["view"])
-        action = self.journal.inspect()["state"]["execution"]["actions"].get(row["action"])
+        subject = self.journal.inspect() if _subject is None else _subject
+        action = subject["state"]["execution"]["actions"].get(row["action"])
         require(action is not None, "Durable canonical report intent required")
         if row['comment'] is not None:
             self.forge._native_created[row['action']] = dict(id=row['comment']['id'],
@@ -860,7 +869,7 @@ class PersonalReport(PersonalProduct):
             raise self.evidence_blocker("REPORT_ACCOUNTING_UNVERIFIED", subject, row["action"],
                 execution["actions"], cause=error) from error
         try:
-            observed, comment = self.observed_report(row)  # Read only; never reconcile.
+            observed, comment = self.observed_report(row, _subject=subject)  # Fenced below after the GET.
         except (ADPError, OSError, KeyError, TypeError, ValueError) as error:
             raise self.evidence_blocker("REPORT_COMMENT_UNVERIFIED", subject, row["action"],
                 execution["actions"], cause=error, history=(facts, accounting), receipt=response) from error
@@ -869,6 +878,7 @@ class PersonalReport(PersonalProduct):
         except (ADPError, OSError) as error:
             raise self.evidence_blocker("REPORT_OBSERVATION_INCOHERENT", subject, row["action"],
                 execution["actions"], cause=error) from error
+        require(self.report_record(_observed=subject) == row, "Original REPORT evidence changed during readback")
         self._verified_at = self.clock()
         projection = (row["after"] is not None and row["comment"] is not None and row["observation"] == data(observed)
             and action["status"] == "OBSERVED" and action["observation"] == data(observed)

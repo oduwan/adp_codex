@@ -37,6 +37,7 @@ class PersonalTrackTests(TrackFixture):
             status = self.c.track.status(transport=self.http)[0]
             self.assertEqual(status["next_issue"], number + 1 if number < 3 else None)
             if number < 3:
+                self.settle_report()
                 self.synchronize(result["merge"])
                 self.advance(number + 1)
                 self.assertEqual(self.personal.plan["checkout"]["head"], result["merge"])
@@ -83,6 +84,7 @@ class PersonalTrackTests(TrackFixture):
     def test_missing_exact_merged_base_blocks_before_next_owner_or_source_effect(self):
         self.enroll_track()
         result = self.merged()
+        self.settle_report()
         before = self.observation_snapshot()
         with self.assertRaises(PersonalBlocked) as error:
             self.c.track.next_preview(self.product, self.next_choices(2))
@@ -94,6 +96,7 @@ class PersonalTrackTests(TrackFixture):
     def test_next_requires_new_scope_and_preserves_previous_counters_and_owner_release(self):
         self.enroll_track()
         result = self.merged()
+        self.settle_report()
         self.synchronize(result["merge"])
         choices = self.next_choices(2)
         proposal = self.c.track.next_preview(self.product, choices)

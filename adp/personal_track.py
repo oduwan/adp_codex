@@ -385,10 +385,11 @@ class PersonalTrack:
         self.seed()  # Existence alone is not a qualified immutable snapshot.
 
     @with_reads
-    def current(self, *, task=None):
+    def current(self, *, task=None, _accepted=None):
         p = self.personal.plan
         observation, owner = selection(Path(p["checkout"]["path"]), p["checkout"]["remote"], self.personal.repository_id, self.c.transport, backlog=self.selection, task=task,
-            accepted=tuple(i for i in self.originals if self.accepted(i) is not None) if task is None else ())
+            accepted=() if task is not None else (tuple(i for i in self.originals if self.accepted(i) is not None)
+                if _accepted is None else _accepted))
         require(owner == p["owner"] and observation.repository == self.index["repository"]
                 and complete_snapshot(observation.snapshot, ()), "Current repository, ownership or native inventory is unknown")
         if self.selection is None:
@@ -398,7 +399,7 @@ class PersonalTrack:
             raise PersonalBlocked("SELECTOR_OBSERVATION_INCOMPLETE", "Resolve required native inventory, milestone, label or ordering observations.")
         return observation
 
-    def accepted(self, identity, **_audit_options):
+    def accepted(self, identity, *, _links=None, **_audit_options):
         """Consume the immutable COMPLETE fact, without reopening its execution.
 
         Source/Workers/CI/merge were qualified by COMPLETE. The existing links
@@ -408,7 +409,8 @@ class PersonalTrack:
         receipt = read_private(self.completion_path(identity), optional=True)
         if receipt is None:
             return None
-        pointer = next((r for r in self.links() if r["identity"] == data(identity)), None)
+        links = self.links() if _links is None else _links
+        pointer = next((r for r in links if r["identity"] == data(identity)), None)
         require(pointer is not None, "Accepted completion identity or owner conflicts")
         current = (pointer["directory"] == str(self.personal.directory)
                    and pointer["setup"] == self.personal.intent["approval"]
@@ -871,9 +873,10 @@ class PersonalTrack:
         required = [typed(Identity, row["identity"]) for row in self.admission()["completions"]]
         if read_private(self.personal.state / "report.json", optional=True) is not None:
             required.append(typed(Identity, self.link["identity"]))
-        for identity in required:
-            require(self.accepted(identity) is not None, "Required accepted completion fact is unavailable")
-        observation = self.current()
+        links = self.links()
+        accepted_ids = tuple(i for i in self.originals if self.accepted(i, _links=links) is not None)
+        require(all(i in accepted_ids for i in required), "Required accepted completion fact is unavailable")
+        observation = self.current(_accepted=accepted_ids)
         snapshot, completed, receipts = observation.snapshot, {}, {}
         current_issues = {i.identity: i for i in snapshot.issues}
         dispositions = {}
@@ -881,7 +884,8 @@ class PersonalTrack:
         active = []
         for link in links:
             identity = typed(Identity, link["identity"])
-            accepted = self.accepted(identity)
+            accepted = self.accepted(identity, _links=links)
+            require((accepted is not None) == (identity in accepted_ids), "Accepted completion changed during selection")
             personal = load_state(Path(link["directory"]))
             state = personal.memory().inspect()
             require(state["health"] == "SYNCED", "Track M1 history is not synchronized")
@@ -1209,34 +1213,33 @@ class PersonalTrack:
             return child, True
         return child, False
 
-    def require_report(self,product,transport=None, *, local_only=False):
-        from .personal_report import PersonalReport
-        # A local preflight cannot qualify a native comment. It only catches
-        # missing/conflicting evidence before NEXT's existing discovery.
-        cancelled = (self.c.record() or {}).get('disposition') is not None
-        if not local_only and not cancelled and self.c.recoverable():
-            PersonalReport(self.c, transport=transport or (product.transport if product is not None else None)).require_settled()
-            return
-        original_product = getattr(self.c, "product", None)
-        original_ports = self.c.transport, self.c.authority, self.c.guard
-        try:
-            report = PersonalReport(self.c,transport=transport or (product.transport if product is not None else None))
-            report.report_record()
-        finally:
-            self.c.product = original_product
-            self.c.transport, self.c.authority, self.c.guard = original_ports
+    def next_directory(self, number):
+        """Locate a window only. Current membership and identity are checked by NEXT."""
+        retained = self.next_record()
+        if retained is not None:
+            plan = retained["view"]["plan"]
+            require(number == plan["issue"], "Resume only the original next Issue")
+            return Path(plan["effects"]["directory"])
+        selected = [i for i, original in self.originals.items() if original.issue.number == number]
+        if not selected:  # A new member need not have a registration witness.
+            selected = [i.identity for i in self.current().snapshot.issues if i.number == number]
+        require(len(selected) == 1, "Next stable Issue identity must be currently observed")
+        return self.root / "windows" / digest(selected[0])
 
-    @read_operation("track.next_preview", transport=lambda self, product, choices, **k: self.c.transport)
-    @with_reads
-    @historical_operation
-    def next_preview(self, product, choices, *, approved=None, _observation=None, _report_transport=None):
-        from .git import SHA
+    def require_report(self, product, transport=None, *, local_only=False):
+        from .personal_report import PersonalReport
+        report = PersonalReport.for_next(self.c, transport=transport or getattr(product, "transport", None))
+        if local_only:
+            report.report_record()  # Detect local damage, never certify settlement.
+        else:
+            report.require_settled()
+
+    def _next_choices(self, choices, retained):
         require(type(choices) is PersonalChoices, "Typed explicit next choices required")
         from .personal_ci import github_ci_required
         require(choices.github_ci is None or type(choices.github_ci) is bool, "Select a boolean successor CI policy")
         if choices.github_ci is None:
             choices = replace(choices, github_ci=github_ci_required(self.personal.plan))
-        retained = self.next_record()
         if retained is not None:
             plan = retained["view"]["plan"]
             require(retained["setup"] == approval(plan) and retained["view"]["index"] == self.link["index"]
@@ -1252,6 +1255,76 @@ class PersonalTrack:
                     and choices.accept_native_job_records == plan["accept_native_job_records"]
                     and choices.seconds == plan["window"]["expires_at"] - plan["window"]["issued_at"],
                     "Retain the exact original next scope/choices; no replacement window")
+        return choices
+
+    def check_next_source(self, checkout, base):
+        """Both proposal routes require the exact native default commit locally."""
+        from .errors import GitError
+        root = Path(self.personal.plan["checkout"]["path"])
+        try:
+            resolved = value(root, "rev-parse", "--verify", base + "^{commit}")
+        except GitError as error:
+            raise PersonalBlocked("NEXT_BASE_UNAVAILABLE", "Synchronize the project's owned source to its actual native default/base commit, then obtain a fresh next proposal; ADP does not fetch objects.", cause=error) from error
+        require(resolved == checkout["head"] == base
+                and checkout["ref"] == "refs/heads/" + self.personal.plan["repository"]["default_branch"],
+                "Select the clean current native default/base source; tree equivalence is insufficient")
+
+    def _next_plan(self, observation, choices, approved):
+        p = self.personal.plan
+        self.check_next_source(observation.checkout, self.native_base(self.c, current=True))
+        expected_directory = self.root / "windows" / digest(next(i.identity for i in observation.snapshot.issues if i.number == choices.issue))
+        require(choices.directory == expected_directory, "Next window has one immutable deterministic evidence destination")
+        contract = None
+        if self.c.recoverable():
+            choices = replace(choices,recoverable_execution=True)
+            contract = {**p['execution_semantics'], 'task_ms':choices.seconds * 1000}
+        return plan_personal(observation, p["owner"], choices, approved=approved,
+            ci_transport=self.c.ci_transport, clock=self.c.clock,_execution_contract=contract,
+            _admitted=self.c.recoverable() and approved is not None)
+
+    @staticmethod
+    def _require_next_owner(parent):
+        require(parent["health"] == "SYNCED" and parent["local_owner"] and parent["inbox_count"] == 0
+                and all(t.get("execution_clock", {}).get("open") is None for t in parent["tasks"].values()),
+                "Handoff requires the current synchronized owner without active work")
+
+    def _check_retained(self, product, choices, retained, transport):
+        """Reobserve mutable selection after persistence, including on a cold replay."""
+        view = retained["view"]
+        require(not self.c.episode or view["schema_version"] == 2, "Legacy NEXT is observation-only")
+        capture = {} if self.c.episode else None
+        current, observation, completed = self.status(transport=transport or getattr(product, "transport", None),
+            _history_capture=capture)
+        self.next_binding(capture, view)
+        completions = {digest(i): digest(r) for i, r in completed.items()}
+        require(current["status"] == "NEXT_SCOPE_REQUIRED" and current["next_issue"] == choices.issue
+                and completions == view["completions"]
+                and self.next_subject(observation.snapshot, choices.issue, completions=completions)
+                == self.next_subject(typed(Snapshot, view["snapshot"]), choices.issue, completions=completions),
+                "Original next-intent observations changed")
+        require(self.review_claims(self.next_reviews(observation.snapshot, choices.issue)) ==
+                self.review_claims(tuple(typed(ReadinessReview, r) for r in view["readiness_reviews"])),
+                "Current independently assessed prerequisite claims changed")
+        parent = self.c.memory.observation()
+        require(parent["state"]["generation"] == view["parent_generation"], "Previous generation changed")
+        if parent["local_owner"]:
+            self._require_next_owner(parent)
+            require(parent["checkpoint"] == view["parent_checkpoint"], "Previous window changed before release")
+            self._next_plan(observation, choices, retained["setup"])
+        else:
+            require(parent["state"]["owner"] is None, "Previous owner is uncertain")
+            require(self.native_base(self.c, current=True) == view["plan"]["checkout"]["head"],
+                    "Current native base changed before next admission")
+        return parent, completed
+
+    @read_operation("track.next_preview", transport=lambda self, product, choices, **k: self.c.transport)
+    @with_reads
+    @historical_operation
+    def next_preview(self, product, choices, *, approved=None, _report_transport=None):
+        retained = self.next_record()
+        choices = self._next_choices(choices, retained)
+        if retained is not None:
+            plan = retained["view"]["plan"]
             child, complete = self.successor(retained["view"])
             if complete:
                 return {"status": "NEXT_ALREADY_ENROLLED", "next_decision": "RECONNECT_ORIGINAL_SUCCESSOR",
@@ -1259,50 +1332,25 @@ class PersonalTrack:
                     "snapshot": retained["view"]["snapshot"], "completions": retained["view"]["completions"],
                     "recovery": "Reconnect to the original next directory/window; no new authority or budget."},
                     "approval": None, "setup_approval": None}
-            self.require_report(product, _report_transport, local_only=True)
-            require(not self.c.episode or retained["view"]["schema_version"] == 2, "Legacy NEXT is observation-only")
             require(not self.c.episode or self.c.clock() < plan["window"]["expires_at"], "Historical NEXT window expired")
-            capture = {} if self.c.episode else None
-            current_status, observation, completed = self.status(transport=product.transport if product is not None else None, _history_capture=capture)
-            require(current_status["next_issue"] == choices.issue, "Current eligible successor changed; retain the old intent as evidence")
-            self.next_binding(capture, retained["view"])
-            require(self.review_claims(self.next_reviews(observation.snapshot, choices.issue)) == self.review_claims(tuple(typed(ReadinessReview, r) for r in retained["view"]["readiness_reviews"])), "Current independently assessed prerequisite claims changed")
-            require(self.next_subject(observation.snapshot, choices.issue) == self.next_subject(typed(Snapshot, retained["view"]["snapshot"]), choices.issue)
-                    and {digest(i): digest(r) for i, r in completed.items()} == retained["view"]["completions"],
-                    "Retained next intent no longer matches current native/acceptance evidence")
+            parent, completed = self._check_retained(product, choices, retained, _report_transport)
+            if parent["local_owner"] and typed(Identity, self.link["identity"]) in completed:
+                self.require_report(product, _report_transport)
             return {"status": "NEXT_PROPOSED_RETAINED", "next_decision": "REVIEW_SUCCESSOR_SCOPE",
                 "result": retained["view"],
                 "approval": retained["approval"], "setup_approval": retained["setup"]}
-        self.require_report(product,_report_transport)
-        require(self.selection is not None and len(self.links()) < self.selection.maximum_tasks, "Finite admitted task count exhausted; no new successor authority")
+        require(self.selection is not None and len(self.links()) < self.selection.maximum_tasks,
+                "Finite admitted task count exhausted; no new successor authority")
         capture = {} if self.c.episode else None
-        state, observation, completed = self.status(transport=product.transport if product is not None else None, _history_capture=capture)
-        if _observation is not None:
-            _observation.append((state, observation, completed, capture))
+        state, observation, completed = self.status(transport=_report_transport or getattr(product, "transport", None),
+            _history_capture=capture)
         require(state["status"] == "NEXT_SCOPE_REQUIRED" and state["next_issue"] == choices.issue,
                 "The current first eligible Issue needs its exact scope/window")
-        p = self.personal.plan
-        base = self.native_base(self.c, current=True)
-        facts = {"base_ref": "refs/heads/" + p["repository"]["default_branch"]}
-        root = Path(p["checkout"]["path"])
-        try:
-            require(SHA.fullmatch(value(root, "rev-parse", "--verify", base + "^{commit}")), "Exact base is not a commit")
-        except Exception as error:
-            raise PersonalBlocked("NEXT_BASE_UNAVAILABLE", "Synchronize the project's owned source to its actual native default/base commit, then obtain a fresh next proposal; ADP does not fetch objects.") from error
-        require(observation.checkout["head"] == base
-                and observation.checkout["ref"] == facts["base_ref"]
-                and not value(root, "status", "--porcelain", "--untracked-files=all"),
-                "Select the clean current native default/base source; tree equivalence is insufficient")
-        expected_directory = self.root / "windows" / digest(next(i.identity for i in observation.snapshot.issues if i.number == choices.issue))
-        require(choices.directory == expected_directory, "Next window has one immutable deterministic evidence destination")
-        contract = None
-        if self.c.recoverable():
-            choices = replace(choices,recoverable_execution=True)
-            contract = {**p['execution_semantics'], 'task_ms':choices.seconds * 1000}
-        plan, original, docs = plan_personal(observation, p["owner"], choices, approved=approved,
-            ci_transport=self.c.ci_transport, clock=self.c.clock,_execution_contract=contract,
-            _admitted=self.c.recoverable() and approved is not None)
+        plan, original, docs = self._next_plan(observation, choices, approved)
+        if typed(Identity, self.link["identity"]) in completed:
+            self.require_report(product, _report_transport)
         checkpoint = self.c.memory.observation()
+        self._require_next_owner(checkpoint)
         view = {"schema_version": 2 if self.c.episode else 1, "index": self.link["index"], "parent": self.link["identity"],
             "parent_checkpoint": checkpoint["checkpoint"], "parent_generation": checkpoint["state"]["generation"],
             "completions": {digest(i): digest(r) for i, r in completed.items()}, "plan": plan,
@@ -1321,19 +1369,16 @@ class PersonalTrack:
     def next(self, product, choices, *, reviewed, setup_approval, authorized, _report_transport=None):
         require(authorized is True and type(choices) is PersonalChoices,
                 "Separately approve exactly this new original task, local setup and finite scope/window")
-        require(choices.github_ci is None or type(choices.github_ci) is bool, "Select a boolean successor CI policy")
         path = self.personal.state / "next-intent.json"
         with locked(self.root):
-            admitted = []
             retained = self.next_record()
             if retained is None:
-                proposal = self.next_preview(product, choices, approved=setup_approval, _observation=admitted,_report_transport=_report_transport)
-                require(proposal["approval"] == reviewed, "Next source, original, policy, completion or window changed")
+                proposal = self.next_preview(product, choices, approved=setup_approval, _report_transport=_report_transport)
+                require(proposal["approval"] == reviewed and proposal["setup_approval"] == setup_approval,
+                        "Next source, original, policy, completion or window changed")
                 retained = {"view": proposal["result"], "approval": reviewed, "setup": setup_approval}
                 immutable(path, retained)  # before releasing old ownership or claiming another Issue
-            from .personal_ci import github_ci_required
-            require(choices.github_ci is None or choices.github_ci == github_ci_required(retained["view"]["plan"]),
-                    "Retain the exact approved successor CI policy")
+            choices = self._next_choices(choices, retained)
             require(retained["approval"] == reviewed and retained["setup"] == setup_approval
                     and retained["view"]["plan"]["effects"]["directory"] == str(choices.directory),
                     "Resume only the original next intent; no replacement window")
@@ -1345,38 +1390,19 @@ class PersonalTrack:
                     "directory": str(child.directory), "source": child.plan["checkout"]["head"],
                     "scope": child.plan["paths"], "window": child.plan["window"],
                     "execution": "NOT_REPEATED", "runtime_qualification": "NOTRUN"}
-            require(not self.c.episode or view["schema_version"] == 2, "Legacy NEXT is observation-only")
-            if admitted:
-                current, observation, completed, capture = admitted[0]
-            else:
-                capture = {} if self.c.episode else None
-                current, observation, completed = self.status(transport=product.transport if product is not None else None, _history_capture=capture)
-            self.next_binding(capture, view)
-            require(self.review_claims(self.next_reviews(observation.snapshot, choices.issue)) == self.review_claims(tuple(typed(ReadinessReview, r) for r in view["readiness_reviews"])), "Current independently assessed prerequisite claims changed")
-            require(current["next_issue"] == choices.issue
-                    and {digest(i): digest(r) for i, r in completed.items()} == view["completions"]
-                    and self.next_subject(observation.snapshot, choices.issue) == self.next_subject(typed(Snapshot, view["snapshot"]), choices.issue),
-                    "Original next-intent observations changed")
-            require(self.native_base(self.c, current=True) == view["plan"]["checkout"]["head"], "Current native base changed before next admission")
-            parent = self.c.memory.observation()
-            require(parent["state"]["generation"] == view["parent_generation"], "Previous generation changed")
+            parent, completed = self._check_retained(product, choices, retained, _report_transport)
             if parent["local_owner"]:
-                require(parent["checkpoint"] == view["parent_checkpoint"], "Previous window changed before release")
                 if typed(Identity, self.link["identity"]) in completed:
-                    # status and require_report checked actual settlement. The
-                    # accepted task's feature/Workers/PR are historical now.
                     with invocation_lock(self.c.memory.control, memory=self.c.memory):
+                        self.require_report(product, _report_transport)
                         current_parent = self.c.memory.observation()
-                        require(current_parent["checkpoint"] == parent["checkpoint"]
-                                and current_parent["inbox_count"] == 0
-                                and all(t.get("execution_clock", {}).get("open") is None
-                                    for t in current_parent["tasks"].values()), "Handoff changed or has active work")
+                        require(self.next_record() == retained, "Original NEXT consent changed before release")
+                        self._require_next_owner(current_parent)
+                        require(current_parent["checkpoint"] == parent["checkpoint"], "Handoff changed")
                         self.c.memory.handoff()
                 else:
                     _, token = self.c.invocation("handoff")
                     self.c.run(reviewed=token, authorized=True, operation="handoff")
-            else:
-                require(parent["state"]["owner"] is None, "Previous owner is uncertain")
             plan = view["plan"]
             require(self.native_base(self.c, current=True) == plan["checkout"]["head"], "Current native base changed after previous owner release")
             if self.c.episode:

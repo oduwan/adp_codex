@@ -35,6 +35,7 @@ class PersonalTrackAttachmentTests(TrackFixture):
     def test_partial_personal_setup_keeps_same_next_tokens_and_window(self):
         self.enroll_track()
         accepted = self.merged()
+        self.settle_report()
         self.synchronize(accepted["merge"])
         choices = self.next_choices(2)
         proposed = self.c.track.next_preview(self.product, choices)
@@ -59,6 +60,7 @@ class PersonalTrackAttachmentTests(TrackFixture):
     def test_enrolled_child_without_shared_attachment_needs_original_next_recovery(self):
         self.enroll_track()
         accepted = self.merged()
+        self.settle_report()
         self.synchronize(accepted["merge"])
         choices = self.next_choices(2)
         proposed = self.c.track.next_preview(self.product, choices)
@@ -95,6 +97,7 @@ class PersonalTrackAttachmentTests(TrackFixture):
         self.transport.api.responses[self.prefix + "/issues/2/dependencies/blocked_by?per_page=100&page=1"] = Response(200, [])
         self.enroll_track()
         accepted = self.merged()
+        self.settle_report()
         self.synchronize(accepted["merge"])
         choices = self.next_choices(2)
         proposed = self.c.track.next_preview(self.product, choices)
