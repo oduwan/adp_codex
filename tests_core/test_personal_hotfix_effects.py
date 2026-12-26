@@ -232,8 +232,8 @@ class RequiredLifecycleTests(LifecycleCLI, unittest.TestCase):
     def test_composed_delegated_acceptance_refuses_stale_answer_and_late_list(self):
         """Real reconstruction and Track recording must both stop before REPORT or NEXT."""
         from adp.personal_report import PersonalReport
-        from adp.personal_runner import AdvanceSelection
-        from adp.personal_storage import PersonalBlocked
+        from adp.personal_product_review import ProductCoordinator
+        from adp.personal_track import PersonalTrack
 
         self.reviewed_required()
         f = self.f
@@ -246,41 +246,44 @@ class RequiredLifecycleTests(LifecycleCLI, unittest.TestCase):
         track = f.c.track
         identity = next(i for i, original in track.originals.items() if original.issue.number == 1)
         path = track.completion_path(identity)
-        approval = track.completion_preview(f.product)['approval']
-        choices = AdvanceSelection(('COMPLETE', 'REPORT', 'NEXT'), 'NEXT', authorize_memory=True,
-            assume_quiescence=True, confirm_rules=True, confirm_acceptance=True, completion_reviewed=approval)
-        question = f.c.advance_preview(choices, transport=f.http)
+        approval = self.ok('completion-preview', status='COMPLETION_PROPOSED')['approval']
+        complete = ('--allow-operation', 'COMPLETE', '--completion-reviewed', approval,
+            '--confirm-project-acceptance', *self.effect)
+        choices = (*complete, '--allow-operation', 'REPORT', '--stop-after', 'REPORT')
+        question = self.ok('advance-preview', *choices, status='ADVANCE_PROPOSED')
         effects, workers = deepcopy(f.http.effects), deepcopy(f.c.workers.records())
         gates = deepcopy(f.product.record()['gates'])
 
         def advance():
-            return f.c.advance(choices, reviewed=question['approval'], authorized=True, transport=f.http)
+            result, code = self.command('advance', *choices, '--reviewed', question['approval'], '--authorize-execution')
+            self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+            return result
 
         with (patch.object(PersonalReport, 'report_preview', side_effect=AssertionError('Early REPORT')),
-              patch.object(f.c, 'reserve', side_effect=AssertionError('Early reservation')),
-              patch.object(track, 'next_preview', side_effect=AssertionError('Early NEXT')),
+              patch.object(ProductCoordinator, 'reserve', side_effect=AssertionError('Early reservation')),
+              patch.object(PersonalTrack, 'next_preview', side_effect=AssertionError('Early NEXT')),
               patch.object(PersonalProduct, 'observe_ci', side_effect=AssertionError('Repeated CI'))):
             # A consistent new actor makes the genuine earlier answer stale.
             actor = pull['merged_by']
             pull['merged_by'] = {'id': actor['id'] + 1}
             try:
-                with self.assertRaisesRegex(ADPError, 'Actual accepted-completion proposal changed'):
-                    advance()
+                advance()
+                self.assertIn('Actual accepted-completion proposal changed', self.rejections[-1][2])
             finally:
                 pull['merged_by'] = actor
             self.assertFalse(path.exists())
 
             # The outer proposal and stage selection agree. Only the list
             # inside the actual writer contradicts the verified merge.
-            record = track.accept_completion
+            record = PersonalTrack.accept_completion
             def at_writer(*args, **kwargs):
                 with self.merged_inventory(path, lambda row: row.update(merged_by={'id': actor['id'] + 1})):
                     return record(*args, **kwargs)
 
-            with patch.object(track, 'accept_completion', side_effect=at_writer) as writer:
-                with self.assertRaisesRegex(PersonalBlocked, 'detail and inventory differ') as caught:
-                    advance()
-                self.assertEqual(caught.exception.reason, 'REQUIRED_PR_OBSERVATION_UNVERIFIED')
+            with patch.object(PersonalTrack, 'accept_completion', autospec=True, side_effect=at_writer) as writer:
+                refusal = advance()
+                self.assertEqual(refusal['blockers'][0]['code'], 'REQUIRED_PR_OBSERVATION_UNVERIFIED')
+                self.assertIn('detail and inventory differ', refusal['blockers'][0]['action'])
                 writer.assert_called_once()
             self.assertFalse(path.exists())
             self.assertFalse((f.personal.state / 'report.json').exists())
@@ -288,15 +291,14 @@ class RequiredLifecycleTests(LifecycleCLI, unittest.TestCase):
             self.assertEqual((f.http.effects, f.c.workers.records(), f.all_comments), (effects, workers, []))
 
         # Restore the observations and authorize COMPLETE alone.
-        selected = AdvanceSelection(('COMPLETE',), 'COMPLETE', authorize_memory=True,
-            confirm_acceptance=True, completion_reviewed=approval)
-        proposal = f.c.advance_preview(selected, transport=f.http)
-        result = f.c.advance(selected, reviewed=proposal['approval'], authorized=True, transport=f.http)
-        self.assertEqual(result['status'], 'ACCEPTED_COMPLETION')
+        selected = (*complete, '--stop-after', 'COMPLETE')
+        proposal = self.ok('advance-preview', *selected, status='ADVANCE_PROPOSED')
+        apply = (*selected, '--reviewed', proposal['approval'], '--authorize-execution')
+        self.ok('advance', *apply, status='ACCEPTED_COMPLETION')
         saved = path.read_bytes()
         self.reopen()
-        replay = f.c.advance(selected, reviewed=proposal['approval'], authorized=True, transport=f.http)
-        self.assertEqual((replay['status'], replay['result']['ci']['status']), ('ACCEPTED_COMPLETION', 'PASS'))
+        self.ok('advance', *apply, status='ACCEPTED_COMPLETION')
+        self.assertEqual(f.c.track.accepted(identity)['ci']['status'], 'PASS')
         self.assertEqual(path.read_bytes(), saved)
         self.assertEqual(tuple(path.parent.glob('*.json')), (path,))
         self.assertEqual(f.product.record()['gates'], gates)

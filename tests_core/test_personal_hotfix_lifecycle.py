@@ -158,13 +158,14 @@ class LifecycleCLI:
                 self.assertEqual(rows, [pull])
                 change(rows[0])
                 seen.append('list')
-                self.assertEqual(seen, ['merge', 'detail', 'list'] if after_commit else ['detail', 'list'])
                 return Response(200, encode(rows))
             return result
 
         with patch.object(f.http, 'request', intercept):
-            yield
-        self.assertEqual(seen, ['merge', 'detail', 'list'] if after_commit else ['detail', 'list'])
+            try:
+                yield
+            finally:
+                self.assertEqual(seen, ['merge', 'detail', 'list'] if after_commit else ['detail', 'list'])
 
 class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
     def pending_report_projection(self):
@@ -283,7 +284,7 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
         # Cover the status read separately from the last pull at acceptance.
         for field, value in (('title', pull['title'] + ' edited'), ('body', pull['body'] + ' edited'),
                 ('merge_commit_sha', alternate), ('merged_by', {'id': 92}), ('merged', False),
-                ('state', 'open'), ('draft', True), ('merged_at', None), ('user', {'id': 92}),
+                ('state', 'open'), ('draft', True), ('merged_at', None), ('merged_at', True), ('user', {'id': 92}),
                 ('number', pull['number'] + 1), ('html_url', pull['html_url'] + '1'),
                 ('base', {**pull['base'], 'repo': {**pull['base']['repo'], 'id': 99}}),
                 ('head', {**pull['head'], 'repo': {**pull['head']['repo'], 'node_id': 'another'}})):
@@ -298,9 +299,18 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
                 self.assertFalse(path.exists())
                 self.assertEqual((f.http.effects, f.c.workers.records(), f.all_comments), (effects, workers, []))
 
+        # Missing common list identity is different from omitted detail-only data.
+        for field in ('number', 'html_url', 'draft', 'merge_commit_sha'):
+            with self.subTest(missing=field), self.merged_inventory(path, lambda row: row.pop(field)):
+                with self.assertRaisesRegex(PersonalBlocked, 'detail and inventory differ') as caught:
+                    apply()
+                self.assertEqual(caught.exception.reason, 'REQUIRED_PR_OBSERVATION_UNVERIFIED')
+                self.assertFalse(path.exists())
+
         def omit_detail_only(listed):
             for name in ('merged_by', 'merged', 'mergeable', 'mergeable_state'):
                 listed.pop(name)
+            listed['merged_at'] = '2026-11-09T08:00:02Z'
 
         with self.merged_inventory(path, omit_detail_only):
             receipt = apply()

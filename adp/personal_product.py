@@ -1073,14 +1073,18 @@ class PersonalProduct:
 
     @staticmethod
     def _merged_inventory_matches(item, listed):
-        # A scoped list can omit detail-only fields. When supplied, its
-        # merge, disposition and principals must describe the same result.
-        for field in ("number", "html_url", "draft", "merged", "merge_commit_sha"):
-            if field in listed and (type(listed[field]) is not type(item.get(field)) or listed[field] != item.get(field)):
-                return False
-        if "merged_at" in listed and (not listed["merged_at"]
-                or "merged_at" in item and listed["merged_at"] != item["merged_at"]):
+        # The pinned list schema carries the common PR and merge identity.
+        # Only detail is guaranteed to have merged and merged_by.
+        if (type(listed.get("number")) is not int or listed["number"] != item["number"]
+                or listed.get("html_url") != item["html_url"] or listed.get("draft") is not item["draft"]
+                or not listed.get("merge_commit_sha") or listed["merge_commit_sha"] != item.get("merge_commit_sha")
+                or listed.get("merged", True) is not True):
             return False
+        if "merged_at" in listed:
+            at = listed["merged_at"]
+            if (type(at) is not str or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", at)
+                    or "merged_at" in item and at != item["merged_at"]):
+                return False
         for field in ("merged_by", "user"):
             if field in listed:
                 actor = listed[field]
