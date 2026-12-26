@@ -67,7 +67,7 @@ class ProductCoordinator(PersonalCoordinator):
         service.bind_control(self.memory.control)
         return target, http, service
 
-    def _advance_proposal(self, choices, transport, *, _consent=None):
+    def _advance_proposal(self, choices, transport, *, _consent=None, _lease=None):
         from .personal_runner import AdvanceSelection
         from .network_git import GitHubCAS, GitHubTarget
         from .personal_product_http import PersonalProductTransport, PersonalProjectRead
@@ -93,7 +93,8 @@ class ProductCoordinator(PersonalCoordinator):
             return self._advance_next_proposal(choices, transport)
         if "PR" in choices.operations:
             product_text(choices.title, choices.body)
-        checkpoint = self.memory.observation()['checkpoint']
+        canonical = self.memory.observation()
+        checkpoint = canonical['checkpoint']
         invocation, _ = self.invocation(replan_code=choices.replan_code, resolve_development=choices.resolve_development,
             **({'_decision':_consent['approval']} if _consent is not None else {}))
         p = self.personal.plan
@@ -194,10 +195,28 @@ class ProductCoordinator(PersonalCoordinator):
         elif choices.confirm_acceptance:
             from .personal_product import PersonalProduct
             require(self.track is not None, "Completion requires the current selector and retained track")
-            completion = self.track.completion_preview(PersonalProduct(self, transport=transport))
+            completion = self.track.completion_preview(PersonalProduct(self, transport=transport), _lease=_lease)
             require(choices.completion_reviewed == completion["approval"], "Actual accepted-completion proposal changed")
             view["completion"] = completion
-        return view, "personal-advance:" + digest({"view": view, "credential": binding}), binding
+        answer = view
+        if self.recoverable() and "completion" in view:
+            # Track's material decision already binds the completion evidence.
+            # The displayed checkpoint and machine expiry are observations of
+            # this preparation, which can change when the answer is resumed.
+            answer = {**view, "completion": view["completion"]["approval"]}
+            if _consent is None:
+                # The original timed enrollment also charges its cold preview.
+                # Bind canonical material instead of the resulting Git revision.
+                task_key = key(self.task_id)
+                task = canonical["tasks"][task_key]
+                clock = task["execution_clock"]
+                terms = {name: clock[name] for name in ("schema_version", "allowance_ms", "waiting", "reset") if name in clock}
+                terms["active_decision"] = (clock["open"] or {}).get("decision")
+                material = {"state": {k: v for k, v in canonical["state"].items() if k != "revision"},
+                    "tasks": {**canonical["tasks"], task_key: {**task, "execution_clock": terms}}}
+                answer["invocation"] = {k: v for k, v in invocation.items() if k != "checkpoint"}
+                answer["invocation"]["canonical_subject"] = digest(material)
+        return view, "personal-advance:" + digest({"view": answer, "credential": binding}), binding
 
     def _advance_next_proposal(self, choices, transport):
         """Accepted predecessor/current successor source, never new RUN consent."""
@@ -335,7 +354,7 @@ class ProductCoordinator(PersonalCoordinator):
                     if pending is not None:_resume_decision(self, decision)
                     else:self.open_task_clock()
                     self.preparation_ms(self.memory.observation()['tasks'][key(self.task_id)]['execution_clock'])
-                    view, token, _ = self._advance_proposal(choices, transport, _consent=self.personal.grant)
+                    view, token, _ = self._advance_proposal(choices, transport, _consent=self.personal.grant, _lease=lease)
                     _park(self, token.removeprefix('personal-advance:'), choice)
                 except (ADPError, OSError):
                     _park_refusal(self, decision, choice, _lease=lease)
@@ -434,9 +453,9 @@ class ProductCoordinator(PersonalCoordinator):
                         prior = old_tasks[key(self.task_id)].get('execution_clock', {}).get('open')
                         if prior is not None and prior['id'] == clock['open']['id']:
                             consent = old_state['execution']['personal_grant']
-                        view, token, binding = self._advance_proposal(choices, transport, _consent=consent)
+                        view, token, binding = self._advance_proposal(choices, transport, _consent=consent, _lease=lease)
                     else:
-                        view, token, binding = self._advance_proposal(choices, transport)
+                        view, token, binding = self._advance_proposal(choices, transport, _lease=lease)
                     if token is None:
                         return view
                     require(token == reviewed, "Advance changed under the original invocation lease")
@@ -759,10 +778,9 @@ class ProductCoordinator(PersonalCoordinator):
             identity = typed(Issue, self.personal.intent["original"]).identity
             accepted = self.track.accepted(identity, transport=transport, runtime=self.runtime)
             if accepted is None:
-                completion = self.track.completion_preview(f,_lease=lease)
                 if not permitted("COMPLETE") or not choices.confirm_acceptance:
+                    completion = self.track.completion_preview(f, _lease=lease)
                     return stop("AWAITING_ACCEPTANCE", completion, next_decision="REVIEW_PROJECT_ACCEPTANCE")
-                require(completion["approval"] == choices.completion_reviewed, "Actual completion changed; new acceptance decision required")
                 result = self.track.accept_completion(f, reviewed=choices.completion_reviewed,
                     authorized=choices.authorize_memory, confirm_acceptance=choices.confirm_acceptance, _lease=lease)
                 reached_stage("COMPLETE", result)

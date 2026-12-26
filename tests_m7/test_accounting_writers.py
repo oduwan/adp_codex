@@ -1,5 +1,6 @@
 """Focused existing-writer seams; no genuine workers, HTTP or integration claim."""
 from copy import deepcopy
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -87,12 +88,14 @@ class AccountingWriterTests(unittest.TestCase):
                     if change == "expiry":clock[0] = 190
                     elif change == "owner":current["local_owner"] = False
                     elif change == "generation":current["state"]["generation"] += 1
-                    elif change == "checkpoint":current["local_head"] = "0" * 40
+                    elif change == "checkpoint":current["checkpoint"] = "0" * 40
                     elif change == "guard":current["state"]["progress_guard"]["changed"] = True
                     return []
-                memory = SimpleNamespace(control=state, inspect=lambda: deepcopy(current))
+                memory = SimpleNamespace(control=state, observation=lambda: deepcopy(current), owning=lambda _: nullcontext())
+                review = {"verdict": "PASS"}
                 c = SimpleNamespace(memory=memory, clock=lambda: clock[0], episode=False,
-                    workers=SimpleNamespace(records=records), record=lambda: {"feature_administration": {"original": True}})
+                    workers=SimpleNamespace(records=records), record=lambda: {"feature_administration": {"original": True}},
+                    task_clock_boundary=lambda *a, **k: nullcontext(), live=lambda: current, quiescent=lambda **kw: True)
                 track.c = c
                 track.personal = SimpleNamespace(state=state,
                     intent={"original": {}, "approval": "setup"}, directory=state,
@@ -100,17 +103,20 @@ class AccountingWriterTests(unittest.TestCase):
                 track.originals = {original.identity: original}
                 path = state / "completion.json"
                 track.completion_path = lambda identity: path
-                view = {"checkpoint": current["local_head"], "source": "a" * 40, "tree": "b" * 40,
-                    "merge": "c" * 40, "actor": 1, "expires_at": 190}
-                track.completion_preview = lambda p: {"approval": "exact", "result": view}
+                view = {"checkpoint": current["checkpoint"], "source": "a" * 40, "tree": "b" * 40, "packet": "original",
+                    "merge": "c" * 40, "actor": 1, "expires_at": 190, "review": "original", "review_receipt": digest(review)}
                 track.accepted = Mock(return_value={"accepted": True})
                 row = {"pull": {"id": 1, "number": 1, "repository_id": 17, "url": "https://example.invalid/pull/1"},
                     "intents": [{"view": {"operation": "PR", "revision": "f" * 40,
                         "facts": {"base_ref": "trunk", "base_sha": "d" * 40}}}],
                     "gates": [{"status": "PASS"}]}
                 product = SimpleNamespace(record=lambda: row, target=SimpleNamespace(ref="refs/heads/work"),
-                    transport=SimpleNamespace(credential_binding="exact"), c=SimpleNamespace(runtime=None))
-                atomic(state / "prepared-track.json", encode({"packet": "original"}))
+                    transport=SimpleNamespace(credential_binding="exact"),
+                    service=SimpleNamespace(_check_stop=lambda: None, unconfirmed_contexts=lambda: ()),
+                    completion_ci=lambda: (row["gates"][0], review))
+                track._completion_preview = lambda p: ({"approval": "exact", "result": view},
+                    {"product": row, "credential": "exact", "payload": {}, "ci": row["gates"][0]})
+                atomic(state / "prepared-track.json", encode({"packet": "changed-after-verification"}))
                 complete = PersonalTrack.complete
                 while hasattr(complete, "__wrapped__"):complete = complete.__wrapped__
                 with patch("adp.personal_track.typed", return_value=original), \
@@ -119,10 +125,13 @@ class AccountingWriterTests(unittest.TestCase):
                         self.assertEqual(complete(track, product, reviewed="exact", authorized=True,
                             confirm_acceptance=True), {"accepted": True})
                         self.assertEqual(read_private(path)["accepted_at"], 100)
+                        self.assertEqual(read_private(path)["packet"], "original")
                         self.assertEqual(source_fence.call_args.args[1]["view"]["revision"], view["source"])
                     else:
-                        with self.assertRaises(ADPError):complete(track, product, reviewed="exact", authorized=True,
-                            confirm_acceptance=True)
+                        reason = {"expiry": "Completion consent expired", "owner": "lost synchronized ownership",
+                            "source": "Completion source differs"}.get(change, "Canonical subject advanced")
+                        with self.assertRaisesRegex(ADPError, reason):
+                            complete(track, product, reviewed="exact", authorized=True, confirm_acceptance=True)
                         self.assertFalse(path.exists())
                         track.accepted.assert_not_called()
 

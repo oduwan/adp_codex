@@ -1061,14 +1061,45 @@ class PersonalProduct:
         matches = [p for p in inventory if p["head"].get("ref") == self.target.branch]
         require(len(matches) == 1 and type(matches[0].get("id")) is int
                 and str(matches[0]["id"]) == identity["id"], "Alternate or duplicate source PR")
-        if _match_inventory:
+        if _match_inventory or item["merged"]:
             listed = matches[0]
             base = listed.get("base")
             if (any(listed.get(field) != item[field] for field in ("node_id", "state", "title", "body"))
                     or listed["head"].get("sha") != item["head"]["sha"] or type(base) is not dict
-                    or any(base.get(field) != item["base"][field] for field in ("ref", "sha"))):
+                    or any(field not in base or base[field] != item["base"].get(field) for field in ("ref", "sha"))
+                    or item["merged"] and not self._merged_inventory_matches(item, listed)):
                 raise self._pull_unverified(identity, "Current pull request detail and inventory differ. ")
         return item
+
+    @staticmethod
+    def _merged_inventory_matches(item, listed):
+        # The pinned list schema carries the common PR and merge identity.
+        # Only detail is guaranteed to have merged and merged_by.
+        if (type(listed.get("number")) is not int or listed["number"] != item["number"]
+                or listed.get("html_url") != item["html_url"] or listed.get("draft") is not item["draft"]
+                or not listed.get("merge_commit_sha") or listed["merge_commit_sha"] != item.get("merge_commit_sha")
+                or listed.get("merged", True) is not True):
+            return False
+        if "merged_at" in listed:
+            at = listed["merged_at"]
+            if (type(at) is not str or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", at)
+                    or "merged_at" in item and at != item["merged_at"]):
+                return False
+        for field in ("merged_by", "user"):
+            if field in listed:
+                actor = listed[field]
+                if (type(actor) is not dict or type(actor.get("id")) is not int
+                        or type(item.get(field)) is not dict or actor["id"] != item[field].get("id")):
+                    return False
+        for side in ("head", "base"):
+            if "repo" in listed[side]:
+                repo = listed[side]["repo"]
+                expected = item[side]["repo"]
+                if (type(repo) is not dict or any(repo[k] != expected[k] for k in ("id", "node_id") if k in repo)
+                        or "full_name" in repo and (type(repo["full_name"]) is not str
+                            or repo["full_name"].lower() != expected["full_name"].lower())):
+                    return False
+        return True
 
     def merge_ready(self, item, facts):
         # GitHub's unstable state is mergeable with non-passing commit status.
@@ -2453,8 +2484,7 @@ class PersonalProduct:
             latest = self.merge_ci(intent, at)
         else:
             latest = self.qualified()  # Existing external/manual and episode contract.
-        self.verify_review(_latest=latest)
-        return latest
+        return latest, self.verify_review(_latest=latest)
 
     def validation_binding(self, *, _latest=None):
         latest = self.qualified() if _latest is None else _latest
@@ -2766,9 +2796,20 @@ class PersonalProduct:
             raise PersonalBlocked("CURRENT_CI_NOT_QUALIFIED", "Retain the actual current project result and original limits. Only concrete FAIL justifies source correction; unavailable observation needs its bounded evidence disposition. No merge was submitted.", status="REQUIRES_CORRECTION" if result["status"] == "FAIL" else "PENDING_VALIDATION")
         require(self.validation_binding() == v["validation"], "Changed current CI invalidates product review and merge approval")
 
+    @staticmethod
+    def merged_pull_binding(item):
+        actor = item.get("merged_by")
+        author = item.get("user")
+        require(item["merged"] is True and item["state"] == "closed"
+                and type(actor) is dict and type(actor.get("id")) is int and actor["id"] > 0,
+                "Exact merged PR disposition and actor required")
+        return {"actor": actor["id"], "merge": item.get("merge_commit_sha"), "node": item.get("node_id"),
+            "author": author.get("id") if type(author) is dict else None, "draft": item["draft"],
+            "title": item.get("title"), "body": item.get("body"), "base": item["base"].get("sha")}
+
     @network_operation("product.status")
     @historical_operation
-    def status(self, *, manual_method="merge"):
+    def status(self, *, manual_method="merge", _completion=None):
         row = self.record()
         if row is None:
             return {"status": "NOT_DELEGATED", "merge": "MANUAL", "runtime_qualification": "NOTRUN"}
@@ -2794,18 +2835,25 @@ class PersonalProduct:
                     "revision": self.c.revision(), "head_ref": self.target.ref, "base_ref": v["facts"]["base_ref"],
                     "expected_base": v["facts"]["base_sha"], "source_tree": self.port._value("--no-replace-objects", "rev-parse", self.c.revision() + "^{tree}"),
                     "method": v["method"] if intent else manual_method, "envelope": ENVELOPE}
-                observed = self.forge.observe(intent["action"] if intent else original["action"], Operation.MERGE, payload, attempted=True)
-                require(type(item.get("merged_by")) is dict, "External merge actor unknown")
-                actor = item["merged_by"].get("id")
-                require(observed.status == "PRESENT" and type(actor) is int and actor > 0, "External merge result/actor is UNKNOWN")
+                material = {}
+                observed = self.forge.observe(intent["action"] if intent else original["action"], Operation.MERGE, payload,
+                    attempted=True, on_observation=lambda _, verified: material.update(verified))
+                require(observed.status == "PRESENT" and material, "External merge result/actor is UNKNOWN")
+                pull_binding = self.merged_pull_binding(material["pull"])
+                require(pull_binding == self.merged_pull_binding(item) and pull_binding["merge"] == observed.revision,
+                        "Current PR observations disagree on the exact merge or disposition")
+                actor = pull_binding["actor"]
                 unresolved = intent is not None and (intent["observation"] is None or actions[intent["action"]]["status"] != "OBSERVED")
                 qualified = intent is not None
                 guard_kind = None
                 if intent is not None:
-                    permit = typed(Permit, intent["reservation"])
+                    typed(Permit, intent["reservation"])  # Authenticate the original reservation schema.
                     _, _, item_guard = self.guard._snapshot(self.c.task_id, intent["requirement"])
                     unresolved = unresolved or item_guard["active"] is not None
                     guard_kind = self.guard.inspect(self.c.task_id, intent["requirement"]).kind
+                    if not unresolved:
+                        require(intent["observation"]["revision"] == observed.revision,
+                                "Current merge differs from the original delegated result")
                 if intent is None:
                     try:
                         latest = self.qualified(); self.verify_review(_latest=latest)
@@ -2819,6 +2867,14 @@ class PersonalProduct:
                         qualified = True
                     except (ADPError, OSError, KeyError, TypeError, ValueError):
                         qualified = False
+                if _completion is not None and not unresolved and qualified and (intent is None or guard_kind == DecisionKind.ALLOW):
+                    # Completion also binds current authority and policy. A
+                    # delegated merge's CI remains qualified at the original effect.
+                    if intent is not None:
+                        facts = self.facts(merge=True)
+                    require(payload["method"] in facts["methods"], "Current project forbids the observed merge method")
+                    _completion.update(payload=payload, parents=[parent["sha"] for parent in material["commit"]["parents"]],
+                        pull=pull_binding, policy=facts["policy"], current_base=facts["base_sha"])
                 return {"status": "MERGED_WITH_UNRESOLVED_DELEGATED_INTENT" if unresolved else
                         "MERGE_PRESENT_GUARD_STOPPED" if intent and guard_kind != DecisionKind.ALLOW else
                         "MERGED_DELEGATED_VERIFIED" if intent else "MERGED_EXTERNALLY_VERIFIED" if qualified else "EXTERNAL_MERGE_OBSERVED_UNQUALIFIED",

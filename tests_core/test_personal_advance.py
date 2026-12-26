@@ -4,6 +4,7 @@ from dataclasses import replace
 import json
 from pathlib import Path
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -168,7 +169,21 @@ class AdvanceTests(AdvanceFixture):
         self.assertEqual(self.c.memory.inspect(),before);self.assertEqual(self.requests,[])
         self.assertEqual(proposed['result']['window'],self.personal.plan['window'])
         self.assertEqual(proposed['result']['window']['expires_at'],4600)
-        result=self.c.advance(choices,reviewed=proposed['approval'],authorized=True,transport=self.http)
+        # Keep the actual CI validator and its deadline independent of host
+        # filesystem latency while processing the controlled native responses.
+        observe_ci = PersonalProduct.observe_ci
+        request = self.http.request
+        def controlled_ci(owner, *args, **kwargs):
+            clock = time.monotonic()
+            def timed_request(*operands, **options):
+                nonlocal clock
+                answer = request(*operands, **options)
+                clock += .05
+                return answer
+            with patch('time.monotonic', side_effect=lambda: clock), patch.object(self.http, 'request', timed_request):
+                return observe_ci(owner, *args, **kwargs)
+        with patch.object(PersonalProduct, 'observe_ci', controlled_ci):
+            result=self.c.advance(choices,reviewed=proposed['approval'],authorized=True,transport=self.http)
         self.assertEqual(result['status'],'PRODUCT_REVIEWED',result)
         self.assertEqual(len(self.requests),5)
         self.assertEqual(len({o.context_id for o in self.observed.values() if o.context_id}),5)

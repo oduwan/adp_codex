@@ -21,6 +21,11 @@ from test_personal_advance import AdvanceFixture
 
 class CorrectionTests(AdvanceFixture):
     def correction(self, *, reject_product):
+        if not reject_product:
+            # The terminal-track scenario has one project task. Registering
+            # one original alone does not exclude other live Issues in NEXT.
+            inventory = self.transport.api.responses[self.prefix + '/issues?state=all&sort=created&direction=asc&per_page=100&page=1'].body
+            inventory[:] = [issue for issue in inventory if issue['number'] == 1]
         choices=self.start((1,2,3) if reject_product else (1,))
         choices=replace(choices,operations=choices.operations+('CORRECT',))
         self.assertEqual((self.personal.plan['window']['code_reviewers'],self.personal.plan['window']['maximum_check_observations']),(4,4))

@@ -185,7 +185,7 @@ class OptionalLifecycleTests(AdvanceFixture):
             self.assertEqual(product_worker['observation']['result']['criteria'],['product'])
             self.all_pulls[0]['draft']=False  # Separate controlled project readiness action.
             later=replace(selected,operations=('MERGE','COMPLETE','REPORT'),stop_after='REPORT',
-                          delegate_merge=True,accept_envelope=True)
+                          delegate_merge=True,accept_envelope=True,merge_method='squash')
             before=deepcopy(self.http.effects);workers=len(self.requests)
             # Native restrictions independently remain binding; no observation or PUT can waive them.
             self.http.rules=[{'type':'required_status_checks','parameters':{'required_status_checks':
@@ -212,6 +212,12 @@ class OptionalLifecycleTests(AdvanceFixture):
             identity=next(i for i,o in self.c.track.originals.items() if o.issue.number==1)
             receipt=self.c.track.accepted(identity,transport=self.http,runtime=self.runtime)
             self.assertEqual(receipt['ci'],disposition)
+            self.assertEqual(receipt['merge_payload']['method'],'squash')
+            self.assertEqual(merged['result']['result']['parents'],[receipt['merge_payload']['expected_base']])
+            with product.service.bounded():
+                unsupported = product.forge.observe(digest(receipt), 'MERGE',
+                    {**receipt['merge_payload'], 'method': 'rebase'}, attempted=True)
+            self.assertEqual(unsupported.status, 'UNKNOWN')
             self.assertIn('NOT_REQUIRED',self.all_comments[0]['body'])
             memory=self.c.memory;original_window=deepcopy(self.personal.plan['window'])
             self.synchronize(receipt['merge'])  # Explicit separate project owner synchronization.

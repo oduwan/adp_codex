@@ -20,6 +20,8 @@ from adp.personal_product_review import ProductCoordinator
 from adp.personal_report import PersonalReport
 from adp.personal_runner import PersonalCoordinator
 from adp.personal_storage import load_state
+from adp.personal_track import PersonalTrack
+from adp.project_validation_types import EvidenceGate
 from adp.schema import key
 from personal_fixtures import NativePersonalReads
 from personal_ci_diagnostic import stage1_operations
@@ -168,6 +170,25 @@ class LateContinuationTests(AdvanceFixture):
             proposal = self.track.completion_preview(self.c.product)
             self.assertEqual(proposal['status'], 'COMPLETION_PROPOSED')
             self.assertFalse(path.exists())
+            if required and not composed:
+                gate = typed(EvidenceGate, self.c.product.record()['gates'][-1]['gate'])
+                ci_path = self.personal.state / 'product-checks' / (digest(gate.request) + '.json')
+                held = ci_path.with_suffix('.controlled-held')
+                reconstruct = PersonalTrack._completion_preview
+                def missing_at_write(track, product):
+                    verified = reconstruct(track, product)
+                    ci_path.rename(held)
+                    return verified
+                with patch.object(PersonalTrack, '_completion_preview', missing_at_write):
+                    try:
+                        with self.assertRaises((ADPError, OSError)):
+                            self.track.complete(self.c.product, reviewed=proposal['approval'], authorized=True,
+                                confirm_acceptance=True)
+                    finally:
+                        self.assertTrue(held.exists(), 'Reached the write after valid CI reconstruction')
+                        held.rename(ci_path)
+                self.assertFalse(path.exists())
+                self.assertEqual((self.usage(), self.http.effects, len(self.requests)), (usage, effects, requests))
             if composed:
                 self.assertEqual(waiting['result']['approval'], proposal['approval'])
                 confirmed = replace(completion, confirm_acceptance=True, completion_reviewed=proposal['approval'])
@@ -253,5 +274,89 @@ class LateContinuationTests(AdvanceFixture):
     @stage1_operations
     def test_required_ci_composed_late_completion_and_report(self): self.late_positions(True, composed=True)
 
+    def test_completion_binds_verified_absence_under_required_ci(self):
+        from adp.personal_storage import approval, create_private, persist_intent
+        from adp.schema import encode
+        from adp.storage import atomic
+
+        enroll = self.enroll
+        plan = self.plan
+        def enroll_retained_absence(ci_transport=None):
+            self.choices = replace(self.choices, checks=(), accept_native_job_records=False)
+            prepared, original, docs = plan(ci_transport=ci_transport)
+            self.assertTrue(all(rule['rules'] == 'OBSERVED' and not rule['required_check_contexts']
+                for rule in prepared['branch_rules']))
+            # Track requires fresh isolated features. A retained UNKNOWN plan
+            # can reach verified absence through its exact human interpretation
+            # and independent Product review of the observed empty policy.
+            prepared['check_requirements'] = 'UNKNOWN'
+            token = approval(prepared)
+            directory, marker = (Path(prepared['effects'][k]) for k in ('directory', 'marker'))
+            create_private(marker.parent)
+            atomic(marker, encode({'schema_version': 1, 'directory': str(directory), 'approval': token}), replace=False)
+            persist_intent(directory, prepared, original, docs)
+            with patch.object(self, 'plan', side_effect=lambda **options: plan(approved=token, **options)):
+                return enroll(ci_transport)
+
+        with patch.object(self, 'enroll', enroll_retained_absence):
+            choices = self.start((1,))
+        self.assertEqual(self.personal.plan['check_requirements'], 'UNKNOWN')
+        choices = replace(choices, confirm_no_checks=True)
+        self.assertEqual(self.advance(choices)['status'], 'PRODUCT_REVIEWED')
+        self.all_pulls[0]['draft'] = False
+        merged = self.advance(replace(choices, operations=('MERGE',), stop_after='MERGE',
+            delegate_merge=True, accept_envelope=True))
+        self.assertEqual(merged['status'], 'MERGED_DELEGATED_VERIFIED')
+        product = self.c.product
+        proposal = self.track.completion_preview(product)
+        receipt = self.track.complete(product, reviewed=proposal['approval'], authorized=True, confirm_acceptance=True)
+        self.assertEqual(receipt['ci']['status'], 'NOT_REQUIRED')
+        self.assertTrue(receipt['ci']['verified_absence'])
+        self.assertFalse(receipt['ci']['qualified'])
+        self.assertEqual(receipt['ci']['interpretation'], 'EXACT_OPERATOR_INTERPRETATION_PENDING_INDEPENDENT_PRODUCT_REVIEW')
+        self.assertEqual(receipt['ci']['revision'], receipt['source'])
+        self.assertEqual([method for method, _, _ in self.http.effects], ['POST', 'PUT'])
+        self.assertEqual(self.all_comments, [])
+
+    def test_completion_refuses_released_owner_and_new_generation(self):
+        from adp.execution_memory import invocation_lock
+
+        self.choices = replace(self.choices, github_ci=False)
+        choices = self.start((1,))
+        choices = replace(choices, operations=tuple(x for x in choices.operations if x != 'CI'))
+        self.assertEqual(self.advance(choices)['status'], 'PRODUCT_REVIEWED')
+        self.all_pulls[0]['draft'] = False
+        merged = self.advance(replace(choices, operations=('MERGE',), stop_after='MERGE',
+            delegate_merge=True, accept_envelope=True))
+        self.assertEqual(merged['status'], 'MERGED_DELEGATED_VERIFIED')
+        product = self.c.product
+        proposal = self.track.completion_preview(product)
+        path = self.track.completion_path(typed(Issue, self.personal.intent['original']).identity)
+        memory = self.personal.memory()
+        canonical = memory.observation()['state']
+        generation = canonical['generation']
+        worker_files = {p.name: p.read_bytes() for p in self.c.workers.directory.glob('*.json')}
+        effects = deepcopy(self.http.effects)
+
+        def apply_exact():
+            return self.track.complete(product, reviewed=proposal['approval'], authorized=True, confirm_acceptance=True)
+
+        with invocation_lock(memory.control, memory=memory):
+            released = memory.handoff()
+        self.assertIsNone(released['state']['owner'])
+        self.assertEqual(released['state']['generation'], generation)
+        with self.assertRaisesRegex(ADPError, 'owner'):
+            apply_exact()
+        self.assertFalse(path.exists())
+        with invocation_lock(memory.control, memory=memory):
+            replacement = memory.claim('controlled replacement owner')
+        self.assertTrue(replacement['local_owner'])
+        self.assertEqual(replacement['state']['generation'], generation + 1)
+        with self.assertRaisesRegex(ADPError, 'generation'):
+            apply_exact()
+        self.assertFalse(path.exists())
+        self.assertEqual({p.name: p.read_bytes() for p in self.c.workers.directory.glob('*.json')}, worker_files)
+        self.assertEqual(replacement['state']['assignment_sequence'], canonical['assignment_sequence'])
+        self.assertEqual((self.http.effects, self.all_comments), (effects, []))
 
 if __name__ == '__main__': unittest.main()

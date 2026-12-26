@@ -455,7 +455,7 @@ class ContextAuthority:
         return True
 
 
-def _retained_preparation(track, worker, originals):
+def retained_preparation(track, worker, originals):
     """Existing immutable packet authentication, without another native/planner pass."""
     c = track.c
     bundle = worker["context"]["track_preparation"]
@@ -506,7 +506,7 @@ def _retained_preparation(track, worker, originals):
     require(packet == expected and candidate.status == Status.READY and not historical_track.cycles,
             "Retained complete packet differs from its original reviewed preparation")
     require_retained_meaning(track, bundle, current=getattr(c, "current_task_review", None))
-    return packet, archived, candidate
+    return packet, retained, candidate
 
 
 def selected_admission(track):
@@ -518,13 +518,12 @@ def selected_admission(track):
         "Original Reviewer did not inspect the current contract")
     bundle = worker["context"]["track_preparation"]
     originals = {o.issue.identity: o for o in (typed(OriginalTicket, row) for row in bundle["originals"])}
-    packet, archived, candidate = _retained_preparation(track, worker, originals)
+    packet, retained, candidate = retained_preparation(track, worker, originals)
     reviews = [r for r in candidate.reviews if r.identity == packet.identity]
     require(len(reviews) == 1 and reviews[0].specification == reviews[0].policy == "KNOWN"
         and not reviews[0].completed and reviews[0].evidence is not None
         and reviews[0].evidence.reviewer == "worker:" + worker["request"]["id"],
         "Selected READY lacks its actual independent Scope judgment")
-    retained = read_private(c.personal.state / "prepared-track.json")
     return {"identity": data(packet.identity), "status": candidate.status, "readiness": data(reviews[0]),
         "scope_review": {"request": worker["request"]["id"], "receipt": worker["observation"]["receipt"],
             "judgment": worker["observation"]["result"]},
@@ -546,7 +545,7 @@ def prepare(track):
     if retained is not None:
         # Completed admission is an immutable fact, not an expired operation
         # ALLOW. Current effects still use current c.live/M3/port fences.
-        packet, _, _ = _retained_preparation(track, worker, originals)
+        packet, _, _ = retained_preparation(track, worker, originals)
         c.fresh()
         return packet
     current = c.fresh()

@@ -55,6 +55,24 @@ The existing receipt, child admission and NEXT completion digests are reused.
 No second ledger, automatic invalidation, retry policy or increased limit is
 introduced. These rules supersede historical dependency requalification below.
 
+A confirmed advance holds one Conductor lease through proposal reconstruction
+and receipt creation. The composed answer binds Track's completion approval.
+Clock parking can change the displayed checkpoint and a machine grant can
+change its expiry. Recording still requires the live grant and the reconstructed
+checkpoint at the write. The completion approval covers the exact merge method,
+ordered parents, actor, current project policy, CI and Product review. Track
+records the merge payload and CI facts it independently reconstructed for that
+write. The forge verifies ancestry and tree, and Product checks that the current
+linked PR still identifies the same merge and actor. Product reconciles the
+linked detail with the scoped list, including any merge and actor fields the
+list supplies. Track authenticates the selected TicketPreparer packet against
+the original Scope judgment on preview and recording. The approved packet
+reference goes directly into the receipt. The default manual route
+continues to require a merge commit. Delegated merges use their original method.
+On an original timed recoverable enrollment, the outer answer also binds the
+canonical state and task material independently of the clock commits from cold
+preview. The original window, waiting decision and reset still bind the answer.
+
 
 [#101 current-work semantics](CURRENT_WORK_CONTRACT.md) replace frozen-Issue equality. Exact original witnesses, results, effects and costs remain immutable.
 

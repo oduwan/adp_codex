@@ -162,17 +162,18 @@ class BackupTests(unittest.TestCase):
     def test_personal_cli_hooks_only_new_accounted_milestones_not_status_or_reconcile(self):
         # Wiring-only control. Product effect/acceptance results are seeded;
         # actual external accounting is exercised separately in current_effects.
+        from adp.personal_product import PersonalProduct
         from adp.personal_product_cli import dispatch
         from adp.personal_track_cli import dispatch as track_dispatch
-        from unittest.mock import Mock
         fields=dict(enroll_command='pr-create',reviewed='exact',authorize_pr=True,
             authorize_memory_write=True,assume_administrative_quiescence=True,confirm_project_rules=True)
         c=SimpleNamespace()
         p=SimpleNamespace(record=lambda:None,intent=lambda *a,**kw:{'status':'PR_PRESENT','accounting':'RECORDED'},
-            status=lambda **kw:{'status':'PR_DRAFT'})
+            status=lambda **kw:{'status':'PR_DRAFT'}, review_status=lambda:{'status':'NOTRUN'})
         from types import MethodType
         p.c=c
-        p.create_pr=MethodType(__import__('adp.personal_product',fromlist=['PersonalProduct']).PersonalProduct.create_pr,p)
+        p.create_pr=MethodType(PersonalProduct.create_pr,p)
+        p._create_pr=MethodType(PersonalProduct._create_pr,p)
         args=SimpleNamespace(**fields)
         with patch('adp.personal_product_cli.ProductCoordinator',return_value=c), \
              patch('adp.personal_product_cli.PersonalProduct',return_value=p), \
@@ -189,10 +190,14 @@ class BackupTests(unittest.TestCase):
             args.enroll_command='product-status';args.merge_method='merge'
             dispatch(args,None);export.assert_not_called()
         completion=self.root/'accepted.json';identity={'repository_id':self.m.repository_id,'issue_id':'issue-1','forge':'github'}
+        receipt={'identity':identity,'source':'a'*40,'merge':'b'*40,'actor':1}
         def complete(*a,**kw):
-            completion.write_text('immutable existing completion receipt')
-            return {'identity':identity,'source':'a'*40,'merge':'b'*40,'actor':1}
-        track=SimpleNamespace(link={'identity':identity},completion_path=lambda i:completion,complete=complete)
+            if not completion.exists():
+                completion.write_text('immutable existing completion receipt')
+                kw['_written'].append(True)
+            return receipt
+        track=SimpleNamespace(link={'identity':identity},completion_path=lambda i:completion,complete=complete,
+            accepted=lambda i:receipt if completion.exists() else None)
         c.track=track
         track.c=c
         track.accept_completion=MethodType(__import__('adp.personal_track',fromlist=['PersonalTrack']).PersonalTrack.accept_completion,track)
