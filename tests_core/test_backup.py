@@ -162,9 +162,9 @@ class BackupTests(unittest.TestCase):
     def test_personal_cli_hooks_only_new_accounted_milestones_not_status_or_reconcile(self):
         # Wiring-only control. Product effect/acceptance results are seeded;
         # actual external accounting is exercised separately in current_effects.
+        from adp.personal_product import PersonalProduct
         from adp.personal_product_cli import dispatch
         from adp.personal_track_cli import dispatch as track_dispatch
-        from unittest.mock import Mock
         fields=dict(enroll_command='pr-create',reviewed='exact',authorize_pr=True,
             authorize_memory_write=True,assume_administrative_quiescence=True,confirm_project_rules=True)
         c=SimpleNamespace()
@@ -172,7 +172,8 @@ class BackupTests(unittest.TestCase):
             status=lambda **kw:{'status':'PR_DRAFT'})
         from types import MethodType
         p.c=c
-        p.create_pr=MethodType(__import__('adp.personal_product',fromlist=['PersonalProduct']).PersonalProduct.create_pr,p)
+        p.create_pr=MethodType(PersonalProduct.create_pr,p)
+        p._create_pr=MethodType(PersonalProduct._create_pr,p)
         args=SimpleNamespace(**fields)
         with patch('adp.personal_product_cli.ProductCoordinator',return_value=c), \
              patch('adp.personal_product_cli.PersonalProduct',return_value=p), \
