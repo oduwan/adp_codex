@@ -93,7 +93,8 @@ class ProductCoordinator(PersonalCoordinator):
             return self._advance_next_proposal(choices, transport)
         if "PR" in choices.operations:
             product_text(choices.title, choices.body)
-        checkpoint = self.memory.observation()['checkpoint']
+        canonical = self.memory.observation()
+        checkpoint = canonical['checkpoint']
         invocation, _ = self.invocation(replan_code=choices.replan_code, resolve_development=choices.resolve_development,
             **({'_decision':_consent['approval']} if _consent is not None else {}))
         p = self.personal.plan
@@ -198,11 +199,22 @@ class ProductCoordinator(PersonalCoordinator):
             require(choices.completion_reviewed == completion["approval"], "Actual accepted-completion proposal changed")
             view["completion"] = completion
         answer = view
-        if _consent is not None and "completion" in view:
+        if self.recoverable() and "completion" in view:
             # Track's material decision already binds the completion evidence.
             # The displayed checkpoint and machine expiry are observations of
             # this preparation, which can change when the answer is resumed.
             answer = {**view, "completion": view["completion"]["approval"]}
+            if _consent is None:
+                # The original timed enrollment also charges its cold preview.
+                # Bind canonical material instead of the resulting Git revision.
+                task_key = key(self.task_id)
+                task = canonical["tasks"][task_key]
+                clock = task["execution_clock"]
+                terms = {name: clock[name] for name in ("schema_version", "allowance_ms", "waiting", "reset") if name in clock}
+                material = {"state": {k: v for k, v in canonical["state"].items() if k != "revision"},
+                    "tasks": {**canonical["tasks"], task_key: {**task, "execution_clock": terms}}}
+                answer["invocation"] = {k: v for k, v in invocation.items() if k != "checkpoint"}
+                answer["invocation"]["canonical_subject"] = digest(material)
         return view, "personal-advance:" + digest({"view": answer, "credential": binding}), binding
 
     def _advance_next_proposal(self, choices, transport):

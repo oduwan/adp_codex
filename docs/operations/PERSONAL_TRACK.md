@@ -65,6 +65,9 @@ records the merge payload and CI facts it independently reconstructed for that
 write. The forge verifies ancestry and tree, and Product checks that the current
 linked PR still identifies the same merge and actor. The default manual route
 continues to require a merge commit. Delegated merges use their original method.
+On an original timed recoverable enrollment, the outer answer also binds the
+canonical state and task material independently of the clock commits from cold
+preview. The original window, waiting decision and reset still bind the answer.
 
 
 [#101 current-work semantics](CURRENT_WORK_CONTRACT.md) replace frozen-Issue equality. Exact original witnesses, results, effects and costs remain immutable.
