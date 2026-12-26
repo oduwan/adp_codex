@@ -264,7 +264,7 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
                 self.assertEqual((f.http.effects, f.c.workers.records(), f.all_comments), (effects, workers, []))
 
         before = ('tree', 'parents', 'base', 'method', 'absent')
-        after = ('actor', 'merge', 'disposition')
+        after = ('actor', 'merge', 'disposition', 'policy')
         for field in before + after:
             with self.subTest(field=field):
                 seen = []
@@ -281,7 +281,10 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
                         if field == 'absent': return Response(404, b'{}')
                         if field in before: return Response(200, encode(current))
                         seen.append('merge_verified')
-                    if route == detail and seen and field in after:
+                        if field == 'policy':
+                            f.http.rules = [{'type': 'required_linear_history'}]
+                            seen.append(field)
+                    if route == detail and seen and field in ('actor', 'merge', 'disposition'):
                         current = json.loads(result.body)
                         seen.append(field)
                         if field == 'actor': current['merged_by']['id'] += 1
@@ -290,14 +293,33 @@ class PersonalHotfixLifecycleTests(LifecycleCLI, unittest.TestCase):
                         return Response(200, encode(current))
                     return result
 
-                with patch.object(f.http, 'request', changed):
-                    with self.assertRaisesRegex(ADPError, 'External merge result/actor|verified merge|merged PR disposition'):
-                        complete()
+                try:
+                    with patch.object(f.http, 'request', changed):
+                        with self.assertRaisesRegex(ADPError,
+                                'External merge result/actor|verified merge|merged PR disposition|unqualified merge'):
+                            complete()
+                finally:
+                    if field == 'policy': f.http.rules = []
                 self.assertIn(field, seen)
                 self.assertFalse(path.exists())
                 self.assertEqual((f.http.effects, f.c.workers.records(), f.all_comments), (effects, workers, []))
 
         real_preview = PersonalTrack._completion_preview
+        original_product = product.path.read_bytes()
+        def inject_review_loss(owner, selected):
+            result = real_preview(owner, selected)
+            row = selected.record()
+            row['review'] = None
+            selected.path.write_bytes(encode(row, 131072))
+            return result
+        with patch.object(PersonalTrack, '_completion_preview', inject_review_loss):
+            try:
+                with self.assertRaisesRegex(ADPError, 'Product evidence changed before recording'): complete()
+            finally:
+                self.assertNotEqual(product.path.read_bytes(), original_product)
+                product.path.write_bytes(original_product)
+        self.assertFalse(path.exists())
+
         def inject_stop(owner, selected):
             result = real_preview(owner, selected)
             marker.write_text('{}')
