@@ -195,6 +195,7 @@ class WorkerContextTrackTests(TrackFixture):
         # Actual first-ticket lifecycle is prerequisite setup for the changed
         # positive preparation path, not a genuine/runtime macro qualification.
         self.enroll_track();completed=self.merged()
+        self.settle_report()
         self.synchronize(completed['merge']);self.advance(2)
         evidence=ContextAuthority.evidence;attested=[]
         def capture(authority,purpose,payload):
@@ -205,7 +206,7 @@ class WorkerContextTrackTests(TrackFixture):
             packet=self.scope_only()
         by_number={o.issue.number:i for i,o in self.c.track.originals.items()}
         self.assertEqual(packet.identity,by_number[2])
-        self.assertEqual(set(attested),{by_number[1],by_number[2]})
+        self.assertEqual(set(attested),{by_number[2]})
         self.assertNotIn(by_number[3],attested)
         worker=self.c.original_approval();visible=model_context('original',worker['context'])
         material=visible['track_preparation']['native_prerequisites']

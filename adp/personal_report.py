@@ -70,6 +70,14 @@ def _attempt_evidence(facts, receipt):
 
 
 class PersonalReport(PersonalProduct):
+    @classmethod
+    def for_next(cls, coordinator, *, transport):
+        """Bind the REPORT reader without replacing the caller's ports or authority."""
+        from copy import copy
+        reader = copy(coordinator)
+        reader.clock = lambda: coordinator.clock()
+        return cls(reader, transport=transport)
+
     def __init__(self, coordinator, *, transport=None):
         # REPORT has no checkout, publication, development-policy or review port.
         from .execution_memory import ExecutionJournal
@@ -560,9 +568,10 @@ class PersonalReport(PersonalProduct):
         self.live()
 
     @network_operation("product.report_observation")
-    def observed_report(self, row, *, on_observation=None):
+    def observed_report(self, row, *, on_observation=None, _subject=None):
         bind_consent(row["view"])
-        action = self.journal.inspect()["state"]["execution"]["actions"].get(row["action"])
+        subject = self.journal.inspect() if _subject is None else _subject
+        action = subject["state"]["execution"]["actions"].get(row["action"])
         require(action is not None, "Durable canonical report intent required")
         if row['comment'] is not None:
             self.forge._native_created[row['action']] = dict(id=row['comment']['id'],
@@ -839,7 +848,7 @@ class PersonalReport(PersonalProduct):
             "personal:report:" + row["action"], observed=subject)
 
     @network_operation("product.report_status")
-    def report_status(self):
+    def report_status(self, *, _for_next=False):
         subject = self.journal.inspect()
         row, response = self._report_evidence(_observed=subject)
         if row is None:
@@ -860,7 +869,7 @@ class PersonalReport(PersonalProduct):
             raise self.evidence_blocker("REPORT_ACCOUNTING_UNVERIFIED", subject, row["action"],
                 execution["actions"], cause=error) from error
         try:
-            observed, comment = self.observed_report(row)  # Read only; never reconcile.
+            observed, comment = self.observed_report(row, _subject=subject)  # Fenced below after the GET.
         except (ADPError, OSError, KeyError, TypeError, ValueError) as error:
             raise self.evidence_blocker("REPORT_COMMENT_UNVERIFIED", subject, row["action"],
                 execution["actions"], cause=error, history=(facts, accounting), receipt=response) from error
@@ -878,6 +887,14 @@ class PersonalReport(PersonalProduct):
         status = "REPORTED" if projection and accounting == "RECORDED" and decision == DecisionKind.ALLOW else (
             "REPORT_PRESENT_GUARD_STOPPED" if accounting == "UNRESOLVED_TERMINAL" or accounting == "RECORDED" and decision != DecisionKind.ALLOW
             else "REPORT_OBSERVED_UNACCOUNTED")
+        if _for_next and status == "REPORTED":
+            # The GET can outlive a local evidence or credential change. Keep
+            # the original causal refusal for a missing/damaged witness.
+            if self.report_record(_observed=subject) != row:
+                raise self.evidence_blocker("REPORT_OBSERVATION_INCOHERENT", subject, row["action"],
+                    execution["actions"], history=(facts, accounting), receipt=response)
+            require(row["binding"] == self.transport.credential_binding, "Original REPORT credential changed")
+            return {"status": status, "witness": digest(row)}
         return {"status": status, "result": {**self.comment_evidence(row, observed, comment, facts=facts, receipt=response),
             "canonical_status": action["status"], "accounting": accounting,
             "publication_recording": "RECORDED" if projection else "PENDING", "progress_guard": decision,
@@ -886,8 +903,15 @@ class PersonalReport(PersonalProduct):
             "product_acceptance": self.accepted_result()["acceptance"]}}
 
     def require_settled(self):
-        result = self.report_status()
+        result = self.report_status(_for_next=True)
         if result["status"] != "REPORTED":
             blocker = PersonalBlocked("ORIGINAL_REPORT_UNSETTLED", "NEXT requires the settled original REPORT")
             blocker.known_result = {"next_decision": "REVIEW_ORIGINAL_REPORT", **result["result"]}
             raise blocker
+        return result["witness"]
+
+    def require_unchanged(self, witness, subject):
+        """Local fence after the final NEXT reads, without another comment GET."""
+        row = self.report_record(_observed=subject)
+        require(row is not None and digest(row) == witness and row["binding"] == self.transport.credential_binding
+                and self.c.record()["coordination"] is None, "Original REPORT settlement changed before release")

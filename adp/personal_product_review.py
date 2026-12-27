@@ -79,6 +79,8 @@ class ProductCoordinator(PersonalCoordinator):
         from .personal_product import PersonalProduct
         require(type(choices) is AdvanceSelection, "Exact typed advance choices required")
         selected = choices.values()
+        if choices.operations == ("NEXT",) and choices.stop_after == "NEXT":
+            return self._advance_next_proposal(choices, transport)
         disposition = (self.record() or {}).get("disposition")
         if disposition is not None:
             if "NEXT" in choices.operations and choices.stop_after == "NEXT":
@@ -89,7 +91,7 @@ class ProductCoordinator(PersonalCoordinator):
         if accepted is not None and choices.stop_after not in ("REPORT", "NEXT"):
             return {"status": "ACCEPTED_COMPLETION", "result": accepted,
                 "next_decision": "REVIEW_ORIGINAL_REPORT"}, None, None
-        if choices.stop_after == "NEXT" and (choices.operations == ("NEXT",) or accepted is not None):
+        if choices.stop_after == "NEXT" and accepted is not None:
             return self._advance_next_proposal(choices, transport)
         if "PR" in choices.operations:
             product_text(choices.title, choices.body)
@@ -221,30 +223,22 @@ class ProductCoordinator(PersonalCoordinator):
     def _advance_next_proposal(self, choices, transport):
         """Accepted predecessor/current successor source, never new RUN consent."""
         from pathlib import Path
-        from .errors import GitError
         from .git import value
         from .personal_report import PersonalReport
         from .personal_storage import read_private
         require(self.track is not None, "NEXT requires the current selector and retained track")
-        cancelled = (self.record() or {}).get("disposition") is not None
-        report = None if cancelled else PersonalReport(self, transport=transport)
-        if report is None:
-            _, http, service = self._advance_native(transport)
-        else:
-            http, service = report.transport, report.service
+        reader = PersonalReport.for_next(self, transport=transport)
+        http, service = reader.transport, reader.service
         retained = self.track.next_record()
         if retained is not None:
             # A durable handoff is an existing subject, including after release.
             # Foreground advance never retries it or issues replacement tokens.
             if choices.next_choices is not None:
-                result = self.track.next_preview(report, choices.next_choices, approved=choices.setup_approved)
+                result = self.track.next_preview(reader, choices.next_choices, approved=choices.setup_approved)
             else:
                 child, complete = self.track.successor(retained["view"])
                 if not complete:
-                    if report is None:
-                        self.track.require_report(None, http, local_only=True)
-                    else:
-                        report.report_record()
+                    reader.report_record()
                 result = {"status": "NEXT_ALREADY_ENROLLED" if complete else "RECONCILIATION_REQUIRED",
                     "result": {"directory": retained["view"]["plan"]["effects"]["directory"],
                         "approval": retained["approval"], "setup_approval": retained["setup"],
@@ -253,23 +247,24 @@ class ProductCoordinator(PersonalCoordinator):
                 if complete:
                     result["next_decision"] = "RECONNECT_ORIGINAL_SUCCESSOR"
             return result, None, None
-        self.factual() if self.recoverable() else self.live()  # handoff is descriptive; original execution expiry still applies.
-        current_owner = self.memory.observation()
-        require(current_owner["health"] == "SYNCED" and current_owner["local_owner"], "Current NEXT owner required")
+        identity = typed(Issue, self.personal.intent["original"]).identity
+        original = self.track.accepted(identity)
+        require(original is not None or (self.record() or {}).get("disposition") is not None,
+                "NEXT requires the actual accepted original predecessor")
+        owner = reader.c if original is not None else self
+        current_owner = owner.factual() if owner.recoverable() else owner.live()
+        self.track._require_next_owner(current_owner)
         invocation = {"operation": "handoff", "checkpoint": current_owner["checkpoint"],
             "generation": current_owner["state"]["generation"], "journal": digest(self.record())}
         p = self.personal.plan
-        binding = http.credential_binding
         with service.bounded(name="personal.advance_preview", seconds=None if self.recoverable() else p["window"]["expires_at"] - self.clock()):
             service._check_stop()
-            identity = typed(Issue, self.personal.intent["original"]).identity
-            accepted = self.track.accepted(identity)
-            require(accepted is not None or cancelled, "NEXT requires the actual accepted original predecessor")
-            if accepted is not None:
-                report = report or PersonalReport(self, transport=http)
-                report.require_settled()
+            binding = reader.credential_binding()
+            if original is not None:
+                reader.require_settled()
             current, observation, completed = self.track.status(transport=http)
             accepted = completed.get(identity)
+            require(accepted == original, "Accepted completion changed during NEXT")
             disposition = (self.record() or {}).get("disposition")
             settled = next((r for r in current["issues"] if r["identity"] == data(identity)), None)
             cancelled = disposition is not None and disposition["kind"] in ("CANCELLED", "SUPERSEDED")
@@ -280,21 +275,15 @@ class ProductCoordinator(PersonalCoordinator):
                 "base_sha": self.track.native_base(self, current=True)}
             checkout = observation.checkout
             if current["status"] == "NEXT_SCOPE_REQUIRED" and choices.next_choices is not None:
-                from .personal_storage import PersonalBlocked
-                root = Path(p["checkout"]["path"])
-                try:
-                    value(root, "rev-parse", "--verify", facts["base_sha"] + "^{commit}")
-                except GitError as error:
-                    raise PersonalBlocked("NEXT_BASE_UNAVAILABLE", "Synchronize the project's owned source to its actual native default/base commit, then obtain a fresh next proposal; ADP does not fetch objects.", cause=error) from error
-                require(checkout["head"] == facts["base_sha"] and checkout["ref"] == facts["base_ref"]
-                        and not value(root, "status", "--porcelain", "--untracked-files=all"),
+                self.track.check_next_source(checkout, facts["base_sha"])
+                require(not value(Path(p["checkout"]["path"]), "status", "--porcelain", "--untracked-files=all"),
                         "Select the clean current native default/base source; tree equivalence is insufficient")
-            self.factual() if self.recoverable() else self.live()
-            require(self.memory.observation()["checkpoint"] == invocation["checkpoint"]
+            final = owner.factual() if owner.recoverable() else owner.live()
+            require(final["checkpoint"] == invocation["checkpoint"]
                     and http.credential_binding == binding, "NEXT owning subject or credential changed")
         view = {"subject": "NEXT", "invocation": invocation, "selection": choices.values(),
             "accepted_completion": digest(accepted) if accepted is not None else None,
-            "settled_disposition": disposition if accepted is None else None, "report": digest(report.report_record() if report is not None else None),
+            "settled_disposition": disposition if accepted is None else None, "report": digest(reader.report_record() if accepted is not None else None),
             "track": current, "snapshot": data(replace(observation.snapshot, observed_at=0)),
             "checkout": checkout, "facts": facts, "window": p["window"],
             "next_intent": digest(read_private(self.personal.state / "next-intent.json", optional=True))}
@@ -396,6 +385,7 @@ class ProductCoordinator(PersonalCoordinator):
 
     def advance(self, choices, *, reviewed, authorized, transport=None):
         result = None
+        handoff = choices.stop_after == "NEXT" and self.track is not None
         try:
             from .execution_memory import invocation_lock
             require(authorized is True, "Separately approve the exact conditional foreground invocation")
@@ -416,12 +406,19 @@ class ProductCoordinator(PersonalCoordinator):
                 return report.report(reviewed=approval, authorized=True,
                     authorize_memory=choices.authorize_memory, assume_quiescence=choices.assume_quiescence,
                     confirm_rules=choices.confirm_rules, _check_retained_binding=True)
-            if (choices.operations == ("NEXT",) and choices.stop_after == "NEXT" and self.track is not None
-                    and self.track.next_record() is not None):
-                # Read-only original handoff/reconnect, no released-owner lease.
-                return self.advance_preview(choices, transport=transport)
-            with invocation_lock(self.memory.control, memory=self.memory) as lease, self.task_clock_boundary(lease):
-                if 'REVIEW' in choices.operations:
+            if handoff:
+                if self.track.next_record() is not None:
+                    # Validate the selection without a released-owner lease or automatic retry.
+                    return self.advance_preview(choices, transport=transport)
+                handoff = (choices.operations == ("NEXT",) or (self.record() or {}).get("disposition") is not None
+                    or self.track.accepted(typed(Issue, self.personal.intent["original"]).identity) is not None)
+                if handoff and transport is None:
+                    from .personal_report import PersonalReport
+                    transport = PersonalReport.for_next(self, transport=None).transport
+            from contextlib import nullcontext
+            with invocation_lock(self.memory.control, memory=self.memory) as lease, (
+                    nullcontext() if handoff else self.task_clock_boundary(lease)):
+                if not handoff and 'REVIEW' in choices.operations:
                     from .personal_product import PersonalProduct
                     PersonalProduct.finish_review_seed_discard(self)
                 if choices.resolve_development is not None:
@@ -486,7 +483,8 @@ class ProductCoordinator(PersonalCoordinator):
                     raise
                 finally:
                     try:
-                        self.stop_workers()
+                        if not handoff:
+                            self.stop_workers()
                     except (ADPError, OSError) as stop_error:
                         if failure is not None:
                             if isinstance(known := getattr(failure, "known_result", None), dict):
@@ -501,9 +499,10 @@ class ProductCoordinator(PersonalCoordinator):
                         "Separate successor admission is not delegated")
                 require(result["result"]["approval"] == choices.next_reviewed
                         and result["result"]["setup_approval"] == choices.setup_approved, "Exact successor approvals changed")
-                product = None if view.get("settled_disposition") is not None else PersonalReport(self, transport=transport)
+                product = None if view.get("settled_disposition") is not None else PersonalReport.for_next(self, transport=transport)
                 if view.get("subject") == "NEXT":
-                    self.factual() if self.recoverable() else self.live()
+                    owner = product.c if product is not None else self
+                    owner.factual() if owner.recoverable() else owner.live()
                     actual_transport = product.transport if product is not None else self._advance_native(transport)[1]
                     require(actual_transport.credential_binding == binding, "NEXT credential changed before handoff")
                 return self.track.next(product, choices.next_choices,
@@ -513,7 +512,7 @@ class ProductCoordinator(PersonalCoordinator):
         except (ADPError, OSError, ValueError, TypeError, KeyError) as error:
             if isinstance(result, dict):
                 self.retain_effect_refusal(error, result.get("result"))
-            if callable(getattr(getattr(self, 'product', None), 'accepted_result', None)):
+            if handoff or callable(getattr(getattr(self, 'product', None), 'accepted_result', None)):
                 raise  # REPORT failure is not a request to replay product/Worker status.
             if getattr(error, "known_result", None) is not None or causal_details(error) is not None:
                 raise  # The current refusal already has evidence. Status is a separate observation.
@@ -539,9 +538,10 @@ class ProductCoordinator(PersonalCoordinator):
         if view.get("subject") == "NEXT":
             if view["track"]["status"] != "NEXT_SCOPE_REQUIRED" or choices.next_choices is None:
                 return stop(view["track"]["status"], view["track"])
-            report = None if view.get("settled_disposition") is not None else PersonalReport(self, transport=transport)
+            report = None if view.get("settled_disposition") is not None else PersonalReport.for_next(self, transport=transport)
             proposal = self.track.next_preview(report, choices.next_choices, approved=choices.setup_approved)
-            self.factual() if self.recoverable() else self.live()
+            owner = report.c if report is not None else self
+            owner.factual() if owner.recoverable() else owner.live()
             actual_transport = report.transport if report is not None else self._advance_native(transport)[1]
             require(actual_transport.credential_binding == binding, "NEXT credential changed during preview")
             return stop(proposal["status"], proposal)

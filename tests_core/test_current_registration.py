@@ -169,19 +169,33 @@ class CurrentRegistrationTests(TrackFixture):
         self.assertEqual(self.requests, [])
 
     def test_prequalified_required_context_metadata_drift_refuses_registration(self):
-        # Narrow consumer qualification, not a new supported admission route:
-        # ordinary pre-link c.fresh still refuses native prerequisites pending
-        # independent acceptance. Supply its already-qualified read operand only.
+        """Closing metadata drift on a real, independently completed blocker must stop registration."""
+        from types import SimpleNamespace
         from adp.discovery_github import Response
-        from adp.personal_enrollment import selection
+        from adp.discovery_schema import key
+        from adp.discovery_types import Identity
+        from discovery_fixtures import Authority, assessed
         self.choices = replace(self.choices, governing_labels=('governed',), governing_assignees=True)
+        native = self.transport.api.responses
+        blocker = native[self.prefix + '/issues/2'].body
+        blocker.update(state='closed', state_reason='completed')
+        edges = '/dependencies/blocked_by?per_page=100&page=1'
+        native[self.prefix + '/issues/2' + edges] = Response(200, [])
+        native[self.prefix + '/issues/1' + edges] = Response(200, [blocker])
         self.enroll()
-        self.numbers = (1, 2, 3)
-        route = self.prefix + '/issues/1/dependencies/blocked_by?per_page=100&page=1'
-        self.transport.api.responses[route] = Response(200, [self.transport.api.responses[self.prefix + '/issues/2'].body])
-        consistent, _ = selection(self.a, 'forge', self.rid, self.transport, task=1)
-        with patch.object(self.c, 'fresh', return_value=consistent):
-            _, token = PersonalTrack.registration(self.c, self.numbers)
+        self.numbers = (1, 3)
+        with self.assertRaisesRegex(ADPError, 'Initial task prerequisites'):
+            PersonalTrack.registration(self.c, self.numbers)
+        authority = Authority()
+        def reviews(snapshots):
+            return tuple(authority.sign(snapshots, replace(r, evidence=None,
+                completed=r.identity.issue_id == blocker['node_id']))
+                for r in assessed(snapshots[0], authority, observed_at=self.now, expires_at=self.now + 300))
+        self.c.readiness_authority = authority
+        self.c.readiness = SimpleNamespace(reviews=reviews)
+        _, token = PersonalTrack.registration(self.c, self.numbers)
+        metadata = 'issue:' + key(Identity(self.rid, blocker['node_id'])) + ':metadata:'
+        canonical = self.c.memory.inspect()
         get = self.transport.get
         inventory = self.prefix + '/issues?state=all&sort=created&direction=asc&per_page=100&page=1'
         for field in ('labels', 'assignees'):
@@ -198,28 +212,40 @@ class CurrentRegistrationTests(TrackFixture):
                         return Response(200, rows)
                 return response
             with self.subTest(field=field), patch.object(self.transport, 'get', side_effect=closing):
-                drifted, _ = selection(self.a, 'forge', self.rid, self.transport, task=1)
-            self.assertTrue(any(c.name.endswith(':metadata:' + field) and c.status == 'CHANGED' for c in drifted.snapshot.coverage))
-            with self.subTest(field=field), patch.object(self.c, 'fresh', return_value=drifted), self.assertRaises(ADPError):
-                PersonalTrack.register(self.c, self.numbers, reviewed=token, authorized=True)
+                with self.assertRaisesRegex(ADPError, 'Required registration context observation is incomplete'):
+                    PersonalTrack.register(self.c, self.numbers, reviewed=token, authorized=True)
+                self.assertEqual(calls, 2)
+                coverage = self.c.current_observation.snapshot.coverage
+                self.assertTrue(any(c.name == metadata + field and c.status == 'CHANGED' for c in coverage))
+        self.assertEqual(self.c.memory.inspect(), canonical)
         self.assertFalse((self.personal.state / 'track-link.json').exists())
         self.assertEqual(self.requests, [])
 
     def test_unrelated_future_graph_unknown_is_retained_without_current_veto(self):
+        """Task reads omit future edges. INIT retains unrelated UNKNOWN but stops on denied discovery."""
+        from adp.discovery_github import Response
+        from adp.discovery_schema import digest, key
+        from adp.discovery_types import Identity
+        from adp.personal_storage import PersonalBlocked
         _, token = self.start_registration()
         canonical = self.c.memory.inspect()
         calls = len(self.transport.calls)
-        from adp.discovery_github import Response
         route = self.prefix + '/issues/2/dependencies/blocked_by?per_page=100&page=1'
         self.transport.api.responses[route] = Response(403, None)
+        future = Identity(self.rid, self.transport.api.responses[self.prefix + '/issues/2'].body['node_id'])
+        prefix = 'issue:' + key(future)
+        scoped = self.c.fresh()
+        self.assertTrue(any(c.name == prefix + ':context' and c.status == 'UNKNOWN' for c in scoped.snapshot.coverage))
+        self.assertNotIn(route, self.transport.calls[calls:])
+        with self.assertRaises(PersonalBlocked) as refused:
+            PersonalTrack.registration(self.c, self.numbers)
+        self.assertEqual(refused.exception.reason, 'REQUIRED_TASK_OBSERVATION_INCOMPLETE')
+        self.assertIn(route, self.transport.calls[calls:])
+        self.transport.api.responses[route] = Response(503, None)
         view, current = PersonalTrack.registration(self.c, self.numbers)
         self.assertEqual(current, token)
-        from adp.discovery_schema import digest, key
-        from adp.discovery_types import Identity
-        future = Identity(self.rid, self.transport.api.responses[self.prefix + '/issues/2'].body['node_id'])
-        coverage = 'issue:' + key(future) + ':context'
+        coverage = prefix + ':blocked_by'
         self.assertTrue(any(c['name'] == coverage and c['status'] == 'UNKNOWN' for c in view['snapshot']['coverage']))
-        self.assertNotIn(route, self.transport.calls[calls:])  # Initial setup reads are historical.
         track = PersonalTrack.register(self.c, self.numbers, reviewed=token, authorized=True)
         retained = read_private(track.root / 'registration.json')['view']
         self.assertTrue(any(c['name'] == coverage and c['status'] == 'UNKNOWN' for c in retained['snapshot']['coverage']))

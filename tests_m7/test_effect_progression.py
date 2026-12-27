@@ -430,7 +430,11 @@ class LateEffectProgressionTests(unittest.TestCase):
         self.assertEqual(status["result"]["accounting"], "RECORDED")
         self.assertEqual(status["result"]["publication_recording"], "PENDING")
         self.assertEqual(self.sealed(report), before)
-        self.refuse(report, "Own comment delta lacks its canonical exact report receipt",
+        from test_config import run
+        merge = f.all_pulls[0]["merge_commit_sha"]
+        run(f.a, "fetch", "--no-tags", "--no-write-fetch-head", str(f.store), merge)
+        run(f.a, "merge", "--ff-only", merge)
+        self.refuse(report, "settled original REPORT",
             lambda: f.c.track.next_preview(report, self.choices(f)))
         self.assertEqual(self.send(report, proposed, reconcile=True)["status"], "REPORTED")
         before = self.sealed(report)
@@ -466,9 +470,11 @@ class LateEffectProgressionTests(unittest.TestCase):
         from adp.discovery_schema import typed
         from adp.discovery_types import Identity
         identity = typed(Identity, f.c.track.link["identity"])
-        self.refuse(report, "PERSONAL_HISTORY_GUARD_UNSETTLED", lambda: f.c.track.accepted(identity, transport=f.http, runtime=f.runtime))
-        self.refuse(report, "PERSONAL_HISTORY_GUARD_UNSETTLED", lambda: f.c.track.next_preview(report, self.choices(f)))
-        self.refuse(report, "PERSONAL_HISTORY_GUARD_UNSETTLED", lambda: f.c.track.next(report, self.choices(f),
+        # Immutable acceptance survives even when the subsequent REPORT stops.
+        self.assertEqual(typed(Identity, f.c.track.accepted(identity)["identity"]), identity)
+        self.refuse(report, "PERSONAL_HISTORY_GUARD_UNSETTLED", lambda: f.c.track.audit_accepted(identity, transport=f.http, runtime=f.runtime))
+        self.refuse(report, "settled original REPORT", lambda: f.c.track.next_preview(report, self.choices(f)))
+        self.refuse(report, "settled original REPORT", lambda: f.c.track.next(report, self.choices(f),
             reviewed="unspent-next-proposal", setup_approval="unspent-next-setup", authorized=True))
         self.assertFalse((f.personal.state / "next-intent.json").exists())
         self.assertEqual(len(f.all_comments), 1)

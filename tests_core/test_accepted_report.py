@@ -1693,7 +1693,8 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
             finally:
                 response.write_bytes(response_bytes)
                 response.chmod(0o600)
-            # The local preflight and the check after discovery protect different observations.
+            # Lose proof after directory resolution. Composed NEXT can now refuse
+            # before discovery. Direct NEXT checks settlement after its current plan.
             from adp.personal_track_cli import next_choices
             def lost_after_choices(*args, **kwargs):
                 choices = next_choices(*args, **kwargs)
@@ -1708,7 +1709,10 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
                     self.assertEqual((code, refused['blockers'][0]['code']), (4, 'REPORT_RECEIPT_MISSING'))
                     self.assertIsNone(refused['approval'])
                     self.assertFalse(refused['controller']['proposal'])
-                    self.assertGreater(len(f.transport.calls), discovery_calls)
+                    if verb == 'advance-preview':
+                        self.assertEqual(len(f.transport.calls), discovery_calls)
+                    else:
+                        self.assertGreater(len(f.transport.calls), discovery_calls)
                     self.assertEqual(calls, [])
                 finally:
                     path.write_bytes(retained)

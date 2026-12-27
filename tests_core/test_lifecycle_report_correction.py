@@ -3,11 +3,10 @@ from copy import deepcopy
 from dataclasses import replace
 from unittest.mock import patch
 
-from adp.errors import ADPError
 from adp.execution_memory import EffectReceiptError
 from adp.personal_product_review import ProductCoordinator
 from adp.personal_report import PersonalReport
-from adp.personal_storage import load_state
+from adp.personal_storage import PersonalBlocked, load_state
 from adp.schema import key
 from personal_track_fixtures import TrackFixture
 import test_lifecycle_consumers as lifecycle
@@ -86,8 +85,17 @@ class ReportHistoryCorrection(TrackFixture):
         saved = claim.with_suffix('.retained')
         claim.rename(saved)
         try:
-            with self.assertRaises((ADPError, OSError)):
-                self.c.track.accepted(identity, transport=self.http, runtime=self.runtime)
+            # Acceptance survives. Without the claim neither explicit audit
+            # nor the actual handoff guard can qualify the original REPORT.
+            self.assertEqual(self.c.track.accepted(identity), accepted_bytes)
+            for verify in (lambda: self.c.track.audit_accepted(identity, transport=self.http, runtime=self.runtime),
+                           report.require_settled):
+                with self.assertRaises(PersonalBlocked) as refused:
+                    verify()
+                self.assertEqual(refused.exception.reason, 'REPORT_RECEIPT_UNVERIFIED')
+            self.assertTrue(self.c.memory.observation()['local_owner'])
+            self.assertIsNone(self.c.track.next_record())
+            self.assertEqual(self.http.effects, effects)
         finally:
             saved.rename(claim)
 

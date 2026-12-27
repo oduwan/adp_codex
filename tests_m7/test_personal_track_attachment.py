@@ -5,7 +5,7 @@ from unittest.mock import patch
 from adp.errors import ADPError
 from adp.personal_storage import load_state, read_private
 from adp.personal_track import immutable
-from adp.personal_track_preparation import prepare
+from adp.personal_track_preparation import historical_policy, prepare
 from personal_track_fixtures import TrackFixture
 from test_config import run
 
@@ -27,14 +27,21 @@ class PersonalTrackAttachmentTests(TrackFixture):
         self.assertEqual(prepare(self.c.track), packet)
         self.assertEqual(self.c.memory.inspect(), current)
         self.assertEqual(len(self.requests), contexts)
+        # Re-deriving the original policy accepts only the actual own refs.
+        # Reading an already admitted packet does not replay that policy.
+        bundle = self.c.original_approval()["context"]["track_preparation"]
+        historical_policy(self.c.track, bundle)
         run(self.a, "branch", "unapproved", "HEAD")
-        with self.assertRaises(ADPError):
-            prepare(self.c.track)
+        with self.assertRaisesRegex(ADPError, "Unapproved foreign ref drift"):
+            historical_policy(self.c.track, bundle)
+        self.assertEqual(prepare(self.c.track), packet)
         self.assertEqual(self.c.memory.inspect(), current)
+        self.assertEqual(len(self.requests), contexts)
 
     def test_partial_personal_setup_keeps_same_next_tokens_and_window(self):
         self.enroll_track()
         accepted = self.merged()
+        self.settle_report()
         self.synchronize(accepted["merge"])
         choices = self.next_choices(2)
         proposed = self.c.track.next_preview(self.product, choices)
@@ -59,6 +66,7 @@ class PersonalTrackAttachmentTests(TrackFixture):
     def test_enrolled_child_without_shared_attachment_needs_original_next_recovery(self):
         self.enroll_track()
         accepted = self.merged()
+        self.settle_report()
         self.synchronize(accepted["merge"])
         choices = self.next_choices(2)
         proposed = self.c.track.next_preview(self.product, choices)
@@ -77,6 +85,17 @@ class PersonalTrackAttachmentTests(TrackFixture):
         incomplete = PersonalCoordinator(child, self.c.transport, None, clock=lambda: self.now)
         with self.assertRaises(ADPError):
             incomplete.live()
+        local = child.state / "track-link.json"
+        original = local.read_bytes()
+        local.write_bytes(b"{}")
+        try:
+            with self.assertRaisesRegex(ADPError, "Conflicting successor attachment"):
+                self.c.track.next(self.product, choices, reviewed=proposed["approval"],
+                    setup_approval=proposed["setup_approval"], authorized=True)
+            self.assertEqual(local.read_bytes(), b"{}")
+            self.assertEqual(child.memory().inspect(), state)
+        finally:
+            local.write_bytes(original)
         held = self.c.track.next_preview(self.product, choices)
         self.assertEqual(held["status"], "NEXT_PROPOSED_RETAINED")
         self.assertEqual(held["approval"], proposed["approval"])
@@ -95,6 +114,7 @@ class PersonalTrackAttachmentTests(TrackFixture):
         self.transport.api.responses[self.prefix + "/issues/2/dependencies/blocked_by?per_page=100&page=1"] = Response(200, [])
         self.enroll_track()
         accepted = self.merged()
+        self.settle_report()
         self.synchronize(accepted["merge"])
         choices = self.next_choices(2)
         proposed = self.c.track.next_preview(self.product, choices)

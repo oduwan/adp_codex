@@ -63,7 +63,7 @@ class ReportAdvanceCorrections(unittest.TestCase):
         self.c.task_id = "original"
         self.c.episode = True
         self.c.runtime = None
-        self.observed = {"checkpoint": "c" * 40, "health": "SYNCED", "local_owner": True, "state": {"schema_version": 3, "generation": 1,
+        self.observed = {"checkpoint": "c" * 40, "inbox_count": 0, "health": "SYNCED", "local_owner": True, "state": {"schema_version": 3, "generation": 1,
             "execution": {"actions": {}}, "progress_guard": {"requirements": {}}},
             "tasks": {key(self.c.task_id): {"key": key(self.c.task_id), "iteration": 1, "execution_clock": {
                 "allowance_ms": 3600000, "charged_ms": 123456, "open": None, "waiting": None}}}}
@@ -134,6 +134,47 @@ class ReportAdvanceCorrections(unittest.TestCase):
         return {"view": proposal["result"], "approval": proposal["approval"], "binding": proposal["binding"],
             "action": report.report_key(), "requirement": None, "reservation": None, "observation": None,
             "before": data(self.issue), "after": None, "comment": None}
+
+    def test_next_setup_never_waives_explicit_episode_deadlines_or_revocation(self):
+        """Isolate the two UTC limits at the Track fence, without claiming an episode transfer."""
+        from adp.personal_storage import approval
+        track = object.__new__(PersonalTrack)
+        track.c = self.c
+        self.c.personal.root = self.c.personal
+        issued = self.now
+        def setup(seconds):
+            return approval({'schema_version': 3, 'window': {
+                'issued_at': issued, 'expires_at': issued + seconds, 'nonce': '1' * 32}})
+        for admitted in (False, True):
+            self.now = issued + 59
+            track._check_setup_window(setup(60), admitted=admitted)
+            self.now = issued + 60
+            with self.assertRaisesRegex(ADPError, 'approval window'):
+                track._check_setup_window(setup(60), admitted=admitted)
+            self.now = self.c.personal.plan['window']['expires_at']
+            with self.assertRaisesRegex(ADPError, 'Episode consent'):
+                track._check_setup_window(setup(900), admitted=admitted)
+        self.now = issued + 1
+        revoked = self.c.personal.state / 'accounting-recovery' / 'revoked'
+        revoked.mkdir(parents=True, mode=0o700)
+        self.write(revoked / (digest(self.c.personal.intent['approval']) + '.json'), {})
+        for admitted in (False, True):
+            with self.assertRaisesRegex(ADPError, 'Episode consent'):
+                track._check_setup_window(setup(60), admitted=admitted)
+
+    def test_mixed_advance_without_track_still_owns_ordinary_execution_cleanup(self):
+        """A NEXT stop point alone cannot exempt an ordinary RUN from cleanup."""
+        choices = AdvanceSelection(operations=("RUN",), stop_after="NEXT")
+        self.assertIsNone(self.c.track)
+        self.c.task_clock_boundary = Mock(return_value=nullcontext())
+        self.c.stop_workers = Mock()
+        self.c._advance_proposal = Mock(return_value=({}, "reviewed", "binding"))
+        self.c._advance_selected = Mock(return_value={"status": "LOCAL_DRAFT_CODE_REVIEWED"})
+        with patch("adp.execution_memory.invocation_lock", return_value=nullcontext("lease")):
+            result = self.c.advance(choices, reviewed="reviewed", authorized=True)
+        self.assertEqual(result["status"], "LOCAL_DRAFT_CODE_REVIEWED")
+        self.c.task_clock_boundary.assert_called_once_with("lease")
+        self.c.stop_workers.assert_called_once_with()
 
     def test_accepted_predecessor_with_cancellation_still_requires_original_report(self):
         report, _ = self.preview()

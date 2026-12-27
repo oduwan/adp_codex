@@ -1,6 +1,7 @@
 """Operator protocol is explicit in both supported CLI spellings."""
 import argparse
 import contextlib
+import hashlib
 import io
 import unittest
 
@@ -46,7 +47,14 @@ class PersonalTrackCLIFixtureTests(TrackFixture):
         def protected():
             rows = snapshot(self.base)
             private = str(self.personal.state.relative_to(self.base))
-            return {k: v for k, v in rows.items() if k not in (private, private + "/runtime-diagnostics.json")}
+            diagnostics = self.personal.state / "runtime-diagnostics"
+            allowed = {private, str(diagnostics.relative_to(self.base)), private + "/runtime-diagnostics.json",
+                private + "/runtime-diagnostics.lock"}
+            if diagnostics.exists():
+                for path in diagnostics.iterdir():
+                    self.assertEqual(path.name, hashlib.sha256(path.read_bytes()).hexdigest() + ".json")
+                    allowed.add(str(path.relative_to(self.base)))
+            return {k: v for k, v in rows.items() if k not in allowed}
         before = protected()
         canonical = self.personal.memory().inspect()
         proposed, code = personal_run(parser().parse_args(["personal", "track-preview", *common]),

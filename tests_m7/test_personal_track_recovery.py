@@ -11,6 +11,7 @@ class PersonalTrackRecoveryTests(TrackFixture):
     def test_next_recovers_interrupted_setup_after_handoff_without_fork_or_budget_reset(self):
         self.enroll_track()
         accepted = self.merged()
+        self.settle_report()
         self.synchronize(accepted["merge"])
         choices = self.next_choices(2)
         proposed = self.c.track.next_preview(self.product, choices)
@@ -43,6 +44,7 @@ class PersonalTrackRecoveryTests(TrackFixture):
     def test_changed_base_original_and_expiry_refuse_new_scope_before_owner_release(self):
         self.enroll_track()
         accepted = self.merged()
+        self.settle_report()
         self.synchronize(accepted["merge"])
         choices = self.next_choices(2)
         proposed = self.c.track.next_preview(self.product, choices)

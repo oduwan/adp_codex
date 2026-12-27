@@ -267,12 +267,23 @@ class TrackHistoryConsumers(TrackFixture):
         self.assertEqual(original_report()['status'],'REPORTED')
         from adp.personal_storage import atomic, LIMIT
         from adp.schema import encode
+        # COMPLETE remains an immutable fact. Explicit audit and the read-only
+        # REPORT guard must both reject damage to the subsequent effect.
+        def damaged_report():
+            self.assertEqual(self.c.track.accepted(identity), receipt)
+            for verify in (lambda: self.c.track.audit_accepted(identity, transport=self.http, runtime=self.runtime),
+                           report.require_settled):
+                with self.assertRaises(PersonalBlocked) as refused:
+                    verify()
+                self.assertEqual(refused.exception.reason, 'REPORT_RECEIPT_UNVERIFIED')
+            self.assertTrue(self.c.memory.observation()['local_owner'])
+            self.assertIsNone(self.c.track.next_record())
+
         original_bytes = report.report_path.read_bytes()
         incomplete = json.loads(original_bytes);incomplete['after'] = None
         atomic(report.report_path,encode(incomplete,LIMIT))
         try:
-            with self.assertRaisesRegex(ADPError,'Completed REPORT projection'):
-                self.c.track.accepted(identity,transport=self.http,runtime=self.runtime)
+            damaged_report()
         finally:atomic(report.report_path,original_bytes)
         response_path = report.journal._response_path(report.report_record()['action'])
         response_bytes = response_path.read_bytes();bad = json.loads(response_bytes)
@@ -280,8 +291,7 @@ class TrackHistoryConsumers(TrackFixture):
         atomic(response_path,encode(bad,LIMIT))
         unchanged = self.c.memory.observation()['checkpoint'];effects = deepcopy(self.http.effects)
         try:
-            with self.assertRaisesRegex(ADPError,'Completed REPORT original response/stop differs'):
-                self.c.track.accepted(identity,transport=self.http,runtime=self.runtime)
+            damaged_report()
             self.assertEqual(self.c.memory.observation()['checkpoint'],unchanged)
         finally:atomic(response_path,response_bytes)
         # A real canonical change outside the clock is not covered by REPORT.
@@ -291,7 +301,7 @@ class TrackHistoryConsumers(TrackFixture):
             changed = self.c.memory._checkpoint(head,state,tasks)['checkpoint']
         try:
             with self.assertRaisesRegex(ADPError,'Accepted task changed outside exact REPORT clock accounting'):
-                self.c.track.accepted(identity,transport=self.http,runtime=self.runtime)
+                self.c.track.audit_accepted(identity,transport=self.http,runtime=self.runtime)
             self.assertEqual(self.c.memory.observation()['checkpoint'],changed)
         finally:
             with self.c.memory.transaction():
