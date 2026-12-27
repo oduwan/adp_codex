@@ -1096,11 +1096,12 @@ class PersonalProduct:
                         or type(original) is not dict or type(original.get("id")) is not int or actor["id"] != original["id"]):
                     return False
         if not item["merged"]:
-            # An open PR may have a test merge SHA, but no actual merge or close.
+            # The test merge SHA can still be null while GitHub computes it.
             return (all(row.get(k) is None for row in (item, listed) for k in ("closed_at", "merged_at", "merged_by"))
-                    and ("merge_commit_sha" not in listed or "merge_commit_sha" not in item
+                    and (listed.get("merge_commit_sha") is None or item.get("merge_commit_sha") is None
                         or listed["merge_commit_sha"] == item["merge_commit_sha"]))
-        if "draft" not in listed or not listed.get("merge_commit_sha") or listed["merge_commit_sha"] != item.get("merge_commit_sha"):
+        if ("draft" not in listed or not listed.get("merge_commit_sha")
+                or listed["merge_commit_sha"] != item.get("merge_commit_sha")):
             return False
         if "merged_at" in listed:
             at = listed["merged_at"]

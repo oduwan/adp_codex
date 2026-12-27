@@ -118,10 +118,11 @@ detail's REST ID, node ID, number, HTML URL, state, head and base refs and
 SHAs, title and marked body. Supplied repository identities, author ID and
 Draft status must agree. The list can omit detail-only fields such as
 `merged` and `merged_by`. An explicit close or merge contradicts an open PR.
-An open PR can have a provisional merge SHA. Acceptance still requires the
-actual merge SHA, Draft status and the original merged-result checks.
-Fresh reassessment also checks agreement before the append. A refusal after persistence
-retains the entry for reconciliation. The Worker dispatch checks still run
+An open PR's provisional merge SHA can be null while GitHub computes it.
+Two supplied SHAs must agree. Acceptance still requires the actual merge
+SHA, Draft status and the original merged-result checks.
+Fresh reassessment also checks agreement before the append. A refusal after
+persistence retains the entry for reconciliation. The Worker dispatch checks still run
 before launch. An exact approval can also resume accounting for its own
 authenticated, stopped request. This uses the existing factual recovery
 checks and cannot admit a new Worker or a physical successor.

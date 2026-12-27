@@ -578,6 +578,7 @@ class HotfixComposedQualification(ComposedReviewFixture, unittest.TestCase):
                 ('numeric type', lambda r: r.update(number=10.0)),
                 ('html_url', lambda r: r.update(html_url=r['html_url'] + '1')),
                 ('url', lambda r: r.update(url=r['url'] + '1')),
+                ('head id type', lambda r: r['head']['repo'].update(id='17')),
                 ('head node', lambda r: r['head']['repo'].update(node_id='other')),
                 ('base id', lambda r: r['base']['repo'].update(id=18)),
                 ('base id type', lambda r: r['base']['repo'].update(id=17.0)),
@@ -590,6 +591,7 @@ class HotfixComposedQualification(ComposedReviewFixture, unittest.TestCase):
                 ('closed_at', lambda r: r.update(closed_at='2026-11-09T08:00:02Z')),
                 ('merged_by', lambda r: r.update(merged_by={'id': 91})),
                 ('author', lambda r: r['user'].update(id=92)),
+                ('author id type', lambda r: r['user'].update(id=91.0)),
                 ('missing number', lambda r: r.pop('number')),
                 ('missing URL', lambda r: r.pop('html_url'))):
             with self.subTest(field=field):
@@ -606,6 +608,20 @@ class HotfixComposedQualification(ComposedReviewFixture, unittest.TestCase):
             row['base']['repo']['full_name'] = row['base']['repo']['full_name'].upper()
             row.update(merged_at=None, closed_at=None, merge_commit_sha='a' * 40)
         self.assertEqual(read(projection), detail)
+
+        # A provisional SHA can become available between observations in either order.
+        for earlier, later in ((None, 'a' * 40), ('a' * 40, None), ('a' * 40, 'b' * 40)):
+            with self.subTest(earlier=earlier, later=later), patch.dict(f.all_pulls[0], merge_commit_sha=earlier):
+                detail = product.pull(_match_inventory=True)
+                self.assertEqual(detail['merge_commit_sha'], earlier)
+                def change(row):
+                    row['merge_commit_sha'] = later
+                if earlier is None or later is None:
+                    self.assertEqual(read(change), detail)
+                else:
+                    with self.assertRaises(PersonalBlocked) as caught:
+                        read(change)
+                    self.assertEqual(caught.exception.reason, 'REQUIRED_PR_OBSERVATION_UNVERIFIED')
 
     def test_composed_review_refuses_closed_final_pr_inventory(self):
         self.composed_inventory_refusal()
