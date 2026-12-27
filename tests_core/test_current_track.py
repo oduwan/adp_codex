@@ -37,6 +37,39 @@ class CurrentTrackTests(TrackFixture):
         self.transport.api.responses[self.prefix + f'/issues/{number}/dependencies/blocked_by?per_page=100&page=1'] = Response(200, list(dependencies))
         return row
 
+    def test_release_refresh_preserves_selector_and_governing_fields(self):
+        """The bounded release read protects membership, rank and declared work, ignoring incidental edits."""
+        for n in (1, 2, 3):
+            self.transport.api.responses[self.prefix + '/issues/' + str(n)].body.update(
+                milestone={'number': 1}, labels=['track'])
+        self.choices = replace(self.choices, github_ci=False, governing_labels=('required',), governing_assignees=True)
+        self.enroll_track(selector=Selection(self.rid, milestone=1, labels=('track',),
+            order='PRIORITY_LABELS', priority_labels=('priority:high',)))
+        future = self.add_native(4)
+        future['labels'].append('track')
+        _, token = self.c.invocation('cancel')
+        self.c.run(reviewed=token, authorized=True, operation='cancel')
+        target = next(i for i in self.track.current().snapshot.issues if i.number == 4)
+        choices = PersonalChoices(4, self.track.root / 'windows' / digest(target.identity), ('product',),
+            branch='work/issue-4', github_ci=False)
+        view = self.track.next_preview(None, choices)['result']
+        # Isolate the accepted release check with a real current plan. Cancellation itself needs no REPORT.
+        for change in ({'milestone': None}, {'labels': ['priority:high']}, {'labels': ['track']},
+                {'labels': [*future['labels'], 'required']}, {'assignees': [{'id': 42}]}):
+            with self.subTest(change=change), patch.dict(future, change):
+                with self.assertRaises(PersonalBlocked) as refused:
+                    self.track._check_release_source(view)
+                self.assertEqual(refused.exception.reason, 'WORK_CONTRACT_CHANGED')
+        for change in ({'milestone': {}}, {'labels': None}, {'assignees': None},
+                {'labels': [*future['labels'], 'track']}, {'assignees': [{'id': 42}, {'id': 42}]}):
+            with self.subTest(change=change), patch.dict(future, change):
+                with self.assertRaises(PersonalBlocked) as refused:
+                    self.track._check_release_source(view)
+                self.assertEqual(refused.exception.reason, 'SELECTOR_OBSERVATION_INCOMPLETE')
+        with patch.dict(future, updated_at='2026-12-07T01:02:03Z', labels=[*future['labels'], 'unrelated']):
+            self.track._check_release_source(view)
+
+
     def test_settled_cancel_without_eligible_successor_is_blocked(self):
         self.enroll_track(numbers=(1,))
         _, token = self.c.invocation('cancel')

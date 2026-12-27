@@ -200,11 +200,18 @@ does not extend an expired execution right. First RUN needs separate consent.
 
 Track rechecks current eligibility and the exact plan after persistence.
 For accepted work, the short parent lease covers live REPORT verification,
-then the selected Issue's native direct blockers and the exact default ref.
-These reads use the discovery port and the existing operation budget. The
-local REPORT witness, credential, owner, checkout and destination must still
-match before release. Remote reads and local release cannot be atomic. A
-change after an operand's last observation may first be detected by the
+then the selected Issue detail, its native direct blockers and the exact
+default ref. These reads use the discovery port and the existing operation
+budget. The detail must still match the approved identity, title, body,
+open state, selector, priority and declared governing fields. An unchanged
+timestamp cannot excuse a material edit. A timestamp change alone has no
+effect. The detail cannot refresh independent reviews, referenced decisions
+or other Issues. Their existing planning and setup checks still apply.
+
+The local REPORT witness, credential, owner, checkout and destination must
+still match before release. Remote reads and local release cannot be atomic.
+Each remote fact can change after its own last read, even while the next
+read is in flight. A subsequent change may first be detected by the
 post-release base check or by child setup. Before release, preserve the
 intent and owner on refusal. After release, leave the parent released.
 Restore the original facts and manually finish only the approved attachment.

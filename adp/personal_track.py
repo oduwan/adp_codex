@@ -341,11 +341,14 @@ class PersonalTrack:
         require(len(matches) == 1, "Required current dependency witness unavailable")
         return matches[0]
 
-    def contract_policy(self, identity, reviews=()):
+    def contract_policy(self, identity, reviews=(), *, admission=None):
         policy = dict(self.personal.plan["contract_policy"])
-        pointer = read_private(self.root / "links" / (digest(identity) + ".json"), optional=True)
-        if pointer is not None and pointer["directory"] != str(self.personal.directory):
-            prior = load_state(Path(pointer["directory"])).admission_plan.get("contract_policy", {})
+        if admission is None:
+            pointer = read_private(self.root / "links" / (digest(identity) + ".json"), optional=True)
+            if pointer is not None and pointer["directory"] != str(self.personal.directory):
+                admission = load_state(Path(pointer["directory"])).admission_plan
+        if admission is not None:
+            prior = admission.get("contract_policy", {})
             policy = {"governing_labels": sorted(set(policy["governing_labels"]) | set(prior.get("governing_labels", ()))),
                 "governing_assignees": policy["governing_assignees"] or prior.get("governing_assignees", False)}
         declarations = [r for r in reviews if r.identity == identity]
@@ -1270,11 +1273,27 @@ class PersonalTrack:
                 and checkout["ref"] == "refs/heads/" + self.personal.plan["repository"]["default_branch"],
                 "Select the clean current native default/base source; tree equivalence is insufficient")
 
-    def _check_release_source(self, plan):
-        """The REPORT read can straddle a direct edge or default ref change."""
-        from .discovery_types import Target
+    def _check_release_source(self, view):
+        """The REPORT read can straddle a selected Issue, direct edge or default ref change."""
+        from .discovery import selected_member, selection_key
+        from .discovery_schema import contract_changes
+        from .discovery_types import Repository, Target
         from .personal_discovery import PersonalGitHubDiscoveryAdapter
+        plan = view["plan"]
         reader = PersonalGitHubDiscoveryAdapter(plan["repository"]["name"], self.c.transport)
+        approved = typed(Issue, view["original"])
+        current = reader.refresh_issue(approved, typed(Repository, view["snapshot"]["repository"]))
+        if current is None or current.state != "open":
+            raise PersonalBlocked("WORK_CONTRACT_CHANGED", "Selected Issue changed before NEXT release.")
+        reviews = (typed(ReadinessReview, r) for r in view["readiness_reviews"])
+        policy = self.contract_policy(approved.identity, reviews, admission=plan)
+        member = selected_member(self.selection, current)
+        if (member is None or policy["governing_assignees"] and not current.assignees_observed
+                or (policy["governing_labels"] or self.selection.order == "PRIORITY_LABELS") and not current.labels_observed):
+            raise PersonalBlocked("SELECTOR_OBSERVATION_INCOMPLETE", "Required selected Issue fields are unavailable.")
+        if (not member or selection_key(self.selection, current) != selection_key(self.selection, approved)
+                or current != approved and contract_changes(approved, current, **policy)):
+            raise PersonalBlocked("WORK_CONTRACT_CHANGED", "Selected Issue membership, priority or governing fields changed.")
         expected = {typed(Target, edge["target"]) for edge in plan["native_prerequisites"]}
         if reader.direct_blockers(plan["issue"]) != expected:
             raise PersonalBlocked("WORK_CONTRACT_CHANGED", "Current direct blockers changed before NEXT release.")
@@ -1431,7 +1450,7 @@ class PersonalTrack:
                 if typed(Identity, self.link["identity"]) in completed:
                     with invocation_lock(self.c.memory.control, memory=self.c.memory):
                         report, witness = self.require_report(product, _report_transport)
-                        self._check_release_source(view["plan"])
+                        self._check_release_source(view)
                         from .enrollment import local_checkout
                         from .personal_enrollment import require_feature_destination
                         checkout = view["plan"]["checkout"]

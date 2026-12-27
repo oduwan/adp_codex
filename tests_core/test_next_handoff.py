@@ -7,6 +7,8 @@ import unittest
 from unittest.mock import patch
 
 from adp.cli import parser
+from adp.discovery_github import Response
+from adp.memory import Memory
 from adp.errors import ADPError
 from adp.execution_memory import invocation_lock
 from adp.personal_cli import run
@@ -58,6 +60,7 @@ class Handoff(LifecycleCLI):
         self.assertEqual(self.evidence(), before)
         self.assertTrue(before[0]['local_owner'])
         self.assertFalse(self.child.exists())
+        return result
 
     def settled_parent(self):
         self.accepted()
@@ -111,20 +114,142 @@ class Handoff(LifecycleCLI):
         self.assertEqual(child.memory().inspect(), state)
         self.assertEqual(self.evidence(), released)
 
+    def approved_transfer(self, *, composed):
+        p = self.ok('next-preview', *self.direct, status='NEXT_PROPOSED')
+        self.marker = Path(p['result']['plan']['effects']['marker'])
+        apply = (*self.direct, '--reviewed', p['approval'], '--setup-approved', p['setup_approval'],
+            '--authorize-memory-write')
+        if not composed:
+            return apply, ('next', *apply)
+        approved = (*self.outer, '--next-reviewed', p['approval'], '--setup-approved', p['setup_approval'])
+        outer = self.ok('advance-preview', *approved, status='ADVANCE_PROPOSED')
+        return apply, ('advance', *approved, '--reviewed', outer['approval'], '--authorize-execution')
+
+    def test_direct_release_requires_the_approved_issue_after_report(self):
+        """A body-only edit during settlement must keep the original owner through manual recovery."""
+        self.changed_successor(composed=False)
+
+    def test_composed_release_requires_the_approved_issue_after_report(self):
+        """An authorized advance must also stop before release when the selected Issue changes."""
+        self.changed_successor(composed=True)
+
+    def changed_successor(self, *, composed):
+        self.settled_parent()
+        f = self.f
+        apply, command = self.approved_transfer(composed=composed)
+        detail = f.prefix + '/issues/2'
+        inventory = f.prefix + '/issues?state=all&sort=created&direction=asc&per_page=100&page=1'
+        native = f.transport.api.responses
+        issue = native[detail].body
+        listed = next(row for row in native[inventory].body if row['number'] == 2)
+        rows = [issue] if issue is listed else [issue, listed]
+        body, timestamp = issue['body'], issue['updated_at']
+        before = self.evidence()
+        self.assertTrue(before[0]['local_owner'])
+        self.assertEqual(len(f.c.track.links()), 1)
+        self.assertEqual(len(list((f.c.track.root / 'admissions').glob('*.json'))), 1)
+
+        def refuse_changed(request):
+            start = len(f.transport.calls)
+            self.refused(*request)
+            self.assertIn(detail, f.transport.calls[start:])
+            self.assertFalse(self.marker.exists())
+
+        for row in rows:
+            row['body'] = body + ' Extra requirement.'
+        refuse_changed(command)
+        self.assertFalse(self.intent.exists())
+        for row in rows:
+            row['body'] = body
+        self.reopen()
+
+        request = f.http.request
+        seen = []
+        start = len(f.transport.calls)
+        def change(method, path, data, **kwargs):
+            result = request(method, path, data, **kwargs)
+            if method == 'GET' and path == self.target and self.intent.exists():
+                self.assertEqual((result.status, json.loads(result.body)), (200, f.all_comments[0]))
+                self.assertIn(detail, f.transport.calls[start:])
+                self.assertEqual(issue['body'], body)
+                self.assertEqual(f.c.memory.inspect(), before[0])
+                seen.append((self.intent.read_bytes(), len(f.transport.calls)))
+                for row in rows:
+                    row['body'] += ' Extra requirement.'
+            return result
+
+        released = []
+        handoff = Memory.handoff
+        def release(memory):
+            released.append(len(f.transport.calls))
+            return handoff(memory)
+        with patch.object(Memory, 'handoff', release):
+            with patch.object(f.http, 'request', change):
+                result, code = self.command(*command)
+            self.assertEqual(len(seen), 1)
+            original, offset = seen[0]
+            self.assertEqual(issue['updated_at'], timestamp)
+            self.assertEqual((code, result['status'], result['blockers'][0]['code']), (4, 'BLOCKED', 'WORK_CONTRACT_CHANGED'))
+            self.assertEqual(f.transport.calls[offset:], [detail])
+            self.assertEqual(self.evidence(), (before[0], {**before[1], self.intent: original}, *before[2:]))
+            self.assertFalse(self.child.exists())
+            self.assertFalse(self.marker.exists())
+            for retry in (('next-preview', *self.direct), ('next', *apply)):
+                self.reopen()
+                refuse_changed(retry)
+            self.assertEqual(released, [])
+            for row in rows:
+                row['body'] = body
+
+            if not composed:
+                self.check_issue_detail_refusals(apply, detail)
+            self.assertEqual(released, [])
+            self.finish_original(apply, before, original)
+            self.assertEqual(len(released), 1)
+            end = released[0]
+            self.assertEqual(f.transport.calls[end-3:end+1], [detail,
+                detail + '/dependencies/blocked_by?per_page=100&page=1', f.prefix + '/branches/trunk',
+                f.prefix + '/branches/trunk'])
+
+    def check_issue_detail_refusals(self, apply, detail):
+        f = self.f
+        request = f.http.request
+        issue = f.transport.api.responses[detail].body
+        for change in ({'title': 'Changed title'}, {'state': 'closed'}, {'node_id': 'another-issue'}, 403, 200):
+            with self.subTest(change=change):
+                reason = 'WORK_CONTRACT_CHANGED'
+                if isinstance(change, int):
+                    reason = 'GITHUB_RESPONSE_REFUSED' if change == 403 else 'RESPONSE_UNVERIFIED'
+                    response = Response(change, None, causal=(('reason', reason), ('http_status', change),
+                        ('last_reached_stage', 'response.received')))
+                else:
+                    response = Response(200, {**issue, **change})
+                offsets = []
+                def withdraw(method, path, data, **kwargs):
+                    result = request(method, path, data, **kwargs)
+                    if method == 'GET' and path == self.target:
+                        offsets.append(len(f.transport.calls))
+                        f.transport.api.responses[detail] = response
+                    return result
+                with patch.dict(f.transport.api.responses), patch.object(f.http, 'request', withdraw):
+                    blocked = self.refused('next', *apply, reason=reason)
+                self.assertEqual(len(offsets), 1)
+                self.assertEqual(f.transport.calls[offsets[0]:], [detail])
+                self.assertFalse(self.marker.exists())
+                if isinstance(change, int):
+                    cause = blocked['blockers'][0]['cause']
+                    self.assertEqual((cause['http_status'], cause['last_reached_stage']), (change, 'response.received'))
+
     def test_final_report_read_cannot_release_over_a_new_blocker_or_base(self):
         """Composed apply and manual replay retain the approved parent through final native drift."""
         self.settled_parent()
         f = self.f
-        p = self.ok('next-preview', *self.direct, status='NEXT_PROPOSED')
-        apply = (*self.direct, '--reviewed', p['approval'], '--setup-approved', p['setup_approval'],
-            '--authorize-memory-write')
-        approved = (*self.outer, '--next-reviewed', p['approval'], '--setup-approved', p['setup_approval'])
-        outer = self.ok('advance-preview', *approved, status='ADVANCE_PROPOSED')
-        advance = (*approved, '--reviewed', outer['approval'], '--authorize-execution')
+        apply, command = self.approved_transfer(composed=True)
         before = self.evidence()
         request = f.http.request
         branch = f.prefix + '/branches/trunk'
-        direct = f.prefix + '/issues/2/dependencies/blocked_by?per_page=100&page=1'
+        detail = f.prefix + '/issues/2'
+        direct = detail + '/dependencies/blocked_by?per_page=100&page=1'
         native = f.transport.api.responses
         base = native[branch].body['commit']['sha']
         self.assertEqual(gv(f.a, 'rev-parse', 'HEAD'), base)
@@ -148,11 +273,11 @@ class Handoff(LifecycleCLI):
                     native[branch].body['commit']['sha'] = changed
             return result
         with patch.object(f.http, 'request', change):
-            result, code = self.command('advance', *advance)
+            result, code = self.command(*command)
         self.assertEqual(len(seen), 1)
         original, offset = seen[0]
         self.assertEqual((code, result['status'], result['blockers'][0]['code']), (4, 'BLOCKED', 'WORK_CONTRACT_CHANGED'))
-        self.assertEqual(f.transport.calls[offset:], [direct])
+        self.assertEqual(f.transport.calls[offset:], [detail, direct])
         self.assertEqual(self.evidence(), (before[0], {**before[1], self.intent: original}, *before[2:]))
         self.assertFalse(self.child.exists())
         status, code = self.command('track-status')
@@ -167,7 +292,7 @@ class Handoff(LifecycleCLI):
             self.refused('next', *apply, reason='NEXT_BASE_UNAVAILABLE')
         self.assertEqual(len(seen), 2)
         self.assertEqual(seen[1][0], original)
-        self.assertEqual(f.transport.calls[seen[1][1]:], [direct, branch])
+        self.assertEqual(f.transport.calls[seen[1][1]:], [detail, direct, branch])
         self.assertEqual(gv(f.a, 'rev-parse', 'HEAD'), base)
         gv(f.store, 'update-ref', 'refs/heads/trunk', base, native[branch].body['commit']['sha'])
         native[branch].body['commit']['sha'] = base
