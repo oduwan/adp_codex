@@ -1061,44 +1061,52 @@ class PersonalProduct:
         matches = [p for p in inventory if p["head"].get("ref") == self.target.branch]
         require(len(matches) == 1 and type(matches[0].get("id")) is int
                 and str(matches[0]["id"]) == identity["id"], "Alternate or duplicate source PR")
-        if _match_inventory or item["merged"]:
-            listed = matches[0]
-            base = listed.get("base")
-            if (any(listed.get(field) != item[field] for field in ("node_id", "state", "title", "body"))
-                    or listed["head"].get("sha") != item["head"]["sha"] or type(base) is not dict
-                    or any(field not in base or base[field] != item["base"].get(field) for field in ("ref", "sha"))
-                    or item["merged"] and not self._merged_inventory_matches(item, listed)):
-                raise self._pull_unverified(identity, "Current pull request detail and inventory differ. ")
+        if (_match_inventory or item["merged"]) and not self._inventory_matches(item, matches[0]):
+            raise self._pull_unverified(identity, "Current pull request detail and inventory differ. ")
         return item
 
     @staticmethod
-    def _merged_inventory_matches(item, listed):
-        # The pinned list schema carries the common PR and merge identity.
-        # Only detail is guaranteed to have merged and merged_by.
-        if (type(listed.get("number")) is not int or listed["number"] != item["number"]
-                or listed.get("html_url") != item["html_url"] or listed.get("draft") is not item["draft"]
-                or not listed.get("merge_commit_sha") or listed["merge_commit_sha"] != item.get("merge_commit_sha")
-                or listed.get("merged", True) is not True):
+    def _inventory_matches(item: dict, listed: dict) -> bool:
+        """Reconcile the scoped row with the linked detail before REVIEW or acceptance."""
+        # The unique listed REST id already matched the saved link above.
+        if (type(item["id"]) is not int or type(item["number"]) is not int or type(listed.get("number")) is not int
+                or any(listed.get(k) != item[k] for k in ("number", "node_id", "html_url", "state", "title", "body"))
+                or listed.get("merged", item["merged"]) is not item["merged"]
+                or "draft" in listed and listed["draft"] is not item["draft"]):
+            return False
+        for side in ("head", "base"):
+            part = listed.get(side)
+            if type(part) is not dict or any(k not in part or part[k] != item[side].get(k) for k in ("ref", "sha")):
+                return False
+            if "repo" in part:
+                repo = part["repo"]
+                expected = item[side]["repo"]
+                if (type(repo) is not dict or type(expected["id"]) is not int
+                        or "id" in repo and (type(repo["id"]) is not int or repo["id"] != expected["id"])
+                        or "node_id" in repo and repo["node_id"] != expected["node_id"]
+                        or "full_name" in repo and (type(repo["full_name"]) is not str
+                            or repo["full_name"].lower() != expected["full_name"].lower())):
+                    return False
+        if any(item[k] != listed[k] for k in ("url", "closed_at") if k in item and k in listed):
+            return False
+        for field in (("user", "merged_by") if item["merged"] else ("user",)):
+            if field in listed:
+                actor, original = listed[field], item.get(field)
+                if (type(actor) is not dict or type(actor.get("id")) is not int
+                        or type(original) is not dict or type(original.get("id")) is not int or actor["id"] != original["id"]):
+                    return False
+        if not item["merged"]:
+            # An open PR may have a test merge SHA, but no actual merge or close.
+            return (all(row.get(k) is None for row in (item, listed) for k in ("closed_at", "merged_at", "merged_by"))
+                    and ("merge_commit_sha" not in listed or "merge_commit_sha" not in item
+                        or listed["merge_commit_sha"] == item["merge_commit_sha"]))
+        if "draft" not in listed or not listed.get("merge_commit_sha") or listed["merge_commit_sha"] != item.get("merge_commit_sha"):
             return False
         if "merged_at" in listed:
             at = listed["merged_at"]
             if (type(at) is not str or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", at)
                     or "merged_at" in item and at != item["merged_at"]):
                 return False
-        for field in ("merged_by", "user"):
-            if field in listed:
-                actor = listed[field]
-                if (type(actor) is not dict or type(actor.get("id")) is not int
-                        or type(item.get(field)) is not dict or actor["id"] != item[field].get("id")):
-                    return False
-        for side in ("head", "base"):
-            if "repo" in listed[side]:
-                repo = listed[side]["repo"]
-                expected = item[side]["repo"]
-                if (type(repo) is not dict or any(repo[k] != expected[k] for k in ("id", "node_id") if k in repo)
-                        or "full_name" in repo and (type(repo["full_name"]) is not str
-                            or repo["full_name"].lower() != expected["full_name"].lower())):
-                    return False
         return True
 
     def merge_ready(self, item, facts):

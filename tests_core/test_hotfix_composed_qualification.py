@@ -20,6 +20,8 @@ from adp.discovery_schema import digest
 from adp.errors import ADPError
 from adp.execution_memory import invocation_lock
 from adp.git import value
+from adp.network_http import Response
+from adp.personal_ci import github_ci_required
 from adp.personal_product import PersonalProduct
 from adp.personal_product_review import ProductCoordinator
 from adp.personal_publication import PersonalPublication
@@ -27,8 +29,9 @@ from adp.personal_rules import PERSONAL_REF_QUERY
 from adp.personal_storage import PersonalBlocked, load_state
 from adp.personal_workers import PersonalWorkers
 from adp.runtime_limits import RuntimeLimits, RuntimeSettings, causal_details, current_budget, current_request
-from adp.schema import key
+from adp.schema import encode, key
 from test_personal_hotfix_lifecycle import LifecycleCLI
+import test_lifecycle_consumers as consumers
 import test_personal_plan_material as private_plan
 
 
@@ -160,7 +163,7 @@ class ProductReadTrace:
             for (decision, operation, scope, proposal, mutations, kind, operand), count in counts.items()]
 
 
-class HotfixComposedQualification(LifecycleCLI, unittest.TestCase):
+class ComposedReviewFixture(LifecycleCLI):
     class Fixture(private_plan.PlanMaterialCLI.Fixture):
         def setUp(self):
             super().setUp()
@@ -264,9 +267,10 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
             self.f.c.close_task_clock()
 
     @contextmanager
-    def final_review_inventory(self, trace, *, close=True):
-        """Observe the final Product pull and change just its external disposition."""
+    def final_review_inventory(self, trace, *, close=True, change=None, before_save=False):
+        """Observe a real REVIEW pull and vary either the external state or only its scoped response."""
         f = self.f
+        self.assertFalse(close and change is not None)
         before_entries = len(trace.calls)
         workers = deepcopy(f.c.workers.records())
         launches = len(f.requests)
@@ -303,12 +307,20 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
                 owner = None
 
         def inspect_pull(product, **kwargs):
-            nonlocal observing, linked
-            if owner is not product or 'before' in observations:
+            nonlocal observing, linked, owner
+            if before_save:
+                budget = current_budget()
+                if budget is None or budget.name != 'product.review_admission':
+                    return pull(product, **kwargs)
+                self.assertIsNone(owner)
+                owner = product
+            elif owner is not product:
                 return pull(product, **kwargs)
+            self.assertNotIn('before', observations)
             before = snapshot(product)
             entry = before['journal']['execution'][-1]
-            self.assertEqual((entry['view']['operation'], entry['phase']), ('REVIEW', 'PREPARED'))
+            self.assertEqual((entry['view']['operation'], entry['phase']),
+                ('REVIEW', 'COMPLETE' if before_save else 'PREPARED'))
             self.assertEqual((before['workers'], before['launches'], before['roles']), (workers, launches, roles))
             identity = before['journal']['pull']
             linked, = [item for item in f.all_pulls if str(item['id']) == identity['id']]
@@ -318,6 +330,8 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
                 return pull(product, **kwargs)
             finally:
                 observing = False
+                if before_save:
+                    owner = None
 
         def observe(method, path, body, **kwargs):
             response = request(method, path, body, **kwargs)
@@ -345,6 +359,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
                 route = urlsplit(path)
                 head_filter = owner.target.owner + ':' + owner.target.branch
                 if route.path == prefix and dict(parse_qsl(route.query)).get('head') == head_filter:
+                    self.assertNotIn('inventory_at', observations)
                     item, = json.loads(response.body)
                     state = 'closed' if close else 'open'
                     detail = observations['detail']
@@ -353,6 +368,13 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
                         self.assertEqual(item[field], detail[field])
                     self.assertEqual(snapshot(owner), before)
                     observations['inventory_at'] = len(trace.calls) - before_entries
+                    if change is not None:
+                        self.assertEqual(item, detail)
+                        self.assertEqual((item['number'], item['head']['repo']['id'], item['base']['repo']['id']),
+                            (10, 17, 17))
+                        change(item)
+                        self.assertNotEqual(encode(item), encode(detail))
+                        return Response(200, encode([item]))
             return response
 
         try:
@@ -382,30 +404,25 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.emit('FINAL_REVIEW_PR_REFUSED', detail=observations['detail_at'], inventory=observations['inventory_at'],
             transport=transport, writes=writes, reason='REQUIRED_PR_OBSERVATION_UNVERIFIED')
 
-    def test_composed_review_refuses_closed_final_pr_inventory(self):
-        self.published(script_publication=True)
+    def accounted_unknown_review(self, *, script_publication=False):
         f = self.f
-        trace = ProductReadTrace(f.http)
-        options = ('--allow-operation', 'PR', '--allow-operation', 'REVIEW', '--stop-after', 'REVIEW',
-            '--title', self.title, '--body', self.body, '--accept-plan-unavailable', *self.effect)
-        with trace.capture(f.runtime):
-            self.spend_until(trace, 79 * trace.request_ms + 171657)
-            proposed = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
-            self.assertEqual((len(trace.calls), trace.mutations), (17, 0))
-            with self.final_review_inventory(trace) as observations:
-                result, code = self.command('advance', *options, '--reviewed', proposed['approval'], '--authorize-execution')
-        self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
-        self.assertEqual([b['code'] for b in result['blockers']], ['REQUIRED_PR_OBSERVATION_UNVERIFIED'])
-        self.assertEqual(trace.proposals, [('PR', 'initial', 18), ('REVIEW', 'initial', 20)])
-        self.assert_final_inventory_refusal(trace, observations, transport=111, writes=1)
+        marker = "print(json.dumps({'type':'item.completed'"
+        script = f.command.read_text()
+        self.assertEqual(script.count(marker), 1)
+        f.command.write_text(script.replace(marker,
+            "if purpose=='product' and 'reassessment' not in context:"
+            "result.update(approved=False,outcome='UNKNOWN',criteria=[])\n" + marker))
+        self.published_pr(script_publication=script_publication)
+        options = ('--for-operation', 'review')
+        initial = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+        unknown, code = self.command('product-resume', *options, '--reviewed', initial['approval'], '--authorize-execution')
+        self.assertEqual((code, unknown['status']), (4, 'UNKNOWN'), unknown)
+        self.reopen()
+        prior = self.ok('product-status', status='PR_DRAFT')['result']['product_review']
+        self.assertEqual((prior['accounting'], prior['verdict']['outcome']), ('ACCOUNTED', 'UNKNOWN'))
+        return prior
 
-    def test_first_review_refuses_closed_final_pr_inventory(self):
-        self.first_review_inventory(close=True)
-
-    def test_first_review_accepts_matching_final_pr_inventory(self):
-        self.first_review_inventory(close=False)
-
-    def first_review_inventory(self, *, close):
+    def first_review_inventory(self, *, close, change=None):
         self.published_pr(script_publication=True)
         f = self.f
         options = ('--for-operation', 'review')
@@ -413,7 +430,7 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.reopen()
         trace = ProductReadTrace(f.http)
         args = (*options, '--reviewed', proposed['approval'], '--authorize-execution')
-        with trace.capture(f.runtime), self.final_review_inventory(trace, close=close) as observations:
+        with trace.capture(f.runtime), self.final_review_inventory(trace, close=close, change=change) as observations:
             result, code = self.command('product-resume', *args)
         if close:
             self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
@@ -429,6 +446,9 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.assertEqual((new['phase'], new['attempt']['facts']['stop'], new['observation']['result']['outcome']),
             ('ACCOUNTED', 'STOPPED', 'PASS'))
         self.assertEqual(after['journal']['review'], new['request']['id'])
+        self.assertEqual(new['context']['validation_binding'], f.product.validation_binding())
+        self.assertEqual(new['context']['actual_post_pr_evidence']['status'],
+            'PASS' if github_ci_required(f.personal.plan) else 'NOT_REQUIRED')
         self.assertIsNone(self.clock()['open'])
         replay, code = self.command('product-resume', *args)
         self.assertEqual(code, 4, replay)
@@ -441,13 +461,197 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         self.emit('FINAL_REVIEW_PR_MATCHED', detail=observations['detail_at'], inventory=observations['inventory_at'],
             transport=len(trace.calls), writes=trace.mutations, native_stop_ms=trace.native_elapsed_ms)
 
+    def refuse_scoped_change(self, options, proposed, change, *, before_save=False):
+        f = self.f
+        self.reopen()
+        original = deepcopy(f.product.record())
+        trace = ProductReadTrace(f.http)
+        with trace.capture(f.runtime), self.final_review_inventory(
+                trace, close=False, change=change, before_save=before_save) as seen:
+            answer, code = self.command('product-resume', *options, '--reviewed', proposed['approval'],
+                '--authorize-execution')
+        self.assertEqual((code, answer['status']), (4, 'BLOCKED'), answer)
+        self.assertEqual([b['code'] for b in answer['blockers']], ['REQUIRED_PR_OBSERVATION_UNVERIFIED'])
+        journal = seen['before']['journal']
+        if before_save:
+            self.assertEqual(journal, original)
+        else:
+            self.assertEqual({**journal, 'execution': journal['execution'][:-1]}, original)
+            self.assertIsNone(journal['execution'][-1]['reservation'])
+        self.assert_final_inventory_refusal(trace, seen, transport=seen['inventory_at'],
+            reservation=original['execution'][-1]['reservation'] if before_save else None)
+
+    def test_first_review_refuses_conflicting_list_number(self):
+        """A new REVIEW retains only its unreserved PREPARED row when the list renumbers the linked PR."""
+        self.published_pr(script_publication=True)
+        options = ('--for-operation', 'review')
+        proposed = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+        self.refuse_scoped_change(options, proposed, lambda row: row.update(number=11))
+
+    def test_reassessment_refuses_list_identity_before_and_after_save(self):
+        """A refusal before append permits a fresh decision. A later one preserves the saved attempt."""
+        f = self.f
+        prior = self.accounted_unknown_review(script_publication=True)['request_id']
+        worker = f.c.worker(prior)
+        self.assertEqual(worker['attempt']['facts']['stop'], 'STOPPED')
+        self.assertEqual(worker['context']['validation_binding'], f.product.validation_binding())
+        options = ('--for-operation', 'review', '--reassess-review', prior)
+        now = f.now
+        proposed = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+        for field, change in (
+                ('base repository', lambda row: row['base']['repo'].update(id=18)),
+                ('number', lambda row: row.update(number=11)),
+                ('URL', lambda row: row.update(html_url=row['html_url'] + '1'))):
+            with self.subTest(field=field):
+                self.refuse_scoped_change(options, proposed, change, before_save=True)
+                fresh = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
+                self.assertNotEqual(proposed['approval'], fresh['approval'])
+                self.assertEqual(f.now, now)
+                proposed = fresh
+        self.refuse_scoped_change(options, proposed, lambda row: row.update(merged=True))
+        self.assertEqual(f.product.record()['review'], prior)
+        self.assertEqual(f.c.worker(prior), worker)
+
+
+class RequiredReviewInventoryTests(ComposedReviewFixture, unittest.TestCase):
+    class Fixture(ComposedReviewFixture.Fixture):
+        enroll = consumers.CIConsumers.enroll
+
+    fixture_type = Fixture
+
+    def published_pr(self, *, script_publication=False):
+        super().published_pr(script_publication=script_publication)
+        f = self.f
+        self.assertTrue(github_ci_required(f.personal.plan))
+        self.current_authority()
+        options = ('--accept-native-job-records',)
+        approved = self.ok('ci-preview', *options, status='ADVANCE_PROPOSED')
+        setup = ProductReadTrace(f.http)
+        setup.request_ms = 50
+        with setup.capture(f.runtime):
+            self.ok('check-ci', *options, '--reviewed', approved['approval'], '--authorize-execution', status='PASS')
+        self.reopen()
+        gate = f.product.qualified()
+        self.assertEqual((gate['status'], gate['qualified']), ('PASS', True))
+        self.assertEqual([(r['name'], r['status']) for r in gate['gate']['results']], [('unit', 'PASS')])
+
+    def test_required_ci_accepts_open_list_without_detail_only_fields(self):
+        """A reduced list still permits exactly one stopped Reviewer with the qualified CI binding."""
+        def omit(row):
+            for name in ('merged', 'mergeable', 'mergeable_state'):
+                row.pop(name)
+        self.first_review_inventory(close=False, change=omit)
+
+
+class HotfixComposedQualification(ComposedReviewFixture, unittest.TestCase):
+    def test_scoped_review_inventory_schema(self):
+        """Compare material fields in real detail/list responses and allow a smaller list projection."""
+        self.published_pr(script_publication=True)
+        f = self.f
+        product = f.product
+        detail = product.pull(_match_inventory=True)
+        self.assertEqual((detail['number'], detail['state'], detail['base']['repo']['id']), (10, 'open', 17))
+        request = f.http.request
+
+        def read(change):
+            delivered = []
+            def vary(method, path, body, **kwargs):
+                result = request(method, path, body, **kwargs)
+                route = urlsplit(path)
+                if method == 'GET' and route.path == f.prefix + '/pulls':
+                    self.assertEqual(dict(parse_qsl(route.query))['head'], product.target.owner + ':' + product.target.branch)
+                    rows = json.loads(result.body)
+                    self.assertEqual(rows, [detail])
+                    change(rows[0])
+                    self.assertNotEqual(encode(rows[0]), encode(detail))
+                    delivered.append(route.path)
+                    return Response(200, encode(rows))
+                return result
+            with patch.object(f.http, 'request', vary):
+                try:
+                    return product.pull(_match_inventory=True)
+                finally:
+                    self.assertEqual(delivered, [f.prefix + '/pulls'])
+
+        for field, change in (
+                ('number', lambda r: r.update(number=11)),
+                ('numeric type', lambda r: r.update(number=10.0)),
+                ('html_url', lambda r: r.update(html_url=r['html_url'] + '1')),
+                ('url', lambda r: r.update(url=r['url'] + '1')),
+                ('head node', lambda r: r['head']['repo'].update(node_id='other')),
+                ('base id', lambda r: r['base']['repo'].update(id=18)),
+                ('base id type', lambda r: r['base']['repo'].update(id=17.0)),
+                ('base node', lambda r: r['base']['repo'].update(node_id='other')),
+                ('base name', lambda r: r['base']['repo'].update(full_name='personal/other')),
+                ('draft', lambda r: r.update(draft=not r['draft'])),
+                ('draft type', lambda r: r.update(draft=int(r['draft']))),
+                ('merged', lambda r: r.update(merged=True)),
+                ('merged_at', lambda r: r.update(merged_at='2026-11-09T08:00:02Z')),
+                ('closed_at', lambda r: r.update(closed_at='2026-11-09T08:00:02Z')),
+                ('merged_by', lambda r: r.update(merged_by={'id': 91})),
+                ('author', lambda r: r['user'].update(id=92)),
+                ('missing number', lambda r: r.pop('number')),
+                ('missing URL', lambda r: r.pop('html_url'))):
+            with self.subTest(field=field):
+                with self.assertRaises(PersonalBlocked) as caught:
+                    read(change)
+                self.assertEqual(caught.exception.reason, 'REQUIRED_PR_OBSERVATION_UNVERIFIED')
+        # GitHubForgeBackend.inventory rejects a foreign head before Product sees a row.
+        with self.assertRaisesRegex(ADPError, 'Ambiguous PR inventory'):
+            read(lambda r: r['head']['repo'].update(id=18))
+
+        def projection(row):
+            for k in ('merged', 'mergeable', 'mergeable_state', 'user', 'draft'):
+                row.pop(k)
+            row['base']['repo']['full_name'] = row['base']['repo']['full_name'].upper()
+            row.update(merged_at=None, closed_at=None, merge_commit_sha='a' * 40)
+        self.assertEqual(read(projection), detail)
+
+    def test_composed_review_refuses_closed_final_pr_inventory(self):
+        self.composed_inventory_refusal()
+
+    def test_composed_review_refuses_conflicting_list_base_repository(self):
+        """The one PR creation stands. The changed listed base must prevent REVIEW allocation."""
+        self.composed_inventory_refusal(lambda row: row['base']['repo'].update(id=18))
+
+    def composed_inventory_refusal(self, change=None):
+        self.published(script_publication=True)
+        f = self.f
+        trace = ProductReadTrace(f.http)
+        options = ('--allow-operation', 'PR', '--allow-operation', 'REVIEW', '--stop-after', 'REVIEW',
+            '--title', self.title, '--body', self.body, '--accept-plan-unavailable', *self.effect)
+        with trace.capture(f.runtime):
+            self.spend_until(trace, 79 * trace.request_ms + 171657)
+            proposed = self.ok('advance-preview', *options, status='ADVANCE_PROPOSED')
+            self.assertEqual((len(trace.calls), trace.mutations), (17, 0))
+            with self.final_review_inventory(trace, close=change is None, change=change) as observations:
+                result, code = self.command('advance', *options, '--reviewed', proposed['approval'], '--authorize-execution')
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+        self.assertEqual([b['code'] for b in result['blockers']], ['REQUIRED_PR_OBSERVATION_UNVERIFIED'])
+        self.assertEqual(trace.proposals, [('PR', 'initial', 18), ('REVIEW', 'initial', 20)])
+        self.assert_final_inventory_refusal(trace, observations, transport=111, writes=1)
+
+    def test_first_review_refuses_closed_final_pr_inventory(self):
+        self.first_review_inventory(close=True)
+
+    def test_first_review_accepts_matching_final_pr_inventory(self):
+        self.first_review_inventory(close=False)
+
     def test_cold_review_refuses_closed_final_pr_inventory(self):
+        self.cold_inventory_refusal()
+
+    def test_cold_review_refuses_conflicting_list_draft(self):
+        """The reconstructed proposal cannot override a newer Draft disposition."""
+        self.cold_inventory_refusal(lambda row: row.update(draft=not row['draft']))
+
+    def cold_inventory_refusal(self, change=None):
         self.published_pr(script_publication=True)
         f = self.f
         proposed = f.product.execution_preview('REVIEW')
         self.reopen()
         trace = ProductReadTrace(f.http)
-        with trace.capture(f.runtime), self.final_review_inventory(trace) as observations, self.assertRaises(PersonalBlocked) as refused:
+        with trace.capture(f.runtime), self.final_review_inventory(
+                trace, close=change is None, change=change) as observations, self.assertRaises(PersonalBlocked) as refused:
             f.product.execute('REVIEW', reviewed=proposed['approval'], authorized=True)
         self.assertEqual(refused.exception.reason, 'REQUIRED_PR_OBSERVATION_UNVERIFIED')
         self.assertEqual(trace.proposals, [('REVIEW', 'reconstructed', 20)])
@@ -726,24 +930,6 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
 
     def test_ordinary_resume_preserves_product_nonlaunch_until_separately_approved_recovery(self):
         self.fresh_review_expiry(reassess=False, after_preparation=True, ordinary_resume=True)
-
-    def accounted_unknown_review(self, *, script_publication=False):
-        f = self.f
-        marker = "print(json.dumps({'type':'item.completed'"
-        script = f.command.read_text()
-        self.assertEqual(script.count(marker), 1)
-        f.command.write_text(script.replace(marker,
-            "if purpose=='product' and 'reassessment' not in context:"
-            "result.update(approved=False,outcome='UNKNOWN',criteria=[])\n" + marker))
-        self.published_pr(script_publication=script_publication)
-        options = ('--for-operation', 'review')
-        initial = self.ok('product-preview', *options, status='ADVANCE_PROPOSED')
-        unknown, code = self.command('product-resume', *options, '--reviewed', initial['approval'], '--authorize-execution')
-        self.assertEqual((code, unknown['status']), (4, 'UNKNOWN'), unknown)
-        self.reopen()
-        prior = self.ok('product-status', status='PR_DRAFT')['result']['product_review']
-        self.assertEqual((prior['accounting'], prior['verdict']['outcome']), ('ACCOUNTED', 'UNKNOWN'))
-        return prior
 
     def test_explicit_reassessment_admits_the_validated_proposal_once(self):
         """Cold advance approval yields one inner proposal and preserves the stopped predecessor."""
@@ -1610,7 +1796,11 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
     def test_reassessment_recovery_refuses_closed_final_pr_inventory(self):
         self.recover_reassessment(expire_original=False, close_final_inventory=True)
 
-    def recover_reassessment(self, *, expire_original, expire_recovery=False, close_final_inventory=False):
+    def test_reassessment_recovery_refuses_conflicting_list_author(self):
+        """A disputed author cannot spend a successor ordinal or supersede the proved nonlaunch."""
+        self.recover_reassessment(expire_original=False, change=lambda row: row['user'].update(id=92))
+
+    def recover_reassessment(self, *, expire_original, expire_recovery=False, close_final_inventory=False, change=None):
         f = self.f
         prior = self.accounted_unknown_review(script_publication=close_final_inventory or not expire_original)
         review = ('--for-operation', 'review')
@@ -1683,8 +1873,8 @@ print(json.dumps({'type':'turn.completed'}),flush=True)
         args = (*options, '--reviewed', approved['approval'], '--authorize-execution')
         trace = ProductReadTrace(f.http)
         with trace.capture(f.runtime):
-            if close_final_inventory:
-                with self.final_review_inventory(trace) as observations:
+            if close_final_inventory or change is not None:
+                with self.final_review_inventory(trace, close=close_final_inventory, change=change) as observations:
                     final, code = self.command('product-resume', *args)
                 self.assertEqual((code, final['status']), (4, 'BLOCKED'), final)
                 self.assertEqual([b['code'] for b in final['blockers']], ['REQUIRED_PR_OBSERVATION_UNVERIFIED'])
