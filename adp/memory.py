@@ -8,6 +8,7 @@ import secrets
 import stat
 import threading
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -18,10 +19,56 @@ from .git import SHA, git, validate_author
 from .schema import (KEY, MAX_ASSIGNMENTS, MAX_JSON, MAX_RESULT, MAX_TASKS, bundle, decode,
                      encode, fields, key, require, result_schema, string)
 from .storage import (atomic, clear_slot, interrupted_slot, locked, lock_held,
-                      lock_identity, mkdir_private, observing, sync_directory)
+                      lock_identity, mkdir_private, observing, require_creation_access, setup_lock_info,
+                      sync_directory)
 from .runtime_limits import measured
 
 _UNREVIEWED_CHECKPOINT = object()
+
+
+def require_coordination_paths(directory: Path, store: Path, control: Path, inbox: Path, *,
+                               setup_ref: str | None = None,
+                               setup_memory: Callable[[], Memory] | None = None) -> None:
+    """Check M1 paths, reading the child only to justify finishing a claim without writes."""
+    for path in (directory, store, control, inbox):
+        safe_path(path)
+        if path.exists():
+            info = path.stat()
+            if not (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+                    and not info.st_mode & (0o077 if path == control else 0o022)):
+                raise CanonicalPermissionError("Use owned protected canonical directories")
+            if setup_ref is None:
+                continue
+            if info.st_mode & 0o500 != 0o500:
+                raise PermissionError("Setup needs to read and search its coordination directories")
+            if path == control:
+                # Initialization and pending recovery always need control writes.
+                writing = (not store.exists() or not safe_path(control / "owner.json").is_file()
+                           or safe_path(control / "pending.json").exists())
+                lock = setup_lock_info(control, writing=writing)
+                if writing:
+                    require_creation_access(info)
+                elif lock and not lock.st_mode & 0o400:
+                    raise PermissionError("Observation needs a readable coordination lock")
+                elif not info.st_mode & 0o200 or (lock and not lock.st_mode & 0o200):
+                    # claim() persists owner.json before committing the first owner.
+                    require(setup_memory is not None, "Verify the original child claim")
+                    observed = setup_memory().inspect()
+                    require(observed["health"] == "SYNCED", "Original child claim is unavailable")
+                    if not (observed["local_owner"] and observed["state"]["revision"] == 2
+                            and observed["state"]["generation"] == 1):
+                        raise PermissionError("Read-only setup requires the committed first local claim")
+            if path == store and not info.st_mode & 0o200:
+                # Native init writes at the store root. An existing ref or pending
+                # transaction goes through the original M1 reader instead.
+                if not any(safe_path(p).is_file() for p in (store / setup_ref, store / "packed-refs",
+                                                          control / "pending.json")):
+                    require_creation_access(info)
+    # Also applies to an interrupted, refs-empty initialization. Never let
+    # native init/config/object writes follow an existing foreign store.
+    for name in ("commondir", "objects/info/alternates", "objects/info/http-alternates"):
+        path = safe_path(store / name)
+        require(not path.exists() and not path.is_symlink(), "Canonical objects must belong to this single store")
 
 
 class Memory:
@@ -58,18 +105,7 @@ class Memory:
                    "-c", "user.email=" + self.author[1], *args, input=input, limit=limit)
 
     def _owned_directories(self):
-        for path in (self.directory, self.store, self.control, self.inbox):
-            safe_path(path)
-            if path.exists():
-                info = path.stat()
-                if not (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
-                        and not info.st_mode & (0o077 if path == self.control else 0o022)):
-                    raise CanonicalPermissionError("Use owned protected canonical directories")
-        # Also applies to an interrupted, refs-empty initialization. Never let
-        # native init/config/object writes follow an existing foreign store.
-        for name in ("commondir", "objects/info/alternates", "objects/info/http-alternates"):
-            path = safe_path(self.store / name)
-            require(not path.exists() and not path.is_symlink(), "Canonical objects must belong to this single store")
+        require_coordination_paths(self.directory, self.store, self.control, self.inbox)
 
     def _qualify_store(self):
         self._owned_directories()

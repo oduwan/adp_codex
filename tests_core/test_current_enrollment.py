@@ -9,13 +9,148 @@ sys.path.extend((str(ROOT / 'tests'), str(ROOT / 'tests_m7')))
 from personal_fixtures import PersonalFixture
 from test_config import snapshot
 from adp.errors import ADPError
-from adp.personal_enrollment import apply_personal
+from adp.personal_enrollment import apply_personal, require_private_destination
 from adp.personal_storage import approval
 from adp.schema import encode
 from adp.storage import atomic
 
 
 class CurrentPersonalEnrollmentTests(PersonalFixture):
+    def test_only_a_missing_child_needs_write_access_to_its_parent(self):
+        """An existing protected destination remains usable below a read-only parent."""
+        plan, original, docs = self.plan()
+        token = approval(plan)
+        self.directory.mkdir(mode=0o700)
+        self.directory.chmod(0o700)
+        self.addCleanup(self.base.chmod, self.base.stat().st_mode & 0o7777)
+        self.base.chmod(0o500)
+        before = snapshot(self.base)
+        self.assertIsNone(require_private_destination(plan['effects'], token))
+        self.assertEqual(snapshot(self.base), before)
+        enrolled = apply_personal(plan, original, docs, approved=token, authorized=True,
+                                  transport=self.transport, clock=lambda: self.now)
+        self.assertEqual(enrolled.intent['phase'], 'ENROLLED')
+        self.assertEqual(self.base.stat().st_mode & 0o777, 0o500)
+
+    def prepare_before_coordination(self):
+        plan, original, docs = self.plan()
+        effects, token = plan['effects'], approval(plan)
+        def apply():
+            return apply_personal(plan, original, docs, approved=token, authorized=True,
+                                  transport=self.transport, clock=lambda: self.now)
+        with patch('adp.personal_enrollment.complete_setup', side_effect=InterruptedError('before M1')):
+            with self.assertRaisesRegex(InterruptedError, 'before M1'):
+                apply()
+        return effects, token, apply
+
+    def test_prepared_control_lock_needs_a_usable_destination_without_repair(self):
+        """Check lock creation and read-write access only while the original setup needs them."""
+        effects, token, apply = self.prepare_before_coordination()
+        control = Path(effects['control'])
+        control.mkdir(mode=0o500)
+        lock = control / 'lock'
+        with self.assertRaises(PermissionError):
+            require_private_destination(effects, token)
+        self.assertFalse(lock.exists())
+        self.assertEqual(control.stat().st_mode & 0o777, 0o500)
+        control.chmod(0o700)
+        lock.touch(mode=0o400)
+        before = snapshot(self.base)
+        with self.assertRaisesRegex(ADPError, 'owner read and write'):
+            require_private_destination(effects, token)
+        self.assertEqual(snapshot(self.base), before)
+        lock.chmod(0o600)
+        control.chmod(0o500)
+        before = snapshot(self.base)
+        with self.assertRaises(PermissionError):
+            require_private_destination(effects, token)
+        self.assertEqual(snapshot(self.base), before)
+        control.chmod(0o700)
+        prepared = require_private_destination(effects, token)
+        enrolled = apply()
+        self.assertEqual(enrolled.intent, {**prepared.intent, 'phase': 'ENROLLED'})
+        lock.chmod(0o400)
+        before = snapshot(self.base)
+        self.assertEqual(require_private_destination(effects, token).intent, enrolled.intent)
+        self.assertEqual(apply().intent, enrolled.intent)
+        self.assertEqual(snapshot(self.base), before)
+
+    def test_prepared_init_needs_writable_store_and_readable_inbox(self):
+        """Native init writes the store. A readable, searchable empty inbox suffices for setup."""
+        effects, token, apply = self.prepare_before_coordination()
+        store, inbox = Path(effects['store']), Path(effects['inbox'])
+        store.mkdir(mode=0o500)
+        with self.assertRaises(PermissionError):
+            require_private_destination(effects, token)
+        self.assertEqual(list(store.iterdir()), [])
+        self.assertEqual(store.stat().st_mode & 0o777, 0o500)
+        store.chmod(0o700)
+        inbox.mkdir(mode=0o300)
+        self.addCleanup(inbox.chmod, 0o700)
+        with self.assertRaises(PermissionError):
+            require_private_destination(effects, token)
+        self.assertEqual(inbox.stat().st_mode & 0o777, 0o300)
+        inbox.chmod(0o500)
+        prepared = require_private_destination(effects, token)
+        self.assertEqual(apply().intent, {**prepared.intent, 'phase': 'ENROLLED'})
+        self.assertEqual(inbox.stat().st_mode & 0o777, 0o500)
+        self.assertEqual(list(inbox.iterdir()), [])
+
+    def test_prepared_setup_needs_read_write_locks_until_enrolled(self):
+        """Only a writer needs owner read and write bits. Restore the original setup without renewal."""
+        effects, token, apply = self.prepare_before_coordination()
+        marker = Path(effects['marker'])
+        prepared = require_private_destination(effects, token)
+        self.assertEqual(prepared.intent['phase'], 'PREPARED')
+        before = snapshot(self.base)
+        locks = [marker.parent / 'lock', self.directory / 'lock']
+        for lock in locks:
+            for mode in (0o400, 0o200):
+                with self.subTest(directory=lock.parent.name, mode=oct(mode)):
+                    lock.chmod(mode)
+                    for check in (lambda: require_private_destination(effects, token), apply):
+                        with self.assertRaisesRegex(ADPError, 'owner read and write'):
+                            check()
+                        self.assertEqual(lock.stat().st_mode & 0o777, mode)
+                    lock.chmod(0o600)
+                    self.assertEqual(snapshot(self.base), before)
+        enrolled = apply()
+        self.assertEqual(enrolled.intent, {**prepared.intent, 'phase': 'ENROLLED'})
+        for lock in locks:
+            lock.chmod(0o400)
+        before = snapshot(self.base)
+        self.assertEqual(require_private_destination(effects, token).intent, enrolled.intent)
+        self.assertEqual(apply().intent, enrolled.intent)
+        self.assertEqual(snapshot(self.base), before)
+
+    def test_private_destination_requires_the_exact_protected_marker(self):
+        """A usable empty directory cannot authorize a malformed, foreign or unprotected marker."""
+        plan, original, docs = self.plan()
+        token = approval(plan)
+        pointer = Path(plan['effects']['marker'])
+        pointer.parent.mkdir(mode=0o700)
+        self.directory.mkdir(mode=0o700)
+        expected = {'schema_version': 1, 'directory': str(self.directory), 'approval': token}
+        for change in ({'schema_version': True}, {'directory': str(self.base / 'other')},
+                       {'approval': 'other'}, {'unexpected': True}, {}):
+            with self.subTest(change=tuple(change)):
+                atomic(pointer, encode({**expected, **change}))
+                if not change:
+                    pointer.chmod(0o644)
+                before = snapshot(self.base)
+                with self.assertRaises(ADPError):
+                    self.plan(approved=token)
+                with self.assertRaises(ADPError):
+                    apply_personal(plan, original, docs, approved=token, authorized=True,
+                        transport=self.transport, clock=lambda: self.now)
+                self.assertEqual(snapshot(self.base), before)
+        pointer.unlink()
+        before = snapshot(self.base)
+        self.now = plan['window']['expires_at']
+        with self.assertRaisesRegex(ADPError, 'expired'):
+            self.plan(approved=token)
+        self.assertEqual(snapshot(self.base), before)
+
     def test_current_personal_enrollment_one_store_and_repeat_preserves_owner(self):
         before = snapshot(self.base)
         plan, original, docs = self.plan()

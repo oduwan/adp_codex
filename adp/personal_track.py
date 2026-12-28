@@ -17,7 +17,7 @@ from .execution_memory import invocation_lock
 from .execution_types import RuntimeObservation, RuntimeStatus, WorkerRequest
 from .git import git, value
 from .guard_types import Outcome, Permit, data
-from .personal_enrollment import PersonalChoices, apply_personal, plan_personal, selection
+from .personal_enrollment import PersonalChoices, apply_personal, plan_personal, require_track_setup, selection
 from .personal_storage import (LIMIT, PersonalBlocked, approval, create_private, load_state,
     read_private, token_parts)
 from .policy_schema import fingerprint, sha
@@ -1187,26 +1187,31 @@ class PersonalTrack:
             sha(view["parent_checkpoint"])
         return row
 
-    def successor(self, view):
-        """Inspect setup AND attachment, not merely personal.json presence."""
+    def _successor_attached(self, view, child):
+        """Reject conflicting setup and distinguish a valid interruption from full attachment."""
         plan = view["plan"]
-        directory = Path(plan["effects"]["directory"])
-        if not (directory / "personal.json").exists():
-            return None, False
-        child = load_state(directory)
         require((child.admission_plan if child.intent["kind"] == "PERSONAL" else child.plan) == plan
                 and child.intent["approval"] == approval(plan), "Next enrollment differs from durable intent")
         expected = {"schema_version": 1, "root": str(self.root), "index": self.link["index"],
-            "identity": view["original"]["identity"], "directory": str(directory), "setup": approval(plan),
+            "identity": view["original"]["identity"], "directory": str(child.directory), "setup": child.intent["approval"],
             "snapshot": digest(view["snapshot"]), "parent": self.link["identity"]}
-        local = read_private(child.state / LINK, optional=True)
+        local = require_track_setup(child, expected)
         shared = read_private(self.root / "links" / (digest(expected["identity"]) + ".json"), optional=True)
         admission = read_private(self.root / "admissions" / (digest(expected["identity"]) + ".json"), optional=True)
-        require(local in (None, expected) and shared in (None, expected), "Conflicting successor attachment; no adoption")
-        attached = (local == shared == expected and admission is not None
+        require(shared is None or digest(shared) == digest(expected), "Conflicting successor attachment; no adoption")
+        attached = (local is not None and shared is not None and admission is not None
             and (self.root / "observations" / (expected["snapshot"] + ".json")).exists())
         if not attached:
             require(not (child.state / "run.json").exists(), "Execution before full attachment requires explicit reconciliation")
+        return attached
+
+    def successor(self, view):
+        """Inspect setup AND attachment, not merely personal.json presence."""
+        directory = Path(view["plan"]["effects"]["directory"])
+        if not (directory / "personal.json").exists():
+            return None, False
+        child = load_state(directory)
+        attached = self._successor_attached(view, child)
         if child.intent["phase"] == "ENROLLED" and attached:
             state = child.memory().inspect()
             require(state["health"] == "SYNCED" and state["local_owner"] and state["state"]["generation"] == 1,
@@ -1452,7 +1457,7 @@ class PersonalTrack:
                         report, witness = self.require_report(product, _report_transport)
                         self._check_release_source(view)
                         from .enrollment import local_checkout
-                        from .personal_enrollment import require_feature_destination
+                        from .personal_enrollment import require_feature_destination, require_private_destination
                         checkout = view["plan"]["checkout"]
                         root = Path(checkout["path"])
                         require(local_checkout(root, checkout["remote"]) == checkout
@@ -1465,6 +1470,10 @@ class PersonalTrack:
                         require(self.next_record() == retained, "Original NEXT consent changed before release")
                         self._require_next_owner(current_parent)
                         require(current_parent["checkpoint"] == parent["checkpoint"], "Handoff changed")
+                        existing = require_private_destination(view["plan"]["effects"], setup_approval)
+                        if existing is not None:
+                            require(not self._successor_attached(view, existing),
+                                    "Reconnect the already attached successor without another handoff")
                         self._check_setup_window(setup_approval, admitted=True)
                         current_budget().check()
                         self.c.memory.handoff()

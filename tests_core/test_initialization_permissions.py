@@ -11,13 +11,14 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.extend((str(ROOT / 'tests'), str(ROOT / 'tests_m7')))
 from personal_fixtures import PersonalFixture
+from current_personal_fixture import approved_apply
 from test_config import snapshot
 from adp.cli import parser
 from adp.errors import ADPError, CanonicalPermissionError
 from adp.git import git
 from adp.memory import Memory
 from adp.personal_cli import run as cli_run
-from adp.personal_enrollment import apply_personal
+from adp.personal_enrollment import apply_personal, require_private_destination
 from adp.personal_storage import approval, complete_setup, load_state
 
 
@@ -83,10 +84,8 @@ class PersonalInitializationTests(PersonalFixture):
                               transport=self.transport, clock=lambda: self.now)
 
     def test_actual_cli_apply_succeeds_under_group_umask_with_original_limits(self):
-        plan, original, docs = self.plan()
-        args = parser().parse_args(['personal', 'apply', '--repo', str(self.a), '--remote', 'forge',
-            '--github-id', self.rid, '--issue', '1', '--directory', str(self.directory), '--path', 'product',
-            '--feature-branch', plan['feature']['branch'], '--approve', approval(plan), '--authorize-memory-write'])
+        """A group umask must not change the exact approved plan or spend an assignment."""
+        plan, args = approved_apply(self)
         old = os.umask(0o002)
         try:
             report, code = cli_run(args, transport=self.transport, clock=lambda: self.now)
@@ -106,6 +105,7 @@ class PersonalInitializationTests(PersonalFixture):
         self.assertEqual(list(personal.memory().inbox.iterdir()), [])
 
     def test_native_init_interruption_resumes_original_prepared_setup(self):
+        """A nonempty refs-free store passes the read-only destination check and resumes in place."""
         plan, original, docs = self.plan()
         def interrupted(path, *args, **kw):
             result = git(path, *args, **kw)
@@ -121,6 +121,7 @@ class PersonalInitializationTests(PersonalFixture):
         self.assertFalse((m.control / 'pending.json').exists())
         self.assertFalse((m.control / 'owner.json').exists())
         self.assertEqual(m.store.stat().st_mode & 0o777, 0o700)
+        self.check_prepared_destination(personal)
         enrolled = self.apply(plan, original, docs)
         self.assertEqual(enrolled.intent, {**personal.intent, 'phase': 'ENROLLED'})
         self.assertEqual(marker.read_bytes(), original_marker)
@@ -129,7 +130,84 @@ class PersonalInitializationTests(PersonalFixture):
         self.assertEqual((observed['state']['revision'], observed['state']['generation']), (2, 1))
         self.assertEqual(self.apply(plan, original, docs).memory().inspect(), observed)
 
+    def check_prepared_destination(self, personal, *, verify_claim=False):
+        before = snapshot(self.directory)
+        git_check = git if verify_claim else AssertionError('No M1 Git on the writable setup path')
+        with patch('adp.memory.git', side_effect=git_check), \
+                patch.object(Memory, 'inspect', autospec=True, side_effect=Memory.inspect) as inspect, \
+                patch('adp.memory.locked', side_effect=AssertionError('No M1 writer during destination validation')):
+            retained = require_private_destination(personal.admission_plan['effects'], personal.intent['approval'])
+        self.assertEqual([call.args[0].directory for call in inspect.call_args_list],
+                         [self.directory] if verify_claim else [])
+        self.assertEqual(retained.intent, personal.intent)
+        self.assertEqual(snapshot(self.directory), before)
+
+    def test_writable_interrupted_claim_keeps_credential_without_preflight_git(self):
+        """A credential before the first claim CAS still needs a write. Writable setup resumes in place."""
+        plan, original, docs = self.plan()
+        with patch.object(Memory, '_checkpoint', side_effect=InterruptedError('before claim CAS')):
+            with self.assertRaisesRegex(InterruptedError, 'before claim CAS'):
+                self.apply(plan, original, docs)
+        personal = load_state(self.directory)
+        memory = personal.memory()
+        credential = memory.control / 'owner.json'
+        original_bytes = credential.read_bytes()
+        self.assertFalse((memory.control / 'pending.json').exists())
+        state = memory.inspect()['state']
+        self.assertEqual((personal.intent['phase'], state['revision'], state['generation'], state['owner']),
+                         ('PREPARED', 1, 0, None))
+        self.check_prepared_destination(personal)
+        enrolled = self.apply(plan, original, docs)
+        self.assertEqual(enrolled.intent, {**personal.intent, 'phase': 'ENROLLED'})
+        self.assertEqual(credential.read_bytes(), original_bytes)
+        claimed = memory.inspect()
+        self.assertTrue(claimed['local_owner'])
+        self.assertEqual((claimed['state']['revision'], claimed['state']['generation']), (2, 1))
+
+    def test_interruption_after_claim_needs_no_more_coordination_writes(self):
+        """PREPARED can finish its local intent after the original claim with read-only M1 paths."""
+        import fcntl
+        plan, original, docs = self.plan()
+        claim = Memory.claim
+        def after_claim(memory, *args, **kwargs):
+            claim(memory, *args, **kwargs)
+            raise InterruptedError('claimed')
+        with patch.object(Memory, 'claim', after_claim), self.assertRaisesRegex(InterruptedError, 'claimed'):
+            self.apply(plan, original, docs)
+        personal = load_state(self.directory)
+        self.assertEqual(personal.intent['phase'], 'PREPARED')
+        memory = personal.memory()
+        self.check_prepared_destination(personal)
+        lock = memory.control / 'lock'
+        for path, mode in ((memory.control, 0o700), (lock, 0o600)):
+            with self.subTest(path=path.name):
+                path.chmod(mode & ~0o200)
+                try:
+                    self.check_prepared_destination(personal, verify_claim=True)
+                finally:
+                    path.chmod(mode)
+        for path in (memory.store, memory.control, memory.inbox):
+            self.addCleanup(path.chmod, 0o700)
+            path.chmod(0o500)
+        lock.chmod(0o400)
+        observed = memory.inspect()
+        self.assertTrue(observed['local_owner'])
+        self.assertEqual((observed['state']['revision'], observed['state']['generation']), (2, 1))
+        # A separate holder makes the real nonblocking reader inconclusive.
+        before = snapshot(self.directory)
+        with lock.open('rb') as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(memory.inspect()['health'], 'OBSERVATION_UNAVAILABLE')
+            with self.assertRaises(ADPError):
+                require_private_destination(plan['effects'], approval(plan))
+        self.assertEqual(snapshot(self.directory), before)
+        self.check_prepared_destination(personal, verify_claim=True)
+        enrolled = self.apply(plan, original, docs)
+        self.assertEqual(enrolled.intent, {**personal.intent, 'phase': 'ENROLLED'})
+        self.assertEqual(enrolled.memory().inspect(), observed)
+
     def test_pending_initialization_uses_existing_exact_recovery_before_setup(self):
+        """Pristine PREPARED setup recovers the original pending checkpoint before its first claim."""
         plan, original, docs = self.plan()
         def interrupted(m, pending, previous, state, **kw):
             raise InterruptedError('Fixture interruption after durable original pending intent')
@@ -137,31 +215,86 @@ class PersonalInitializationTests(PersonalFixture):
             with self.assertRaises(InterruptedError): self.apply(plan, original, docs)
         personal = load_state(self.directory); m = personal.memory()
         pending = m._recovery_document(); original_intent = personal.intent
-        before = snapshot(self.directory)
-        with self.assertRaisesRegex(ADPError, 'retained M1 recovery'): complete_setup(personal, clock=lambda: self.now)
-        self.assertEqual(snapshot(self.directory), before)
-        recovered = m.recover(expected_checkpoint=None)
+        self.assertEqual(original_intent['phase'], 'PREPARED')
+        self.assertEqual(m.inspect()['health'], 'RECOVERY_REQUIRED')
+        self.check_prepared_destination(personal)
+        recover = Memory.recover
+        checkpoints = []
+        def observe(memory, **kwargs):
+            recovered = recover(memory, **kwargs)
+            checkpoints.append(recovered)
+            return recovered
+        with patch.object(Memory, 'recover', observe):
+            enrolled = complete_setup(personal, clock=lambda: self.now)
+        self.assertEqual(len(checkpoints), 1)
+        recovered = checkpoints[0]
         self.assertEqual(recovered['checkpoint'], pending['candidate'])
         self.assertEqual(recovered['state']['revision'], 1)
         self.assertIsNone(recovered['state']['owner'])
-        enrolled = self.apply(plan, original, docs)
         self.assertEqual(enrolled.intent, {**original_intent, 'phase': 'ENROLLED'})
-        self.assertEqual(enrolled.memory().inspect()['state']['generation'], 1)
+        observed = enrolled.memory().inspect()
+        self.assertTrue(observed['local_owner'])
+        self.assertEqual((observed['state']['revision'], observed['state']['generation']), (2, 1))
+        self.assertEqual(self.apply(plan, original, docs).memory().inspect(), observed)
 
-    def test_expired_prepared_setup_refuses_without_renewal_or_writes(self):
+    def test_pending_handoff_cannot_be_recovered_as_pristine_initialization(self):
+        """A later owner transition is incompatible with initial setup and must remain pending."""
+        plan, original, docs = self.plan()
+        with patch.object(Memory, 'claim', side_effect=InterruptedError('Before claim')):
+            with self.assertRaises(InterruptedError):
+                self.apply(plan, original, docs)
+        personal = load_state(self.directory)
+        self.assertEqual(personal.intent['phase'], 'PREPARED')
+        memory = personal.memory()
+        memory.claim('personal-operator', initial_only=True)
+        with patch.object(Memory, '_finish', side_effect=InterruptedError('Pending handoff')):
+            with self.assertRaises(InterruptedError):
+                memory.handoff()
+        self.assertEqual(memory.inspect()['health'], 'RECOVERY_REQUIRED')
+        before = snapshot(self.directory)
+        with self.assertRaisesRegex(ADPError, 'Only original pristine setup'):
+            complete_setup(personal, clock=lambda: self.now)
+        self.assertEqual(snapshot(self.directory), before)
+
+    def test_fresh_expired_approval_refuses_before_setup_writes(self):
+        """Expiry without admission must not create a marker, intent or owner."""
+        plan, original, docs = self.plan()
+        self.now = plan['window']['expires_at']
+        before = snapshot(self.base)
+        with self.assertRaisesRegex(ADPError, 'expired'):
+            self.apply(plan, original, docs)
+        self.assertEqual(snapshot(self.base), before)
+        self.assertFalse(Path(plan['effects']['marker']).exists() or self.directory.exists())
+
+    def test_expired_prepared_setup_finishes_without_renewal_or_execution(self):
+        """Expiry preserves admitted setup only, with the original approval and no execution grant."""
         plan, original, docs = self.plan()
         with patch.object(Memory, 'claim', side_effect=InterruptedError('Fixture interruption before claim')):
             with self.assertRaises(InterruptedError): self.apply(plan, original, docs)
-        personal = load_state(self.directory); before = snapshot(self.base)
-        self.now = plan['window']['expires_at']
-        with self.assertRaisesRegex(ADPError, 'expired'): complete_setup(personal, clock=lambda: self.now)
-        self.assertEqual(snapshot(self.base), before)
+        personal = load_state(self.directory)
         self.assertEqual(personal.intent['phase'], 'PREPARED')
         self.assertIsNone(personal.memory().inspect()['state']['owner'])
+        marker = Path(plan['effects']['marker'])
+        receipt = marker.read_bytes()
+        self.now = plan['window']['expires_at']
+        enrolled = complete_setup(personal, clock=lambda: self.now)
+        self.assertEqual(enrolled.intent, {**personal.intent, 'phase': 'ENROLLED'})
+        self.assertEqual(marker.read_bytes(), receipt)
+        state = enrolled.memory().inspect()
+        self.assertTrue(state['local_owner'])
+        self.assertEqual(state['state']['generation'], 1)
+        self.assertFalse(state['tasks'])
+        self.assertIsNone(state['state']['execution'].get('personal_grant'))
+        before = snapshot(self.base)
+        self.assertEqual(self.apply(plan, original, docs).memory().inspect(), state)
+        self.assertEqual(snapshot(self.base), before)
 
     def test_actual_cli_preserves_typed_permission_cause_and_redacts_unknown(self):
+        """Unsafe storage and an unknown status constructor failure must remain independently redacted."""
         plan, original, docs = self.plan(); personal = self.apply(plan, original, docs)
-        personal.memory().store.chmod(0o775)
+        store = personal.memory().store
+        mode = store.stat().st_mode & 0o7777
+        store.chmod(0o775)
         args = parser().parse_args(['personal', 'status', '--repo', str(self.a), '--remote', 'forge',
             '--github-id', self.rid, '--directory', str(self.directory)])
         before = snapshot(self.base)
@@ -172,8 +305,13 @@ class PersonalInitializationTests(PersonalFixture):
         self.assertEqual(report['blockers'][0]['operation'], 'status')
         self.assertNotIn(str(self.directory), json.dumps(report))
         self.assertEqual(snapshot(self.base), before)
-        with patch('adp.personal_cli.PersonalCoordinator', side_effect=ADPError('PRIVATE_UNRECOGNIZED_CAUSE')):
+        store.chmod(mode)
+        before = snapshot(self.base)
+        with patch('adp.personal_product_review.ProductCoordinator',
+                   side_effect=ADPError('PRIVATE_UNRECOGNIZED_CAUSE')) as constructor:
             report, code = cli_run(args, transport=self.transport, clock=lambda: self.now)
+        constructor.assert_called_once()
+        self.assertEqual((code, report['status']), (4, 'BLOCKED'))
         self.assertEqual(report['blockers'][0]['subreason'], 'UNKNOWN')
         self.assertNotIn('PRIVATE_UNRECOGNIZED_CAUSE', json.dumps(report))
         self.assertEqual(snapshot(self.base), before)

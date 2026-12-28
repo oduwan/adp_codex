@@ -208,12 +208,47 @@ timestamp cannot excuse a material edit. A timestamp change alone has no
 effect. The detail cannot refresh independent reviews, referenced decisions
 or other Issues. Their existing planning and setup checks still apply.
 
-The local REPORT witness, credential, owner, checkout and destination must
-still match before release. Remote reads and local release cannot be atomic.
-Each remote fact can change after its own last read, even while the next
-read is in flight. A subsequent change may first be detected by the
-post-release base check or by child setup. Before release, preserve the
-intent and owner on refusal. After release, leave the parent released.
+After those reads, Track checks the local REPORT witness, credential,
+owner, checkout, feature workspace and branch. Before releasing the parent,
+it also asks enrollment to recheck the approved private child directory
+and marker without writing either. The protected directory may be absent,
+empty or contain the original setup. An existing marker must identify the
+exact directory and setup approval. An empty directory grants no authority.
+An interrupted PREPARED setup may still need its local Track link. An
+ENROLLED child must already have that exact link. A standalone enrollment
+cannot be adopted, even with the same setup approval.
+
+To create a missing directory, the owner needs write and search permission
+on the nearest existing parent. An existing protected directory needs no
+write access to its parent. The local Track link needs a usable private
+directory. Fresh and PREPARED setups also need a compatible lock path in
+the marker directory. A setup lock file may be absent. If present, it must
+be private and allow its owner to read and write. Validation checks the
+path without creating or acquiring a lock.
+Setup still serializes the write. Reconnecting an ENROLLED child does not
+require taking that setup lock.
+
+For an interrupted PREPARED child, enrollment also checks the approved
+M1 store, control directory, inbox and canonical lock path before release.
+The owner must be able to inspect these directories, initialize a new
+store and write pending coordination state when required. An empty
+inbox only needs to be readable and searchable. An ENROLLED child skips
+initialization.
+
+The first claim writes its local credential before committing ownership.
+If a PREPARED child has the credential and no pending write, but control
+or its lock lacks write access, M1 must confirm the completed first
+claim before release. Its nonblocking reader must see a synchronized
+local owner at revision 2, generation 1. An unavailable observation or
+an uncommitted claim keeps the parent and original approvals intact.
+Restore access and resume the original NEXT manually. Fresh and writable
+setups need no extra M1 read. Actual setup still serializes its writes
+and recovers only the original eligible transaction.
+
+Remote reads, local path checks and release cannot be atomic. Each fact
+can change after its own last observation. The post-release base check or
+child setup can therefore detect a later conflict. Before release, preserve
+the intent and owner on refusal. After release, leave the parent released.
 Restore the original facts and manually finish only the approved attachment.
 Advance only describes a retained transfer. Reconnect to a fully attached
 child without planning or releasing again.
