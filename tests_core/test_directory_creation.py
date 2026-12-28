@@ -13,9 +13,9 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.extend((str(ROOT / 'tests'), str(ROOT / 'tests_m7')))
 from personal_fixtures import PersonalFixture
+from current_personal_fixture import approved_apply
 from current_signed_fixture import CurrentOperatorFixture
 from test_config import snapshot
-from adp.cli import parser
 from adp.errors import ADPError
 from adp.operator_evidence import OperatorEvidence
 from adp.operator_setup import setup, status
@@ -32,6 +32,7 @@ def mode(path):
 
 class DirectoryCreationTests(unittest.TestCase):
     def test_complete_personal_cli_enrollment_umask_and_parent_matrix(self):
+        """The exact approved setup must protect new paths and leave existing parent modes intact."""
         for mask in (0o022, 0o002):
             for setgid in (False, True):
                 with self.subTest(umask=oct(mask), setgid=setgid):
@@ -46,10 +47,7 @@ class DirectoryCreationTests(unittest.TestCase):
                         parent_modes = (mode(f.base), mode(f.a / '.git'))
                         old = os.umask(mask)
                         try:
-                            plan, original, docs = f.plan()
-                            args = parser().parse_args(['personal', 'apply', '--repo', str(f.a), '--remote', 'forge',
-                                '--github-id', f.rid, '--issue', '1', '--directory', str(f.directory), '--path', 'product',
-                                '--feature-branch', plan['feature']['branch'], '--approve', approval(plan), '--authorize-memory-write'])
+                            plan, args = approved_apply(f)
                             report, code = cli_run(args, transport=f.transport, clock=lambda: f.now)
                         finally:
                             self.assertEqual(os.umask(old), mask)
@@ -120,17 +118,15 @@ class DirectoryCreationTests(unittest.TestCase):
                         if directory.is_dir(): self.assertEqual(mode(directory), 0o700, str(directory))
 
     def test_preexisting_unsafe_or_exact_mode_mismatch_is_never_normalized(self):
+        """With otherwise matching consent, unsafe marker parents must block without repair."""
         for unsafe in (0o2700, 0o775):
             with self.subTest(mode=oct(unsafe)):
                 f = PersonalFixture(); f.setUp()
                 try:
-                    plan, original, docs = f.plan()
+                    plan, args = approved_apply(f)
                     marker = Path(plan['effects']['marker']).parent
                     marker.mkdir(mode=0o700); marker.chmod(unsafe)
                     before = snapshot(f.base)
-                    args = parser().parse_args(['personal', 'apply', '--repo', str(f.a), '--remote', 'forge',
-                        '--github-id', f.rid, '--issue', '1', '--directory', str(f.directory), '--path', 'product',
-                        '--feature-branch', plan['feature']['branch'], '--approve', approval(plan), '--authorize-memory-write'])
                     report, code = cli_run(args, transport=f.transport, clock=lambda: f.now)
                     self.assertEqual((code, report['status']), (4, 'BLOCKED'))
                     self.assertEqual(report['blockers'][0]['subreason'], 'UNSAFE_PERMISSIONS')
