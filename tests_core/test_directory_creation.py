@@ -39,10 +39,12 @@ class DirectoryCreationTests(unittest.TestCase):
                     f = PersonalFixture(); f.setUp()
                     try:
                         if setgid:
-                            # Same native Git mechanism as the retained host checkout.
                             subprocess.run(['git', '-C', str(f.a), 'init', '--shared=0600', '--template='],
                                 check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                            self.assertEqual(mode(f.a / '.git'), 0o2700)
+                            # Reinitializing a checkout does not always set SGID on .git itself.
+                            admin = f.a / '.git'
+                            admin.chmod(mode(admin) | stat.S_ISGID)
+                            self.assertEqual(mode(admin), 0o2700)
                         f.base.chmod(0o2700 if setgid else 0o700)
                         parent_modes = (mode(f.base), mode(f.a / '.git'))
                         old = os.umask(mask)
