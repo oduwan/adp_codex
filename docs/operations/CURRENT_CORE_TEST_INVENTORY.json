@@ -510,6 +510,7 @@
   "test_next_handoff.LegacyNextTests.test_direct_release_requires_the_approved_issue_after_report",
   "test_next_handoff.LegacyNextTests.test_empty_destination_then_post_release_conflict_and_prepared_recovery",
   "test_next_handoff.LegacyNextTests.test_final_report_read_cannot_release_over_a_new_blocker_or_base",
+  "test_next_handoff.LegacyNextTests.test_matching_standalone_enrollment_cannot_take_the_successor_directory",
   "test_next_handoff.LegacyNextTests.test_only_durable_approved_setup_survives_the_legacy_window",
   "test_next_handoff.LegacyNextTests.test_settlement_at_preview_cold_apply_and_original_release",
   "test_next_handoff.RecoverableNextTests.test_composed_conflicting_marker_preserves_parent",

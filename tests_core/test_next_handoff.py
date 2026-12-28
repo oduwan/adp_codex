@@ -261,13 +261,24 @@ class Handoff(LifecycleCLI):
             self.assertEqual(self.marker.read_bytes(), original_marker)
             self.assertEqual(list(self.child.iterdir()), [])
             self.marker.unlink()
-            with patch.object(enrollment, 'complete_setup', side_effect=OSError('Interrupted after personal.json')) as setup:
+            write = track.immutable
+            link = self.child / 'private' / track.LINK
+            def interrupt(path, record):
+                if path == link:
+                    raise OSError('Interrupted before local Track link')
+                return write(path, record)
+            with patch.object(track, 'immutable', interrupt):
                 blocked()
-                setup.assert_called_once()
             prepared = load_state(self.child)
             self.assertEqual(prepared.intent['phase'], 'PREPARED')
             self.assertEqual(prepared.admission_plan, json.loads(original)['view']['plan'])
+            self.assertFalse(link.exists())
             marker = self.marker.read_bytes()
+            with patch.object(enrollment, 'complete_setup', side_effect=OSError('Interrupted after personal.json')) as setup:
+                blocked()
+                setup.assert_called_once()
+            self.assertEqual(load_state(self.child).intent, prepared.intent)
+            self.assertEqual(json.loads(link.read_bytes())['setup'], prepared.intent['approval'])
             self.assertEqual(self.evidence(), released)
             self.finish_attachment(apply, before, original)
             self.assertEqual(self.marker.read_bytes(), marker)
@@ -693,6 +704,54 @@ class RecoverableNextTests(Handoff, unittest.TestCase):
 
 class LegacyNextTests(Handoff, unittest.TestCase):
     fixture_type = LegacyTrack
+
+    def test_matching_standalone_enrollment_cannot_take_the_successor_directory(self):
+        """A real standalone setup with the same consent has no Track link and must block release."""
+        self.settled_parent()
+        f = self.f
+        apply, command = self.approved_transfer(composed=False)
+        self.reopen()
+        before = self.evidence()
+        request = f.http.request
+        seen = []
+        def enroll(method, path, body, **kwargs):
+            response = request(method, path, body, **kwargs)
+            if method == 'GET' and path == self.target and self.intent.exists():
+                self.assertEqual((response.status, json.loads(response.body)), (200, f.all_comments[0]))
+                raw = self.intent.read_bytes()
+                record = json.loads(raw)
+                view = record['view']
+                self.assertEqual(view['parent_checkpoint'], before[0]['checkpoint'])
+                self.assertEqual(f.c.memory.inspect(), before[0])
+                self.assertFalse(self.child.exists() or self.marker.exists())
+                child = track.apply_personal(view['plan'], view['original'], view['governance'],
+                    approved=record['setup'], authorized=True, transport=f.transport, clock=lambda: f.now)
+                self.assertEqual(child.admission_plan, view['plan'])
+                self.assertEqual(child.intent['phase'], 'ENROLLED')
+                self.assertFalse((child.state / track.LINK).exists())
+                seen.append((raw, child.intent, child.memory().inspect(), self.marker.read_bytes(), len(f.transport.calls)))
+            return response
+        with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as handoff:
+            with patch.object(f.http, 'request', enroll):
+                result, code = self.command(*command)
+            self.assertEqual(len(seen), 1)
+            original, intent, state, marker, offset = seen[0]
+            detail = f.prefix + '/issues/2'
+            self.assertEqual(f.transport.calls[offset:], [detail,
+                detail + '/dependencies/blocked_by?per_page=100&page=1', f.prefix + '/branches/trunk'])
+            for cold in (False, True):
+                if cold:
+                    self.reopen()
+                    result, code = self.command(*command)
+                self.assertEqual((code, result['status'], handoff.call_count), (4, 'BLOCKED', 0))
+                self.assertEqual(self.evidence(), (before[0], {**before[1], self.intent: original}, *before[2:]))
+                child = load_state(self.child)
+                self.assertEqual((child.intent, child.memory().inspect(), self.marker.read_bytes()), (intent, state, marker))
+                self.assertFalse((child.state / track.LINK).exists())
+            self.child.rename(self.child.with_name('standalone'))
+            self.marker.rename(self.marker.with_suffix('.standalone'))
+            self.finish_original(apply, before, original)
+            self.assertEqual(handoff.call_count, 1)
 
     def accepted(self):
         f = self.f

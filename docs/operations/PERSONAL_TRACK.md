@@ -214,6 +214,9 @@ it also asks enrollment to recheck the approved private child directory
 and marker without writing either. The protected directory may be absent,
 empty or contain the original setup. An existing marker must identify the
 exact directory and setup approval. An empty directory grants no authority.
+An interrupted PREPARED setup may still need its local Track link. An
+ENROLLED child must already have that exact link. A standalone enrollment
+cannot be adopted, even with the same setup approval.
 
 Remote reads, local path checks and release cannot be atomic. Each fact
 can change after its own last observation. The post-release base check or

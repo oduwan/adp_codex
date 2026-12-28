@@ -128,11 +128,20 @@ def _marker_present(pointer: Path, directory: Path, approved: str | None) -> boo
     return True
 
 
-def require_private_destination(effects: dict, approved: str) -> None:
+def require_private_destination(effects: dict, approved: str) -> PersonalState | None:
     """Recheck the approved private paths without creating either location or taking a setup lock."""
     directory = Path(effects["directory"])
-    _private_enrollment(directory, approved)
+    retained = _private_enrollment(directory, approved)
     _marker_present(Path(effects["marker"]), directory, approved)
+    return retained
+
+
+def require_track_setup(personal: PersonalState, expected: dict) -> dict | None:
+    """Only PREPARED can be interrupted before the original local Track link is written."""
+    local = read_private(personal.state / "track-link.json", optional=True)
+    require(local == expected or (local is None and personal.intent["phase"] == "PREPARED"),
+            "Do not adopt a standalone or conflicting enrollment into a track intent")
+    return local
 
 
 def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None,
@@ -328,10 +337,9 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
                 "The original enrollment cannot be reapproved or replaced")
         from .personal_storage import _setup_identity
         _setup_identity(existing)
+        if _track_link is not None:
+            require_track_setup(existing, _track_link)
         if existing.intent["phase"] == "ENROLLED":
-            if _track_link is not None:
-                require(read_private(existing.state / "track-link.json", optional=True) == _track_link,
-                        "Do not adopt an enrolled standalone task into an unfinished track intent")
             candidates = [row for row in observation.snapshot.issues if row.identity.issue_id == plan["issue_id"]]
             require(observation.checkout == checkout and owner == plan["owner"] and len(candidates) == 1
                     and contract_digest(candidates[0], **plan["contract_policy"]) == plan["contract_digest"]
