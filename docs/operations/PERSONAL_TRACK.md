@@ -232,10 +232,18 @@ For an interrupted PREPARED child, enrollment also checks the approved
 M1 store, control directory, inbox and canonical lock path before release.
 The owner must be able to inspect these directories, initialize a new
 store and write pending coordination state when required. An empty
-inbox only needs to be readable and searchable. This read-only check
-leaves a partially initialized store or pending checkpoint intact.
-Actual setup still verifies and recovers only the
-original eligible transaction. An ENROLLED child skips initialization.
+inbox only needs to be readable and searchable. An ENROLLED child skips
+initialization.
+
+The first claim writes its local credential before committing ownership.
+If a PREPARED child has the credential and no pending write, but control
+or its lock lacks write access, M1 must confirm the completed first
+claim before release. Its nonblocking reader must see a synchronized
+local owner at revision 2, generation 1. An unavailable observation or
+an uncommitted claim keeps the parent and original approvals intact.
+Restore access and resume the original NEXT manually. Fresh and writable
+setups need no extra M1 read. Actual setup still serializes its writes
+and recovers only the original eligible transaction.
 
 Remote reads, local path checks and release cannot be atomic. Each fact
 can change after its own last observation. The post-release base check or

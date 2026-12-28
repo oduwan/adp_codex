@@ -202,14 +202,26 @@ class Handoff(LifecycleCLI):
     def test_composed_prepared_control_lock_directory_preserves_parent(self):
         self.private_conflict(composed=True, conflict='control-lock')
 
+    def test_direct_uncommitted_claim_needs_writable_control(self):
+        self.private_conflict(composed=False, conflict='claim control')
+
+    def test_composed_uncommitted_claim_needs_writable_control(self):
+        self.private_conflict(composed=True, conflict='claim control')
+
+    def test_direct_uncommitted_claim_needs_writable_lock(self):
+        self.private_conflict(composed=False, conflict='claim lock')
+
+    def test_composed_uncommitted_claim_needs_writable_lock(self):
+        self.private_conflict(composed=True, conflict='claim lock')
+
     def expected_link(self, record):
         view = record['view']
         return {'schema_version': 1, 'root': str(self.f.c.track.root), 'index': view['index'],
             'identity': view['original']['identity'], 'directory': str(self.child), 'setup': record['setup'],
             'snapshot': digest(view['snapshot']), 'parent': view['parent']}
 
-    def prepare_before_link(self, record, private):
-        """Stop the real setup precisely before the original local Track link."""
+    def interrupt_setup(self, record, private, *, at_claim):
+        """Stop the original setup immediately before its local link or first claim checkpoint."""
         f = self.f
         view = record['view']
         expected = self.expected_link(record)
@@ -219,17 +231,32 @@ class Handoff(LifecycleCLI):
                 self.assertEqual(row, expected)
                 raise InterruptedError('before original local link')
             return write(path, row)
-        with patch.object(track, 'immutable', interrupt), self.assertRaisesRegex(
-                InterruptedError, 'before original local link'):
+        def stop_claim(memory, *args, **kwargs):
+            self.assertEqual(memory.directory, self.child)
+            self.assertTrue((memory.control / 'owner.json').is_file())
+            self.assertFalse((memory.control / 'pending.json').exists())
+            raise InterruptedError('before first claim')
+        hook = (patch.object(Memory, '_checkpoint', stop_claim) if at_claim
+                else patch.object(track, 'immutable', interrupt))
+        stage = 'before first claim' if at_claim else 'before original local link'
+        with hook, self.assertRaisesRegex(InterruptedError, stage):
             apply_personal(view['plan'], view['original'], view['governance'], approved=record['setup'],
                 authorized=True, transport=f.transport, clock=lambda: f.now, _track_link=expected)
         child = load_state(self.child)
         self.assertEqual((child.intent['phase'], child.intent['approval']), ('PREPARED', record['setup']))
         self.assertEqual(child.admission_plan, self.plan)
         self.assertEqual(self.child.stat().st_mode & 0o777, 0o700)
-        self.assertFalse(private.exists())
         self.assertEqual(self.marker.read_bytes(), encode({'schema_version': 1,
             'directory': str(self.child), 'approval': record['setup']}))
+        if not at_claim:
+            self.assertFalse(private.exists())
+            return
+        self.assertEqual((private / track.LINK).read_bytes(), encode(expected))
+        observed = child.memory().inspect()
+        state = observed['state']
+        self.assertEqual((observed['health'], observed['local_owner'], state['revision'], state['generation'],
+                          state['owner']), ('SYNCED', False, 1, 0, None))
+        return observed
 
     def private_conflict(self, *, composed, conflict):
         """A conflict during REPORT must preserve the owner and consent through cold manual retry."""
@@ -246,6 +273,10 @@ class Handoff(LifecycleCLI):
         private = Path(effects['private'])
         windows = self.child.parent
         canonical = conflict in ('store', 'control', 'inbox', 'control-lock')
+        at_claim = conflict in ('claim control', 'claim lock')
+        if at_claim:
+            control = Path(effects['control'])
+            location, mode = (control, 0o700) if conflict == 'claim control' else (control / 'lock', 0o600)
         if canonical:
             location = Path(effects['control' if conflict == 'control-lock' else conflict])
         lock = self.marker.parent / 'lock'
@@ -259,6 +290,7 @@ class Handoff(LifecycleCLI):
         def occupy(method, path, body, **kwargs):
             response = request(method, path, body, **kwargs)
             if method == 'GET' and path == self.target and self.intent.exists():
+                claim_state = None
                 self.assertEqual((response.status, json.loads(response.body)), (200, f.all_comments[0]))
                 raw = self.intent.read_bytes()
                 saved = json.loads(raw)
@@ -296,8 +328,12 @@ class Handoff(LifecycleCLI):
                     self.assertEqual(lock.stat().st_mode & 0o7777, 0o600)
                     lock.chmod(0o400)
                 else:
-                    self.prepare_before_link(saved, private)
-                    if canonical:
+                    claim_state = self.interrupt_setup(saved, private, at_claim=at_claim)
+                    if at_claim:
+                        self.assertEqual(location.stat().st_mode & 0o777, mode)
+                        self.addCleanup(location.chmod, mode)
+                        location.chmod(mode & ~0o200)
+                    elif canonical:
                         self.assertFalse(location.exists())
                         if conflict == 'control-lock':
                             location.mkdir(mode=0o700)
@@ -314,7 +350,7 @@ class Handoff(LifecycleCLI):
                         private.chmod(0o755)
                         self.assertEqual(private.stat().st_mode & 0o777, 0o755)
                 self.assertEqual(self.evidence(), retained)
-                seen.append((raw, retained, len(f.transport.calls), destinations()))
+                seen.append((raw, retained, len(f.transport.calls), destinations(), claim_state))
             return response
 
         def check_blocked(result, code):
@@ -322,7 +358,12 @@ class Handoff(LifecycleCLI):
             self.assertEqual(handoff.call_count, 0)
             self.assertEqual(self.evidence(), retained)
             self.assertEqual(destinations(), occupied)
-            if conflict == 'parent':
+            if at_claim:
+                # The durable credential has no corresponding committed owner yet.
+                self.assertEqual(result['blockers'][0]['code'], 'LOCAL_PERMISSION_REFUSED')
+                self.assertEqual(location.stat().st_mode & 0o777, mode & ~0o200)
+                self.assertEqual(load_state(self.child).memory().inspect(), claim_state)
+            elif conflict == 'parent':
                 self.assertEqual(result['blockers'][0]['code'], 'LOCAL_PERMISSION_REFUSED')
                 self.assertEqual(windows.stat().st_mode & 0o777, 0o500)
                 self.assertFalse(self.child.exists() or self.marker.exists())
@@ -346,14 +387,17 @@ class Handoff(LifecycleCLI):
             with patch.object(f.http, 'request', occupy):
                 result, code = self.command(*command)
             self.assertEqual(len(seen), 1)
-            original, retained, offset, occupied = seen[0]
+            original, retained, offset, occupied, claim_state = seen[0]
             detail = f.prefix + '/issues/2'
             self.assertEqual(f.transport.calls[offset:], [detail,
                 detail + '/dependencies/blocked_by?per_page=100&page=1', f.prefix + '/branches/trunk'])
             check_blocked(result, code)
             self.reopen()
             check_blocked(*self.command('next', *apply))
-            if conflict == 'parent':
+            if at_claim:
+                credential = (control / 'owner.json').read_bytes()
+                location.chmod(mode)
+            elif conflict == 'parent':
                 windows.chmod(0o700)
             elif conflict == 'control-lock':
                 (location / 'lock').rmdir()
@@ -382,13 +426,15 @@ class Handoff(LifecycleCLI):
                 self.assertEqual((proposal['approval'], proposal['setup_approval']), (saved['approval'], saved['setup']))
                 self.assertEqual(handoff.call_count, 0)
                 self.assertEqual(self.evidence(), retained)
-            if canonical or conflict in ('file', 'mode'):
+            if at_claim or canonical or conflict in ('file', 'mode'):
                 prepared = load_state(self.child).intent
                 marker = self.marker.read_bytes()
                 self.finish_attachment(apply, before, original)
                 self.assertEqual(load_state(self.child).intent, {**prepared, 'phase': 'ENROLLED'})
                 self.assertEqual((private / track.LINK).read_bytes(), encode(self.expected_link(saved)))
                 self.assertEqual(self.marker.read_bytes(), marker)
+                if at_claim:
+                    self.assertEqual((control / 'owner.json').read_bytes(), credential)
             else:
                 self.finish_original(apply, before, original)
             self.assertEqual(handoff.call_count, 1)

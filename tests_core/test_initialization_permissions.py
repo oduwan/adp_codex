@@ -130,15 +130,43 @@ class PersonalInitializationTests(PersonalFixture):
         self.assertEqual((observed['state']['revision'], observed['state']['generation']), (2, 1))
         self.assertEqual(self.apply(plan, original, docs).memory().inspect(), observed)
 
-    def check_prepared_destination(self, personal):
+    def check_prepared_destination(self, personal, *, verify_claim=False):
         before = snapshot(self.directory)
-        with patch('adp.memory.git', side_effect=AssertionError('No M1 Git during destination validation')):
+        git_check = git if verify_claim else AssertionError('No M1 Git on the writable setup path')
+        with patch('adp.memory.git', side_effect=git_check), \
+                patch.object(Memory, 'inspect', autospec=True, side_effect=Memory.inspect) as inspect, \
+                patch('adp.memory.locked', side_effect=AssertionError('No M1 writer during destination validation')):
             retained = require_private_destination(personal.admission_plan['effects'], personal.intent['approval'])
+        self.assertEqual([call.args[0].directory for call in inspect.call_args_list],
+                         [self.directory] if verify_claim else [])
         self.assertEqual(retained.intent, personal.intent)
         self.assertEqual(snapshot(self.directory), before)
 
+    def test_writable_interrupted_claim_keeps_credential_without_preflight_git(self):
+        """A credential before the first claim CAS still needs a write. Writable setup resumes in place."""
+        plan, original, docs = self.plan()
+        with patch.object(Memory, '_checkpoint', side_effect=InterruptedError('before claim CAS')):
+            with self.assertRaisesRegex(InterruptedError, 'before claim CAS'):
+                self.apply(plan, original, docs)
+        personal = load_state(self.directory)
+        memory = personal.memory()
+        credential = memory.control / 'owner.json'
+        original_bytes = credential.read_bytes()
+        self.assertFalse((memory.control / 'pending.json').exists())
+        state = memory.inspect()['state']
+        self.assertEqual((personal.intent['phase'], state['revision'], state['generation'], state['owner']),
+                         ('PREPARED', 1, 0, None))
+        self.check_prepared_destination(personal)
+        enrolled = self.apply(plan, original, docs)
+        self.assertEqual(enrolled.intent, {**personal.intent, 'phase': 'ENROLLED'})
+        self.assertEqual(credential.read_bytes(), original_bytes)
+        claimed = memory.inspect()
+        self.assertTrue(claimed['local_owner'])
+        self.assertEqual((claimed['state']['revision'], claimed['state']['generation']), (2, 1))
+
     def test_interruption_after_claim_needs_no_more_coordination_writes(self):
         """PREPARED can finish its local intent after the original claim with read-only M1 paths."""
+        import fcntl
         plan, original, docs = self.plan()
         claim = Memory.claim
         def after_claim(memory, *args, **kwargs):
@@ -149,13 +177,31 @@ class PersonalInitializationTests(PersonalFixture):
         personal = load_state(self.directory)
         self.assertEqual(personal.intent['phase'], 'PREPARED')
         memory = personal.memory()
+        self.check_prepared_destination(personal)
+        lock = memory.control / 'lock'
+        for path, mode in ((memory.control, 0o700), (lock, 0o600)):
+            with self.subTest(path=path.name):
+                path.chmod(mode & ~0o200)
+                try:
+                    self.check_prepared_destination(personal, verify_claim=True)
+                finally:
+                    path.chmod(mode)
         for path in (memory.store, memory.control, memory.inbox):
             self.addCleanup(path.chmod, 0o700)
             path.chmod(0o500)
-        (memory.control / 'lock').chmod(0o400)
+        lock.chmod(0o400)
         observed = memory.inspect()
         self.assertTrue(observed['local_owner'])
-        self.check_prepared_destination(personal)
+        self.assertEqual((observed['state']['revision'], observed['state']['generation']), (2, 1))
+        # A separate holder makes the real nonblocking reader inconclusive.
+        before = snapshot(self.directory)
+        with lock.open('rb') as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(memory.inspect()['health'], 'OBSERVATION_UNAVAILABLE')
+            with self.assertRaises(ADPError):
+                require_private_destination(plan['effects'], approval(plan))
+        self.assertEqual(snapshot(self.directory), before)
+        self.check_prepared_destination(personal, verify_claim=True)
         enrolled = self.apply(plan, original, docs)
         self.assertEqual(enrolled.intent, {**personal.intent, 'phase': 'ENROLLED'})
         self.assertEqual(enrolled.memory().inspect(), observed)

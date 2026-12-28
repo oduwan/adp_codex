@@ -8,6 +8,7 @@ import secrets
 import stat
 import threading
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -26,8 +27,9 @@ _UNREVIEWED_CHECKPOINT = object()
 
 
 def require_coordination_paths(directory: Path, store: Path, control: Path, inbox: Path, *,
-                               setup_ref: str | None = None) -> None:
-    """Check the bounded M1 locations without opening a store or inspecting a checkpoint."""
+                               setup_ref: str | None = None,
+                               setup_memory: Callable[[], Memory] | None = None) -> None:
+    """Check M1 paths, reading the child only to justify finishing a claim without writes."""
     for path in (directory, store, control, inbox):
         safe_path(path)
         if path.exists():
@@ -40,8 +42,7 @@ def require_coordination_paths(directory: Path, store: Path, control: Path, inbo
             if info.st_mode & 0o500 != 0o500:
                 raise PermissionError("Setup needs to read and search its coordination directories")
             if path == control:
-                # Claim and pending recovery need directory writes even with an existing lock.
-                # These paths only establish access needs. M1 still verifies the actual owner.
+                # Initialization and pending recovery always need control writes.
                 writing = (not store.exists() or not safe_path(control / "owner.json").is_file()
                            or safe_path(control / "pending.json").exists())
                 lock = setup_lock_info(control, writing=writing)
@@ -49,6 +50,14 @@ def require_coordination_paths(directory: Path, store: Path, control: Path, inbo
                     require_creation_access(info)
                 elif lock and not lock.st_mode & 0o400:
                     raise PermissionError("Observation needs a readable coordination lock")
+                elif not info.st_mode & 0o200 or (lock and not lock.st_mode & 0o200):
+                    # claim() persists owner.json before committing the first owner.
+                    require(setup_memory is not None, "Verify the original child claim")
+                    observed = setup_memory().inspect()
+                    require(observed["health"] == "SYNCED", "Original child claim is unavailable")
+                    if not (observed["local_owner"] and observed["state"]["revision"] == 2
+                            and observed["state"]["generation"] == 1):
+                        raise PermissionError("Read-only setup requires the committed first local claim")
             if path == store and not info.st_mode & 0o200:
                 # Native init writes at the store root. An existing ref or pending
                 # transaction goes through the original M1 reader instead.

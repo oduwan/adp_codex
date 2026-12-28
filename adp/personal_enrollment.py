@@ -143,7 +143,8 @@ def require_private_destination(effects: dict, approved: str) -> PersonalState |
         # A fresh directory is absent or empty. Only interrupted setup can already have M1 paths.
         if retained is not None:
             require_coordination_paths(directory, Path(effects["store"]), Path(effects["control"]),
-                                       Path(effects["inbox"]), setup_ref=effects["memory_ref"])
+                                       Path(effects["inbox"]), setup_ref=effects["memory_ref"],
+                                       setup_memory=retained.memory)
     return retained
 
 
