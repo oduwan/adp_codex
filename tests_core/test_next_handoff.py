@@ -251,6 +251,9 @@ class Handoff(LifecycleCLI):
                     self.assertEqual(lock.parent.stat().st_mode & 0o777, 0o700)
                     lock.rename(inactive)
                     lock.mkdir(mode=0o700)
+                elif conflict == 'read-only lock':
+                    self.assertEqual(lock.stat().st_mode & 0o7777, 0o600)
+                    lock.chmod(0o400)
                 else:
                     self.prepare_before_link(saved, private)
                     if conflict == 'file':
@@ -270,7 +273,7 @@ class Handoff(LifecycleCLI):
             self.assertEqual(handoff.call_count, 0)
             self.assertEqual(self.evidence(), retained)
             self.assertEqual(destinations(), occupied)
-            if conflict in ('marker', 'lock'):
+            if conflict in ('marker', 'lock', 'read-only lock'):
                 self.assertFalse(self.child.exists())
             elif conflict == 'directory':
                 self.assertEqual(list(self.child.iterdir()), [sentinel])
@@ -298,6 +301,8 @@ class Handoff(LifecycleCLI):
             elif conflict == 'lock':
                 lock.rmdir()
                 inactive.rename(lock)
+            elif conflict == 'read-only lock':
+                lock.chmod(0o600)
             elif conflict == 'file':
                 private.unlink()  # A missing link directory can be created.
             else:
@@ -812,6 +817,10 @@ class RecoverableNextTests(Handoff, unittest.TestCase):
 
 class LegacyNextTests(Handoff, unittest.TestCase):
     fixture_type = LegacyTrack
+
+    def test_read_only_marker_lock_preserves_parent(self):
+        """A protected regular file must support the setup writer's read-write open."""
+        self.private_conflict(composed=False, conflict='read-only lock')
 
     def test_matching_standalone_enrollment_cannot_take_the_successor_directory(self):
         """A real standalone setup with the same consent has no Track link and must block release."""

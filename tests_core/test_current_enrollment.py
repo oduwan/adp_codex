@@ -9,13 +9,48 @@ sys.path.extend((str(ROOT / 'tests'), str(ROOT / 'tests_m7')))
 from personal_fixtures import PersonalFixture
 from test_config import snapshot
 from adp.errors import ADPError
-from adp.personal_enrollment import apply_personal
+from adp.personal_enrollment import apply_personal, require_private_destination
 from adp.personal_storage import approval
 from adp.schema import encode
 from adp.storage import atomic
 
 
 class CurrentPersonalEnrollmentTests(PersonalFixture):
+    def test_prepared_setup_needs_read_write_locks_until_enrolled(self):
+        """Only a writer needs owner read and write bits. Restore the original setup without renewal."""
+        plan, original, docs = self.plan()
+        token = approval(plan)
+        def apply():
+            return apply_personal(plan, original, docs, approved=token, authorized=True,
+                                  transport=self.transport, clock=lambda: self.now)
+        with patch('adp.personal_enrollment.complete_setup', side_effect=InterruptedError('before setup')):
+            with self.assertRaisesRegex(InterruptedError, 'before setup'):
+                apply()
+        effects = plan['effects']
+        marker = Path(effects['marker'])
+        prepared = require_private_destination(effects, token)
+        self.assertEqual(prepared.intent['phase'], 'PREPARED')
+        before = snapshot(self.base)
+        locks = [marker.parent / 'lock', self.directory / 'lock']
+        for lock in locks:
+            for mode in (0o400, 0o200):
+                with self.subTest(directory=lock.parent.name, mode=oct(mode)):
+                    lock.chmod(mode)
+                    for check in (lambda: require_private_destination(effects, token), apply):
+                        with self.assertRaisesRegex(ADPError, 'owner read and write'):
+                            check()
+                        self.assertEqual(lock.stat().st_mode & 0o777, mode)
+                    lock.chmod(0o600)
+                    self.assertEqual(snapshot(self.base), before)
+        enrolled = apply()
+        self.assertEqual(enrolled.intent, {**prepared.intent, 'phase': 'ENROLLED'})
+        for lock in locks:
+            lock.chmod(0o400)
+        before = snapshot(self.base)
+        self.assertEqual(require_private_destination(effects, token).intent, enrolled.intent)
+        self.assertEqual(apply().intent, enrolled.intent)
+        self.assertEqual(snapshot(self.base), before)
+
     def test_private_destination_requires_the_exact_protected_marker(self):
         """A usable empty directory cannot authorize a malformed, foreign or unprotected marker."""
         plan, original, docs = self.plan()

@@ -99,7 +99,7 @@ def require_feature_destination(root, feature, selected_branch):
     require(not known, "The proposed feature branch already exists; select it explicitly or choose another")
 
 
-def _require_setup_lock(directory: Path) -> None:
+def _require_setup_lock(directory: Path, *, will_open: bool = True) -> None:
     """Check the lock path without opening it or testing whether a writer holds it."""
     try:
         info = (directory / "lock").lstat()
@@ -107,6 +107,9 @@ def _require_setup_lock(directory: Path) -> None:
         return
     require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
             and info.st_nlink == 1 and not info.st_mode & 0o077, "Unsafe personal enrollment lock")
+    if will_open:
+        # locked() opens the file with O_RDWR, even when it already exists.
+        require(info.st_mode & 0o600 == 0o600, "Setup lock requires owner read and write permissions")
 
 
 def _private_enrollment(directory: Path, approved: str | None) -> PersonalState | None:
@@ -119,7 +122,7 @@ def _private_enrollment(directory: Path, approved: str | None) -> PersonalState 
             require(approved == retained.intent["approval"], "Use status/reconnect for the existing enrollment")
         else:
             require(not any(directory.iterdir()), "Do not adopt an unrelated private directory")
-        _require_setup_lock(directory)
+        _require_setup_lock(directory, will_open=retained is None or retained.intent["phase"] == "PREPARED")
     return retained
 
 

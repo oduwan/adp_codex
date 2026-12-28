@@ -221,8 +221,9 @@ cannot be adopted, even with the same setup approval.
 Before release, an existing setup must have a usable private directory for
 the local Track link. A missing directory can be created during attachment.
 An existing directory must be protected. Fresh and PREPARED setups also
-need a compatible lock path in the marker directory. The lock file may be
-absent. Validation checks the path without creating or acquiring a lock.
+need a compatible lock path in the marker directory. A setup lock file may
+be absent. If present, it must be private and allow its owner to read and
+write. Validation checks the path without creating or acquiring a lock.
 Setup still serializes the write. Reconnecting an ENROLLED child does not
 require taking that setup lock.
 
