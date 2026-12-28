@@ -19,7 +19,7 @@ from .execution_privacy import credential_shaped
 from .execution_schema import local_readbacks
 from .git import value
 from .schema import encode, fields, require
-from .storage import atomic, locked, mkdir_private
+from .storage import atomic, locked, mkdir_private, require_creation_access
 
 LIMIT = 131072
 INTENT = "personal.json"
@@ -86,9 +86,11 @@ def private_directory(path: Path, *, missing=False) -> Path:
     info = current.stat()
     if not (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022):
         raise PersonalBlocked("LOCAL_PATH_PROTECTION_UNVERIFIED", "", subreason="UNSAFE_PERMISSIONS")
-    if path.exists():
-        if stat.S_IMODE(path.stat().st_mode) != 0o700:
+    if current == path:
+        if stat.S_IMODE(info.st_mode) != 0o700:
             raise PersonalBlocked("LOCAL_PATH_PROTECTION_UNVERIFIED", "", subreason="UNSAFE_PERMISSIONS")
+    else:
+        require_creation_access(info)
     return path
 
 

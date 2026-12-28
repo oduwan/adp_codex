@@ -103,6 +103,8 @@ class Handoff(LifecycleCLI):
         self.ok('next', *apply, status='NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
         child = load_state(self.child)
         self.assertEqual(child.admission_plan, saved['view']['plan'])
+        self.assertEqual((child.intent['phase'], child.intent['approval']), ('ENROLLED', saved['setup']))
+        self.assertEqual((child.state / track.LINK).read_bytes(), encode(self.expected_link(saved)))
         state = child.memory().inspect()
         self.assertTrue(state['local_owner'])
         self.assertEqual(state['state']['generation'], 1)
@@ -170,6 +172,36 @@ class Handoff(LifecycleCLI):
     def test_composed_unusable_marker_lock_preserves_parent(self):
         self.private_conflict(composed=True, conflict='lock')
 
+    def test_direct_unwritable_windows_parent_preserves_owner(self):
+        self.private_conflict(composed=False, conflict='parent')
+
+    def test_composed_unwritable_windows_parent_preserves_owner(self):
+        self.private_conflict(composed=True, conflict='parent')
+
+    def test_direct_prepared_store_file_preserves_parent(self):
+        self.private_conflict(composed=False, conflict='store')
+
+    def test_composed_prepared_store_file_preserves_parent(self):
+        self.private_conflict(composed=True, conflict='store')
+
+    def test_direct_prepared_control_file_preserves_parent(self):
+        self.private_conflict(composed=False, conflict='control')
+
+    def test_composed_prepared_control_file_preserves_parent(self):
+        self.private_conflict(composed=True, conflict='control')
+
+    def test_direct_prepared_inbox_file_preserves_parent(self):
+        self.private_conflict(composed=False, conflict='inbox')
+
+    def test_composed_prepared_inbox_file_preserves_parent(self):
+        self.private_conflict(composed=True, conflict='inbox')
+
+    def test_direct_prepared_control_lock_directory_preserves_parent(self):
+        self.private_conflict(composed=False, conflict='control-lock')
+
+    def test_composed_prepared_control_lock_directory_preserves_parent(self):
+        self.private_conflict(composed=True, conflict='control-lock')
+
     def expected_link(self, record):
         view = record['view']
         return {'schema_version': 1, 'root': str(self.f.c.track.root), 'index': view['index'],
@@ -210,7 +242,12 @@ class Handoff(LifecycleCLI):
         self.assertFalse(self.intent.exists())
         self.assertEqual(len(f.c.track.links()), 1)
         self.assertEqual(len(list((f.c.track.root / 'admissions').glob('*.json'))), 1)
-        private = Path(self.plan['effects']['private'])
+        effects = self.plan['effects']
+        private = Path(effects['private'])
+        windows = self.child.parent
+        canonical = conflict in ('store', 'control', 'inbox', 'control-lock')
+        if canonical:
+            location = Path(effects['control' if conflict == 'control-lock' else conflict])
         lock = self.marker.parent / 'lock'
         inactive = lock.with_name('saved-lock')
         sentinel = self.child / 'unrelated'
@@ -233,7 +270,11 @@ class Handoff(LifecycleCLI):
                 self.assertFalse(Path(self.plan['feature']['workspace']).exists())
                 retained = (before[0], {**before[1], self.intent: raw}, *before[2:])
                 self.assertEqual(self.evidence(), retained)
-                if conflict == 'marker':
+                if conflict == 'parent':
+                    windows.mkdir(mode=0o700, exist_ok=True)
+                    self.addCleanup(windows.chmod, 0o700)
+                    windows.chmod(0o500)
+                elif conflict == 'marker':
                     # A real protected marker with another directory and approval.
                     content = Path(f.personal.plan['effects']['marker']).read_bytes()
                     self.assertNotEqual(json.loads(content)['directory'], str(self.child))
@@ -256,7 +297,15 @@ class Handoff(LifecycleCLI):
                     lock.chmod(0o400)
                 else:
                     self.prepare_before_link(saved, private)
-                    if conflict == 'file':
+                    if canonical:
+                        self.assertFalse(location.exists())
+                        if conflict == 'control-lock':
+                            location.mkdir(mode=0o700)
+                            (location / 'lock').mkdir(mode=0o700)
+                        else:
+                            atomic(location, b'occupied', replace=False)
+                            self.assertEqual(location.stat().st_mode & 0o777, 0o600)
+                    elif conflict == 'file':
                         atomic(private, b'occupied', replace=False)
                         self.assertEqual(private.read_bytes(), b'occupied')
                     else:
@@ -273,7 +322,11 @@ class Handoff(LifecycleCLI):
             self.assertEqual(handoff.call_count, 0)
             self.assertEqual(self.evidence(), retained)
             self.assertEqual(destinations(), occupied)
-            if conflict in ('marker', 'lock', 'read-only lock'):
+            if conflict == 'parent':
+                self.assertEqual(result['blockers'][0]['code'], 'LOCAL_PERMISSION_REFUSED')
+                self.assertEqual(windows.stat().st_mode & 0o777, 0o500)
+                self.assertFalse(self.child.exists() or self.marker.exists())
+            elif conflict in ('marker', 'lock', 'read-only lock'):
                 self.assertFalse(self.child.exists())
             elif conflict == 'directory':
                 self.assertEqual(list(self.child.iterdir()), [sentinel])
@@ -281,6 +334,13 @@ class Handoff(LifecycleCLI):
             else:
                 self.assertFalse((private / track.LINK).exists())
                 self.assertEqual(self.child.stat().st_mode & 0o777, 0o700)
+                if canonical:
+                    self.assertFalse(private.exists())
+                    if conflict == 'control-lock':
+                        self.assertEqual(list((location / 'lock').iterdir()), [])
+                    else:
+                        self.assertEqual(result['blockers'][0]['subreason'], 'UNSAFE_PERMISSIONS')
+                        self.assertEqual(location.read_bytes(), b'occupied')
 
         with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as handoff:
             with patch.object(f.http, 'request', occupy):
@@ -293,7 +353,14 @@ class Handoff(LifecycleCLI):
             check_blocked(result, code)
             self.reopen()
             check_blocked(*self.command('next', *apply))
-            if conflict == 'marker':
+            if conflict == 'parent':
+                windows.chmod(0o700)
+            elif conflict == 'control-lock':
+                (location / 'lock').rmdir()
+                location.rmdir()
+            elif canonical:
+                location.unlink()
+            elif conflict == 'marker':
                 self.marker.unlink()
             elif conflict == 'directory':
                 sentinel.unlink()
@@ -315,7 +382,7 @@ class Handoff(LifecycleCLI):
                 self.assertEqual((proposal['approval'], proposal['setup_approval']), (saved['approval'], saved['setup']))
                 self.assertEqual(handoff.call_count, 0)
                 self.assertEqual(self.evidence(), retained)
-            if conflict in ('file', 'mode'):
+            if canonical or conflict in ('file', 'mode'):
                 prepared = load_state(self.child).intent
                 marker = self.marker.read_bytes()
                 self.finish_attachment(apply, before, original)

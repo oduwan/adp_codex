@@ -17,6 +17,12 @@ _MUTEX = threading.RLock()
 _EXCLUSIVE = ContextVar("adp_canonical_locks", default=())
 
 
+def require_creation_access(parent: os.stat_result) -> None:
+    """Creation needs write and search on the nearest existing owned directory."""
+    if parent.st_mode & 0o300 != 0o300:
+        raise PermissionError("The owning account cannot create entries in this directory")
+
+
 def mkdir_private(path: Path, *, parents=False, exist_ok=False):
     """Set exact private mode only on directories this call actually creates.
 
@@ -51,6 +57,21 @@ def mkdir_private(path: Path, *, parents=False, exist_ok=False):
 
 def lock_held(directory):
     return lock_identity(directory) is not None
+
+
+def setup_lock_info(directory: Path, *, will_open: bool = True) -> os.stat_result | None:
+    """Check compatibility with observing/locked without creating, opening or acquiring a lock."""
+    try:
+        info = (directory / "lock").lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise ADPError("Canonical lock is not a regular file")
+    if info.st_uid != os.getuid():
+        raise ADPError("Use an owned setup lock")
+    if will_open and info.st_mode & 0o600 != 0o600:
+        raise ADPError("Setup lock requires owner read and write permissions")
+    return info
 
 
 def lock_identity(directory):

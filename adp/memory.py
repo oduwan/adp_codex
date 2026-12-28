@@ -18,10 +18,29 @@ from .git import SHA, git, validate_author
 from .schema import (KEY, MAX_ASSIGNMENTS, MAX_JSON, MAX_RESULT, MAX_TASKS, bundle, decode,
                      encode, fields, key, require, result_schema, string)
 from .storage import (atomic, clear_slot, interrupted_slot, locked, lock_held,
-                      lock_identity, mkdir_private, observing, sync_directory)
+                      lock_identity, mkdir_private, observing, require_creation_access, setup_lock_info,
+                      sync_directory)
 from .runtime_limits import measured
 
 _UNREVIEWED_CHECKPOINT = object()
+
+
+def require_coordination_paths(directory: Path, store: Path, control: Path, inbox: Path, *, setup: bool = False) -> None:
+    """Check the bounded M1 locations without opening a store or inspecting a checkpoint."""
+    for path in (directory, store, control, inbox):
+        safe_path(path)
+        if path.exists():
+            info = path.stat()
+            if not (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+                    and not info.st_mode & (0o077 if path == control else 0o022)):
+                raise CanonicalPermissionError("Use owned protected canonical directories")
+            if setup and path == control and setup_lock_info(control) is None:
+                require_creation_access(info)
+    # Also applies to an interrupted, refs-empty initialization. Never let
+    # native init/config/object writes follow an existing foreign store.
+    for name in ("commondir", "objects/info/alternates", "objects/info/http-alternates"):
+        path = safe_path(store / name)
+        require(not path.exists() and not path.is_symlink(), "Canonical objects must belong to this single store")
 
 
 class Memory:
@@ -58,18 +77,7 @@ class Memory:
                    "-c", "user.email=" + self.author[1], *args, input=input, limit=limit)
 
     def _owned_directories(self):
-        for path in (self.directory, self.store, self.control, self.inbox):
-            safe_path(path)
-            if path.exists():
-                info = path.stat()
-                if not (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
-                        and not info.st_mode & (0o077 if path == self.control else 0o022)):
-                    raise CanonicalPermissionError("Use owned protected canonical directories")
-        # Also applies to an interrupted, refs-empty initialization. Never let
-        # native init/config/object writes follow an existing foreign store.
-        for name in ("commondir", "objects/info/alternates", "objects/info/http-alternates"):
-            path = safe_path(self.store / name)
-            require(not path.exists() and not path.is_symlink(), "Canonical objects must belong to this single store")
+        require_coordination_paths(self.directory, self.store, self.control, self.inbox)
 
     def _qualify_store(self):
         self._owned_directories()

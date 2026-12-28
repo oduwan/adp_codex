@@ -18,7 +18,7 @@ from adp.errors import ADPError, CanonicalPermissionError
 from adp.git import git
 from adp.memory import Memory
 from adp.personal_cli import run as cli_run
-from adp.personal_enrollment import apply_personal
+from adp.personal_enrollment import apply_personal, require_private_destination
 from adp.personal_storage import approval, complete_setup, load_state
 
 
@@ -105,6 +105,7 @@ class PersonalInitializationTests(PersonalFixture):
         self.assertEqual(list(personal.memory().inbox.iterdir()), [])
 
     def test_native_init_interruption_resumes_original_prepared_setup(self):
+        """A nonempty refs-free store passes the read-only destination check and resumes in place."""
         plan, original, docs = self.plan()
         def interrupted(path, *args, **kw):
             result = git(path, *args, **kw)
@@ -120,6 +121,7 @@ class PersonalInitializationTests(PersonalFixture):
         self.assertFalse((m.control / 'pending.json').exists())
         self.assertFalse((m.control / 'owner.json').exists())
         self.assertEqual(m.store.stat().st_mode & 0o777, 0o700)
+        self.check_prepared_destination(personal)
         enrolled = self.apply(plan, original, docs)
         self.assertEqual(enrolled.intent, {**personal.intent, 'phase': 'ENROLLED'})
         self.assertEqual(marker.read_bytes(), original_marker)
@@ -127,6 +129,13 @@ class PersonalInitializationTests(PersonalFixture):
         observed = enrolled.memory().inspect()
         self.assertEqual((observed['state']['revision'], observed['state']['generation']), (2, 1))
         self.assertEqual(self.apply(plan, original, docs).memory().inspect(), observed)
+
+    def check_prepared_destination(self, personal):
+        before = snapshot(self.directory)
+        with patch('adp.memory.git', side_effect=AssertionError('No M1 Git during destination validation')):
+            retained = require_private_destination(personal.admission_plan['effects'], personal.intent['approval'])
+        self.assertEqual(retained.intent, personal.intent)
+        self.assertEqual(snapshot(self.directory), before)
 
     def test_pending_initialization_uses_existing_exact_recovery_before_setup(self):
         """Pristine PREPARED setup recovers the original pending checkpoint before its first claim."""
@@ -139,6 +148,7 @@ class PersonalInitializationTests(PersonalFixture):
         pending = m._recovery_document(); original_intent = personal.intent
         self.assertEqual(original_intent['phase'], 'PREPARED')
         self.assertEqual(m.inspect()['health'], 'RECOVERY_REQUIRED')
+        self.check_prepared_destination(personal)
         recover = Memory.recover
         checkpoints = []
         def observe(memory, **kwargs):

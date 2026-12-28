@@ -7,10 +7,8 @@ in a separately authorized finite invocation.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import os
 from pathlib import Path
 import secrets
-import stat
 import time
 
 from .config import safe_path
@@ -20,6 +18,7 @@ from .enrollment import inspect_project, installer_root, local_checkout, product
 from .errors import ADPError
 from .git import author, git, value
 from .guard_types import Limits, data
+from .memory import require_coordination_paths
 from .personal_ci import github_ci_required, native_inventory, prescribed_checks
 from .personal_github import owned_repository
 from .personal_git import administration
@@ -30,7 +29,7 @@ from .personal_storage import validate_plan
 from .policy_schema import branch, product_path
 from .project_validation_github import GitHubValidationHTTP
 from .schema import encode, fields, require, string
-from .storage import atomic, locked
+from .storage import atomic, locked, setup_lock_info
 from .runtime_limits import measured, operation_scope, settings_for
 
 
@@ -100,16 +99,9 @@ def require_feature_destination(root, feature, selected_branch):
 
 
 def _require_setup_lock(directory: Path, *, will_open: bool = True) -> None:
-    """Check the lock path without opening it or testing whether a writer holds it."""
-    try:
-        info = (directory / "lock").lstat()
-    except FileNotFoundError:
-        return
-    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
-            and info.st_nlink == 1 and not info.st_mode & 0o077, "Unsafe personal enrollment lock")
-    if will_open:
-        # locked() opens the file with O_RDWR, even when it already exists.
-        require(info.st_mode & 0o600 == 0o600, "Setup lock requires owner read and write permissions")
+    info = setup_lock_info(directory, will_open=will_open)
+    if info is not None:
+        require(info.st_nlink == 1 and not info.st_mode & 0o077, "Unsafe personal enrollment lock")
 
 
 def _private_enrollment(directory: Path, approved: str | None) -> PersonalState | None:
@@ -148,6 +140,10 @@ def require_private_destination(effects: dict, approved: str) -> PersonalState |
         private_directory(retained.state, missing=True)
     if retained is None or retained.intent["phase"] == "PREPARED":
         _require_setup_lock(pointer.parent)
+        # A fresh directory is absent or empty. Only interrupted setup can already have M1 paths.
+        if retained is not None:
+            require_coordination_paths(directory, Path(effects["store"]), Path(effects["control"]),
+                                       Path(effects["inbox"]), setup=True)
     return retained
 
 

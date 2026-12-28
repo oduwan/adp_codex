@@ -16,17 +16,62 @@ from adp.storage import atomic
 
 
 class CurrentPersonalEnrollmentTests(PersonalFixture):
-    def test_prepared_setup_needs_read_write_locks_until_enrolled(self):
-        """Only a writer needs owner read and write bits. Restore the original setup without renewal."""
+    def test_only_a_missing_child_needs_write_access_to_its_parent(self):
+        """An existing protected destination remains usable below a read-only parent."""
         plan, original, docs = self.plan()
         token = approval(plan)
+        self.directory.mkdir(mode=0o700)
+        self.directory.chmod(0o700)
+        self.addCleanup(self.base.chmod, self.base.stat().st_mode & 0o7777)
+        self.base.chmod(0o500)
+        before = snapshot(self.base)
+        self.assertIsNone(require_private_destination(plan['effects'], token))
+        self.assertEqual(snapshot(self.base), before)
+        enrolled = apply_personal(plan, original, docs, approved=token, authorized=True,
+                                  transport=self.transport, clock=lambda: self.now)
+        self.assertEqual(enrolled.intent['phase'], 'ENROLLED')
+        self.assertEqual(self.base.stat().st_mode & 0o777, 0o500)
+
+    def prepare_before_coordination(self):
+        plan, original, docs = self.plan()
+        effects, token = plan['effects'], approval(plan)
         def apply():
             return apply_personal(plan, original, docs, approved=token, authorized=True,
                                   transport=self.transport, clock=lambda: self.now)
-        with patch('adp.personal_enrollment.complete_setup', side_effect=InterruptedError('before setup')):
-            with self.assertRaisesRegex(InterruptedError, 'before setup'):
+        with patch('adp.personal_enrollment.complete_setup', side_effect=InterruptedError('before M1')):
+            with self.assertRaisesRegex(InterruptedError, 'before M1'):
                 apply()
-        effects = plan['effects']
+        return effects, token, apply
+
+    def test_prepared_control_lock_needs_a_usable_destination_without_repair(self):
+        """Check lock creation and read-write access only while the original setup needs them."""
+        effects, token, apply = self.prepare_before_coordination()
+        control = Path(effects['control'])
+        control.mkdir(mode=0o500)
+        lock = control / 'lock'
+        with self.assertRaises(PermissionError):
+            require_private_destination(effects, token)
+        self.assertFalse(lock.exists())
+        self.assertEqual(control.stat().st_mode & 0o777, 0o500)
+        control.chmod(0o700)
+        lock.touch(mode=0o400)
+        before = snapshot(self.base)
+        with self.assertRaisesRegex(ADPError, 'owner read and write'):
+            require_private_destination(effects, token)
+        self.assertEqual(snapshot(self.base), before)
+        lock.chmod(0o600)
+        prepared = require_private_destination(effects, token)
+        enrolled = apply()
+        self.assertEqual(enrolled.intent, {**prepared.intent, 'phase': 'ENROLLED'})
+        lock.chmod(0o400)
+        before = snapshot(self.base)
+        self.assertEqual(require_private_destination(effects, token).intent, enrolled.intent)
+        self.assertEqual(apply().intent, enrolled.intent)
+        self.assertEqual(snapshot(self.base), before)
+
+    def test_prepared_setup_needs_read_write_locks_until_enrolled(self):
+        """Only a writer needs owner read and write bits. Restore the original setup without renewal."""
+        effects, token, apply = self.prepare_before_coordination()
         marker = Path(effects['marker'])
         prepared = require_private_destination(effects, token)
         self.assertEqual(prepared.intent['phase'], 'PREPARED')

@@ -218,14 +218,21 @@ An interrupted PREPARED setup may still need its local Track link. An
 ENROLLED child must already have that exact link. A standalone enrollment
 cannot be adopted, even with the same setup approval.
 
-Before release, an existing setup must have a usable private directory for
-the local Track link. A missing directory can be created during attachment.
-An existing directory must be protected. Fresh and PREPARED setups also
-need a compatible lock path in the marker directory. A setup lock file may
-be absent. If present, it must be private and allow its owner to read and
-write. Validation checks the path without creating or acquiring a lock.
+To create a missing directory, the owner needs write and search permission
+on the nearest existing parent. An existing protected directory needs no
+write access to its parent. The local Track link needs a usable private
+directory. Fresh and PREPARED setups also need a compatible lock path in
+the marker directory. A setup lock file may be absent. If present, it must
+be private and allow its owner to read and write. Validation checks the
+path without creating or acquiring a lock.
 Setup still serializes the write. Reconnecting an ENROLLED child does not
 require taking that setup lock.
+
+For an interrupted PREPARED child, enrollment also checks the approved
+M1 store, control directory, inbox and canonical lock path before release.
+This read-only check leaves a partially initialized store or pending
+checkpoint intact. Actual setup still verifies and recovers only the
+original eligible transaction. An ENROLLED child skips initialization.
 
 Remote reads, local path checks and release cannot be atomic. Each fact
 can change after its own last observation. The post-release base check or
