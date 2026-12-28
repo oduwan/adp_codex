@@ -1198,8 +1198,8 @@ class PersonalTrack:
         local = require_track_setup(child, expected)
         shared = read_private(self.root / "links" / (digest(expected["identity"]) + ".json"), optional=True)
         admission = read_private(self.root / "admissions" / (digest(expected["identity"]) + ".json"), optional=True)
-        require(shared in (None, expected), "Conflicting successor attachment; no adoption")
-        attached = (local == shared == expected and admission is not None
+        require(shared is None or digest(shared) == digest(expected), "Conflicting successor attachment; no adoption")
+        attached = (local is not None and shared is not None and admission is not None
             and (self.root / "observations" / (expected["snapshot"] + ".json")).exists())
         if not attached:
             require(not (child.state / "run.json").exists(), "Execution before full attachment requires explicit reconciliation")

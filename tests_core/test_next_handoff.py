@@ -8,13 +8,16 @@ from unittest.mock import patch
 
 from adp.cli import parser
 from adp.discovery_github import Response
+from adp.discovery_schema import digest
 from adp.memory import Memory
 from adp.errors import ADPError
 from adp.execution_memory import invocation_lock
 from adp.personal_cli import run
+from adp.personal_enrollment import apply_personal
 from adp.personal_product_review import ProductCoordinator
 from adp.personal_storage import load_state
 import adp.personal_track as track
+from adp.schema import encode
 from adp.storage import atomic
 from test_personal_hotfix_lifecycle import LifecycleCLI
 from personal_track_fixtures import TrackFixture
@@ -707,6 +710,13 @@ class LegacyNextTests(Handoff, unittest.TestCase):
 
     def test_matching_standalone_enrollment_cannot_take_the_successor_directory(self):
         """A real standalone setup with the same consent has no Track link and must block release."""
+        self.occupied_setup(damaged_link=False)
+
+    def test_partial_setup_requires_the_exact_local_link_before_release(self):
+        """A Boolean version cannot stand in for version 1. Restore only the link and finish attachment."""
+        self.occupied_setup(damaged_link=True)
+
+    def occupied_setup(self, *, damaged_link):
         self.settled_parent()
         f = self.f
         apply, command = self.approved_transfer(composed=False)
@@ -724,11 +734,21 @@ class LegacyNextTests(Handoff, unittest.TestCase):
                 self.assertEqual(view['parent_checkpoint'], before[0]['checkpoint'])
                 self.assertEqual(f.c.memory.inspect(), before[0])
                 self.assertFalse(self.child.exists() or self.marker.exists())
-                child = track.apply_personal(view['plan'], view['original'], view['governance'],
-                    approved=record['setup'], authorized=True, transport=f.transport, clock=lambda: f.now)
+                expected = {'schema_version': 1, 'root': str(f.c.track.root), 'index': view['index'],
+                    'identity': view['original']['identity'], 'directory': str(self.child), 'setup': record['setup'],
+                    'snapshot': digest(view['snapshot']), 'parent': view['parent']}
+                child = apply_personal(view['plan'], view['original'], view['governance'],
+                    approved=record['setup'], authorized=True, transport=f.transport, clock=lambda: f.now,
+                    _track_link=expected if damaged_link else None)
                 self.assertEqual(child.admission_plan, view['plan'])
                 self.assertEqual(child.intent['phase'], 'ENROLLED')
-                self.assertFalse((child.state / track.LINK).exists())
+                link = child.state / track.LINK
+                if damaged_link:
+                    self.assertEqual(link.read_bytes(), encode(expected))
+                    self.original_link = link.read_bytes()
+                    atomic(link, encode({**expected, 'schema_version': True}))
+                else:
+                    self.assertFalse(link.exists())
                 seen.append((raw, child.intent, child.memory().inspect(), self.marker.read_bytes(), len(f.transport.calls)))
             return response
         with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as handoff:
@@ -747,10 +767,19 @@ class LegacyNextTests(Handoff, unittest.TestCase):
                 self.assertEqual(self.evidence(), (before[0], {**before[1], self.intent: original}, *before[2:]))
                 child = load_state(self.child)
                 self.assertEqual((child.intent, child.memory().inspect(), self.marker.read_bytes()), (intent, state, marker))
-                self.assertFalse((child.state / track.LINK).exists())
-            self.child.rename(self.child.with_name('standalone'))
-            self.marker.rename(self.marker.with_suffix('.standalone'))
-            self.finish_original(apply, before, original)
+                link = child.state / track.LINK
+                if damaged_link:
+                    self.assertIs(json.loads(link.read_bytes())['schema_version'], True)
+                else:
+                    self.assertFalse(link.exists())
+            if damaged_link:
+                atomic(link, self.original_link)
+                self.finish_attachment(apply, before, original)
+                self.assertEqual((link.read_bytes(), child.memory().inspect()), (self.original_link, state))
+            else:
+                self.child.rename(self.child.with_name('standalone'))
+                self.marker.rename(self.marker.with_suffix('.standalone'))
+                self.finish_original(apply, before, original)
             self.assertEqual(handoff.call_count, 1)
 
     def accepted(self):

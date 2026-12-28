@@ -139,8 +139,10 @@ def require_private_destination(effects: dict, approved: str) -> PersonalState |
 def require_track_setup(personal: PersonalState, expected: dict) -> dict | None:
     """Only PREPARED can be interrupted before the original local Track link is written."""
     local = read_private(personal.state / "track-link.json", optional=True)
-    require(local == expected or (local is None and personal.intent["phase"] == "PREPARED"),
-            "Do not adopt a standalone or conflicting enrollment into a track intent")
+    if local is None:
+        require(personal.intent["phase"] == "PREPARED", "Do not adopt an enrolled standalone task into a track intent")
+    else:
+        require(digest(local) == digest(expected), "Conflicting successor attachment; no adoption")
     return local
 
 
