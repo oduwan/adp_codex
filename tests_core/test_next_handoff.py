@@ -19,6 +19,7 @@ from adp.personal_storage import load_state
 import adp.personal_track as track
 from adp.schema import encode
 from adp.storage import atomic
+from test_config import snapshot
 from test_personal_hotfix_lifecycle import LifecycleCLI
 from personal_track_fixtures import TrackFixture
 from network_fixtures import gv
@@ -140,18 +141,65 @@ class Handoff(LifecycleCLI):
         return apply, ('advance', *approved, '--reviewed', outer['approval'], '--authorize-execution')
 
     def test_direct_occupied_private_directory_preserves_parent(self):
-        self.private_conflict(composed=False, marker=False)
+        self.private_conflict(composed=False, conflict='directory')
 
     def test_direct_conflicting_marker_preserves_parent(self):
-        self.private_conflict(composed=False, marker=True)
+        self.private_conflict(composed=False, conflict='marker')
 
     def test_composed_occupied_private_directory_preserves_parent(self):
-        self.private_conflict(composed=True, marker=False)
+        self.private_conflict(composed=True, conflict='directory')
 
     def test_composed_conflicting_marker_preserves_parent(self):
-        self.private_conflict(composed=True, marker=True)
+        self.private_conflict(composed=True, conflict='marker')
 
-    def private_conflict(self, *, composed, marker):
+    def test_direct_prepared_link_parent_file_preserves_parent(self):
+        self.private_conflict(composed=False, conflict='file')
+
+    def test_composed_prepared_link_parent_file_preserves_parent(self):
+        self.private_conflict(composed=True, conflict='file')
+
+    def test_direct_unprotected_prepared_link_directory_preserves_parent(self):
+        self.private_conflict(composed=False, conflict='mode')
+
+    def test_composed_unprotected_prepared_link_directory_preserves_parent(self):
+        self.private_conflict(composed=True, conflict='mode')
+
+    def test_direct_unusable_marker_lock_preserves_parent(self):
+        self.private_conflict(composed=False, conflict='lock')
+
+    def test_composed_unusable_marker_lock_preserves_parent(self):
+        self.private_conflict(composed=True, conflict='lock')
+
+    def expected_link(self, record):
+        view = record['view']
+        return {'schema_version': 1, 'root': str(self.f.c.track.root), 'index': view['index'],
+            'identity': view['original']['identity'], 'directory': str(self.child), 'setup': record['setup'],
+            'snapshot': digest(view['snapshot']), 'parent': view['parent']}
+
+    def prepare_before_link(self, record, private):
+        """Stop the real setup precisely before the original local Track link."""
+        f = self.f
+        view = record['view']
+        expected = self.expected_link(record)
+        write = track.immutable
+        def interrupt(path, row):
+            if path == private / track.LINK:
+                self.assertEqual(row, expected)
+                raise InterruptedError('before original local link')
+            return write(path, row)
+        with patch.object(track, 'immutable', interrupt), self.assertRaisesRegex(
+                InterruptedError, 'before original local link'):
+            apply_personal(view['plan'], view['original'], view['governance'], approved=record['setup'],
+                authorized=True, transport=f.transport, clock=lambda: f.now, _track_link=expected)
+        child = load_state(self.child)
+        self.assertEqual((child.intent['phase'], child.intent['approval']), ('PREPARED', record['setup']))
+        self.assertEqual(child.admission_plan, self.plan)
+        self.assertEqual(self.child.stat().st_mode & 0o777, 0o700)
+        self.assertFalse(private.exists())
+        self.assertEqual(self.marker.read_bytes(), encode({'schema_version': 1,
+            'directory': str(self.child), 'approval': record['setup']}))
+
+    def private_conflict(self, *, composed, conflict):
         """A conflict during REPORT must preserve the owner and consent through cold manual retry."""
         self.settled_parent()
         f = self.f
@@ -162,11 +210,15 @@ class Handoff(LifecycleCLI):
         self.assertFalse(self.intent.exists())
         self.assertEqual(len(f.c.track.links()), 1)
         self.assertEqual(len(list((f.c.track.root / 'admissions').glob('*.json'))), 1)
-        # A real protected marker with another directory and approval, independent of file permissions.
-        conflict = self.marker if marker else self.child / 'unrelated'
-        content = Path(f.personal.plan['effects']['marker']).read_bytes() if marker else b'occupied'
+        private = Path(self.plan['effects']['private'])
+        lock = self.marker.parent / 'lock'
+        inactive = lock.with_name('saved-lock')
+        sentinel = self.child / 'unrelated'
         request = f.http.request
         seen = []
+        def destinations():
+            return snapshot(self.child), snapshot(self.marker.parent)
+
         def occupy(method, path, body, **kwargs):
             response = request(method, path, body, **kwargs)
             if method == 'GET' and path == self.target and self.intent.exists():
@@ -174,57 +226,99 @@ class Handoff(LifecycleCLI):
                 raw = self.intent.read_bytes()
                 saved = json.loads(raw)
                 self.assertEqual(saved['view']['parent_checkpoint'], before[0]['checkpoint'])
-                self.assertEqual(saved['view']['plan']['effects'], self.plan['effects'])
+                self.assertEqual(saved['view']['plan'], self.plan)
                 self.assertEqual((saved['approval'], saved['setup']),
                     (apply[apply.index('--reviewed') + 1], apply[apply.index('--setup-approved') + 1]))
                 self.assertFalse(self.child.exists() or self.marker.exists())
                 self.assertFalse(Path(self.plan['feature']['workspace']).exists())
                 retained = (before[0], {**before[1], self.intent: raw}, *before[2:])
                 self.assertEqual(self.evidence(), retained)
-                seen.append((raw, retained, len(f.transport.calls)))
-                if marker:
+                if conflict == 'marker':
+                    # A real protected marker with another directory and approval.
+                    content = Path(f.personal.plan['effects']['marker']).read_bytes()
                     self.assertNotEqual(json.loads(content)['directory'], str(self.child))
                     self.assertNotEqual(json.loads(content)['approval'], saved['setup'])
-                else:
+                    atomic(self.marker, content, replace=False)
+                    self.assertEqual(self.marker.read_bytes(), content)
+                    self.assertEqual(self.marker.stat().st_mode & 0o777, 0o600)
+                elif conflict == 'directory':
                     self.child.mkdir(mode=0o700, parents=True)
-                atomic(conflict, content, replace=False)
-                self.assertEqual(conflict.stat().st_mode & 0o777, 0o600)
+                    atomic(sentinel, b'occupied', replace=False)
+                    self.assertEqual(sentinel.read_bytes(), b'occupied')
+                    self.assertEqual(sentinel.stat().st_mode & 0o777, 0o600)
+                elif conflict == 'lock':
+                    self.assertTrue(lock.is_file())
+                    self.assertEqual(lock.parent.stat().st_mode & 0o777, 0o700)
+                    lock.rename(inactive)
+                    lock.mkdir(mode=0o700)
+                else:
+                    self.prepare_before_link(saved, private)
+                    if conflict == 'file':
+                        atomic(private, b'occupied', replace=False)
+                        self.assertEqual(private.read_bytes(), b'occupied')
+                    else:
+                        self.assertEqual(conflict, 'mode')
+                        private.mkdir(mode=0o700)
+                        private.chmod(0o755)
+                        self.assertEqual(private.stat().st_mode & 0o777, 0o755)
+                self.assertEqual(self.evidence(), retained)
+                seen.append((raw, retained, len(f.transport.calls), destinations()))
             return response
 
         def check_blocked(result, code):
             self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
             self.assertEqual(handoff.call_count, 0)
             self.assertEqual(self.evidence(), retained)
-            self.assertEqual(conflict.read_bytes(), content)
-            self.assertFalse((self.child / 'personal.json').exists())
-            if marker:
+            self.assertEqual(destinations(), occupied)
+            if conflict in ('marker', 'lock'):
                 self.assertFalse(self.child.exists())
-            else:
-                self.assertEqual(list(self.child.iterdir()), [conflict])
+            elif conflict == 'directory':
+                self.assertEqual(list(self.child.iterdir()), [sentinel])
                 self.assertFalse(self.marker.exists())
+            else:
+                self.assertFalse((private / track.LINK).exists())
+                self.assertEqual(self.child.stat().st_mode & 0o777, 0o700)
 
         with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as handoff:
             with patch.object(f.http, 'request', occupy):
                 result, code = self.command(*command)
             self.assertEqual(len(seen), 1)
-            original, retained, offset = seen[0]
+            original, retained, offset, occupied = seen[0]
             detail = f.prefix + '/issues/2'
             self.assertEqual(f.transport.calls[offset:], [detail,
                 detail + '/dependencies/blocked_by?per_page=100&page=1', f.prefix + '/branches/trunk'])
             check_blocked(result, code)
             self.reopen()
             check_blocked(*self.command('next', *apply))
-            conflict.unlink()
-            if not marker:
+            if conflict == 'marker':
+                self.marker.unlink()
+            elif conflict == 'directory':
+                sentinel.unlink()
                 self.child.rmdir()
+            elif conflict == 'lock':
+                lock.rmdir()
+                inactive.rename(lock)
+            elif conflict == 'file':
+                private.unlink()  # A missing link directory can be created.
+            else:
+                private.chmod(0o700)  # A protected directory can be reused.
+            saved = json.loads(original)
             if composed:
                 self.reopen()
                 proposal, code = self.command(*command)
                 self.assertEqual((code, proposal['status']), (4, 'NEXT_PROPOSED_RETAINED'))
-                saved = json.loads(original)
                 self.assertEqual((proposal['approval'], proposal['setup_approval']), (saved['approval'], saved['setup']))
                 self.assertEqual(handoff.call_count, 0)
-            self.finish_original(apply, before, original)
+                self.assertEqual(self.evidence(), retained)
+            if conflict in ('file', 'mode'):
+                prepared = load_state(self.child).intent
+                marker = self.marker.read_bytes()
+                self.finish_attachment(apply, before, original)
+                self.assertEqual(load_state(self.child).intent, {**prepared, 'phase': 'ENROLLED'})
+                self.assertEqual((private / track.LINK).read_bytes(), encode(self.expected_link(saved)))
+                self.assertEqual(self.marker.read_bytes(), marker)
+            else:
+                self.finish_original(apply, before, original)
             self.assertEqual(handoff.call_count, 1)
 
     def test_empty_destination_then_post_release_conflict_and_prepared_recovery(self):
@@ -234,12 +328,15 @@ class Handoff(LifecycleCLI):
         f = self.f
         apply, command = self.approved_transfer(composed=False)
         self.child.mkdir(mode=0o700, parents=True)
+        lock = self.marker.parent / 'lock'
+        lock.rename(lock.with_name('saved-lock'))
         before = self.evidence()
         original_marker = Path(f.personal.plan['effects']['marker']).read_bytes()
         release = Memory.handoff
         def late(memory):
             self.assertEqual(list(self.child.iterdir()), [])
             self.assertFalse(self.marker.exists())
+            self.assertFalse(lock.exists())  # Validation must leave an absent lock absent.
             self.assertEqual(memory.inspect(), before[0])
             result = release(memory)
             self.assertIsNone(memory.inspect()['state']['owner'])
@@ -264,6 +361,14 @@ class Handoff(LifecycleCLI):
             self.assertEqual(self.marker.read_bytes(), original_marker)
             self.assertEqual(list(self.child.iterdir()), [])
             self.marker.unlink()
+            # A lock-path conflict first observed after release also needs manual recovery.
+            lock.mkdir(mode=0o700)
+            blocked()
+            self.assertEqual(self.evidence(), released)
+            self.assertFalse(self.marker.exists())
+            self.assertEqual(list(lock.iterdir()), [])
+            self.assertEqual(list(self.child.iterdir()), [])
+            lock.rmdir()
             write = track.immutable
             link = self.child / 'private' / track.LINK
             def interrupt(path, record):
@@ -734,9 +839,7 @@ class LegacyNextTests(Handoff, unittest.TestCase):
                 self.assertEqual(view['parent_checkpoint'], before[0]['checkpoint'])
                 self.assertEqual(f.c.memory.inspect(), before[0])
                 self.assertFalse(self.child.exists() or self.marker.exists())
-                expected = {'schema_version': 1, 'root': str(f.c.track.root), 'index': view['index'],
-                    'identity': view['original']['identity'], 'directory': str(self.child), 'setup': record['setup'],
-                    'snapshot': digest(view['snapshot']), 'parent': view['parent']}
+                expected = self.expected_link(record)
                 child = apply_personal(view['plan'], view['original'], view['governance'],
                     approved=record['setup'], authorized=True, transport=f.transport, clock=lambda: f.now,
                     _track_link=expected if damaged_link else None)
@@ -774,7 +877,12 @@ class LegacyNextTests(Handoff, unittest.TestCase):
                     self.assertFalse(link.exists())
             if damaged_link:
                 atomic(link, self.original_link)
+                # This ENROLLED child only needs shared attachment, never a marker setup write.
+                lock = self.marker.parent / 'lock'
+                lock.rename(lock.with_name('saved-lock'))
+                lock.mkdir(mode=0o700)
                 self.finish_attachment(apply, before, original)
+                self.assertEqual(list(lock.iterdir()), [])
                 self.assertEqual((link.read_bytes(), child.memory().inspect()), (self.original_link, state))
             else:
                 self.child.rename(self.child.with_name('standalone'))

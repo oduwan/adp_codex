@@ -99,6 +99,16 @@ def require_feature_destination(root, feature, selected_branch):
     require(not known, "The proposed feature branch already exists; select it explicitly or choose another")
 
 
+def _require_setup_lock(directory: Path) -> None:
+    """Check the lock path without opening it or testing whether a writer holds it."""
+    try:
+        info = (directory / "lock").lstat()
+    except FileNotFoundError:
+        return
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+            and info.st_nlink == 1 and not info.st_mode & 0o077, "Unsafe personal enrollment lock")
+
+
 def _private_enrollment(directory: Path, approved: str | None) -> PersonalState | None:
     private_directory(directory, missing=True)
     retained = None
@@ -109,11 +119,7 @@ def _private_enrollment(directory: Path, approved: str | None) -> PersonalState 
             require(approved == retained.intent["approval"], "Use status/reconnect for the existing enrollment")
         else:
             require(not any(directory.iterdir()), "Do not adopt an unrelated private directory")
-        lock = directory / "lock"
-        if lock.exists() or lock.is_symlink():
-            info = lock.lstat()
-            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
-                    and info.st_nlink == 1 and not info.st_mode & 0o077, "Unsafe personal enrollment lock")
+        _require_setup_lock(directory)
     return retained
 
 
@@ -132,7 +138,13 @@ def require_private_destination(effects: dict, approved: str) -> PersonalState |
     """Recheck the approved private paths without creating either location or taking a setup lock."""
     directory = Path(effects["directory"])
     retained = _private_enrollment(directory, approved)
-    _marker_present(Path(effects["marker"]), directory, approved)
+    pointer = Path(effects["marker"])
+    _marker_present(pointer, directory, approved)
+    if retained is not None:
+        # The immutable local Track link writer calls create_private even on replay.
+        private_directory(retained.state, missing=True)
+    if retained is None or retained.intent["phase"] == "PREPARED":
+        _require_setup_lock(pointer.parent)
     return retained
 
 
@@ -365,6 +377,7 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
             "Current source, original ticket, policy or personal plan changed")
     token_parts(approved, read_clock(), admitted=admitted)
     create_private(pointer.parent)
+    _require_setup_lock(pointer.parent)
     with locked(pointer.parent):
         token_parts(approved, read_clock(), admitted=admitted)
         require(local_checkout(Path(checkout["path"]), checkout["remote"]) == checkout,
