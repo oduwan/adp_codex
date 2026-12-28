@@ -208,12 +208,17 @@ timestamp cannot excuse a material edit. A timestamp change alone has no
 effect. The detail cannot refresh independent reviews, referenced decisions
 or other Issues. Their existing planning and setup checks still apply.
 
-The local REPORT witness, credential, owner, checkout and destination must
-still match before release. Remote reads and local release cannot be atomic.
-Each remote fact can change after its own last read, even while the next
-read is in flight. A subsequent change may first be detected by the
-post-release base check or by child setup. Before release, preserve the
-intent and owner on refusal. After release, leave the parent released.
+After those reads, Track checks the local REPORT witness, credential,
+owner, checkout, feature workspace and branch. Before releasing the parent,
+it also asks enrollment to recheck the approved private child directory
+and marker without writing either. The protected directory may be absent,
+empty or contain the original setup. An existing marker must identify the
+exact directory and setup approval. An empty directory grants no authority.
+
+Remote reads, local path checks and release cannot be atomic. Each fact
+can change after its own last observation. The post-release base check or
+child setup can therefore detect a later conflict. Before release, preserve
+the intent and owner on refusal. After release, leave the parent released.
 Restore the original facts and manually finish only the approved attachment.
 Advance only describes a retained transfer. Reconnect to a fully attached
 child without planning or releasing again.

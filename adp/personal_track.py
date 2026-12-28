@@ -1452,7 +1452,7 @@ class PersonalTrack:
                         report, witness = self.require_report(product, _report_transport)
                         self._check_release_source(view)
                         from .enrollment import local_checkout
-                        from .personal_enrollment import require_feature_destination
+                        from .personal_enrollment import require_feature_destination, require_private_destination
                         checkout = view["plan"]["checkout"]
                         root = Path(checkout["path"])
                         require(local_checkout(root, checkout["remote"]) == checkout
@@ -1465,6 +1465,7 @@ class PersonalTrack:
                         require(self.next_record() == retained, "Original NEXT consent changed before release")
                         self._require_next_owner(current_parent)
                         require(current_parent["checkpoint"] == parent["checkpoint"], "Handoff changed")
+                        require_private_destination(view["plan"]["effects"], setup_approval)
                         self._check_setup_window(setup_approval, admitted=True)
                         current_budget().check()
                         self.c.memory.handoff()

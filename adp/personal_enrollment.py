@@ -99,6 +99,42 @@ def require_feature_destination(root, feature, selected_branch):
     require(not known, "The proposed feature branch already exists; select it explicitly or choose another")
 
 
+def _private_enrollment(directory: Path, approved: str | None) -> PersonalState | None:
+    private_directory(directory, missing=True)
+    retained = None
+    if directory.exists():
+        intent_path = directory / INTENT
+        if intent_path.exists():
+            retained = load_state(directory)
+            require(approved == retained.intent["approval"], "Use status/reconnect for the existing enrollment")
+        else:
+            require(not any(directory.iterdir()), "Do not adopt an unrelated private directory")
+        lock = directory / "lock"
+        if lock.exists() or lock.is_symlink():
+            info = lock.lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                    and info.st_nlink == 1 and not info.st_mode & 0o077, "Unsafe personal enrollment lock")
+    return retained
+
+
+def _marker_present(pointer: Path, directory: Path, approved: str | None) -> bool:
+    private_directory(pointer.parent, missing=True)
+    existing = read_private(pointer, optional=True)
+    if existing is None:
+        return False
+    require(approved is not None and type(existing.get("schema_version")) is int
+            and existing == {"schema_version": 1, "directory": str(directory), "approval": approved},
+            "An existing enrollment cannot be replaced with another directory, plan or budget")
+    return True
+
+
+def require_private_destination(effects: dict, approved: str) -> None:
+    """Recheck the approved private paths without creating either location or taking a setup lock."""
+    directory = Path(effects["directory"])
+    _private_enrollment(directory, approved)
+    _marker_present(Path(effects["marker"]), directory, approved)
+
+
 def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None,
                   ci_transport=None, clock=None, _execution_contract=None, _admitted=False):
     read_clock = clock or (lambda: int(time.time()))
@@ -120,20 +156,7 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
     ci_required = choices.github_ci is True
     require(ci_required or (not choices.checks and not choices.accept_native_job_records),
             "GitHub CI check/provenance options require --github-ci; local tests remain required by the original ticket")
-    private_directory(directory, missing=True)
-    retained = None
-    if directory.exists():
-        intent_path = directory / INTENT
-        if intent_path.exists():
-            retained = load_state(directory)
-            require(approved == retained.intent["approval"], "Use status/reconnect for the existing enrollment")
-        else:
-            require(not any(directory.iterdir()), "Do not adopt an unrelated private directory")
-        lock = directory / "lock"
-        if lock.exists() or lock.is_symlink():
-            info = lock.lstat()
-            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
-                    and info.st_nlink == 1 and not info.st_mode & 0o077, "Unsafe personal enrollment lock")
+    retained = _private_enrollment(directory, approved)
     roots = product_roots(checkout)
     engine = Path(__file__).resolve().parents[1]
     require(all(disjoint(directory, candidate) for candidate in (*roots, engine, installer_root())),
@@ -167,8 +190,8 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
         require(feature == root, "Existing feature selection cannot redirect the workspace")
     admitted = False
     if approved:
-        witness = read_private(marker(checkout, repository['repository_id'], original.identity.issue_id), optional=True)
-        admitted = _admitted or witness == {'schema_version': 1, 'directory': str(directory), 'approval': approved}
+        pointer = marker(checkout, repository["repository_id"], original.identity.issue_id)
+        admitted = _marker_present(pointer, directory, approved) or _admitted
         issued, expires, nonce, _ = token_parts(approved, now, admitted=admitted)
     else:
         require(type(choices.seconds) is int and 60 <= choices.seconds <= 3600, "Select a finite personal window")
@@ -205,10 +228,7 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
             "Literal commit-body braces are unsupported by the existing M3 template port; do not reinterpret project text")
     public_docs = [{"path": row["path"], "object": row["object"]} for row in docs]
     pointer = marker(checkout, repository["repository_id"], original.identity.issue_id)
-    existing = read_private(pointer, optional=True)
-    if existing is not None:
-        require(existing.get("directory") == str(directory) and existing.get("approval") == approved,
-                "An existing enrollment cannot be replaced with another directory, plan or budget")
+    _marker_present(pointer, directory, approved)
     from .backup import selection as backup_selection
     proposed = {
         "schema_version": 3, "mode": "PERSONAL", "repository": repository, "owner": owner,
@@ -266,8 +286,9 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
     validate_plan(plan, Path(plan["effects"]["directory"]))
     require(plan["schema_version"] == 3, "Fresh setup requires the current work-contract format; preserve historical enrollments")
     require(authorized and approved == approval(plan), "Approve the exact personal plan and local memory writes")
-    admitted = read_private(Path(plan['effects']['marker']), optional=True) == {
-        'schema_version': 1, 'directory': plan['effects']['directory'], 'approval': approved}
+    directory = Path(plan["effects"]["directory"])
+    pointer = Path(plan["effects"]["marker"])
+    admitted = _marker_present(pointer, directory, approved)
     if _track_link is not None:
         # Internal next-intent composition only: mark the child as track-bound
         # before setup can expose an ENROLLED standalone execution entry point.
@@ -300,7 +321,7 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
         require(len(candidates) == 1 and selected_member(selector, candidates[0]) is True
             and candidates[0].identity not in selector.context and complete_snapshot(observation.snapshot, (candidates[0].identity,), fields=required_fields),
             "Current successor left the approved selector or its required fields are incomplete")
-    retained = Path(plan["effects"]["directory"]) / INTENT
+    retained = directory / INTENT
     if retained.exists():
         existing = load_state(retained.parent)
         require(approval(existing.admission_plan) == approval(plan) and existing.intent["approval"] == approved,
@@ -332,18 +353,14 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
     require(approval(current) == approval(plan) and contract_digest(typed(Issue, current_original), **plan["contract_policy"]) == contract_digest(typed(Issue, original), **plan["contract_policy"])
             and current_docs == docs,
             "Current source, original ticket, policy or personal plan changed")
-    directory = Path(plan["effects"]["directory"])
-    pointer = Path(plan["effects"]["marker"])
     token_parts(approved, read_clock(), admitted=admitted)
     create_private(pointer.parent)
     with locked(pointer.parent):
         token_parts(approved, read_clock(), admitted=admitted)
         require(local_checkout(Path(checkout["path"]), checkout["remote"]) == checkout,
                 "Checkout changed before personal setup writes")
-        expected = {"schema_version": 1, "directory": str(directory), "approval": approved}
-        existing = read_private(pointer, optional=True)
-        require(existing in (None, expected), "Do not overwrite a previous personal enrollment marker")
-        if existing is None:
+        if not _marker_present(pointer, directory, approved):
+            expected = {"schema_version": 1, "directory": str(directory), "approval": approved}
             atomic(pointer, encode(expected), replace=False)
         personal = persist_intent(directory, plan, original, docs)
         if _track_link is not None:

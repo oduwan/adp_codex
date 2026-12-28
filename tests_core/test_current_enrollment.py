@@ -16,6 +16,34 @@ from adp.storage import atomic
 
 
 class CurrentPersonalEnrollmentTests(PersonalFixture):
+    def test_private_destination_requires_the_exact_protected_marker(self):
+        """A usable empty directory cannot authorize a malformed, foreign or unprotected marker."""
+        plan, original, docs = self.plan()
+        token = approval(plan)
+        pointer = Path(plan['effects']['marker'])
+        pointer.parent.mkdir(mode=0o700)
+        self.directory.mkdir(mode=0o700)
+        expected = {'schema_version': 1, 'directory': str(self.directory), 'approval': token}
+        for change in ({'schema_version': True}, {'directory': str(self.base / 'other')},
+                       {'approval': 'other'}, {'unexpected': True}, {}):
+            with self.subTest(change=tuple(change)):
+                atomic(pointer, encode({**expected, **change}))
+                if not change:
+                    pointer.chmod(0o644)
+                before = snapshot(self.base)
+                with self.assertRaises(ADPError):
+                    self.plan(approved=token)
+                with self.assertRaises(ADPError):
+                    apply_personal(plan, original, docs, approved=token, authorized=True,
+                        transport=self.transport, clock=lambda: self.now)
+                self.assertEqual(snapshot(self.base), before)
+        pointer.unlink()
+        before = snapshot(self.base)
+        self.now = plan['window']['expires_at']
+        with self.assertRaisesRegex(ADPError, 'expired'):
+            self.plan(approved=token)
+        self.assertEqual(snapshot(self.base), before)
+
     def test_current_personal_enrollment_one_store_and_repeat_preserves_owner(self):
         before = snapshot(self.base)
         plan, original, docs = self.plan()

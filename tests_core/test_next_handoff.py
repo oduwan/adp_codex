@@ -15,6 +15,7 @@ from adp.personal_cli import run
 from adp.personal_product_review import ProductCoordinator
 from adp.personal_storage import load_state
 import adp.personal_track as track
+from adp.storage import atomic
 from test_personal_hotfix_lifecycle import LifecycleCLI
 from personal_track_fixtures import TrackFixture
 from network_fixtures import gv
@@ -83,12 +84,17 @@ class Handoff(LifecycleCLI):
         self.target = f.prefix + '/issues/comments/' + str(f.all_comments[0]['id'])
 
     def finish_original(self, apply, before, original):
-        f = self.f
         parent, files, workers, effects, comments = before
         saved = json.loads(original)
         self.assertEqual(saved['view']['parent_checkpoint'], parent['checkpoint'])
         self.assertEqual(self.evidence(), (parent, {**files, self.intent: original}, workers, effects, comments))
         self.assertFalse(self.child.exists())
+        self.finish_attachment(apply, before, original)
+
+    def finish_attachment(self, apply, before, original):
+        f = self.f
+        parent, files = before[:2]
+        saved = json.loads(original)
         self.reopen()
         self.ok('next', *apply, status='NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
         child = load_state(self.child)
@@ -99,9 +105,9 @@ class Handoff(LifecycleCLI):
         self.assertFalse(state['tasks'])
         self.assertIsNone(state['state']['execution'].get('personal_grant'))
         released = self.evidence()
-        self.assertIsNone(released[0]['state']['owner'])
+        self.assertEqual(released[0]['state'], {**parent['state'], 'owner': None,
+            'revision': parent['state']['revision'] + 1})
         self.assertEqual(released[0]['tasks'], parent['tasks'])
-        self.assertEqual(released[0]['state']['progress_guard'], parent['state']['progress_guard'])
         self.assertEqual(released[2:], before[2:])
         for path, content in files.items():
             self.assertEqual(released[1][path], content)
@@ -109,14 +115,19 @@ class Handoff(LifecycleCLI):
         self.assertEqual(len(f.c.track.links()), 2)
         self.assertEqual(len(list((f.c.track.root / 'admissions').glob('*.json'))), 2)
         self.reopen()
-        readback = self.ok('next', *apply, status='NEXT_ALREADY_ENROLLED')
+        calls = len(f.transport.calls)
+        with patch.object(track.PersonalTrack, 'current', side_effect=AssertionError('No attached replanning')):
+            readback = self.ok('next', *apply, status='NEXT_ALREADY_ENROLLED')
+        self.assertEqual(len(f.transport.calls), calls)
         self.assertEqual(readback['controller']['next_step'], 'RECONNECT_ORIGINAL_SUCCESSOR')
         self.assertEqual(child.memory().inspect(), state)
         self.assertEqual(self.evidence(), released)
 
     def approved_transfer(self, *, composed):
         p = self.ok('next-preview', *self.direct, status='NEXT_PROPOSED')
-        self.marker = Path(p['result']['plan']['effects']['marker'])
+        self.plan = p['result']['plan']
+        self.assertEqual(Path(self.plan['effects']['directory']), self.child)
+        self.marker = Path(self.plan['effects']['marker'])
         apply = (*self.direct, '--reviewed', p['approval'], '--setup-approved', p['setup_approval'],
             '--authorize-memory-write')
         if not composed:
@@ -124,6 +135,144 @@ class Handoff(LifecycleCLI):
         approved = (*self.outer, '--next-reviewed', p['approval'], '--setup-approved', p['setup_approval'])
         outer = self.ok('advance-preview', *approved, status='ADVANCE_PROPOSED')
         return apply, ('advance', *approved, '--reviewed', outer['approval'], '--authorize-execution')
+
+    def test_direct_occupied_private_directory_preserves_parent(self):
+        self.private_conflict(composed=False, marker=False)
+
+    def test_direct_conflicting_marker_preserves_parent(self):
+        self.private_conflict(composed=False, marker=True)
+
+    def test_composed_occupied_private_directory_preserves_parent(self):
+        self.private_conflict(composed=True, marker=False)
+
+    def test_composed_conflicting_marker_preserves_parent(self):
+        self.private_conflict(composed=True, marker=True)
+
+    def private_conflict(self, *, composed, marker):
+        """A conflict during REPORT must preserve the owner and consent through cold manual retry."""
+        self.settled_parent()
+        f = self.f
+        apply, command = self.approved_transfer(composed=composed)
+        self.reopen()
+        before = self.evidence()
+        self.assertTrue(before[0]['local_owner'])
+        self.assertFalse(self.intent.exists())
+        self.assertEqual(len(f.c.track.links()), 1)
+        self.assertEqual(len(list((f.c.track.root / 'admissions').glob('*.json'))), 1)
+        # A real protected marker with another directory and approval, independent of file permissions.
+        conflict = self.marker if marker else self.child / 'unrelated'
+        content = Path(f.personal.plan['effects']['marker']).read_bytes() if marker else b'occupied'
+        request = f.http.request
+        seen = []
+        def occupy(method, path, body, **kwargs):
+            response = request(method, path, body, **kwargs)
+            if method == 'GET' and path == self.target and self.intent.exists():
+                self.assertEqual((response.status, json.loads(response.body)), (200, f.all_comments[0]))
+                raw = self.intent.read_bytes()
+                saved = json.loads(raw)
+                self.assertEqual(saved['view']['parent_checkpoint'], before[0]['checkpoint'])
+                self.assertEqual(saved['view']['plan']['effects'], self.plan['effects'])
+                self.assertEqual((saved['approval'], saved['setup']),
+                    (apply[apply.index('--reviewed') + 1], apply[apply.index('--setup-approved') + 1]))
+                self.assertFalse(self.child.exists() or self.marker.exists())
+                self.assertFalse(Path(self.plan['feature']['workspace']).exists())
+                retained = (before[0], {**before[1], self.intent: raw}, *before[2:])
+                self.assertEqual(self.evidence(), retained)
+                seen.append((raw, retained, len(f.transport.calls)))
+                if marker:
+                    self.assertNotEqual(json.loads(content)['directory'], str(self.child))
+                    self.assertNotEqual(json.loads(content)['approval'], saved['setup'])
+                else:
+                    self.child.mkdir(mode=0o700, parents=True)
+                atomic(conflict, content, replace=False)
+                self.assertEqual(conflict.stat().st_mode & 0o777, 0o600)
+            return response
+
+        def check_blocked(result, code):
+            self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+            self.assertEqual(handoff.call_count, 0)
+            self.assertEqual(self.evidence(), retained)
+            self.assertEqual(conflict.read_bytes(), content)
+            self.assertFalse((self.child / 'personal.json').exists())
+            if marker:
+                self.assertFalse(self.child.exists())
+            else:
+                self.assertEqual(list(self.child.iterdir()), [conflict])
+                self.assertFalse(self.marker.exists())
+
+        with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as handoff:
+            with patch.object(f.http, 'request', occupy):
+                result, code = self.command(*command)
+            self.assertEqual(len(seen), 1)
+            original, retained, offset = seen[0]
+            detail = f.prefix + '/issues/2'
+            self.assertEqual(f.transport.calls[offset:], [detail,
+                detail + '/dependencies/blocked_by?per_page=100&page=1', f.prefix + '/branches/trunk'])
+            check_blocked(result, code)
+            self.reopen()
+            check_blocked(*self.command('next', *apply))
+            conflict.unlink()
+            if not marker:
+                self.child.rmdir()
+            if composed:
+                self.reopen()
+                proposal, code = self.command(*command)
+                self.assertEqual((code, proposal['status']), (4, 'NEXT_PROPOSED_RETAINED'))
+                saved = json.loads(original)
+                self.assertEqual((proposal['approval'], proposal['setup_approval']), (saved['approval'], saved['setup']))
+                self.assertEqual(handoff.call_count, 0)
+            self.finish_original(apply, before, original)
+            self.assertEqual(handoff.call_count, 1)
+
+    def test_empty_destination_then_post_release_conflict_and_prepared_recovery(self):
+        """Only drift after real handoff leaves the parent released. Resume exactly the prepared child."""
+        import adp.personal_enrollment as enrollment
+        self.settled_parent()
+        f = self.f
+        apply, command = self.approved_transfer(composed=False)
+        self.child.mkdir(mode=0o700, parents=True)
+        before = self.evidence()
+        original_marker = Path(f.personal.plan['effects']['marker']).read_bytes()
+        release = Memory.handoff
+        def late(memory):
+            self.assertEqual(list(self.child.iterdir()), [])
+            self.assertFalse(self.marker.exists())
+            self.assertEqual(memory.inspect(), before[0])
+            result = release(memory)
+            self.assertIsNone(memory.inspect()['state']['owner'])
+            atomic(self.marker, original_marker, replace=False)
+            return result
+        def blocked():
+            self.reopen()
+            result, code = self.command(*command)
+            self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+            self.assertEqual(handoff.call_count, 1)
+            self.assertIsNone(f.c.memory.inspect()['state']['owner'])
+        with patch.object(Memory, 'handoff', autospec=True, side_effect=late) as handoff:
+            blocked()
+            released = self.evidence()
+            original = self.intent.read_bytes()
+            self.assertEqual(released[1:], ({**before[1], self.intent: original}, *before[2:]))
+            self.assertNotEqual(released[0]['checkpoint'], before[0]['checkpoint'])
+            self.assertEqual(self.marker.read_bytes(), original_marker)
+            self.assertEqual(list(self.child.iterdir()), [])
+            blocked()
+            self.assertEqual(self.evidence(), released)
+            self.assertEqual(self.marker.read_bytes(), original_marker)
+            self.assertEqual(list(self.child.iterdir()), [])
+            self.marker.unlink()
+            with patch.object(enrollment, 'complete_setup', side_effect=OSError('Interrupted after personal.json')) as setup:
+                blocked()
+                setup.assert_called_once()
+            prepared = load_state(self.child)
+            self.assertEqual(prepared.intent['phase'], 'PREPARED')
+            self.assertEqual(prepared.admission_plan, json.loads(original)['view']['plan'])
+            marker = self.marker.read_bytes()
+            self.assertEqual(self.evidence(), released)
+            self.finish_attachment(apply, before, original)
+            self.assertEqual(self.marker.read_bytes(), marker)
+            self.assertEqual(load_state(self.child).intent, {**prepared.intent, 'phase': 'ENROLLED'})
+            self.assertEqual(handoff.call_count, 1)
 
     def test_direct_release_requires_the_approved_issue_after_report(self):
         """A body-only edit during settlement must keep the original owner through manual recovery."""
