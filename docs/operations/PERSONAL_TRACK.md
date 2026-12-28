@@ -230,8 +230,11 @@ require taking that setup lock.
 
 For an interrupted PREPARED child, enrollment also checks the approved
 M1 store, control directory, inbox and canonical lock path before release.
-This read-only check leaves a partially initialized store or pending
-checkpoint intact. Actual setup still verifies and recovers only the
+The owner must be able to inspect these directories, initialize a new
+store and write pending coordination state when required. An empty
+inbox only needs to be readable and searchable. This read-only check
+leaves a partially initialized store or pending checkpoint intact.
+Actual setup still verifies and recovers only the
 original eligible transaction. An ENROLLED child skips initialization.
 
 Remote reads, local path checks and release cannot be atomic. Each fact

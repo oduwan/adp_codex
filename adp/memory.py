@@ -25,7 +25,8 @@ from .runtime_limits import measured
 _UNREVIEWED_CHECKPOINT = object()
 
 
-def require_coordination_paths(directory: Path, store: Path, control: Path, inbox: Path, *, setup: bool = False) -> None:
+def require_coordination_paths(directory: Path, store: Path, control: Path, inbox: Path, *,
+                               setup_ref: str | None = None) -> None:
     """Check the bounded M1 locations without opening a store or inspecting a checkpoint."""
     for path in (directory, store, control, inbox):
         safe_path(path)
@@ -34,8 +35,26 @@ def require_coordination_paths(directory: Path, store: Path, control: Path, inbo
             if not (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
                     and not info.st_mode & (0o077 if path == control else 0o022)):
                 raise CanonicalPermissionError("Use owned protected canonical directories")
-            if setup and path == control and setup_lock_info(control) is None:
-                require_creation_access(info)
+            if setup_ref is None:
+                continue
+            if info.st_mode & 0o500 != 0o500:
+                raise PermissionError("Setup needs to read and search its coordination directories")
+            if path == control:
+                # Claim and pending recovery need directory writes even with an existing lock.
+                # These paths only establish access needs. M1 still verifies the actual owner.
+                writing = (not store.exists() or not safe_path(control / "owner.json").is_file()
+                           or safe_path(control / "pending.json").exists())
+                lock = setup_lock_info(control, writing=writing)
+                if writing:
+                    require_creation_access(info)
+                elif lock and not lock.st_mode & 0o400:
+                    raise PermissionError("Observation needs a readable coordination lock")
+            if path == store and not info.st_mode & 0o200:
+                # Native init writes at the store root. An existing ref or pending
+                # transaction goes through the original M1 reader instead.
+                if not any(safe_path(p).is_file() for p in (store / setup_ref, store / "packed-refs",
+                                                          control / "pending.json")):
+                    require_creation_access(info)
     # Also applies to an interrupted, refs-empty initialization. Never let
     # native init/config/object writes follow an existing foreign store.
     for name in ("commondir", "objects/info/alternates", "objects/info/http-alternates"):

@@ -60,6 +60,12 @@ class CurrentPersonalEnrollmentTests(PersonalFixture):
             require_private_destination(effects, token)
         self.assertEqual(snapshot(self.base), before)
         lock.chmod(0o600)
+        control.chmod(0o500)
+        before = snapshot(self.base)
+        with self.assertRaises(PermissionError):
+            require_private_destination(effects, token)
+        self.assertEqual(snapshot(self.base), before)
+        control.chmod(0o700)
         prepared = require_private_destination(effects, token)
         enrolled = apply()
         self.assertEqual(enrolled.intent, {**prepared.intent, 'phase': 'ENROLLED'})
@@ -68,6 +74,27 @@ class CurrentPersonalEnrollmentTests(PersonalFixture):
         self.assertEqual(require_private_destination(effects, token).intent, enrolled.intent)
         self.assertEqual(apply().intent, enrolled.intent)
         self.assertEqual(snapshot(self.base), before)
+
+    def test_prepared_init_needs_writable_store_and_readable_inbox(self):
+        """Native init writes the store. A readable, searchable empty inbox suffices for setup."""
+        effects, token, apply = self.prepare_before_coordination()
+        store, inbox = Path(effects['store']), Path(effects['inbox'])
+        store.mkdir(mode=0o500)
+        with self.assertRaises(PermissionError):
+            require_private_destination(effects, token)
+        self.assertEqual(list(store.iterdir()), [])
+        self.assertEqual(store.stat().st_mode & 0o777, 0o500)
+        store.chmod(0o700)
+        inbox.mkdir(mode=0o300)
+        self.addCleanup(inbox.chmod, 0o700)
+        with self.assertRaises(PermissionError):
+            require_private_destination(effects, token)
+        self.assertEqual(inbox.stat().st_mode & 0o777, 0o300)
+        inbox.chmod(0o500)
+        prepared = require_private_destination(effects, token)
+        self.assertEqual(apply().intent, {**prepared.intent, 'phase': 'ENROLLED'})
+        self.assertEqual(inbox.stat().st_mode & 0o777, 0o500)
+        self.assertEqual(list(inbox.iterdir()), [])
 
     def test_prepared_setup_needs_read_write_locks_until_enrolled(self):
         """Only a writer needs owner read and write bits. Restore the original setup without renewal."""

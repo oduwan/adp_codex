@@ -59,7 +59,7 @@ def lock_held(directory):
     return lock_identity(directory) is not None
 
 
-def setup_lock_info(directory: Path, *, will_open: bool = True) -> os.stat_result | None:
+def setup_lock_info(directory: Path, *, writing: bool = True) -> os.stat_result | None:
     """Check compatibility with observing/locked without creating, opening or acquiring a lock."""
     try:
         info = (directory / "lock").lstat()
@@ -69,7 +69,7 @@ def setup_lock_info(directory: Path, *, will_open: bool = True) -> os.stat_resul
         raise ADPError("Canonical lock is not a regular file")
     if info.st_uid != os.getuid():
         raise ADPError("Use an owned setup lock")
-    if will_open and info.st_mode & 0o600 != 0o600:
+    if writing and info.st_mode & 0o600 != 0o600:
         raise ADPError("Setup lock requires owner read and write permissions")
     return info
 

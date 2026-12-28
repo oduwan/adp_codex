@@ -137,6 +137,29 @@ class PersonalInitializationTests(PersonalFixture):
         self.assertEqual(retained.intent, personal.intent)
         self.assertEqual(snapshot(self.directory), before)
 
+    def test_interruption_after_claim_needs_no_more_coordination_writes(self):
+        """PREPARED can finish its local intent after the original claim with read-only M1 paths."""
+        plan, original, docs = self.plan()
+        claim = Memory.claim
+        def after_claim(memory, *args, **kwargs):
+            claim(memory, *args, **kwargs)
+            raise InterruptedError('claimed')
+        with patch.object(Memory, 'claim', after_claim), self.assertRaisesRegex(InterruptedError, 'claimed'):
+            self.apply(plan, original, docs)
+        personal = load_state(self.directory)
+        self.assertEqual(personal.intent['phase'], 'PREPARED')
+        memory = personal.memory()
+        for path in (memory.store, memory.control, memory.inbox):
+            self.addCleanup(path.chmod, 0o700)
+            path.chmod(0o500)
+        (memory.control / 'lock').chmod(0o400)
+        observed = memory.inspect()
+        self.assertTrue(observed['local_owner'])
+        self.check_prepared_destination(personal)
+        enrolled = self.apply(plan, original, docs)
+        self.assertEqual(enrolled.intent, {**personal.intent, 'phase': 'ENROLLED'})
+        self.assertEqual(enrolled.memory().inspect(), observed)
+
     def test_pending_initialization_uses_existing_exact_recovery_before_setup(self):
         """Pristine PREPARED setup recovers the original pending checkpoint before its first claim."""
         plan, original, docs = self.plan()

@@ -99,7 +99,7 @@ def require_feature_destination(root, feature, selected_branch):
 
 
 def _require_setup_lock(directory: Path, *, will_open: bool = True) -> None:
-    info = setup_lock_info(directory, will_open=will_open)
+    info = setup_lock_info(directory, writing=will_open)
     if info is not None:
         require(info.st_nlink == 1 and not info.st_mode & 0o077, "Unsafe personal enrollment lock")
 
@@ -143,7 +143,7 @@ def require_private_destination(effects: dict, approved: str) -> PersonalState |
         # A fresh directory is absent or empty. Only interrupted setup can already have M1 paths.
         if retained is not None:
             require_coordination_paths(directory, Path(effects["store"]), Path(effects["control"]),
-                                       Path(effects["inbox"]), setup=True)
+                                       Path(effects["inbox"]), setup_ref=effects["memory_ref"])
     return retained
 
 
