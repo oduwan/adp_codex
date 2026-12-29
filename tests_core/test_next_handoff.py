@@ -565,15 +565,25 @@ class Handoff(LifecycleCLI):
             self.assertFalse((child.state / 'run.json').exists())
             self.assertTrue(child.memory().control.stat().st_mode & 0o200)
             self.assertTrue((child.memory().control / 'lock').stat().st_mode & 0o200)
-            # PREPARED history is qualified specifically at release. ENROLLED
-            # also authenticates the owner for preview and attached readback.
-            for step in (('initial', 'next') if prepared else ('initial', 'next', 'next-preview')):
-                if step != 'initial':
+            # The first refusal follows the final REPORT read. Once the conflict
+            # is local, neither manual command nor foreground advance needs discovery.
+            retries = [('next-preview', *self.direct), ('next', *apply)]
+            if composed:
+                retries.append(command)
+            for retry in [None, *retries]:
+                if retry:
                     self.reopen()
-                    answer = self.command(step, *(apply if step == 'next' else self.direct))
+                    calls = len(self.f.transport.calls)
+                    with patch.object(self.f.http, 'request', wraps=self.f.http.request) as publication:
+                        answer = self.command(*retry)
+                    publication.assert_not_called()
+                    self.assertEqual(len(self.f.transport.calls), calls)
                 result, code = answer
                 self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
                 self.assertIsNone(result.get('approval'))
+                self.assertIsNone(result.get('setup_approval'))
+                self.assertFalse(result['controller']['proposal'])
+                self.assertEqual(result['controller']['next_step'], 'RESOLVE_BLOCKER')
                 self.assertEqual([call.args[0].directory for call in handoff.call_args_list],
                                  [self.child] if fault == 'released' else [])
                 self.assertEqual(self.evidence(), (before[0], {**before[1], self.intent: raw}, *before[2:]))

@@ -128,6 +128,14 @@ def _marker_present(pointer: Path, directory: Path, approved: str | None) -> boo
     return True
 
 
+def require_prepared_coordination(personal: PersonalState) -> None:
+    """Ask M1 whether this interrupted setup can still finish its original first claim."""
+    effects = personal.admission_plan["effects"]
+    require_coordination_paths(personal.directory, Path(effects["store"]), Path(effects["control"]),
+                               Path(effects["inbox"]), setup_ref=effects["memory_ref"],
+                               setup_memory=personal.memory)
+
+
 def require_private_destination(effects: dict, approved: str) -> tuple[PersonalState | None, dict | None]:
     """Recheck the approved private paths without creating either location or taking a setup lock."""
     directory = Path(effects["directory"])
@@ -140,9 +148,7 @@ def require_private_destination(effects: dict, approved: str) -> tuple[PersonalS
         _require_setup_lock(pointer.parent)
         # A fresh directory is absent or empty. Only interrupted setup can already have M1 paths.
         if retained is not None:
-            require_coordination_paths(directory, Path(effects["store"]), Path(effects["control"]),
-                                       Path(effects["inbox"]), setup_ref=effects["memory_ref"],
-                                       setup_memory=retained.memory)
+            require_prepared_coordination(retained)
     require(_marker_present(pointer, directory, approved) or retained is None,
             "The original personal enrollment marker is missing or changed")
     return retained, observed

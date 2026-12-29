@@ -237,13 +237,17 @@ initialization.
 
 PREPARED records an unfinished enrollment. The first claim writes its
 credential before committing ownership, and enrollment can stop after
-the claim commits. Even on writable paths, NEXT therefore asks M1 to
-check an existing coordination namespace once before parent release.
-Its nonblocking reader must find unfinished native initialization,
+the claim commits. Even on writable paths, retained NEXT preview and
+apply ask M1 to check existing PREPARED coordination before discovery.
+An incompatible child blocks both commands locally without offering
+approvals. A successful check only allows current eligibility checks
+to continue. NEXT checks again at release if the parent still owns
+the task, and setup checks before completing enrollment.
+M1's nonblocking reader must find unfinished native initialization,
 pristine revision 1 at generation 0, the unstarted first local claim at
 revision 2 and generation 1, or an exact recoverable initialization or
 first claim. A pending handoff, lost ownership, work or an unavailable
-observation keeps the parent and original approvals intact.
+observation preserves the existing ownership and original approvals.
 
 Read-only control or lock access suffices only for a synchronized,
 completed first local claim. Restore missing original evidence or access

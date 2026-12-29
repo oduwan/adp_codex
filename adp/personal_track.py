@@ -17,7 +17,8 @@ from .execution_memory import invocation_lock
 from .execution_types import RuntimeObservation, RuntimeStatus, WorkerRequest
 from .git import git, value
 from .guard_types import Outcome, Permit, data
-from .personal_enrollment import PersonalChoices, apply_personal, plan_personal, require_track_setup, selection
+from .personal_enrollment import (PersonalChoices, apply_personal, plan_personal,
+    require_prepared_coordination, require_track_setup, selection)
 from .personal_storage import (LIMIT, PersonalBlocked, _setup_identity, approval, create_private,
     load_state, load_with_observation, read_private, token_parts)
 from .policy_schema import fingerprint, sha
@@ -1225,6 +1226,9 @@ class PersonalTrack:
             return None, False
         child, observed = load_with_observation(directory)
         attached = self._successor_attached(view, child, observed)
+        if child.intent["phase"] == "PREPARED":
+            # Refuse known conflicts before discovery. Release and setup still check for later changes.
+            require_prepared_coordination(child)
         if child.intent["phase"] == "ENROLLED" and attached:
             from .personal_runner import PersonalCoordinator
             inspector = PersonalCoordinator(child, None, None, clock=self.c.clock)
