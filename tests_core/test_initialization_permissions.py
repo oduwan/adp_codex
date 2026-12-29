@@ -162,11 +162,19 @@ class PersonalInitializationTests(PersonalFixture):
         state = memory.inspect()['state']
         self.assertEqual((personal.intent['phase'], state['revision'], state['generation'], state['owner']),
                          ('PREPARED', 1, 0, None))
-        credential.write_bytes(b'{}')
-        before = snapshot(self.directory)
-        with self.assertRaises(ADPError):
-            require_private_destination(plan['effects'], approval(plan))
-        self.assertEqual(snapshot(self.directory), before)
+        # A retained credential must produce an encodable, schema-valid first owner.
+        local = json.loads(original_bytes)
+        for field, invalid in [('fields', {}), ('id', {**local, 'id': 'x' * 65}),
+                               ('secret', {**local, 'secret': chr(0xd800)})]:
+            with self.subTest(field=field):
+                credential.write_bytes(json.dumps(invalid).encode())
+                before = snapshot(self.directory)
+                with self.assertRaises(ADPError):
+                    require_private_destination(plan['effects'], approval(plan))
+                self.assertEqual(snapshot(self.directory), before)
+                with self.assertRaises(ADPError):
+                    complete_setup(personal, clock=lambda: self.now)
+                self.assertEqual(snapshot(self.directory), before)
         credential.write_bytes(original_bytes)
         self.check_prepared_destination(personal)
         enrolled = self.apply(plan, original, docs)

@@ -14,9 +14,9 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from .config import load_json, safe_path
-from .errors import AuthorityError, CanonicalPermissionError, Conflict, GitError
+from .errors import ADPError, AuthorityError, CanonicalPermissionError, Conflict, GitError
 from .git import SHA, git, validate_author
-from .schema import (KEY, MAX_ASSIGNMENTS, MAX_JSON, MAX_RESULT, MAX_TASKS, bundle, decode,
+from .schema import (KEY, MAX_ASSIGNMENTS, MAX_JSON, MAX_OWNER_ID, MAX_RESULT, MAX_TASKS, bundle, decode,
                      encode, fields, key, require, result_schema, string)
 from .storage import (atomic, clear_slot, interrupted_slot, locked, lock_held,
                       lock_identity, mkdir_private, observing, require_creation_access, setup_lock_info,
@@ -753,13 +753,18 @@ class Memory:
                 and type(purpose["subject"]) is str and KEY.fullmatch(purpose["subject"]), "Invalid exact-purpose recovery binding")
 
     def _initial_credential(self):
+        """Derive the exact owner fields that a retained first claim would commit."""
         credential = self.control / "owner.json"
         if credential.exists():
             local = load_json(credential, 1024)
             fields(local, "id secret")
-            string(local["id"], 128)
+            string(local["id"], MAX_OWNER_ID)
             string(local["secret"], 128)
-            return local
+            try:
+                token_hash = hashlib.sha256(local["secret"].encode()).hexdigest()
+            except UnicodeEncodeError:
+                raise ADPError("Invalid local owner credential") from None
+            return {"id": local["id"], "token_hash": token_hash}
 
     def claim(self, label: str, *, takeover: bool = False,
               confirmed_stopped_owner: str | None = None, initial_only: bool = False) -> dict:
@@ -782,8 +787,7 @@ class Memory:
             credential = self.control / 'owner.json'
             local = self._initial_credential() if initial_only else None
             if local is not None:
-                owner = {'id': local['id'], 'label': label,
-                    'token_hash': hashlib.sha256(local['secret'].encode()).hexdigest()}
+                owner = {**local, "label": label}
             else:
                 secret = secrets.token_hex(32)
                 owner = {"id": uuid.uuid4().hex, "label": label,
