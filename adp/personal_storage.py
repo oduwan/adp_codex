@@ -505,12 +505,15 @@ def complete_setup(personal: PersonalState, *, clock=None):
         initialize_coordination(personal, clock=read_clock)
         _setup_identity(personal)
         memory = personal.memory()
-        observed = memory.inspect()
+        # A first claim can outlive an interrupted setup. Check its history
+        # here even when NEXT already released the parent on a previous call.
+        prepared = personal.intent["phase"] == "PREPARED"
+        observed = memory.inspect(initial_only=prepared)
         if observed["health"] == "UNINITIALIZED":
             _setup_identity(personal)
             memory.initialize(authorized=True, initial_only=True)
-            observed = memory.inspect()
-        if observed['health'] == 'RECOVERY_REQUIRED' and personal.intent['phase'] == 'PREPARED':
+            observed = memory.inspect(initial_only=prepared)
+        if observed['health'] == 'RECOVERY_REQUIRED' and prepared:
             def pristine(previous, current):
                 memory.require_initial_setup(current, previous)
                 _setup_identity(personal)
@@ -520,7 +523,7 @@ def complete_setup(personal: PersonalState, *, clock=None):
             _setup_identity(personal)
             # Only the pristine, never-claimed original namespace is recoverable.
             # M1's initial_only CAS rejects released, foreign and advanced state.
-            require(personal.intent["phase"] == "PREPARED", "Released enrollment cannot reclaim ownership")
+            require(prepared, "Released enrollment cannot reclaim ownership")
             memory.claim("personal-operator", initial_only=True)
         else:
             require(observed["local_owner"], "A foreign M1 owner cannot be adopted")

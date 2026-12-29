@@ -251,6 +251,12 @@ before resuming manually. A fresh destination needs no child M1 read.
 Actual setup still serializes writes and recovers only the original
 eligible transaction.
 
+If NEXT already released the parent and stopped after the child's first
+claim, retry with the original approvals. Setup checks the child's M1
+history before saving ENROLLED. A child with work or released ownership
+stays PREPARED and needs reconciliation. The parent stays released.
+An unstarted original local claim can finish without another claim.
+
 An ENROLLED successor with incomplete shared attachment still needs its
 original synchronized local first claim at revision 2, generation 1,
 with no task, grant, inbox work or run journal. NEXT checks this before

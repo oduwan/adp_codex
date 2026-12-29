@@ -251,6 +251,26 @@ class CurrentNextCLITests(TrackFixture):
         return track.apply_personal(view['plan'], view['original'], view['governance'], approved=record['setup'],
             authorized=True, transport=self.transport, clock=lambda: self.now, _track_link=self.successor_link(record))
 
+    def shared_evidence(self):
+        root = self.c.track.root
+        return snapshot(root / 'admissions'), snapshot(root / 'links')
+
+    def prepared_claim(self, record, plan):
+        directory = Path(plan['effects']['directory'])
+        child = load_state(directory)
+        self.assertEqual((child.intent['phase'], child.admission_plan), ('PREPARED', plan))
+        self.assertEqual((child.state / track.LINK).read_bytes(), encode(self.successor_link(record)))
+        self.assertEqual(Path(plan['effects']['marker']).read_bytes(), encode({
+            'schema_version': 1, 'directory': str(directory), 'approval': record['setup']}))
+        memory = child.memory()
+        initial = memory.inspect()
+        self.assertEqual((initial['health'], initial['local_owner'], initial['state']['revision'],
+                          initial['state']['generation']), ('SYNCED', True, 2, 1))
+        self.assertFalse(initial['tasks'])
+        self.assertIsNone(initial['state']['execution'].get('personal_grant'))
+        self.assertFalse((child.state / 'run.json').exists())
+        return child, memory, initial
+
     def prepared_transfer(self, operation, conflict):
         """Only the still-local, unstarted first claim can finish a claimed PREPARED transfer."""
         plan, apply, intent, original, parent, _ = self.interrupt_transfer(operation, released=False)
@@ -258,7 +278,6 @@ class CurrentNextCLITests(TrackFixture):
         self.assertEqual((record['approval'], record['setup']), (apply['reviewed'], apply['setup']))
         view = record['view']
         self.assertEqual(view['plan'], plan)
-        root = self.c.track.root
         directory = Path(plan['effects']['directory'])
         marker = Path(plan['effects']['marker'])
         claim = Memory.claim
@@ -268,20 +287,10 @@ class CurrentNextCLITests(TrackFixture):
             raise InterruptedError('claimed before enrollment')
         with patch.object(Memory, 'claim', stop), self.assertRaisesRegex(InterruptedError, 'claimed before enrollment'):
             self.stage_successor(record)
-        child = load_state(directory)
-        memory = child.memory()
-        self.assertEqual((child.intent['phase'], child.admission_plan), ('PREPARED', plan))
-        self.assertEqual((child.state / track.LINK).read_bytes(), encode(self.successor_link(record)))
+        child, memory, initial = self.prepared_claim(record, plan)
         proof = marker.read_bytes()
-        initial = memory.inspect()
-        self.assertEqual((initial['health'], initial['local_owner'], initial['state']['revision'],
-                          initial['state']['generation']), ('SYNCED', True, 2, 1))
-        self.assertFalse(initial['tasks'])
-        self.assertIsNone(initial['state']['execution'].get('personal_grant'))
         self.assertEqual(self.c.memory.inspect(), parent)
-        def shared():
-            return snapshot(root / 'admissions'), snapshot(root / 'links')
-        retained = shared()
+        retained = self.shared_evidence()
         self.assertEqual(tuple(map(len, retained)), (1, 1))
         held = self.base / 'withheld'
         with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as handoff:
@@ -315,7 +324,7 @@ class CurrentNextCLITests(TrackFixture):
                     self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
                     self.assertEqual([call.args[0].directory for call in handoff.call_args_list],
                                      [directory] if conflict in ('released', 'pending') else [])
-                    self.assertEqual((self.c.memory.inspect(), shared()), (parent, retained))
+                    self.assertEqual((self.c.memory.inspect(), self.shared_evidence()), (parent, retained))
                     self.assertEqual((snapshot(directory), memory.inspect()), frozen)
                     self.assertEqual((intent.read_bytes(), marker.read_bytes()), (original, proof))
                     self.assertEqual((self.requests, self.all_comments, self.all_pulls), ([], [], []))
@@ -334,7 +343,7 @@ class CurrentNextCLITests(TrackFixture):
                 self.assertIsNone(self.c.memory.inspect()['state']['owner'])
                 self.assertEqual(load_state(directory).intent, {**child.intent, 'phase': 'ENROLLED'})
                 self.assertEqual(memory.inspect(), initial)
-                self.assertEqual(tuple(map(len, shared())), (2, 2))
+                self.assertEqual(tuple(map(len, self.shared_evidence())), (2, 2))
                 self.assertEqual((intent.read_bytes(), marker.read_bytes()), (original, proof))
                 self.assertEqual((self.requests, self.all_comments, self.all_pulls), ([], [], []))
 
@@ -358,6 +367,112 @@ class CurrentNextCLITests(TrackFixture):
 
     def test_prepared_first_claim_can_finish_without_another_claim(self):
         self.prepared_transfer('cancel', None)
+
+    def interrupted_child_claim(self, operation, condition):
+        """After real release, only the unstarted original claim may advance PREPARED and attach once."""
+        self.settled(False, operation=operation)
+        plan, apply = self.window(1800)
+        parent = self.c.memory.inspect()
+        self.assertTrue(parent['local_owner'])
+        intent = self.personal.state / 'next-intent.json'
+        directory = Path(plan['effects']['directory'])
+        marker = Path(plan['effects']['marker'])
+        self.assertFalse(intent.exists() or directory.exists() or marker.exists())
+        original = self.shared_evidence()
+        self.assertEqual(tuple(map(len, original)), (1, 1))
+        releases, claims, stopped = [], [], []
+        handoff, claim = Memory.handoff, Memory.claim
+
+        def release(memory):
+            result = handoff(memory)
+            releases.append(memory.directory)
+            return result
+
+        def interrupt(memory, *args, **kwargs):
+            claims.append(memory.directory)
+            result = claim(memory, *args, **kwargs)
+            if memory.directory == directory and len(claims) == 1:
+                stopped.append((releases.copy(), self.c.memory.inspect(), memory.inspect()))
+                raise InterruptedError('after real NEXT child claim')
+            return result
+
+        with patch.object(Memory, 'handoff', release), patch.object(Memory, 'claim', interrupt):
+            result, code = self.cli('next', **apply)
+            self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+            self.assertEqual(len(stopped), 1)
+            completed, vacant, first = stopped[0]
+            self.assertEqual(completed, [self.personal.directory])
+            self.assertIsNone(vacant['state']['owner'])
+            self.assertNotEqual(vacant['checkpoint'], parent['checkpoint'])
+            self.assertEqual(self.c.memory.inspect(), vacant)
+            self.assertEqual(self.shared_evidence(), original)
+            raw = intent.read_bytes()
+            record = json.loads(raw)
+            self.assertEqual((record['approval'], record['setup']), (apply['reviewed'], apply['setup']))
+            self.assertEqual((record['view']['parent_checkpoint'], record['view']['plan']), (parent['checkpoint'], plan))
+            child, memory, initial = self.prepared_claim(record, plan)
+            self.assertEqual(initial, first)
+            link = child.state / track.LINK
+            expected, proof = link.read_bytes(), marker.read_bytes()
+
+            if condition == 'started':
+                memory.add_task('early', plan['checkout']['head'])
+            elif condition == 'vacant':
+                memory.handoff()
+            else:
+                self.assertEqual(condition, 'healthy')
+            state = memory.inspect()
+            self.assertEqual(state['health'], 'SYNCED')
+            self.assertEqual(state['state']['revision'], 2 if condition == 'healthy' else 3)
+            self.assertEqual(state['local_owner'], condition != 'vacant')
+            self.assertEqual(bool(state['tasks']), condition == 'started')
+            self.assertEqual(state['state']['owner'] is None, condition == 'vacant')
+            self.assertFalse((child.state / 'run.json').exists())
+            frozen = snapshot(directory)
+            for retry in (False, True):
+                offset = len(self.transport.calls)
+                result, code = self.cli('next', **apply)
+                self.assertEqual(releases, completed + ([directory] if condition == 'vacant' else []))
+                self.assertEqual(claims, [directory])
+                self.assertEqual((self.c.memory.inspect(), memory.inspect()), (vacant, state))
+                self.assertEqual((intent.read_bytes(), marker.read_bytes(), link.read_bytes()), (raw, proof, expected))
+                self.assertEqual((self.requests, self.all_comments, self.all_pulls), ([], [], []))
+                current = load_state(directory)
+                self.assertFalse((current.state / 'run.json').exists())
+                if condition != 'healthy':
+                    self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+                    self.assertEqual(current.intent, child.intent)
+                    self.assertEqual((snapshot(directory), self.shared_evidence()), (frozen, original))
+                elif not retry:
+                    self.assertEqual((code, result['status']), (0, 'NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED'), result)
+                    self.assertEqual(current.intent, {**child.intent, 'phase': 'ENROLLED'})
+                    attached = self.shared_evidence()
+                    self.assertEqual(tuple(map(len, attached)), (2, 2))
+                    for before, after in zip(original, attached):
+                        self.assertLess(before.items(), after.items())
+                    frozen = snapshot(directory)
+                else:
+                    self.assertEqual((code, result['status']), (0, 'NEXT_ALREADY_ENROLLED'), result)
+                    self.assertEqual(len(self.transport.calls), offset)
+                    self.assertEqual((snapshot(directory), self.shared_evidence()), (frozen, attached))
+
+    def test_cancelled_parent_retry_preserves_prepared_child_with_work(self):
+        self.interrupted_child_claim('cancel', 'started')
+
+    def test_superseded_parent_retry_preserves_prepared_child_with_work(self):
+        self.interrupted_child_claim('supersede', 'started')
+
+    def test_cancelled_parent_retry_leaves_vacant_child_prepared(self):
+        self.interrupted_child_claim('cancel', 'vacant')
+
+    def test_superseded_parent_retry_leaves_vacant_child_prepared(self):
+        self.interrupted_child_claim('supersede', 'vacant')
+
+    def test_cancelled_parent_retry_finishes_claim_once_after_release(self):
+        self.interrupted_child_claim('cancel', 'healthy')
+
+    def test_superseded_parent_retry_finishes_claim_once_after_release(self):
+        self.interrupted_child_claim('supersede', 'healthy')
 
     def test_cancelled_parent_rechecks_successor_at_handoff(self):
         """A child that loses ownership during disposition settlement must keep the parent in place."""
