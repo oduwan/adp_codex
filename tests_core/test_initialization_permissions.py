@@ -136,7 +136,8 @@ class PersonalInitializationTests(PersonalFixture):
         with patch('adp.memory.git', side_effect=git_check), \
                 patch.object(Memory, 'inspect', autospec=True, side_effect=Memory.inspect) as inspect, \
                 patch('adp.memory.locked', side_effect=AssertionError('No M1 writer during destination validation')):
-            retained = require_private_destination(personal.admission_plan['effects'], personal.intent['approval'])
+            retained, observed = require_private_destination(personal.admission_plan['effects'], personal.intent['approval'])
+        self.assertIsNone(observed)
         self.assertEqual([call.args[0].directory for call in inspect.call_args_list],
                          [self.directory] if verify_claim else [])
         self.assertEqual(retained.intent, personal.intent)

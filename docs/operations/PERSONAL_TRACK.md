@@ -245,13 +245,25 @@ Restore access and resume the original NEXT manually. Fresh and writable
 setups need no extra M1 read. Actual setup still serializes its writes
 and recovers only the original eligible transaction.
 
+An ENROLLED successor with incomplete shared attachment still needs its
+original synchronized local first claim at revision 2, generation 1,
+with no task, grant, inbox work or run journal. NEXT checks this before
+releasing the parent and again before each missing shared write. The
+child's local Track link and enrollment marker must match the original
+setup exactly. The marker uses integer version 1. A boolean or decimal
+version is invalid even on readback. Restore missing original local
+evidence before resuming. A vacant child needs explicit reconciliation.
+NEXT never claims it or substitutes another owner.
+
 Remote reads, local path checks and release cannot be atomic. Each fact
 can change after its own last observation. The post-release base check or
 child setup can therefore detect a later conflict. Before release, preserve
 the intent and owner on refusal. After release, leave the parent released.
+If the admission was already written, preserve it while the link is missing.
 Restore the original facts and manually finish only the approved attachment.
 Advance only describes a retained transfer. Reconnect to a fully attached
-child without planning or releasing again.
+child without planning or releasing again, even after its own approved RUN
+has begun.
 
 The ordinary next-preview and next CLI paths construct the existing bounded
 native and check readers explicitly. NEXT does not need Product construction:

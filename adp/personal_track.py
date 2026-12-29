@@ -18,8 +18,8 @@ from .execution_types import RuntimeObservation, RuntimeStatus, WorkerRequest
 from .git import git, value
 from .guard_types import Outcome, Permit, data
 from .personal_enrollment import PersonalChoices, apply_personal, plan_personal, require_track_setup, selection
-from .personal_storage import (LIMIT, PersonalBlocked, approval, create_private, load_state,
-    read_private, token_parts)
+from .personal_storage import (LIMIT, PersonalBlocked, _setup_identity, approval, create_private,
+    load_state, load_with_observation, read_private, token_parts)
 from .policy_schema import fingerprint, sha
 from .schema import encode, fields, key, require
 from .storage import atomic, locked
@@ -1187,7 +1187,18 @@ class PersonalTrack:
             sha(view["parent_checkpoint"])
         return row
 
-    def _successor_attached(self, view, child):
+    @staticmethod
+    def _require_successor_owner(child, observed, *, attached):
+        require(observed is not None and observed["health"] == "SYNCED" and observed["local_owner"]
+                and observed["state"]["generation"] == 1,
+                "Reconcile the original successor M1 owner/state; do not reenroll")
+        if not attached:
+            require(observed["state"]["revision"] == 2 and not observed["tasks"]
+                    and observed["state"]["execution"].get("personal_grant") is None
+                    and not observed["inbox_count"] and not (child.state / "run.json").exists(),
+                    "Reconcile work before attachment; NEXT requires the unstarted first claim")
+
+    def _successor_attached(self, view, child, observed):
         """Reject conflicting setup and distinguish a valid interruption from full attachment."""
         plan = view["plan"]
         require((child.admission_plan if child.intent["kind"] == "PERSONAL" else child.plan) == plan
@@ -1201,7 +1212,9 @@ class PersonalTrack:
         require(shared is None or digest(shared) == digest(expected), "Conflicting successor attachment; no adoption")
         attached = (local is not None and shared is not None and admission is not None
             and (self.root / "observations" / (expected["snapshot"] + ".json")).exists())
-        if not attached:
+        if child.intent["phase"] == "ENROLLED":
+            self._require_successor_owner(child, observed, attached=attached)
+        elif not attached:
             require(not (child.state / "run.json").exists(), "Execution before full attachment requires explicit reconciliation")
         return attached
 
@@ -1210,12 +1223,9 @@ class PersonalTrack:
         directory = Path(view["plan"]["effects"]["directory"])
         if not (directory / "personal.json").exists():
             return None, False
-        child = load_state(directory)
-        attached = self._successor_attached(view, child)
+        child, observed = load_with_observation(directory)
+        attached = self._successor_attached(view, child, observed)
         if child.intent["phase"] == "ENROLLED" and attached:
-            state = child.memory().inspect()
-            require(state["health"] == "SYNCED" and state["local_owner"] and state["state"]["generation"] == 1,
-                    "Reconcile the original successor M1 owner/state; do not reenroll")
             from .personal_runner import PersonalCoordinator
             inspector = PersonalCoordinator(child, None, None, clock=self.c.clock)
             inspector.track.require_attachment()
@@ -1421,6 +1431,18 @@ class PersonalTrack:
         return {"status": "NEXT_PROPOSED", "next_decision": "REVIEW_SUCCESSOR_SCOPE", "result": view,
             "approval": ("personal-next2:" if self.c.episode else "personal-next:") + digest(binding), "setup_approval": approval(plan)}
 
+    def require_release_destination(self, retained):
+        """Check the approved destination inside the releasing parent's invocation."""
+        from .personal_enrollment import require_private_destination
+        require(self.next_record() == retained, "Original NEXT consent changed before release")
+        view = retained["view"]
+        existing, observed = require_private_destination(view["plan"]["effects"], retained["setup"])
+        if existing is not None:
+            require(not self._successor_attached(view, existing, observed),
+                    "Reconnect the already attached successor without another handoff")
+        self._check_setup_window(retained["setup"], admitted=True)
+        current_budget().check()
+
     @read_operation("track.next", transport=lambda self, product, choices, **k: self.c.transport)
     @with_reads
     @historical_operation
@@ -1457,7 +1479,7 @@ class PersonalTrack:
                         report, witness = self.require_report(product, _report_transport)
                         self._check_release_source(view)
                         from .enrollment import local_checkout
-                        from .personal_enrollment import require_feature_destination, require_private_destination
+                        from .personal_enrollment import require_feature_destination
                         checkout = view["plan"]["checkout"]
                         root = Path(checkout["path"])
                         require(local_checkout(root, checkout["remote"]) == checkout
@@ -1467,19 +1489,13 @@ class PersonalTrack:
                         require_feature_destination(root, Path(feature["workspace"]), feature["branch"])
                         current_parent = report.c.live() if self.c.episode else report.c.factual()
                         report.require_unchanged(witness, current_parent)
-                        require(self.next_record() == retained, "Original NEXT consent changed before release")
                         self._require_next_owner(current_parent)
                         require(current_parent["checkpoint"] == parent["checkpoint"], "Handoff changed")
-                        existing = require_private_destination(view["plan"]["effects"], setup_approval)
-                        if existing is not None:
-                            require(not self._successor_attached(view, existing),
-                                    "Reconnect the already attached successor without another handoff")
-                        self._check_setup_window(setup_approval, admitted=True)
-                        current_budget().check()
+                        self.require_release_destination(retained)
                         self.c.memory.handoff()
                 else:
                     _, token = self.c.invocation("handoff")
-                    self.c.run(reviewed=token, authorized=True, operation="handoff")
+                    self.c.run(reviewed=token, authorized=True, operation="handoff", _next=retained)
                 # A cold, already-released replay checked this ref in _check_retained.
                 require(self.native_base(self.c, current=True) == view["plan"]["checkout"]["head"],
                         "Current native base changed after previous owner release")
@@ -1505,10 +1521,21 @@ class PersonalTrack:
             summaries = [{"identity": r["identity"], "original": digest(r["original"]), "packet": r["packet"],
                 "source": r["source"], "merge": r["merge"], "actor": r["actor"], "pull": r["pull"],
                 "project_evidence": r["ci"], "accepted_at": r["accepted_at"]} for r in completed.values()]
-            immutable(self.root / "admissions" / (digest(link["identity"]) + ".json"),
+
+            def require_unstarted_child():
+                _setup_identity(personal)
+                require_track_setup(personal, link)
+                self._require_successor_owner(personal, c.memory.inspect(), attached=False)
+
+            # Setup and policy can outlive a pre-release observation. A new
+            # admission is itself a durable interruption point before the link.
+            admission = self.root / "admissions" / (digest(link["identity"]) + ".json")
+            if not admission.exists():
+                require_unstarted_child()
+            immutable(admission,
                 {"policy_snapshot": data(source), "policy_sources": [data(claim) for claim in claims], "completions": summaries,
                  "readiness_reviews": view["readiness_reviews"], "readiness_review_version": 1})
-            immutable(personal.state / LINK, link)
+            require_unstarted_child()
             immutable(self.root / "links" / (digest(link["identity"]) + ".json"), link)
             return {"status": "NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED", "next_decision": "REVIEW_RUN_PREVIEW",
                 "issue": plan["issue"],

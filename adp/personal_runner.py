@@ -2524,7 +2524,8 @@ class PersonalCoordinator:
         return binding
 
     @historical_operation
-    def run(self, *, reviewed, authorized, operation="run", _lease=None, _work=None, replan_code=None, resolve_development=None):
+    def run(self, *, reviewed, authorized, operation="run", _lease=None, _work=None, _next=None,
+            replan_code=None, resolve_development=None):
         try:
             require(authorized, "Separately approve the exact finite personal invocation")
             if _lease is None:
@@ -2597,6 +2598,8 @@ class PersonalCoordinator:
                                 and all(item["active"] is None for item in self.memory.observation()["state"]["progress_guard"]["requirements"].values()),
                                 "Reconcile worker/operation intents before handoff")
                         self.close_task_clock()
+                        if _next is not None:
+                            self.track.require_release_destination(_next)
                         self.memory.handoff()
                         return {"status": "HANDED_OFF", "execution": "STOPPED", "authority": "REVOKED"}
                     return self._run(_work=_work, replan_code=replan_code, resolve_development=resolve_development)

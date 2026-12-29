@@ -233,6 +233,37 @@ class CurrentNextCLITests(TrackFixture):
     def test_superseded_parent_stays_released_during_late_original_attachment(self):
         self.interrupted_window('supersede', released=True)
 
+    def test_cancelled_parent_rechecks_successor_at_handoff(self):
+        """A child that loses ownership during disposition settlement must keep the parent in place."""
+        self.settled(False)
+        plan, apply = self.window(1800)
+        parent = self.c.memory.inspect()
+        close = type(self.c).close_task_clock
+        staged = []
+
+        def finish(c):
+            close(c)
+            record = c.track.next_record()
+            view = record['view']
+            self.assertEqual((view['plan'], view['parent_checkpoint']), (plan, parent['checkpoint']))
+            link = {'schema_version': 1, 'root': str(c.track.root), 'index': view['index'],
+                'identity': view['original']['identity'], 'directory': plan['effects']['directory'],
+                'setup': record['setup'], 'snapshot': track.digest(view['snapshot']), 'parent': view['parent']}
+            child = track.apply_personal(plan, view['original'], view['governance'], approved=record['setup'],
+                authorized=True, transport=self.transport, clock=lambda: self.now, _track_link=link)
+            self.assertEqual(child.intent['phase'], 'ENROLLED')
+            child.memory().handoff()
+            staged.append(child)
+
+        with patch.object(type(self.c), 'close_task_clock', finish):
+            answer, code = self.cli('next', **apply)
+        self.assertEqual(len(staged), 1)
+        self.assertEqual((code, answer['status']), (4, 'BLOCKED'), answer)
+        self.assertIsNone(staged[0].memory().inspect()['state']['owner'])
+        self.assertEqual(self.c.memory.inspect(), parent)
+        self.assertEqual((len(self.c.track.links()), self.requests, self.all_comments), (1, [], []))
+        self.no_report.assert_not_called()
+
     def test_release_reader_requires_complete_direct_edges_without_target_reads(self):
         """Page order is incidental. An unavailable second page cannot establish an empty remainder."""
         from adp.errors import ADPError
