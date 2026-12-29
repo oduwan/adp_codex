@@ -235,15 +235,21 @@ store and write pending coordination state when required. An empty
 inbox only needs to be readable and searchable. An ENROLLED child skips
 initialization.
 
-The first claim writes its local credential before committing ownership.
-If a PREPARED child has the credential and no pending write, but control
-or its lock lacks write access, M1 must confirm the completed first
-claim before release. Its nonblocking reader must see a synchronized
-local owner at revision 2, generation 1. An unavailable observation or
-an uncommitted claim keeps the parent and original approvals intact.
-Restore access and resume the original NEXT manually. Fresh and writable
-setups need no extra M1 read. Actual setup still serializes its writes
-and recovers only the original eligible transaction.
+PREPARED records an unfinished enrollment. The first claim writes its
+credential before committing ownership, and enrollment can stop after
+the claim commits. Even on writable paths, NEXT therefore asks M1 to
+check an existing coordination namespace once before parent release.
+Its nonblocking reader must find unfinished native initialization,
+pristine revision 1 at generation 0, the unstarted first local claim at
+revision 2 and generation 1, or an exact recoverable initialization or
+first claim. A pending handoff, lost ownership, work or an unavailable
+observation keeps the parent and original approvals intact.
+
+Read-only control or lock access suffices only for a synchronized,
+completed first local claim. Restore missing original evidence or access
+before resuming manually. A fresh destination needs no child M1 read.
+Actual setup still serializes writes and recovers only the original
+eligible transaction.
 
 An ENROLLED successor with incomplete shared attachment still needs its
 original synchronized local first claim at revision 2, generation 1,

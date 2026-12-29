@@ -439,7 +439,7 @@ class Handoff(LifecycleCLI):
                 self.finish_original(apply, before, original)
             self.assertEqual(handoff.call_count, 1)
 
-    def stage_enrolled(self, apply, command, before, change, *, standalone=False):
+    def stage_enrolled(self, apply, command, before, change, *, standalone=False, prepared=False):
         """Stage local enrollment during the real REPORT response, before shared attachment."""
         f = self.f
         request = f.http.request
@@ -459,11 +459,25 @@ class Handoff(LifecycleCLI):
                 self.assertEqual(f.c.memory.inspect(), before[0])
                 self.assertFalse(self.child.exists() or self.marker.exists())
                 expected = self.expected_link(record)
-                child = apply_personal(view['plan'], view['original'], view['governance'],
-                    approved=record['setup'], authorized=True, transport=f.transport, clock=lambda: f.now,
-                    _track_link=None if standalone else expected)
+                def setup():
+                    return apply_personal(view['plan'], view['original'], view['governance'],
+                        approved=record['setup'], authorized=True, transport=f.transport, clock=lambda: f.now,
+                        _track_link=None if standalone else expected)
+
+                if prepared:
+                    claim = Memory.claim
+                    def interrupt(memory, *args, **kwargs):
+                        self.assertEqual(memory.directory, self.child)
+                        claim(memory, *args, **kwargs)
+                        raise InterruptedError('after original child claim')
+                    with patch.object(Memory, 'claim', interrupt), self.assertRaisesRegex(
+                            InterruptedError, 'after original child claim'):
+                        setup()
+                    child = load_state(self.child)
+                else:
+                    child = setup()
                 self.assertEqual(child.admission_plan, view['plan'])
-                self.assertEqual(child.intent['phase'], 'ENROLLED')
+                self.assertEqual(child.intent['phase'], 'PREPARED' if prepared else 'ENROLLED')
                 link = child.state / track.LINK
                 if standalone:
                     self.assertFalse(link.exists())
@@ -510,8 +524,20 @@ class Handoff(LifecycleCLI):
     def test_composed_missing_child_proof_preserves_original_transfer(self):
         self.incomplete_owner('withheld', composed=True)
 
-    def incomplete_owner(self, fault, *, composed):
-        """An exact ENROLLED link cannot release the parent without the original unstarted owner."""
+    def test_direct_prepared_release_cannot_vacate_parent(self):
+        self.incomplete_owner('released', composed=False, prepared=True)
+
+    def test_composed_prepared_release_cannot_vacate_parent(self):
+        self.incomplete_owner('released', composed=True, prepared=True)
+
+    def test_direct_prepared_task_cannot_vacate_parent(self):
+        self.incomplete_owner('started', composed=False, prepared=True)
+
+    def test_composed_prepared_task_cannot_vacate_parent(self):
+        self.incomplete_owner('started', composed=True, prepared=True)
+
+    def incomplete_owner(self, fault, *, composed, prepared=False):
+        """A child with M1 history must still have its unstarted first claim before parent release."""
         self.settled_parent()
         apply, command = self.approved_transfer(composed=composed)
         self.reopen()
@@ -528,14 +554,20 @@ class Handoff(LifecycleCLI):
                 memory.add_task('early', self.plan['checkout']['head'])
 
         with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as handoff:
-            answer, raw, child, initial, state, files = self.stage_enrolled(apply, command, before, change)
+            answer, raw, child, initial, state, files = self.stage_enrolled(
+                apply, command, before, change, prepared=prepared)
             self.assertEqual(state['health'], 'SYNCED')
             self.assertEqual(state['local_owner'], fault == 'started')
             self.assertEqual(state['state']['owner'] is None, fault == 'released')
             self.assertEqual(state['state']['revision'], 2 if fault == 'withheld' else 3)
             self.assertEqual(bool(state['tasks']), fault == 'started')
             marker = self.staged_marker
-            for step in ('initial', 'next', 'next-preview'):
+            self.assertFalse((child.state / 'run.json').exists())
+            self.assertTrue(child.memory().control.stat().st_mode & 0o200)
+            self.assertTrue((child.memory().control / 'lock').stat().st_mode & 0o200)
+            # PREPARED history is qualified specifically at release. ENROLLED
+            # also authenticates the owner for preview and attached readback.
+            for step in (('initial', 'next') if prepared else ('initial', 'next', 'next-preview')):
                 if step != 'initial':
                     self.reopen()
                     answer = self.command(step, *(apply if step == 'next' else self.direct))

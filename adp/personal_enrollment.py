@@ -133,8 +133,6 @@ def require_private_destination(effects: dict, approved: str) -> tuple[PersonalS
     directory = Path(effects["directory"])
     retained, observed = _private_enrollment(directory, approved)
     pointer = Path(effects["marker"])
-    require(_marker_present(pointer, directory, approved) or retained is None,
-            "The original personal enrollment marker is missing or changed")
     if retained is not None:
         # A retained local Track link needs a protected parent, including during setup.
         private_directory(retained.state, missing=True)
@@ -145,6 +143,8 @@ def require_private_destination(effects: dict, approved: str) -> tuple[PersonalS
             require_coordination_paths(directory, Path(effects["store"]), Path(effects["control"]),
                                        Path(effects["inbox"]), setup_ref=effects["memory_ref"],
                                        setup_memory=retained.memory)
+    require(_marker_present(pointer, directory, approved) or retained is None,
+            "The original personal enrollment marker is missing or changed")
     return retained, observed
 
 

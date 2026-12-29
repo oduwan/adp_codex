@@ -7,10 +7,13 @@ from unittest.mock import patch
 import adp.personal_track as track
 from adp.cli import parser
 from adp.discovery_github import Response
+from adp.memory import Memory
 from adp.personal_cli import run
 from adp.personal_storage import load_state
+from adp.schema import encode
 from personal_fixtures import NativePersonalReads
 from personal_track_fixtures import TrackFixture
+from test_config import snapshot
 import test_current_track as current_track
 
 
@@ -172,7 +175,7 @@ class CurrentNextCLITests(TrackFixture):
         self.assertLess(self.now, self.personal.plan['window']['expires_at'])
         self.window(60)
 
-    def interrupted_window(self, operation, *, released):
+    def interrupt_transfer(self, operation, *, released):
         self.settled(False, operation=operation)
         plan, apply = self.window(60)
         intent = self.personal.state / 'next-intent.json'
@@ -198,6 +201,10 @@ class CurrentNextCLITests(TrackFixture):
         self.assertFalse(Path(plan['effects']['directory']).exists())
         self.assertEqual(len(self.c.track.links()), 1)
         self.assertEqual(self.requests, [])
+        return plan, apply, intent, original, parent, stopped
+
+    def interrupted_window(self, operation, *, released):
+        plan, apply, intent, original, parent, stopped = self.interrupt_transfer(operation, released=released)
         self.now = plan['window']['expires_at'] + 1
         self.assertLess(self.now, self.personal.plan['window']['expires_at'])
         proposal, code = self.cli('next-preview', required=False, seconds=60)
@@ -233,6 +240,125 @@ class CurrentNextCLITests(TrackFixture):
     def test_superseded_parent_stays_released_during_late_original_attachment(self):
         self.interrupted_window('supersede', released=True)
 
+    def successor_link(self, record):
+        view = record['view']
+        return {'schema_version': 1, 'root': str(self.c.track.root), 'index': view['index'],
+            'identity': view['original']['identity'], 'directory': view['plan']['effects']['directory'],
+            'setup': record['setup'], 'snapshot': track.digest(view['snapshot']), 'parent': view['parent']}
+
+    def stage_successor(self, record):
+        view = record['view']
+        return track.apply_personal(view['plan'], view['original'], view['governance'], approved=record['setup'],
+            authorized=True, transport=self.transport, clock=lambda: self.now, _track_link=self.successor_link(record))
+
+    def prepared_transfer(self, operation, conflict):
+        """Only the still-local, unstarted first claim can finish a claimed PREPARED transfer."""
+        plan, apply, intent, original, parent, _ = self.interrupt_transfer(operation, released=False)
+        record = json.loads(original)
+        self.assertEqual((record['approval'], record['setup']), (apply['reviewed'], apply['setup']))
+        view = record['view']
+        self.assertEqual(view['plan'], plan)
+        root = self.c.track.root
+        directory = Path(plan['effects']['directory'])
+        marker = Path(plan['effects']['marker'])
+        claim = Memory.claim
+        def stop(memory, *args, **kwargs):
+            self.assertEqual(memory.directory, directory)
+            claim(memory, *args, **kwargs)
+            raise InterruptedError('claimed before enrollment')
+        with patch.object(Memory, 'claim', stop), self.assertRaisesRegex(InterruptedError, 'claimed before enrollment'):
+            self.stage_successor(record)
+        child = load_state(directory)
+        memory = child.memory()
+        self.assertEqual((child.intent['phase'], child.admission_plan), ('PREPARED', plan))
+        self.assertEqual((child.state / track.LINK).read_bytes(), encode(self.successor_link(record)))
+        proof = marker.read_bytes()
+        initial = memory.inspect()
+        self.assertEqual((initial['health'], initial['local_owner'], initial['state']['revision'],
+                          initial['state']['generation']), ('SYNCED', True, 2, 1))
+        self.assertFalse(initial['tasks'])
+        self.assertIsNone(initial['state']['execution'].get('personal_grant'))
+        self.assertEqual(self.c.memory.inspect(), parent)
+        def shared():
+            return snapshot(root / 'admissions'), snapshot(root / 'links')
+        retained = shared()
+        self.assertEqual(tuple(map(len, retained)), (1, 1))
+        held = self.base / 'withheld'
+        with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as handoff:
+            if conflict == 'released':
+                memory.handoff()
+                self.assertIsNone(memory.inspect()['state']['owner'])
+            elif conflict == 'pending':
+                with patch.object(Memory, '_finish', side_effect=InterruptedError('pending handoff')), \
+                        self.assertRaisesRegex(InterruptedError, 'pending handoff'):
+                    memory.handoff()
+                self.assertEqual(memory.inspect()['health'], 'RECOVERY_REQUIRED')
+            elif conflict == 'started':
+                memory.add_task('early', plan['checkout']['head'])
+                self.assertTrue(memory.inspect()['tasks'])
+            elif conflict == 'withheld':
+                (memory.control / 'owner.json').rename(held)
+                self.assertFalse(memory.inspect()['local_owner'])
+            elif conflict == 'unavailable':
+                import fcntl
+                holder = (memory.control / 'lock').open('rb')
+                self.addCleanup(holder.close)
+                fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertEqual(memory.inspect()['health'], 'OBSERVATION_UNAVAILABLE')
+            else:
+                self.assertIsNone(conflict)
+            self.assertFalse((child.state / 'run.json').exists())
+            if conflict:
+                frozen = snapshot(directory), memory.inspect()
+                for _ in range(2):
+                    result, code = self.cli('next', **apply)
+                    self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+                    self.assertEqual([call.args[0].directory for call in handoff.call_args_list],
+                                     [directory] if conflict in ('released', 'pending') else [])
+                    self.assertEqual((self.c.memory.inspect(), shared()), (parent, retained))
+                    self.assertEqual((snapshot(directory), memory.inspect()), frozen)
+                    self.assertEqual((intent.read_bytes(), marker.read_bytes()), (original, proof))
+                    self.assertEqual((self.requests, self.all_comments, self.all_pulls), ([], [], []))
+                if conflict == 'withheld':
+                    held.rename(memory.control / 'owner.json')
+                elif conflict == 'unavailable':
+                    holder.close()
+                else:
+                    return
+                self.assertEqual(memory.inspect(), initial)
+            for expected in ('NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED', 'NEXT_ALREADY_ENROLLED'):
+                result, code = self.cli('next', **apply)
+                self.assertEqual((code, result['status']), (0, expected), result)
+                self.assertEqual([call.args[0].directory for call in handoff.call_args_list],
+                                 [self.personal.directory])
+                self.assertIsNone(self.c.memory.inspect()['state']['owner'])
+                self.assertEqual(load_state(directory).intent, {**child.intent, 'phase': 'ENROLLED'})
+                self.assertEqual(memory.inspect(), initial)
+                self.assertEqual(tuple(map(len, shared())), (2, 2))
+                self.assertEqual((intent.read_bytes(), marker.read_bytes()), (original, proof))
+                self.assertEqual((self.requests, self.all_comments, self.all_pulls), ([], [], []))
+
+    def test_cancelled_parent_keeps_checkpoint_after_prepared_child_release(self):
+        self.prepared_transfer('cancel', 'released')
+
+    def test_superseded_parent_keeps_checkpoint_after_prepared_child_release(self):
+        self.prepared_transfer('supersede', 'released')
+
+    def test_prepared_work_without_run_journal_blocks_handoff(self):
+        self.prepared_transfer('cancel', 'started')
+
+    def test_pending_child_handoff_is_not_initial_claim_recovery(self):
+        self.prepared_transfer('cancel', 'pending')
+
+    def test_prepared_first_claim_requires_original_local_credential(self):
+        self.prepared_transfer('cancel', 'withheld')
+
+    def test_prepared_claim_needs_a_conclusive_observation_even_when_writable(self):
+        self.prepared_transfer('cancel', 'unavailable')
+
+    def test_prepared_first_claim_can_finish_without_another_claim(self):
+        self.prepared_transfer('cancel', None)
+
     def test_cancelled_parent_rechecks_successor_at_handoff(self):
         """A child that loses ownership during disposition settlement must keep the parent in place."""
         self.settled(False)
@@ -246,11 +372,7 @@ class CurrentNextCLITests(TrackFixture):
             record = c.track.next_record()
             view = record['view']
             self.assertEqual((view['plan'], view['parent_checkpoint']), (plan, parent['checkpoint']))
-            link = {'schema_version': 1, 'root': str(c.track.root), 'index': view['index'],
-                'identity': view['original']['identity'], 'directory': plan['effects']['directory'],
-                'setup': record['setup'], 'snapshot': track.digest(view['snapshot']), 'parent': view['parent']}
-            child = track.apply_personal(plan, view['original'], view['governance'], approved=record['setup'],
-                authorized=True, transport=self.transport, clock=lambda: self.now, _track_link=link)
+            child = self.stage_successor(record)
             self.assertEqual(child.intent['phase'], 'ENROLLED')
             child.memory().handoff()
             staged.append(child)

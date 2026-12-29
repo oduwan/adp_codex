@@ -512,10 +512,7 @@ def complete_setup(personal: PersonalState, *, clock=None):
             observed = memory.inspect()
         if observed['health'] == 'RECOVERY_REQUIRED' and personal.intent['phase'] == 'PREPARED':
             def pristine(previous, current):
-                require(current['generation'] in (0, 1) and not current['execution']['tasks']
-                    and not current['execution']['actions'] and not current['execution']['ticket_effects']
-                    and current['revision'] <= 2 and (previous is None or previous['generation'] == 0
-                        and previous['owner'] is None), 'Only original pristine setup can recover here')
+                memory.require_initial_setup(current, previous)
                 _setup_identity(personal)
             observed = memory.recover(expected_checkpoint=observed.get('checkpoint'), validate_states=pristine)
         require(observed["health"] == "SYNCED", "Use retained M1 recovery; never reset personal memory")
