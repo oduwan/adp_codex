@@ -472,6 +472,7 @@ class Handoff(LifecycleCLI):
                 initial = self.assert_unstarted(child)
                 self.assertEqual(self.shared_counts(), (1, 1))
                 change(child)
+                self.staged_marker = self.marker.read_bytes()
                 self.assertEqual(self.evidence(), (before[0], {**before[1], self.intent: raw}, *before[2:]))
                 seen.append((raw, child, initial, child.memory().inspect(), snapshot(self.child), len(f.transport.calls)))
             return response
@@ -533,7 +534,7 @@ class Handoff(LifecycleCLI):
             self.assertEqual(state['state']['owner'] is None, fault == 'released')
             self.assertEqual(state['state']['revision'], 2 if fault == 'withheld' else 3)
             self.assertEqual(bool(state['tasks']), fault == 'started')
-            marker = self.marker.read_bytes()
+            marker = self.staged_marker
             for step in ('initial', 'next', 'next-preview'):
                 if step != 'initial':
                     self.reopen()
@@ -554,6 +555,54 @@ class Handoff(LifecycleCLI):
                                  [self.f.c.memory.directory])
                 self.assertEqual((child.memory().inspect(), self.marker.read_bytes()), (initial, marker))
 
+    def test_retained_private_proof_at_release_and_attachment(self):
+        """Losing the marker during M1 inspection or link protection during policy must stop the next write."""
+        import adp.personal_enrollment as enrollment
+        import adp.personal_track_preparation as preparation
+        self.settled_parent()
+        apply, command = self.approved_transfer(composed=False)
+        self.reopen()
+        before = self.evidence()
+        load, policy = enrollment.load_with_observation, preparation.unsigned_policy
+        missing = self.f.base / 'withdrawn-marker'
+        observed, unprotected = [], []
+
+        def withdraw(directory):
+            child, state = load(directory)
+            self.assertEqual(directory, self.child)
+            self.assertTrue(state['local_owner'])
+            self.marker.rename(missing)
+            observed.append(state)
+            return child, state
+
+        def expose(c):
+            result = policy(c)
+            if c.personal.directory == self.child:
+                self.assertIsNone(self.f.c.memory.inspect()['state']['owner'])
+                c.personal.state.chmod(0o755)
+                unprotected.append(snapshot(self.child))
+            return result
+
+        with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as handoff:
+            with patch.object(enrollment, 'load_with_observation', withdraw):
+                answer, raw, child, initial, _, files = self.stage_enrolled(apply, command, before, lambda c: None)
+            self.assertEqual(observed, [initial])
+            self.assertEqual((answer[1], answer[0]['status'], handoff.call_count), (4, 'BLOCKED', 0))
+            self.assertFalse(self.marker.exists())
+            self.assertEqual((missing.read_bytes(), snapshot(self.child)), (self.staged_marker, files))
+            self.assertEqual(self.evidence(), (before[0], {**before[1], self.intent: raw}, *before[2:]))
+            missing.rename(self.marker)
+            self.reopen()
+            with patch.object(preparation, 'unsigned_policy', expose):
+                result, code = self.command(*command)
+            self.assertEqual(unprotected, [snapshot(self.child)])
+            self.assertEqual((code, result['status'], handoff.call_count), (4, 'BLOCKED', 1))
+            self.assertEqual((self.shared_counts(), child.state.stat().st_mode & 0o777), ((1, 1), 0o755))
+            self.assertEqual(child.memory().inspect(), initial)
+            child.state.chmod(0o700)
+            self.finish_attachment(apply, before, raw)
+            self.assertEqual(handoff.call_count, 1)
+
     def test_marker_requires_integer_version_before_release_and_on_readback(self):
         """Only the exact original enrollment marker may support NEXT, even after attachment."""
         self.settled_parent()
@@ -569,6 +618,7 @@ class Handoff(LifecycleCLI):
         with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as handoff:
             answer, raw, child, initial, state, files = self.stage_enrolled(apply, command, before, damage)
             self.assertEqual((answer[1], answer[0]['status'], handoff.call_count), (4, 'BLOCKED', 0))
+            self.assertEqual(self.marker.read_bytes(), self.staged_marker)
             self.assertEqual(self.evidence(), (before[0], {**before[1], self.intent: raw}, *before[2:]))
             self.assertEqual((initial, snapshot(self.child)), (state, files))
             exact = originals[0]

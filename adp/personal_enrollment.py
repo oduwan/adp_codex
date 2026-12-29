@@ -133,7 +133,8 @@ def require_private_destination(effects: dict, approved: str) -> tuple[PersonalS
     directory = Path(effects["directory"])
     retained, observed = _private_enrollment(directory, approved)
     pointer = Path(effects["marker"])
-    _marker_present(pointer, directory, approved)
+    require(_marker_present(pointer, directory, approved) or retained is None,
+            "The original personal enrollment marker is missing or changed")
     if retained is not None:
         # A retained local Track link needs a protected parent, including during setup.
         private_directory(retained.state, missing=True)
@@ -153,6 +154,7 @@ def require_track_setup(personal: PersonalState, expected: dict) -> dict | None:
     if local is None:
         require(personal.intent["phase"] == "PREPARED", "Do not adopt an enrolled standalone task into a track intent")
     else:
+        private_directory(personal.state)
         require(digest(local) == digest(expected), "Conflicting successor attachment; no adoption")
     return local
 
