@@ -161,27 +161,33 @@ class TicketArchive:
         require(size + sum(len(raw) for raw in missing.values()) <= MAX_ARCHIVE,
                 "Ticket evidence byte capacity exhausted")
 
-    def freeze(self, snapshot, identity: Identity) -> str:
+    def require_freezable(self, snapshot, identity: Identity):
+        """Check the two immutable destinations without creating an archive record."""
         validate_snapshot(snapshot)
         validate_identity(identity)
         matches = tuple(i for i in snapshot.issues if i.identity == identity)
         require(len(matches) == 1, "Original ticket must be uniquely observed")
         original = OriginalTicket(snapshot.repository, matches[0], snapshot.observed_at)
         value = data(original)
+        baseline = self.directory / ("baseline-" + key(identity) + ".json")
+        if baseline.exists():
+            saved = json_value(self._read(baseline), MAX_ARTIFACT)
+            require(saved["issue"]["identity"] == value["issue"]["identity"], "Witness identity changed")
+        raw = encode(value, MAX_ARTIFACT)
+        content = self.directory / ("original-" + _hash(value) + ".json")
+        if content.exists():
+            require(self._read(content) == raw, "Immutable ticket evidence differs")
+        return value, raw, baseline, content
+
+    def freeze(self, snapshot, identity: Identity) -> str:
         with locked(self.directory):
-            baseline = self.directory / ("baseline-" + key(identity) + ".json")
-            if baseline.exists():
-                saved = json_value(self._read(baseline), MAX_ARTIFACT)
-                require(saved["issue"]["identity"] == value["issue"]["identity"], "Witness identity changed")
-            raw = encode(value, MAX_ARTIFACT)
-            fingerprint = _hash(value)
-            content = self.directory / ("original-" + fingerprint + ".json")
+            value, raw, baseline, content = self.require_freezable(snapshot, identity)
             self._preflight({baseline: raw, content: raw})
             if not baseline.exists():
                 # Immutable identity index, not a mutable task/run journal.
                 # Bind the first version even if its content-copy write stops.
                 atomic(baseline, raw, replace=False)
-            self._put("original-", value)
+            fingerprint = self._put("original-", value)
         return ORIGINAL + fingerprint
 
     def original(self, reference: str) -> OriginalTicket:

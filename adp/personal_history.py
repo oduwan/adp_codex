@@ -12,7 +12,7 @@ from .execution_schema import worker_result
 from .execution_types import RuntimeStatus
 from .git import git, value
 from .guard_types import data
-from .personal_storage import LIMIT, load_state, read_private
+from .personal_storage import LIMIT, load_state, original_marker, read_private
 from .schema import fields, key, require
 
 
@@ -141,8 +141,7 @@ def _archived_view(personal, *, memory=None, runtime=None, _child=None, _capture
         require(type(_child) is EpisodeState and _child.root == personal
                 and read_private(_child.directory / FILE) == _child.descriptor
                 and read_private(personal.directory / "personal.json") == personal.intent
-                and read_private(Path(personal.plan["effects"]["marker"])) == {"schema_version": 1,
-                    "directory": str(personal.directory), "approval": personal.intent["approval"]}, "Exact protected observation subject changed")
+                and original_marker(personal), "Exact protected observation subject changed")
         root = personal
     memory = memory or root.memory()
     directory = root.state / "accounting-recovery"

@@ -11,12 +11,12 @@ from .discovery_schema import contract_digest, digest, typed
 from .discovery_types import Identity, ReadinessReview, Snapshot, Status, Track
 from .guard_types import Attestation, data
 from .personal_enrollment import governance
-from .personal_runner import LocalPolicyAdapter
+from .personal_runner import LocalPolicyAdapter, PersonalCoordinator
 from .personal_storage import read_private
 from .personal_track import immutable, same_observation
 from .policy import PolicyProvider
 from .policy_adapters import MockRepositoryAdapter
-from .policy_types import RepositorySnapshot, SourceClaim, SourceKind
+from .policy_types import RepositorySnapshot, SourceClaim
 from .schema import fields, key, require
 from .ticket_preparation import (TicketPreparer, original_scope_subject, preparation_subject)
 from .ticket_types import Clause, OriginalScope, Part, PreparationReview, Proposal
@@ -56,10 +56,26 @@ def unsigned_policy(c):
     adapter = LocalPolicyAdapter(Config.discover(root, remote=p["checkout"]["remote"], repository_id=c.personal.repository_id),
         governance=tuple(d["path"] for d in c.personal.intent["governance"]), fingerprint_worktree=True)
     snapshot = adapter.inspect()
-    start, end = p["window"]["issued_at"], p["window"]["expires_at"]
-    claims = (SourceClaim(SourceKind.OPERATOR, "personal:exact-local-choices", digest(p), c.rules(), start, end),
-        *(SourceClaim(d.kind, d.reference, d.digest, c.rules(), start, end) for d in snapshot.documents))
-    return adapter, snapshot, claims
+    return adapter, snapshot, PersonalCoordinator.plan_claims(p, snapshot, c.rules())
+
+
+def admitted_policy(view, saved):
+    """Bind the frozen source to the admitted checkout and choices, even after a later RUN grant."""
+    from .policy_schema import validate_snapshot
+    snapshot = typed(RepositorySnapshot, saved)
+    validate_snapshot(snapshot)
+    plan = view["plan"]
+    checkout = plan["checkout"]
+    documents = LocalPolicyAdapter.governance_documents(view["governance"])
+    require(snapshot.repository_id == plan["repository"]["repository_id"]
+            and snapshot.remote == checkout["remote"] and snapshot.remote_fingerprint == LocalPolicyAdapter.endpoint_digest(checkout)
+            and snapshot.source_ref == checkout["ref"] and snapshot.revision == checkout["head"]
+            and snapshot.worktree_clean and not snapshot.remote_refs_known and not snapshot.remote_refs
+            and snapshot.push_relation == "UNKNOWN"
+            and any(ref.name == snapshot.source_ref and ref.revision == snapshot.revision for ref in snapshot.local_refs)
+            and snapshot.documents == tuple(sorted(documents, key=lambda doc: doc.reference)),
+            "Original successor policy observation differs")
+    return snapshot, PersonalCoordinator.plan_claims(plan, snapshot, PersonalCoordinator.plan_rules(plan))
 
 
 def semantic_bundle(track, *, _plan=None, _scope_observed_at=None):

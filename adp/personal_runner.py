@@ -34,7 +34,7 @@ from .personal_ci import github_ci_required, not_requested
 from .personal_authority import PersonalAuthority
 from .personal_enrollment import PersonalChoices, governance, selection
 from .personal_history_product_git import administration
-from .personal_storage import INTENT, LIMIT, PersonalBlocked, create_private, read_private
+from .personal_storage import INTENT, LIMIT, PersonalBlocked, create_private, original_marker, read_private
 from .personal_workers import PersonalWorkers
 from .policy import PolicyProvider
 from .policy_adapters import GitPolicyAdapter
@@ -63,8 +63,11 @@ class LocalPolicyAdapter(GitPolicyAdapter):
                 "Local policy entry belongs to another checkout/configuration")
         # local_checkout accepts only the canonical HTTPS GitHub spelling.
         # Its parsed name has already removed ONE optional .git suffix.
-        fingerprint = hashlib.sha256(("https://github.com/" + checkout["repository"]).encode()).hexdigest()
-        return self._inspect(config, _source=(checkout["head"], checkout["ref"], fingerprint))
+        return self._inspect(config, _source=(checkout["head"], checkout["ref"], self.endpoint_digest(checkout)))
+
+    @staticmethod
+    def endpoint_digest(checkout):
+        return hashlib.sha256(("https://github.com/" + checkout["repository"]).encode()).hexdigest()
 
     def _documents(self, root, head):
         if self._governance_digest is None:
@@ -75,6 +78,10 @@ class LocalPolicyAdapter(GitPolicyAdapter):
         documents = governance(root, _revision=head, _regular_modes=("100644",))
         require({document["path"] for document in documents} == {path for path, _ in self.paths}
                 and digest(documents) == self._governance_digest, "Project governance changed")
+        return self.governance_documents(documents)
+
+    @staticmethod
+    def governance_documents(documents):
         return [Document(document["path"], SourceKind.GOVERNANCE,
                          hashlib.sha256(document["content"].encode("utf-8")).hexdigest())
                 for document in documents]
@@ -183,8 +190,7 @@ class PersonalCoordinator:
         else:
             from .runtime_limits import causal_require
             causal_require(read_private(self.personal.directory / INTENT) == self.personal.intent
-                    and read_private(Path(p["effects"]["marker"])) == {"schema_version": 1,
-                        "directory": str(self.personal.directory), "approval": self.personal.intent["approval"]},
+                    and original_marker(self.personal),
                     "Personal consent changed or expired", phase="ADMISSION", invariant="PRIVATE_INTENT")
             now = self.clock()  # Original late time predicate, after authentic operands.
             window = self.execution_window()
@@ -226,11 +232,9 @@ class PersonalCoordinator:
     def factual(self):
         """Authenticate the original local owner for accounting, never dispatch."""
         from .runtime_limits import causal_require
-        p = self.personal.admission_plan
         require(not self.episode, "Accounting episodes retain their original explicit owner contract")
         causal_require(read_private(self.personal.directory / INTENT) == self.personal.intent
-                and read_private(Path(p["effects"]["marker"])) == {"schema_version": 1,
-                    "directory": str(self.personal.directory), "approval": self.personal.intent["approval"]},
+                and original_marker(self.personal),
                 "Original personal consent binding changed", invariant="PRIVATE_INTENT")
         observed = self.memory.observation()
         causal_require(observed["health"] == "SYNCED" and observed["local_owner"],
@@ -1182,13 +1186,22 @@ class PersonalCoordinator:
         return review
 
     def rules(self):
-        p = self.personal.plan
+        return self.plan_rules(self.personal.plan)
+
+    @staticmethod
+    def plan_rules(p):
         # Exact task choices, NOT invented repository-wide conventions.
         return Rules(permissions=tuple(Permission(Operation(op), Effect.ALLOW) for op in p["operations"]),
             branch_template=(p["feature"]["branch"].rpartition("/")[0] + "/" if "/" in p["feature"]["branch"] else "") + "{slug}",
             subject_template="{summary}",
             body_template=p["commit_body"].replace("{", "{{").replace("}", "}}"), subject_limit=256,
             checks=tuple(p["required_check_names"]) if github_ci_required(p) else (), reviews=1)
+
+    @staticmethod
+    def plan_claims(plan, snapshot, rules):
+        start, end = plan["window"]["issued_at"], plan["window"]["expires_at"]
+        return (SourceClaim(SourceKind.OPERATOR, "personal:exact-local-choices", digest(plan), rules, start, end),
+            *(SourceClaim(d.kind, d.reference, d.digest, rules, start, end) for d in snapshot.documents))
 
     def source_subject(self, claim, *, typed_snapshot):
         return PolicyProvider(None).source_subject(claim, typed(RepositorySnapshot, typed_snapshot))
@@ -1208,10 +1221,7 @@ class PersonalCoordinator:
                                      _governance_digest=self.personal.plan["governance_digest"])
         provider = PolicyProvider(adapter, authority=self.authority, safety=ReservedSafety(self.guard, permit), clock=self.clock)
         snapshot = adapter.inspect() if _entry is None else adapter.inspect_entry(cfg, checkout)
-        expires, issued = (self.personal.plan["window"][n] for n in ("expires_at", "issued_at"))
-        rules = self.rules()
-        claims = [SourceClaim(SourceKind.OPERATOR, "personal:exact-local-choices", digest(self.personal.plan), rules, issued, expires)]
-        claims += [SourceClaim(d.kind, d.reference, d.digest, rules, issued, expires) for d in snapshot.documents]
+        claims = self.plan_claims(self.personal.plan, snapshot, self.rules())
         def build(observed, verify=None):
             if observed["health"] != "SYNCED":
                 raise Conflict("Guard needs a synchronized canonical checkpoint; inspect recovery")
@@ -2628,6 +2638,8 @@ class PersonalCoordinator:
     @historical_operation
     def status(self):
         from .personal_storage import guard_observation
+        if self.personal.intent["phase"] == "PREPARED":
+            raise PersonalBlocked("SETUP_INCOMPLETE", "Resume the original setup. A first claim alone cannot finish enrollment.")
         observed = self.memory.inspect()
         if observed["health"] != "SYNCED":
             return {"mode": "PERSONAL", "status": "OBSERVATION_UNAVAILABLE", "memory_health": observed["health"],

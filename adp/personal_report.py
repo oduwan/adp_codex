@@ -17,7 +17,7 @@ from .policy_types import Operation
 from .personal_product_http import PersonalProductTransport
 from .personal_product_policy import product_text
 from .personal_report_child import validate_report
-from .personal_storage import LIMIT, PersonalBlocked, read_private
+from .personal_storage import LIMIT, PersonalBlocked, original_marker, read_private
 from .personal_track import PersonalTrack, immutable
 from .network_git import GitHubTarget
 from .schema import encode, fields, key, require
@@ -183,8 +183,7 @@ class PersonalReport(PersonalProduct):
             and relation['child_id'] == self.c.task_id and relation['generation'] == observed['state']['generation']
             and read_private(self.personal.directory / FILE) == self.personal.descriptor
             and read_private(self.personal.root.directory / 'personal.json') == self.personal.root.intent
-            and read_private(Path(self.personal.root.plan['effects']['marker'])) == {'schema_version': 1,
-                'directory': str(self.personal.root.directory), 'approval': self.personal.root.intent['approval']},
+            and original_marker(self.personal.root),
             'Accepted REPORT episode/owner relation changed')
         activation = read_private(self.personal.directory / 'activation.json')
         require(activation == {'schema_version': 1, 'descriptor': digest(self.personal.descriptor),

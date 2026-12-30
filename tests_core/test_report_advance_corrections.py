@@ -107,6 +107,50 @@ class ReportAdvanceCorrections(unittest.TestCase):
     def write(self, path, value):
         atomic(path, encode(value, LIMIT))
 
+    def test_episode_history_and_report_require_the_original_integer_marker(self):
+        """Isolate the protected root binding before archive, activation and REPORT consumption."""
+        from adp.personal_episode import EpisodeState, FILE
+        from adp.personal_history import archived
+        from adp.personal_storage import PersonalState
+        base = Path(self.tmp.name)
+        marker = base / 'marker.json'
+        root = PersonalState(base, {'approval': 'original', 'plan': {'effects': {'marker': str(marker)}}})
+        child = EpisodeState(base / 'episode', {}, root, {'episode': 'first'})
+        for directory in (root.state, root.state / 'accounting-recovery', child.directory, child.state):
+            directory.mkdir(mode=0o700)
+        self.write(base / 'personal.json', root.intent)
+        self.write(child.directory / FILE, child.descriptor)
+        for name in ('intent.json', 'archive.json'):
+            self.write(root.state / 'accounting-recovery' / name, {})
+        lineage = {'child_id': self.c.task_id, 'generation': 1}
+        self.write(child.directory / 'activation.json', {'schema_version': 1, 'descriptor': digest(child.descriptor),
+            'checkpoint': self.observed['checkpoint'], 'relation': digest(lineage)})
+        report = object.__new__(PersonalReport)
+        report.c, report.personal = self.c, child
+        report.accepted_result = lambda: {**self.receipt, 'lineage': lineage}
+        self.c.memory._owner = Mock()
+        self.c.episode_fence = Mock()
+        with patch('adp.accounting_policy.entry', return_value=lineage), \
+                patch('adp.personal_episode._archived_view', side_effect=ReservationReached), \
+                patch('adp.personal_history._anchor', side_effect=ReservationReached):
+            for version in (True, 1.0, 2, 1):
+                self.write(marker, {'schema_version': version, 'directory': str(base), 'approval': 'original'})
+                self.assertIs(type(read_private(marker)['schema_version']), type(version))
+                for observe, cause in ((lambda: child.active(memory=self.c.memory), 'Episode/original enrollment'),
+                        (lambda: archived(root, memory=self.c.memory, _child=child), 'Exact protected observation'),
+                        (report.accepted_state, 'Accepted REPORT episode/owner')):
+                    if type(version) is int and version == 1:
+                        if observe == report.accepted_state:
+                            self.assertEqual(observe(), self.observed)
+                        else:
+                            with self.assertRaises(ReservationReached):
+                                observe()
+                    else:
+                        with self.assertRaisesRegex(ADPError, cause):
+                            observe()
+        self.c.episode_fence.assert_called_once_with()
+        self.assertFalse(self.calls)
+
     def reply(self, raw, seconds, *, child, environment=None, role="http"):
         self.assertGreater(seconds, 0)
         self.assertLessEqual(seconds, DEFAULTS.request_timeout_seconds)
