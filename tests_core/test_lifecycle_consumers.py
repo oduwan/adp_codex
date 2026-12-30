@@ -317,17 +317,34 @@ class TrackHistoryConsumers(TrackFixture):
         with patch.object(track_module,'apply_personal',side_effect=OSError('Controlled after parent release')), self.assertRaises(OSError):original_next()
         retained = read_private(self.personal.state/'next-intent.json')
         self.now = retained['view']['plan']['window']['expires_at'] + 1000
+        local = choices.directory/'private'/track_module.LINK
+        self.assertFalse(local.exists())
         with patch('adp.personal_enrollment.complete_setup',side_effect=OSError('Controlled child PREPARED')), self.assertRaises(OSError):original_next()
         child = load_state(choices.directory)
         self.assertEqual(child.intent['phase'],'PREPARED')
         self.assertEqual(child.admission_plan,retained['view']['plan'])
+        # PREPARED retries check the existing local link. ENROLLED retries
+        # resume only the missing shared admission and link, in that order.
+        original_local = local.read_bytes()
+        name = track_module.digest(read_private(local)['identity']) + '.json'
+        admission = self.c.track.root/'admissions'/name
+        shared = self.c.track.root/'links'/name
         immutable = track_module.immutable
-        for boundary in ('admissions','local','links'):
+        for boundary in (local, admission, shared):
+            reached = []
             def lost_attachment(path, value):
-                if path.parent == self.c.track.root/boundary or boundary == 'local' and path == child.state/'track-link.json':
+                if path == boundary:
+                    reached.append(path.exists())
                     raise OSError('Controlled original attachment boundary')
                 return immutable(path,value)
-            with patch.object(track_module,'immutable',lost_attachment),self.assertRaises(OSError):original_next()
+            with patch.object(track_module,'immutable',lost_attachment),self.assertRaisesRegex(OSError,'Controlled original attachment boundary'):
+                original_next()
+            self.assertEqual(reached,[boundary == local])
+            self.assertEqual(local.read_bytes(),original_local)
+            self.assertEqual(load_state(choices.directory).intent['phase'],'PREPARED' if boundary == local else 'ENROLLED')
+            self.assertEqual(admission.exists(),boundary == shared)
+            self.assertFalse(shared.exists())
+            self.assertIsNone(self.c.memory.observation()['state']['owner'])
         child = load_state(choices.directory);child_state = child.memory().observation()
         self.assertEqual(child.intent['phase'],'ENROLLED')
         self.assertEqual(child.plan['execution_semantics']['version'],self.personal.plan['execution_semantics']['version'])
