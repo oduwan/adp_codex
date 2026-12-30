@@ -116,11 +116,14 @@ def dispatch(args, personal, *, transport=None, ci_transport=None, publication_t
     if action == "next-preview":
         proposed = c.track.next_preview(f, choices,_report_transport=publication_transport)
         view = proposed["result"]
+        effects = {
+            "NEXT_PROPOSED": "Release the settled old owner, set up this distinct new scope/window. No worker or GitHub mutation.",
+            "NEXT_PROPOSED_RETAINED": "Resume the original approved transfer and finish setup. No worker or GitHub mutation.",
+            "NEXT_ALREADY_ENROLLED": "No new writes or authority; reconnect to the original next directory/window.",
+        }
         proposed["result"] = {"plan": view["plan"], "original": digest(view["original"]),
             "current_native_snapshot": digest(view["snapshot"]), "accepted_dependencies": view["completions"],
-            "effects": ("No new writes or authority; reconnect to the original next directory/window."
-                if proposed["status"] == "NEXT_ALREADY_ENROLLED" else
-                "Release the settled old owner, set up this distinct new scope/window. No worker or GitHub mutation."),
+            "effects": effects[proposed["status"]],
             "source_sync": "Exact current native base must already be local; ADP does not fetch."}
         return proposed
     result = c.track.next(f, choices, reviewed=args.reviewed, setup_approval=args.setup_approved,

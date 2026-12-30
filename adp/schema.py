@@ -10,6 +10,7 @@ from .git import SHA
 
 MAX_TASKS = 64
 MAX_ASSIGNMENTS = 128
+MAX_OWNER_ID = 64
 MAX_JSON = 65536
 MAX_RESULT = 16384
 MAX_JOURNAL = (MAX_TASKS + 1) * MAX_JSON
@@ -102,7 +103,7 @@ def bundle(state: dict, tasks: dict[str, dict], repository_id: str) -> None:
     owner = state["owner"]
     if owner is not None:
         fields(owner, "id label token_hash")
-        string(owner["id"], 64)
+        string(owner["id"], MAX_OWNER_ID)
         string(owner["label"], 128)
         require(isinstance(owner["token_hash"], str) and KEY.fullmatch(owner["token_hash"]), "Invalid owner credential hash")
         require(state["generation"] > 0, "Owner requires a generation")

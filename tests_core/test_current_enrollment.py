@@ -10,7 +10,7 @@ from personal_fixtures import PersonalFixture
 from test_config import snapshot
 from adp.errors import ADPError
 from adp.personal_enrollment import apply_personal, require_private_destination
-from adp.personal_storage import approval
+from adp.personal_storage import approval, complete_setup, load_state
 from adp.schema import encode
 from adp.storage import atomic
 
@@ -25,7 +25,7 @@ class CurrentPersonalEnrollmentTests(PersonalFixture):
         self.addCleanup(self.base.chmod, self.base.stat().st_mode & 0o7777)
         self.base.chmod(0o500)
         before = snapshot(self.base)
-        self.assertIsNone(require_private_destination(plan['effects'], token))
+        self.assertEqual(require_private_destination(plan['effects'], token), (None, None))
         self.assertEqual(snapshot(self.base), before)
         enrolled = apply_personal(plan, original, docs, approved=token, authorized=True,
                                   transport=self.transport, clock=lambda: self.now)
@@ -66,12 +66,15 @@ class CurrentPersonalEnrollmentTests(PersonalFixture):
             require_private_destination(effects, token)
         self.assertEqual(snapshot(self.base), before)
         control.chmod(0o700)
-        prepared = require_private_destination(effects, token)
+        prepared, observed = require_private_destination(effects, token)
+        self.assertIsNone(observed)
         enrolled = apply()
         self.assertEqual(enrolled.intent, {**prepared.intent, 'phase': 'ENROLLED'})
         lock.chmod(0o400)
         before = snapshot(self.base)
-        self.assertEqual(require_private_destination(effects, token).intent, enrolled.intent)
+        current, observed = require_private_destination(effects, token)
+        self.assertEqual(current.intent, enrolled.intent)
+        self.assertEqual(observed, enrolled.memory().inspect())
         self.assertEqual(apply().intent, enrolled.intent)
         self.assertEqual(snapshot(self.base), before)
 
@@ -91,7 +94,8 @@ class CurrentPersonalEnrollmentTests(PersonalFixture):
             require_private_destination(effects, token)
         self.assertEqual(inbox.stat().st_mode & 0o777, 0o300)
         inbox.chmod(0o500)
-        prepared = require_private_destination(effects, token)
+        prepared, observed = require_private_destination(effects, token)
+        self.assertIsNone(observed)
         self.assertEqual(apply().intent, {**prepared.intent, 'phase': 'ENROLLED'})
         self.assertEqual(inbox.stat().st_mode & 0o777, 0o500)
         self.assertEqual(list(inbox.iterdir()), [])
@@ -100,7 +104,8 @@ class CurrentPersonalEnrollmentTests(PersonalFixture):
         """Only a writer needs owner read and write bits. Restore the original setup without renewal."""
         effects, token, apply = self.prepare_before_coordination()
         marker = Path(effects['marker'])
-        prepared = require_private_destination(effects, token)
+        prepared, observed = require_private_destination(effects, token)
+        self.assertIsNone(observed)
         self.assertEqual(prepared.intent['phase'], 'PREPARED')
         before = snapshot(self.base)
         locks = [marker.parent / 'lock', self.directory / 'lock']
@@ -119,7 +124,9 @@ class CurrentPersonalEnrollmentTests(PersonalFixture):
         for lock in locks:
             lock.chmod(0o400)
         before = snapshot(self.base)
-        self.assertEqual(require_private_destination(effects, token).intent, enrolled.intent)
+        current, observed = require_private_destination(effects, token)
+        self.assertEqual(current.intent, enrolled.intent)
+        self.assertEqual(observed, enrolled.memory().inspect())
         self.assertEqual(apply().intent, enrolled.intent)
         self.assertEqual(snapshot(self.base), before)
 
@@ -131,7 +138,7 @@ class CurrentPersonalEnrollmentTests(PersonalFixture):
         pointer.parent.mkdir(mode=0o700)
         self.directory.mkdir(mode=0o700)
         expected = {'schema_version': 1, 'directory': str(self.directory), 'approval': token}
-        for change in ({'schema_version': True}, {'directory': str(self.base / 'other')},
+        for change in ({'schema_version': True}, {'schema_version': 1.0}, {'directory': str(self.base / 'other')},
                        {'approval': 'other'}, {'unexpected': True}, {}):
             with self.subTest(change=tuple(change)):
                 atomic(pointer, encode({**expected, **change}))
@@ -150,6 +157,24 @@ class CurrentPersonalEnrollmentTests(PersonalFixture):
         with self.assertRaisesRegex(ADPError, 'expired'):
             self.plan(approved=token)
         self.assertEqual(snapshot(self.base), before)
+
+    def test_interrupted_setup_requires_the_original_integer_marker(self):
+        """A retained PREPARED object must still authenticate its marker before initializing M1."""
+        effects, token, apply = self.prepare_before_coordination()
+        prepared = load_state(self.directory)
+        pointer = Path(effects['marker'])
+        original = pointer.read_bytes()
+        for version in (True, 1.0):
+            with self.subTest(version=repr(version)):
+                atomic(pointer, encode({'schema_version': version, 'directory': str(self.directory), 'approval': token}))
+                before = snapshot(self.base)
+                with self.assertRaises(ADPError):
+                    load_state(self.directory)
+                with self.assertRaises(ADPError):
+                    complete_setup(prepared)
+                self.assertEqual(snapshot(self.base), before)
+        atomic(pointer, original)
+        self.assertEqual(apply().intent, {**prepared.intent, 'phase': 'ENROLLED'})
 
     def test_current_personal_enrollment_one_store_and_repeat_preserves_owner(self):
         before = snapshot(self.base)

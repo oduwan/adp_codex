@@ -16,7 +16,7 @@ from test_config import snapshot
 from adp.cli import parser
 from adp.errors import ADPError, CanonicalPermissionError
 from adp.git import git
-from adp.memory import Memory
+from adp.memory import Memory, require_coordination_paths
 from adp.personal_cli import run as cli_run
 from adp.personal_enrollment import apply_personal, require_private_destination
 from adp.personal_storage import approval, complete_setup, load_state
@@ -130,15 +130,21 @@ class PersonalInitializationTests(PersonalFixture):
         self.assertEqual((observed['state']['revision'], observed['state']['generation']), (2, 1))
         self.assertEqual(self.apply(plan, original, docs).memory().inspect(), observed)
 
-    def check_prepared_destination(self, personal, *, verify_claim=False):
+    def check_prepared_destination(self, personal, *, writable=True):
+        """Path checks stay cheap. Release must observe existing M1 history, even on writable paths."""
         before = snapshot(self.directory)
-        git_check = git if verify_claim else AssertionError('No M1 Git on the writable setup path')
-        with patch('adp.memory.git', side_effect=git_check), \
+        memory = personal.memory()
+        if writable:
+            with patch('adp.memory.git', side_effect=AssertionError('No Git for path validation')):
+                require_coordination_paths(self.directory, memory.store, memory.control, memory.inbox,
+                                           setup_ref=memory.ref)
+        with patch('adp.memory.git', side_effect=git) as calls, \
                 patch.object(Memory, 'inspect', autospec=True, side_effect=Memory.inspect) as inspect, \
                 patch('adp.memory.locked', side_effect=AssertionError('No M1 writer during destination validation')):
-            retained = require_private_destination(personal.admission_plan['effects'], personal.intent['approval'])
-        self.assertEqual([call.args[0].directory for call in inspect.call_args_list],
-                         [self.directory] if verify_claim else [])
+            retained, observed = require_private_destination(personal.admission_plan['effects'], personal.intent['approval'])
+        self.assertIsNone(observed)
+        self.assertEqual([call.args[0].directory for call in inspect.call_args_list], [self.directory])
+        self.assertTrue(calls.called)
         self.assertEqual(retained.intent, personal.intent)
         self.assertEqual(snapshot(self.directory), before)
 
@@ -156,6 +162,20 @@ class PersonalInitializationTests(PersonalFixture):
         state = memory.inspect()['state']
         self.assertEqual((personal.intent['phase'], state['revision'], state['generation'], state['owner']),
                          ('PREPARED', 1, 0, None))
+        # A retained credential must produce an encodable, schema-valid first owner.
+        local = json.loads(original_bytes)
+        for field, invalid in [('fields', {}), ('id', {**local, 'id': 'x' * 65}),
+                               ('secret', {**local, 'secret': chr(0xd800)})]:
+            with self.subTest(field=field):
+                credential.write_bytes(json.dumps(invalid).encode())
+                before = snapshot(self.directory)
+                with self.assertRaises(ADPError):
+                    require_private_destination(plan['effects'], approval(plan))
+                self.assertEqual(snapshot(self.directory), before)
+                with self.assertRaises(ADPError):
+                    complete_setup(personal, clock=lambda: self.now)
+                self.assertEqual(snapshot(self.directory), before)
+        credential.write_bytes(original_bytes)
         self.check_prepared_destination(personal)
         enrolled = self.apply(plan, original, docs)
         self.assertEqual(enrolled.intent, {**personal.intent, 'phase': 'ENROLLED'})
@@ -183,7 +203,7 @@ class PersonalInitializationTests(PersonalFixture):
             with self.subTest(path=path.name):
                 path.chmod(mode & ~0o200)
                 try:
-                    self.check_prepared_destination(personal, verify_claim=True)
+                    self.check_prepared_destination(personal, writable=False)
                 finally:
                     path.chmod(mode)
         for path in (memory.store, memory.control, memory.inbox):
@@ -201,7 +221,7 @@ class PersonalInitializationTests(PersonalFixture):
             with self.assertRaises(ADPError):
                 require_private_destination(plan['effects'], approval(plan))
         self.assertEqual(snapshot(self.directory), before)
-        self.check_prepared_destination(personal, verify_claim=True)
+        self.check_prepared_destination(personal, writable=False)
         enrolled = self.apply(plan, original, docs)
         self.assertEqual(enrolled.intent, {**personal.intent, 'phase': 'ENROLLED'})
         self.assertEqual(enrolled.memory().inspect(), observed)
@@ -237,6 +257,38 @@ class PersonalInitializationTests(PersonalFixture):
         self.assertEqual((observed['state']['revision'], observed['state']['generation']), (2, 1))
         self.assertEqual(self.apply(plan, original, docs).memory().inspect(), observed)
 
+    def test_pending_first_claim_keeps_its_original_candidate(self):
+        """Qualification reads the pending first claim. Only setup may complete its exact CAS."""
+        self.pending_first_claim(committed=False)
+
+    def test_committed_first_claim_pending_cleanup_needs_no_second_claim(self):
+        """The same recovery is valid when the ref already names the exact pending candidate."""
+        self.pending_first_claim(committed=True)
+
+    def pending_first_claim(self, *, committed):
+        plan, original, docs = self.plan()
+        finish = Memory._finish
+        def stop(memory, pending, previous, state, **kwargs):
+            if previous is not None:
+                if committed:
+                    with patch.object(memory, '_sync_ref', side_effect=InterruptedError('pending first claim')):
+                        return finish(memory, pending, previous, state, **kwargs)
+                raise InterruptedError('pending first claim')
+            return finish(memory, pending, previous, state, **kwargs)
+        with patch.object(Memory, '_finish', stop), self.assertRaisesRegex(InterruptedError, 'pending first claim'):
+            self.apply(plan, original, docs)
+        personal = load_state(self.directory)
+        memory = personal.memory()
+        pending = memory._recovery_document()
+        self.assertEqual((personal.intent['phase'], memory.inspect()['checkpoint']),
+                         ('PREPARED', pending['candidate' if committed else 'base']))
+        self.check_prepared_destination(personal)
+        enrolled = complete_setup(personal, clock=lambda: self.now)
+        observed = memory.inspect()
+        self.assertEqual(enrolled.intent, {**personal.intent, 'phase': 'ENROLLED'})
+        self.assertEqual((observed['health'], observed['checkpoint'], observed['local_owner']),
+                         ('SYNCED', pending['candidate'], True))
+
     def test_pending_handoff_cannot_be_recovered_as_pristine_initialization(self):
         """A later owner transition is incompatible with initial setup and must remain pending."""
         plan, original, docs = self.plan()
@@ -252,6 +304,8 @@ class PersonalInitializationTests(PersonalFixture):
                 memory.handoff()
         self.assertEqual(memory.inspect()['health'], 'RECOVERY_REQUIRED')
         before = snapshot(self.directory)
+        with self.assertRaisesRegex(ADPError, 'Only original pristine setup'):
+            require_private_destination(plan['effects'], approval(plan))
         with self.assertRaisesRegex(ADPError, 'Only original pristine setup'):
             complete_setup(personal, clock=lambda: self.now)
         self.assertEqual(snapshot(self.directory), before)

@@ -413,11 +413,21 @@ class PersonalState:
         return self
 
 
+def matches_marker(record: dict | None, directory: Path, approved: str | None) -> bool:
+    return (approved is not None and record is not None and type(record.get("schema_version")) is int
+            and record == {"schema_version": 1, "directory": str(directory), "approval": approved})
+
+
 def load_state(directory: Path) -> PersonalState:
+    return load_with_observation(directory)[0]
+
+
+def load_with_observation(directory: Path) -> tuple[PersonalState, dict | None]:
+    """Return the same M1 observation used to resolve an enrolled personal grant."""
     private_directory(directory)
     if (directory / "episode.json").exists():
         from .personal_episode import load_episode
-        return load_episode(directory)
+        return load_episode(directory), None
     row = read_private(directory / INTENT)
     fields(row, "schema_version kind phase plan original governance approval")
     require(type(row["schema_version"]) is int and row["schema_version"] == 1
@@ -427,8 +437,8 @@ def load_state(directory: Path) -> PersonalState:
     require(row["plan"]["effects"]["directory"] == str(directory),
             "Personal enrollment cannot move or adopt another state directory")
     validate_plan(row["plan"], directory)
-    expected_marker = {"schema_version": 1, "directory": str(directory), "approval": row["approval"]}
-    require(read_private(Path(row["plan"]["effects"]["marker"]), optional=True) == expected_marker,
+    marker = read_private(Path(row["plan"]["effects"]["marker"]), optional=True)
+    require(matches_marker(marker, directory, row["approval"]),
             "The original personal enrollment marker is missing or changed")
     require(row["plan"]["original_digest"] == digest(row["original"])
             and row["plan"]["governance_digest"] == digest(row["governance"]),
@@ -443,11 +453,12 @@ def load_state(directory: Path) -> PersonalState:
         from .discovery_types import Issue
         require(row["plan"]["contract_digest"] == contract_digest(typed(Issue, row["original"]), **row["plan"]["contract_policy"]), "Retained work contract changed")
     personal = PersonalState(directory, row)
+    observed = None
     if row["phase"] == "ENROLLED":
-        observed = personal.memory().observation()
+        observed = personal.memory().inspect()
         if observed["health"] == "SYNCED":
             personal = PersonalState(directory, row, grant=observed["state"]["execution"].get("personal_grant"))
-    return personal
+    return personal, observed
 
 
 def persist_intent(directory, plan, original, governance):
@@ -481,8 +492,8 @@ def initialize_coordination(personal: PersonalState, *, clock=None):
 def _setup_identity(personal):
     """Finish an admitted immutable setup; this grants no execution window."""
     require(read_private(personal.directory / INTENT) == personal.intent
-            and read_private(Path(personal.admission_plan['effects']['marker'])) == {
-                'schema_version': 1, 'directory': str(personal.directory), 'approval': personal.intent['approval']},
+            and matches_marker(read_private(Path(personal.admission_plan['effects']['marker'])),
+                               personal.directory, personal.intent['approval']),
             'Original admitted setup changed')
 
 
@@ -494,17 +505,17 @@ def complete_setup(personal: PersonalState, *, clock=None):
         initialize_coordination(personal, clock=read_clock)
         _setup_identity(personal)
         memory = personal.memory()
-        observed = memory.inspect()
+        # A first claim can outlive an interrupted setup. Check its history
+        # here even when NEXT already released the parent on a previous call.
+        prepared = personal.intent["phase"] == "PREPARED"
+        observed = memory.inspect(initial_only=prepared)
         if observed["health"] == "UNINITIALIZED":
             _setup_identity(personal)
             memory.initialize(authorized=True, initial_only=True)
-            observed = memory.inspect()
-        if observed['health'] == 'RECOVERY_REQUIRED' and personal.intent['phase'] == 'PREPARED':
+            observed = memory.inspect(initial_only=prepared)
+        if observed['health'] == 'RECOVERY_REQUIRED' and prepared:
             def pristine(previous, current):
-                require(current['generation'] in (0, 1) and not current['execution']['tasks']
-                    and not current['execution']['actions'] and not current['execution']['ticket_effects']
-                    and current['revision'] <= 2 and (previous is None or previous['generation'] == 0
-                        and previous['owner'] is None), 'Only original pristine setup can recover here')
+                memory.require_initial_setup(current, previous)
                 _setup_identity(personal)
             observed = memory.recover(expected_checkpoint=observed.get('checkpoint'), validate_states=pristine)
         require(observed["health"] == "SYNCED", "Use retained M1 recovery; never reset personal memory")
@@ -512,7 +523,7 @@ def complete_setup(personal: PersonalState, *, clock=None):
             _setup_identity(personal)
             # Only the pristine, never-claimed original namespace is recoverable.
             # M1's initial_only CAS rejects released, foreign and advanced state.
-            require(personal.intent["phase"] == "PREPARED", "Released enrollment cannot reclaim ownership")
+            require(prepared, "Released enrollment cannot reclaim ownership")
             memory.claim("personal-operator", initial_only=True)
         else:
             require(observed["local_owner"], "A foreign M1 owner cannot be adopted")

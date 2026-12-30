@@ -250,6 +250,7 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
 
     def test_next_setup_and_first_run_survive_independent_delays(self):
         """The cold child refuses changed terms and source before executing the exact first RUN."""
+        parent, runtime = self.f.personal, self.f.runtime
         setup, directory = self.delayed_next_child()
         f = self.f
         child = f.personal
@@ -332,6 +333,20 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         self.assertTrue(all(w['phase'] == 'ACCOUNTED' and w['attempt']['facts']['stop'] == 'STOPPED'
             for w in owner.workers.records()))
         self.assertEqual(len(f.all_comments), 1)
+
+        # A fully attached child can have real work and a grant. Reconnect without
+        # reapplying the unstarted-child condition or repeating any of that work.
+        started = child.memory().inspect()
+        calls, effects, requests = len(f.transport.calls), deepcopy(f.http.effects), len(f.requests)
+        f.personal, f.runtime = parent, runtime
+        self.reopen()
+        with patch.object(PersonalTrack, 'current', side_effect=AssertionError('No attached replanning')):
+            result = self.ok('next', '--next-issue', '2', '--path', 'product', '--feature-branch', 'work/issue-2',
+                *terms, '--reviewed', setup['approval'], '--setup-approved', setup['setup_approval'],
+                '--authorize-memory-write', status='NEXT_ALREADY_ENROLLED')
+        self.assertEqual(result['result']['directory'], str(directory))
+        self.assertEqual(child.memory().inspect(), started)
+        self.assertEqual((len(f.transport.calls), f.http.effects, len(f.requests)), (calls, effects, requests))
 
     def test_next_first_scope_expiry_before_joint_admission(self):
         """At the joint candidate fence expiry consumes neither M1 assignment nor Guard ordinal."""

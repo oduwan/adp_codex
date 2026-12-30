@@ -23,8 +23,8 @@ from .personal_ci import github_ci_required, native_inventory, prescribed_checks
 from .personal_github import owned_repository
 from .personal_git import administration
 from .personal_storage import (INTENT, LIMIT, PersonalBlocked, PersonalState, approval, assert_public,
-    complete_setup, create_private, disjoint, load_state, persist_intent, private_directory,
-    read_private, token_parts)
+    complete_setup, create_private, disjoint, load_state, load_with_observation, matches_marker,
+    persist_intent, private_directory, read_private, token_parts)
 from .personal_storage import validate_plan
 from .policy_schema import branch, product_path
 from .project_validation_github import GitHubValidationHTTP
@@ -104,18 +104,18 @@ def _require_setup_lock(directory: Path, *, will_open: bool = True) -> None:
         require(info.st_nlink == 1 and not info.st_mode & 0o077, "Unsafe personal enrollment lock")
 
 
-def _private_enrollment(directory: Path, approved: str | None) -> PersonalState | None:
+def _private_enrollment(directory: Path, approved: str | None) -> tuple[PersonalState | None, dict | None]:
     private_directory(directory, missing=True)
-    retained = None
+    retained = observed = None
     if directory.exists():
         intent_path = directory / INTENT
         if intent_path.exists():
-            retained = load_state(directory)
+            retained, observed = load_with_observation(directory)
             require(approved == retained.intent["approval"], "Use status/reconnect for the existing enrollment")
         else:
             require(not any(directory.iterdir()), "Do not adopt an unrelated private directory")
         _require_setup_lock(directory, will_open=retained is None or retained.intent["phase"] == "PREPARED")
-    return retained
+    return retained, observed
 
 
 def _marker_present(pointer: Path, directory: Path, approved: str | None) -> bool:
@@ -123,29 +123,35 @@ def _marker_present(pointer: Path, directory: Path, approved: str | None) -> boo
     existing = read_private(pointer, optional=True)
     if existing is None:
         return False
-    require(approved is not None and type(existing.get("schema_version")) is int
-            and existing == {"schema_version": 1, "directory": str(directory), "approval": approved},
+    require(matches_marker(existing, directory, approved),
             "An existing enrollment cannot be replaced with another directory, plan or budget")
     return True
 
 
-def require_private_destination(effects: dict, approved: str) -> PersonalState | None:
+def require_prepared_coordination(personal: PersonalState) -> None:
+    """Ask M1 whether this interrupted setup can still finish its original first claim."""
+    effects = personal.admission_plan["effects"]
+    require_coordination_paths(personal.directory, Path(effects["store"]), Path(effects["control"]),
+                               Path(effects["inbox"]), setup_ref=effects["memory_ref"],
+                               setup_memory=personal.memory)
+
+
+def require_private_destination(effects: dict, approved: str) -> tuple[PersonalState | None, dict | None]:
     """Recheck the approved private paths without creating either location or taking a setup lock."""
     directory = Path(effects["directory"])
-    retained = _private_enrollment(directory, approved)
+    retained, observed = _private_enrollment(directory, approved)
     pointer = Path(effects["marker"])
-    _marker_present(pointer, directory, approved)
     if retained is not None:
-        # The immutable local Track link writer calls create_private even on replay.
+        # A retained local Track link needs a protected parent, including during setup.
         private_directory(retained.state, missing=True)
     if retained is None or retained.intent["phase"] == "PREPARED":
         _require_setup_lock(pointer.parent)
         # A fresh directory is absent or empty. Only interrupted setup can already have M1 paths.
         if retained is not None:
-            require_coordination_paths(directory, Path(effects["store"]), Path(effects["control"]),
-                                       Path(effects["inbox"]), setup_ref=effects["memory_ref"],
-                                       setup_memory=retained.memory)
-    return retained
+            require_prepared_coordination(retained)
+    require(_marker_present(pointer, directory, approved) or retained is None,
+            "The original personal enrollment marker is missing or changed")
+    return retained, observed
 
 
 def require_track_setup(personal: PersonalState, expected: dict) -> dict | None:
@@ -154,6 +160,7 @@ def require_track_setup(personal: PersonalState, expected: dict) -> dict | None:
     if local is None:
         require(personal.intent["phase"] == "PREPARED", "Do not adopt an enrolled standalone task into a track intent")
     else:
+        private_directory(personal.state)
         require(digest(local) == digest(expected), "Conflicting successor attachment; no adoption")
     return local
 
@@ -179,7 +186,7 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
     ci_required = choices.github_ci is True
     require(ci_required or (not choices.checks and not choices.accept_native_job_records),
             "GitHub CI check/provenance options require --github-ci; local tests remain required by the original ticket")
-    retained = _private_enrollment(directory, approved)
+    retained, _ = _private_enrollment(directory, approved)
     roots = product_roots(checkout)
     engine = Path(__file__).resolve().parents[1]
     require(all(disjoint(directory, candidate) for candidate in (*roots, engine, installer_root())),

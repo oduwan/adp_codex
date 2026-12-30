@@ -235,23 +235,51 @@ store and write pending coordination state when required. An empty
 inbox only needs to be readable and searchable. An ENROLLED child skips
 initialization.
 
-The first claim writes its local credential before committing ownership.
-If a PREPARED child has the credential and no pending write, but control
-or its lock lacks write access, M1 must confirm the completed first
-claim before release. Its nonblocking reader must see a synchronized
-local owner at revision 2, generation 1. An unavailable observation or
-an uncommitted claim keeps the parent and original approvals intact.
-Restore access and resume the original NEXT manually. Fresh and writable
-setups need no extra M1 read. Actual setup still serializes its writes
-and recovers only the original eligible transaction.
+PREPARED records an unfinished enrollment. The first claim writes its
+credential before committing ownership, and enrollment can stop after
+the claim commits. Even on writable paths, retained NEXT preview and
+apply ask M1 to check existing PREPARED coordination before discovery.
+An incompatible child blocks both commands locally without offering
+approvals. A successful check only allows current eligibility checks
+to continue. NEXT checks again at release if the parent still owns
+the task, and setup checks before completing enrollment.
+M1's nonblocking reader must find unfinished native initialization,
+pristine revision 1 at generation 0, the unstarted first local claim at
+revision 2 and generation 1, or an exact recoverable initialization or
+first claim. A pending handoff, lost ownership, work or an unavailable
+observation preserves the existing ownership and original approvals.
+
+Read-only control or lock access suffices only for a synchronized,
+completed first local claim. Restore missing original evidence or access
+before resuming manually. A fresh destination needs no child M1 read.
+Actual setup still serializes writes and recovers only the original
+eligible transaction.
+
+If NEXT already released the parent and stopped after the child's first
+claim, retry with the original approvals. Setup checks the child's M1
+history before saving ENROLLED. A child with work or released ownership
+stays PREPARED and needs reconciliation. The parent stays released.
+An unstarted original local claim can finish without another claim.
+
+An ENROLLED successor with incomplete shared attachment still needs its
+original synchronized local first claim at revision 2, generation 1,
+with no task, grant, inbox work or run journal. NEXT checks this before
+releasing the parent and again before each missing shared write. The
+child's local Track link and enrollment marker must match the original
+setup exactly. The marker uses integer version 1. A boolean or decimal
+version is invalid even on readback. Restore missing original local
+evidence before resuming. A vacant child needs explicit reconciliation.
+NEXT never claims it or substitutes another owner.
 
 Remote reads, local path checks and release cannot be atomic. Each fact
 can change after its own last observation. The post-release base check or
 child setup can therefore detect a later conflict. Before release, preserve
 the intent and owner on refusal. After release, leave the parent released.
+If the admission was already written, preserve it while the link is missing.
 Restore the original facts and manually finish only the approved attachment.
 Advance only describes a retained transfer. Reconnect to a fully attached
-child without planning or releasing again.
+child without planning or releasing again, even after its own approved RUN
+has begun.
 
 The ordinary next-preview and next CLI paths construct the existing bounded
 native and check readers explicitly. NEXT does not need Product construction:

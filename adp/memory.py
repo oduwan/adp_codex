@@ -14,9 +14,9 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from .config import load_json, safe_path
-from .errors import AuthorityError, CanonicalPermissionError, Conflict, GitError
+from .errors import ADPError, AuthorityError, CanonicalPermissionError, Conflict, GitError
 from .git import SHA, git, validate_author
-from .schema import (KEY, MAX_ASSIGNMENTS, MAX_JSON, MAX_RESULT, MAX_TASKS, bundle, decode,
+from .schema import (KEY, MAX_ASSIGNMENTS, MAX_JSON, MAX_OWNER_ID, MAX_RESULT, MAX_TASKS, bundle, decode,
                      encode, fields, key, require, result_schema, string)
 from .storage import (atomic, clear_slot, interrupted_slot, locked, lock_held,
                       lock_identity, mkdir_private, observing, require_creation_access, setup_lock_info,
@@ -29,7 +29,8 @@ _UNREVIEWED_CHECKPOINT = object()
 def require_coordination_paths(directory: Path, store: Path, control: Path, inbox: Path, *,
                                setup_ref: str | None = None,
                                setup_memory: Callable[[], Memory] | None = None) -> None:
-    """Check M1 paths, reading the child only to justify finishing a claim without writes."""
+    """Check paths cheaply. For a retained setup also qualify any existing M1 state."""
+    read_only = False
     for path in (directory, store, control, inbox):
         safe_path(path)
         if path.exists():
@@ -51,13 +52,7 @@ def require_coordination_paths(directory: Path, store: Path, control: Path, inbo
                 elif lock and not lock.st_mode & 0o400:
                     raise PermissionError("Observation needs a readable coordination lock")
                 elif not info.st_mode & 0o200 or (lock and not lock.st_mode & 0o200):
-                    # claim() persists owner.json before committing the first owner.
-                    require(setup_memory is not None, "Verify the original child claim")
-                    observed = setup_memory().inspect()
-                    require(observed["health"] == "SYNCED", "Original child claim is unavailable")
-                    if not (observed["local_owner"] and observed["state"]["revision"] == 2
-                            and observed["state"]["generation"] == 1):
-                        raise PermissionError("Read-only setup requires the committed first local claim")
+                    read_only = True
             if path == store and not info.st_mode & 0o200:
                 # Native init writes at the store root. An existing ref or pending
                 # transaction goes through the original M1 reader instead.
@@ -69,6 +64,15 @@ def require_coordination_paths(directory: Path, store: Path, control: Path, inbo
     for name in ("commondir", "objects/info/alternates", "objects/info/http-alternates"):
         path = safe_path(store / name)
         require(not path.exists() and not path.is_symlink(), "Canonical objects must belong to this single store")
+    if read_only:
+        require(setup_memory is not None, "Verify the original child claim")
+    if setup_memory is not None and any(path.exists() for path in (store, control, inbox)):
+        observed = setup_memory().inspect(initial_only=True)
+        require(observed["health"] in ("UNINITIALIZED", "RECOVERY_REQUIRED", "SYNCED"),
+                "Original child claim is unavailable")
+        # claim() persists owner.json before committing the first owner.
+        if read_only and not (observed["health"] == "SYNCED" and observed["local_owner"]):
+            raise PermissionError("Read-only setup requires the committed first local claim")
 
 
 class Memory:
@@ -259,15 +263,15 @@ class Memory:
             return result
 
     @measured("memory.inspect")
-    def inspect(self):
-        """Coherent committed observation only; no lock creation or recovery write."""
+    def inspect(self, *, initial_only=False):
+        """Observe without recovery. initial_only also verifies any unfinished setup transaction."""
         try:
             with observing(self.control) as available:
                 if not available:
                     result = {"health": "OBSERVATION_UNAVAILABLE", "checkpoint": None, "owner": None,
                               "observation_scope": "CANONICAL_WRITER_ACTIVE", "foreground": "UNKNOWN"}
                 else:
-                    result = self._inspect()
+                    result = self._inspect(initial_only=initial_only)
             view = self._view.get()
             if view is not None and not view["transition"] and view["snapshot"] is not None:
                 old = view["snapshot"]
@@ -279,7 +283,7 @@ class Memory:
                 self._view.get()["invalid"] = True
             raise
 
-    def _inspect(self):
+    def _inspect(self, *, initial_only=False):
         self._owned_directories()
         if not self.store.exists():
             require(not (self.control / "pending.json").exists(), "Canonical store missing for pending checkpoint")
@@ -291,19 +295,41 @@ class Memory:
         self._qualify_store()
         head = self._head()
         pending = self._recovery_document()
-        if head is None:
+        if pending is not None and initial_only:
+            # A pristine committed head can still have a pending handoff.
+            # Qualify both sides once, under the same observation as the ref.
+            self._journal_fence(pending, None, None)
+            require(head in (pending["base"], pending["candidate"]), "Canonical ref conflicts with pending checkpoint")
+            previous, candidate, tasks, _ = self._pending_states(pending)
+            self.require_initial_setup(candidate, previous)
+            candidate_owned = self._owns(candidate["owner"])
+            require(previous is None or candidate_owned, "Recovery requires the original local owner credential")
+            state = candidate if head == pending["candidate"] else previous
+            local_owner = head == pending["candidate"] and candidate_owned
+        elif head is None:
             require(pending is not None and pending["base"] is None, "Canonical ref is missing; initialize a fresh namespace explicitly")
             self._read_ref(pending["candidate"])
+        else:
+            head, state, tasks = self._local(head)
+            if pending is not None:
+                self._pending_states(pending)
+                require(head in (pending["base"], pending["candidate"]), "Canonical ref conflicts with pending checkpoint")
+            local_owner = self._owns(state["owner"])
+            if initial_only:
+                self.require_initial_setup(state)
+                require(state["owner"] is None or local_owner, "Original child claim is not local")
+        slots = self._recovery_slots(tasks) if head is not None else []
+        inbox_count = len(self._inbox(slots=slots)) if head is not None or initial_only else 0
+        if initial_only:
+            require(not inbox_count and not slots, "Initial setup cannot have inbox work")
+            if not local_owner and (pending is None or pending["base"] is None):
+                self._initial_credential()
+        if head is None:
             return {"health": "RECOVERY_REQUIRED", "checkpoint": None, "owner": None,
                     "recovery_journal": hashlib.sha256(encode(pending)).hexdigest(), "recovery_slots": []}
-        head, state, tasks = self._local(head)
-        slots = self._recovery_slots(tasks)
-        if pending is not None:
-            self._pending_states(pending)
-            require(head in (pending["base"], pending["candidate"]), "Canonical ref conflicts with pending checkpoint")
         return {"health": "RECOVERY_REQUIRED" if pending is not None or slots else "SYNCED", "checkpoint": head,
-                "state": state, "tasks": tasks, "local_owner": self._owns(state["owner"]),
-                "inbox_count": len(self._inbox(slots=slots)), "recovery_slots": [str(p.relative_to(self.directory)) for p in slots],
+                "state": state, "tasks": tasks, "local_owner": local_owner,
+                "inbox_count": inbox_count, "recovery_slots": [str(p.relative_to(self.directory)) for p in slots],
                 "recovery_journal": hashlib.sha256(encode(pending)).hexdigest() if pending is not None else None}
 
     @staticmethod
@@ -399,6 +425,14 @@ class Memory:
                      "progress_guard": {"schema_version": 1, "requirements": {}, "task_epochs": {}},
                      "execution": {"schema_version": 3, "repository_id": self.repository_id, "tasks": {}, "actions": {},
                                    "publications": {}, "product_flows": {}, "track": None, "lifecycles": {}, "ticket_effects": {}}}
+
+    def require_initial_setup(self, current, previous=None):
+        """Only initialization and the first claim belong to interrupted setup."""
+        initial = self._initial_state()
+        require((previous is None or previous == initial) and
+                (current == initial or current["owner"] is not None and
+                 current == {**initial, "revision": 2, "generation": 1, "owner": current["owner"]}),
+                "Only original pristine setup can recover here")
 
     def _start(self, *, owned=True):
         from .personal_read_frame import forbid_writes
@@ -718,6 +752,20 @@ class Memory:
         require(purpose["policy"] == "ACCOUNTING_EXPIRY_CONTINUATION" and purpose["stage"] in ("guard", "result", "episode")
                 and type(purpose["subject"]) is str and KEY.fullmatch(purpose["subject"]), "Invalid exact-purpose recovery binding")
 
+    def _initial_credential(self):
+        """Derive the exact owner fields that a retained first claim would commit."""
+        credential = self.control / "owner.json"
+        if credential.exists():
+            local = load_json(credential, 1024)
+            fields(local, "id secret")
+            string(local["id"], MAX_OWNER_ID)
+            string(local["secret"], 128)
+            try:
+                token_hash = hashlib.sha256(local["secret"].encode()).hexdigest()
+            except UnicodeEncodeError:
+                raise ADPError("Invalid local owner credential") from None
+            return {"id": local["id"], "token_hash": token_hash}
+
     def claim(self, label: str, *, takeover: bool = False,
               confirmed_stopped_owner: str | None = None, initial_only: bool = False) -> dict:
         string(label, 128)
@@ -737,11 +785,9 @@ class Memory:
             elif takeover:
                 raise Conflict("There is no owner to take over")
             credential = self.control / 'owner.json'
-            if initial_only and credential.exists():
-                local = load_json(credential, 1024)
-                fields(local, 'id secret');string(local['id'], 128);string(local['secret'], 128)
-                owner = {'id': local['id'], 'label': label,
-                    'token_hash': hashlib.sha256(local['secret'].encode()).hexdigest()}
+            local = self._initial_credential() if initial_only else None
+            if local is not None:
+                owner = {**local, "label": label}
             else:
                 secret = secrets.token_hex(32)
                 owner = {"id": uuid.uuid4().hex, "label": label,
