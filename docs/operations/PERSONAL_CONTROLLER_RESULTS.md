@@ -130,6 +130,11 @@ requests. Missing totals on earlier or interrupted records stay unknown.
 failure preserves the result. Read-only status leaves retained diagnostics
 untouched.
 
+Cold resume of a retained Product review uses `product.resume_reviewed`
+where its operation is present in the retained diagnostics and public timing.
+This identifies the Product observation before or after an external merge.
+Unknown operation names remain redacted.
+
 Use the committed `task_charge` from status and
 `timing.observed_task_charge` for charge settlements observed by the current
 invocation. Keep MONOTONIC and INTERRUPTED_BOUND separate. An open task interval

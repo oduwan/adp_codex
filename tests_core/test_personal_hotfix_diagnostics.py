@@ -920,6 +920,43 @@ class DiagnosticRetentionTests(unittest.TestCase):
             self.assertIs(caught.exception.decision, decision)
             self.assertEqual(causal_details(caught.exception)['phase'], 'ACCOUNTING')
 
+    def test_product_resume_label_survives_retention_and_unknown_labels_are_redacted(self):
+        """Real retention preserves both known Product names and hides unknown input."""
+        cases = (
+            ("product.review_admission", "product.review_admission"),
+            ("product.resume_reviewed", "product.resume_reviewed"),
+            ("product.private_unknown_fixture", "UNAVAILABLE"),
+            ("unrelated.private_unknown_fixture", "UNAVAILABLE"),
+        )
+        with TemporaryDirectory() as directory:
+            owner = SimpleNamespace(state=Path(directory))
+            latest = owner.state / "runtime-diagnostics.json"
+            archive = owner.state / "runtime-diagnostics"
+            for name, expected in cases:
+                with self.subTest(operation=name):
+                    with capture_measurements() as capture:
+                        with operation_scope(RuntimeSettings(), name=name):
+                            pass
+                    elapsed = time.monotonic() - capture["started"]
+                    self.assertEqual(capture["rows"][-1]["name"], name)
+                    result = _retain_measurements(owner, capture, elapsed, command="resume")
+                    self.assertEqual(result["status"], "RETAINED")
+                    raw = latest.read_bytes()
+                    document = json.loads(raw)
+                    before = {p.name: p.read_bytes() for p in archive.iterdir()}
+                    self.assertEqual(hashlib.sha256(raw).hexdigest(), result["sha256"])
+                    self.assertEqual(before[result["sha256"] + ".json"], raw)
+                    self.assertEqual([document["operations"][0]["name"], document["operation_summaries"][0]["name"],
+                        result["last_operation"]["name"], result["timing"]["roots"][0]["operation"]], [expected] * 4)
+                    status = _retain_measurements(owner, capture, elapsed, command="status")
+                    self.assertEqual(status["status"], "OBSERVED_NOT_PERSISTED")
+                    self.assertEqual(latest.read_bytes(), raw)
+                    self.assertEqual({p.name: p.read_bytes() for p in archive.iterdir()}, before)
+                    if expected == "UNAVAILABLE":
+                        self.assertNotIn(name.encode(), raw)
+                        self.assertNotIn(name, json.dumps(result))
+                        self.assertNotIn(name, json.dumps(status))
+
     def test_bounded_digest_tail_protects_previous_latest_and_status_is_nonwriting(self):
         with TemporaryDirectory() as directory:
             personal = SimpleNamespace(state=Path(directory)); personal.state.chmod(0o700)

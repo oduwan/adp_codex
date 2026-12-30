@@ -1,6 +1,7 @@
 """Both late renewal positions with real M1/M2, controlled native/runtime ports."""
 from copy import deepcopy
 from dataclasses import replace
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -13,19 +14,136 @@ from adp.discovery_types import Issue
 from adp.discovery_schema import digest, typed
 from adp.cli import parser
 from adp.errors import ADPError
+import adp.personal_cli as personal_cli
 from adp.personal_cli import run
 from adp.personal_continuation import preview, apply
 from adp.personal_product import PersonalProduct
 from adp.personal_product_review import ProductCoordinator
 from adp.personal_report import PersonalReport
 from adp.personal_runner import PersonalCoordinator
-from adp.personal_storage import load_state
+from adp.personal_storage import LIMIT, load_state
 from adp.personal_track import PersonalTrack
 from adp.project_validation_types import EvidenceGate
 from adp.schema import key
 from personal_fixtures import NativePersonalReads
 from personal_ci_diagnostic import stage1_operations
 from test_personal_advance import AdvanceFixture
+from test_personal_hotfix_lifecycle import LifecycleCLI
+
+
+class LateResumeDiagnosticTests(LifecycleCLI, unittest.TestCase):
+    def cli(self, family, verb, *options):
+        f = self.f
+        args = parser().parse_args([family, verb, *(["--personal"] if family == "codex" else []),
+            "--repo", str(f.a), "--remote", "forge", "--directory", str(f.personal.directory), *options])
+        return run(args, transport=f.transport, runtime=f.runtime, clock=lambda: f.now, publication_transport=f.http)
+
+    def cold_resume(self, family, expected_status):
+        f = self.f
+        f.now = f.personal.plan["window"]["expires_at"] + 1
+        self.reopen()
+        proposed, code = self.cli(family, "status", "--for-operation", "resume", "--seconds", "3600")
+        self.assertEqual((code, proposed["status"]), (0, "CONTINUATION_PROPOSED"), proposed["blockers"])
+        granted, code = self.cli(family, "resume", "--authorize-execution", "--reviewed", proposed["approval"])
+        self.assertEqual((code, granted["status"]), (0, "CONTINUATION_AUTHORIZED"), granted["blockers"])
+        self.reopen()
+        approval = granted["result"]["execution_preview"]["approval"]
+        roster, role_usage = f.c.workers.records(), f.c.workers.role_usage()
+        effects, mutations = deepcopy(f.http.effects), deepcopy(f.http.server.mutations)
+        actions = f.c.memory.observation()["state"]["execution"]["actions"]
+        clock = self.clock()
+        captured = []
+        retain = personal_cli._retain_measurements
+
+        def observe(personal, capture, elapsed, *, command):
+            captured.append((command, capture["roots_started"], tuple(
+                (r["root"], r["name"], r["transport_calls"]) for r in capture["rows"])))
+            return retain(personal, capture, elapsed, command=command)
+
+        with (patch.object(personal_cli, "_retain_measurements", observe),
+              patch.object(PersonalCoordinator, "_run", side_effect=AssertionError("No ordinary draft resume")),
+              patch.object(f.runtime, "dispatch", side_effect=AssertionError("No new Worker")),
+              patch.object(f.http, "request", wraps=f.http.request) as native,
+              patch.object(f.transport, "get", wraps=f.transport.get) as discovery):
+            resumed, code = self.cli(family, "resume", "--authorize-execution", "--reviewed", approval)
+        self.assertEqual((code, resumed["status"]), (0, expected_status), resumed["blockers"])
+        self.reopen()
+        self.assertEqual(f.c.workers.records(), roster)
+        self.assertEqual(f.c.workers.role_usage(), role_usage)
+        self.assertEqual((f.http.effects, f.http.server.mutations), (effects, mutations))
+        self.assertEqual(f.c.memory.observation()["state"]["execution"]["actions"], actions)
+        settled_clock = self.clock()
+        self.assertEqual(settled_clock["allowance_ms"], clock["allowance_ms"])
+        self.assertEqual(settled_clock.get("reset"), clock.get("reset"))
+        self.assertIsNone(settled_clock["open"])
+        self.assertEqual(len(f.all_pulls), 1)
+
+        self.assertEqual(len(captured), 1)
+        command, last_ordinal, roots = captured[0]
+        self.assertEqual(command, "resume")
+        diagnostics = resumed["runtime_diagnostics"]
+        charged = diagnostics["timing"]["observed_task_charge"]
+        self.assertEqual(settled_clock["charged_ms"] - clock["charged_ms"],
+            sum(sample["milliseconds"] for sample in charged.values()))
+        if expected_status == "REPORT_PROPOSED":
+            native.assert_not_called()
+            discovery.assert_not_called()
+            self.assertTrue(resumed["controller"]["proposal"])
+            self.assertTrue(resumed["approval"])
+            self.assertEqual(diagnostics["timing"]["completed_request_counts"]["transport_calls"], 0)
+            self.assertFalse(any(name.startswith("product.") for _, name, _ in roots))
+            self.assertFalse(any(r["operation"].startswith("product.") for r in diagnostics["timing"]["roots"]))
+            self.assertFalse(diagnostics.get("last_operation", {}).get("name", "").startswith("product."))
+            return
+
+        self.assertFalse(resumed["controller"]["proposal"])
+        self.assertEqual(resumed["controller"]["next_step"],
+            "ASSESS_EXACT_MERGE" if expected_status == "PR_DRAFT" else "REVIEW_PROJECT_ACCEPTANCE")
+        self.assertEqual(diagnostics["status"], "RETAINED")
+        raw = (f.personal.state / "runtime-diagnostics.json").read_bytes()
+        document = json.loads(raw)
+        archive = f.personal.state / "runtime-diagnostics"
+        files = list(archive.glob("*.json"))
+        self.assertLessEqual(len(files), personal_cli.DIAGNOSTIC_RECORD_LIMIT)
+        self.assertTrue(all(path.stat().st_size <= LIMIT for path in files))
+        checksum = hashlib.sha256(raw).hexdigest()
+        self.assertEqual(diagnostics["sha256"], checksum)
+        self.assertEqual((archive / (checksum + ".json")).read_bytes(), raw)
+        self.assertEqual((document["operations_dropped"], document["operation_summaries_dropped"]), (0, 0))
+        ordinals = [ordinal for ordinal, _, _ in roots]
+        for field in ("operations", "operation_summaries"):
+            self.assertEqual([r["root"] for r in document[field]], ordinals)
+        detail, summary = document["operations"][-1], document["operation_summaries"][-1]
+        timing = diagnostics["timing"]["roots"][-1]
+        ordinal, name, calls = roots[-1]
+        self.assertEqual((ordinal, name), (last_ordinal, "product.resume_reviewed"))
+        self.assertEqual((detail["root"], summary["root"], timing["ordinal"]), (ordinal,) * 3)
+        self.assertEqual([detail["name"], summary["name"], diagnostics["last_operation"]["name"], timing["operation"]], [name] * 4)
+        self.assertEqual([detail["transport_calls"], summary["transport_calls"],
+            diagnostics["last_operation"]["transport_calls"], timing["transport_calls"]], [calls] * 4)
+        for private in (str(f.base), "/repos/personal/project/", "PRIVATE_FIXTURE_CREDENTIAL", approval):
+            self.assertNotIn(private.encode(), raw)
+            self.assertNotIn(private, json.dumps(diagnostics))
+
+    def resume_positions(self, family):
+        self.reviewed()
+        self.cold_resume(family, "PR_DRAFT")
+        self.manual_merge()
+        self.cold_resume(family, "MERGED_EXTERNALLY_VERIFIED")
+        proposal = self.ok("completion-preview", status="COMPLETION_PROPOSED")
+        self.ok("complete", "--reviewed", proposal["approval"], "--authorize-memory-write",
+            "--confirm-project-acceptance", status="ACCEPTED_COMPLETION")
+        self.reopen()
+        self.cold_resume(family, "REPORT_PROPOSED")
+        self.assertEqual(self.f.all_comments, [])
+
+    def test_personal_cold_product_resumes_retain_the_original_diagnostic_root(self):
+        """Personal resumes keep the Product root at both retained positions and reach REPORT."""
+        self.resume_positions("personal")
+
+    def test_codex_personal_cold_product_resumes_retain_the_original_diagnostic_root(self):
+        """Codex Personal resumes keep the same Product root and the zero-read REPORT path."""
+        self.resume_positions("codex")
 
 
 class LateContinuationTests(AdvanceFixture):
