@@ -91,9 +91,11 @@ class LateResumeDiagnosticTests(LifecycleCLI, unittest.TestCase):
             self.assertTrue(resumed["controller"]["proposal"])
             self.assertTrue(resumed["approval"])
             self.assertEqual(diagnostics["timing"]["completed_request_counts"]["transport_calls"], 0)
-            self.assertFalse(any(name.startswith("product.") for _, name, _ in roots))
-            self.assertFalse(any(r["operation"].startswith("product.") for r in diagnostics["timing"]["roots"]))
-            self.assertFalse(diagnostics.get("last_operation", {}).get("name", "").startswith("product."))
+            self.assertEqual([(name, calls) for _, name, calls in roots],
+                [("personal.continuation_admission", 0), ("product.report_preview", 0)])
+            self.assertEqual([r["operation"] for r in diagnostics["timing"]["roots"]],
+                ["personal.continuation_admission", "product.report_preview"])
+            self.assertEqual(diagnostics["last_operation"]["name"], "product.report_preview")
             return
 
         self.assertFalse(resumed["controller"]["proposal"])
