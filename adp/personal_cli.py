@@ -421,7 +421,7 @@ def _retain_measurements(personal, capture, elapsed, *, command=None):
             "personal.validation_admission", "personal.worker_admission", "personal.continuation_admission",
             "product.review_admission", "personal.advance_preview", "backup.export"}
         names.update("publication." + n for n in ("proposed", "preview", "publish", "status"))
-        names.update("product." + n for n in ("proposed", "intent", "execution_preview", "execute_ci", "status",
+        names.update("product." + n for n in ("proposed", "intent", "execution_preview", "execute_ci", "status", "resume_reviewed",
             "report_preview", "report_observation", "report", "report_status"))
         names.update("product_forge." + n for n in ("pull", "reviews", "observe", "submit"))
         names.update("track." + n for n in ("registration", "register", "status", "completion_preview", "complete", "next_preview", "next"))
