@@ -701,6 +701,7 @@ class Handoff(LifecycleCLI):
                 link = self.expected_link(record)
                 if conflict in ('admission', 'orphan'):
                     if conflict == 'admission':
+                        track.content(root / 'observations', view['snapshot'])
                         child = apply_personal(self.plan, view['original'], view['governance'], approved=record['setup'],
                             authorized=True, transport=f.transport, clock=lambda: f.now, _track_link=link)
                         self.assertEqual(child.intent['phase'], 'ENROLLED')
@@ -800,6 +801,8 @@ class Handoff(LifecycleCLI):
                     ('completions', [{**row['completions'][0], 'actor': 'changed'}]),
                     ('policy_sources', f.c.track.admission()['policy_sources']),
                     ('policy_snapshot', f.c.track.admission()['policy_snapshot']),
+                    ('policy_snapshot', {**row['policy_snapshot'], 'diagnostics': []}),
+                    ('policy_snapshot', {**row['policy_snapshot'], 'worktree_digest': None}),
                     ('readiness_reviews', [{}]), ('readiness_review_version', True),
                     ('readiness_review_version', 1.0), ('shared', True)):
                 with self.subTest(field=field, change=type(change).__name__):
@@ -905,7 +908,12 @@ class Handoff(LifecycleCLI):
                     (f.base / 'held').rename(link)
                 else:
                     atomic(link, exact)
-            self.finish_attachment(apply, before, raw)
+            immutable = track.immutable
+            def no_recreation(path, row):
+                self.assertNotEqual(path, link, 'A committed claim has no local Track write left')
+                return immutable(path, row)
+            with patch.object(track, 'immutable', no_recreation):
+                self.finish_attachment(apply, before, raw)
             self.assertEqual((len(claimed), handoff.call_count), (1, 1))
 
 
@@ -1050,6 +1058,15 @@ class Handoff(LifecycleCLI):
         held = self.f.base / 'withheld'
         saved = []
 
+        def dirty_policy(c):
+            self.assertEqual(c.personal.directory, self.child)
+            self.assertIsNone(self.f.c.memory.inspect()['state']['owner'])
+            self.assertEqual(self.shared_counts(), (1, 1))
+            changed.write_text('untracked during policy observation')
+            result = policy(c)
+            self.assertFalse(result[1].worktree_clean)
+            return result
+
         def withdraw(child):
             self.assertEqual(child.directory, self.child)
             self.assertIsNone(self.f.c.memory.inspect()['state']['owner'])
@@ -1070,6 +1087,16 @@ class Handoff(LifecycleCLI):
                 withdraw(load_state(self.child))
 
         with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as handoff:
+            # A real local policy observation can change after setup. Refuse
+            # before saving an admission that reconnect would have to reject.
+            changed = Path(self.plan['checkout']['path']) / 'extra-local'
+            with patch.object(preparation, 'unsigned_policy', dirty_policy):
+                result, code = self.command(*command)
+            self.assertTrue(changed.exists())
+            self.assertEqual((code, result['status'], handoff.call_count), (4, 'BLOCKED', 1), result)
+            self.assertEqual(self.shared_counts(), (1, 1))
+            self.assert_unstarted(load_state(self.child))
+            changed.rename(self.f.base / 'withdrawn-change')
             for count, hook in enumerate((patch.object(preparation, 'unsigned_policy', finish_policy),
                                            patch.object(track, 'immutable', admit)), 1):
                 self.reopen()

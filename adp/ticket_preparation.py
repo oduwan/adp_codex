@@ -21,7 +21,7 @@ from .guard_types import Attestation, data
 from .policy import PolicyProvider
 from .policy_schema import product_path
 from .schema import KEY, encode, integer, require, string
-from .storage import atomic, locked, mkdir_private
+from .storage import atomic, locked, mkdir_private, setup_lock_info
 from .ticket_types import (ChangeKind, Clause, CodexPacket, OriginalScope, OriginalTicket,
     PreparationResult, PreparationReview, Proposal, ScopeAdditionApproval)
 
@@ -161,8 +161,10 @@ class TicketArchive:
         require(size + sum(len(raw) for raw in missing.values()) <= MAX_ARCHIVE,
                 "Ticket evidence byte capacity exhausted")
 
-    def require_freezable(self, snapshot, identity: Identity):
+    def require_freezable(self, snapshot, identity: Identity, *, first_witness=False):
         """Check the two immutable destinations without creating an archive record."""
+        self._directory()
+        setup_lock_info(self.directory)
         validate_snapshot(snapshot)
         validate_identity(identity)
         matches = tuple(i for i in snapshot.issues if i.identity == identity)
@@ -172,16 +174,22 @@ class TicketArchive:
         baseline = self.directory / ("baseline-" + key(identity) + ".json")
         if baseline.exists():
             saved = json_value(self._read(baseline), MAX_ARTIFACT)
-            require(saved["issue"]["identity"] == value["issue"]["identity"], "Witness identity changed")
+            require(saved["issue"]["identity"] == value["issue"]["identity"]
+                    and saved["repository"]["id"] == value["repository"]["id"], "Witness identity changed")
+            if first_witness and _hash(saved) != _hash(value):
+                # Only this exact baseline can still await its content copy.
+                # A prior observation must already resolve to the original issue.
+                require(digest(saved["issue"]) == digest(value["issue"]) and self.frozen_reference(identity) is not None,
+                        "Retain the original admitted ticket witness")
         raw = encode(value, MAX_ARTIFACT)
         content = self.directory / ("original-" + _hash(value) + ".json")
         if content.exists():
             require(self._read(content) == raw, "Immutable ticket evidence differs")
         return value, raw, baseline, content
 
-    def freeze(self, snapshot, identity: Identity) -> str:
+    def freeze(self, snapshot, identity: Identity, *, first_witness=False) -> str:
         with locked(self.directory):
-            value, raw, baseline, content = self.require_freezable(snapshot, identity)
+            value, raw, baseline, content = self.require_freezable(snapshot, identity, first_witness=first_witness)
             self._preflight({baseline: raw, content: raw})
             if not baseline.exists():
                 # Immutable identity index, not a mutable task/run journal.

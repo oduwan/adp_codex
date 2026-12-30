@@ -286,6 +286,14 @@ the approved transfer has no accepted predecessors. A later RUN grant
 does not replace the original setup policy. A disputed record stays in
 place for reconciliation.
 
+An unfinished shared write still needs its protected parent directory
+and a compatible archive lock path. For a new member, a first ticket
+witness can await its content copy only when the approved observation
+can supply that exact copy. A retained admission without a shared link
+also has to match the local policy observation the writer will consume,
+including the index digest. Fully attached readback uses the original
+admission without inspecting the current checkout for policy.
+
 Remote reads, local path checks and release cannot be atomic. Each fact
 can change after its own last observation. The post-release base check or
 child setup can therefore detect a later conflict. Before release, preserve

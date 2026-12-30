@@ -389,8 +389,11 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
         if _track_link is not None:
             from .personal_track import immutable
             local = personal.state / "track-link.json"
-            # Only an interruption before M1 initialization can precede this write.
-            if resuming and not local.exists():
-                require_prepared_coordination(personal, _track_link)
-            immutable(local, _track_link)
+            if resuming and local.exists():
+                # Never turn a lost link into a first write on a second lookup.
+                require_track_setup(personal, _track_link)
+            else:
+                if resuming:
+                    require_prepared_coordination(personal, _track_link)
+                immutable(local, _track_link)
         return complete_setup(personal, clock=read_clock, _track_link=_track_link)

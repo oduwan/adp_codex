@@ -286,6 +286,89 @@ class CurrentNextCLITests(TrackFixture):
     def test_superseded_parent_needs_exact_empty_admission_history(self):
         self.empty_history('supersede')
 
+    def test_dynamic_successor_requires_usable_shared_paths_and_first_witness(self):
+        """A new member needs the original ticket copy or its exact interrupted baseline."""
+        from adp.discovery_schema import digest, key, typed
+        from adp.discovery_types import Identity, Snapshot
+        from adp.guard_types import data
+        from adp.ticket_types import OriginalTicket
+        plan, apply, intent, raw, before, _ = self.interrupt_transfer('cancel', released=False)
+        view = json.loads(raw)['view']
+        identity = typed(Identity, view['original']['identity'])
+        self.assertNotIn(identity, self.c.track.originals)
+        seed = typed(Snapshot, view['snapshot'])
+        issue, = [i for i in seed.issues if i.identity == identity]
+        witness = data(OriginalTicket(seed.repository, issue, seed.observed_at))
+        root = self.c.track.root
+        baseline = root / 'archive' / ('baseline-' + key(identity) + '.json')
+        lock = root / 'archive' / 'lock'
+        original = self.shared_evidence()
+
+        def refused():
+            calls = len(self.transport.calls), len(self.native_calls)
+            self.assert_next_blocked(*self.cli('next-preview', required=False, seconds=60))
+            self.assert_next_blocked(*self.cli('next', family='codex', **apply))
+            self.assertEqual((len(self.transport.calls), len(self.native_calls)), calls)
+            self.assertEqual((self.c.memory.inspect(), handoff.call_count, intent.read_bytes()), (before, 0, raw))
+            self.assertEqual(self.shared_evidence(), original)
+            self.assertFalse(Path(plan['effects']['directory']).exists())
+
+        with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as handoff:
+            for name in ('observations', 'admissions', 'links'):
+                folder = root / name
+                folder.chmod(0o755)
+                refused()
+                self.assertEqual(folder.stat().st_mode & 0o777, 0o755)
+                folder.chmod(0o700)
+            lock.rename(self.base / 'saved-lock')
+            lock.mkdir(mode=0o700)
+            refused()
+            lock.rmdir()
+            (self.base / 'saved-lock').rename(lock)
+            wrong = {**witness, 'observed_at': seed.observed_at + 1}
+            track.immutable(baseline, wrong)
+            refused()
+            self.assertEqual(baseline.read_bytes(), encode(wrong))
+            baseline.write_bytes(encode(witness))
+            copy = baseline.parent / ('original-' + digest(witness) + '.json')
+            self.assertFalse(copy.exists())
+            result, code = self.cli('next', **apply)
+            self.assertEqual((code, result['status'], handoff.call_count), (0, 'NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED', 1))
+            self.assertEqual(copy.read_bytes(), baseline.read_bytes())
+            self.assertEqual(self.cli('next', **apply)[0]['status'], 'NEXT_ALREADY_ENROLLED')
+            self.assertEqual(handoff.call_count, 1)
+
+    def test_staged_admission_must_match_the_actual_index_before_handoff(self):
+        """With all other witnesses intact, a wrong but well-formed index must preserve the parent."""
+        from adp.discovery_schema import typed
+        from adp.discovery_types import Identity, Snapshot
+        from adp.personal_runner import PersonalCoordinator
+        from adp.personal_track_preparation import unsigned_policy
+        plan, apply, intent, raw, before, _ = self.interrupt_transfer('supersede', released=False)
+        record = json.loads(raw)
+        view, owner = record['view'], self.c.track
+        identity = typed(Identity, view['original']['identity'])
+        owner.archive.freeze(typed(Snapshot, view['snapshot']), identity)
+        track.content(owner.root / 'observations', view['snapshot'])
+        child = self.stage_successor(record)
+        _, source, claims = unsigned_policy(PersonalCoordinator(child, None, None, clock=lambda: self.now))
+        approved = owner._successor_admission(view, source, claims)
+        target = owner.root / 'admissions' / (track.digest(identity) + '.json')
+        wrong = {**approved, 'policy_snapshot': {**approved['policy_snapshot'], 'index_digest': '0' * 64}}
+        self.assertNotEqual(wrong, approved)
+        track.immutable(target, wrong)
+        unchanged = self.shared_evidence(), snapshot(child.directory)
+        with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as handoff:
+            self.assert_next_blocked(*self.cli('next-preview', required=False, seconds=60))
+            self.assert_next_blocked(*self.cli('next', **apply))
+            self.assertEqual((self.c.memory.inspect(), handoff.call_count, intent.read_bytes()), (before, 0, raw))
+            self.assertEqual((self.shared_evidence(), snapshot(child.directory)), unchanged)
+            target.write_bytes(encode(approved))
+            result, code = self.cli('next', **apply)
+            self.assertEqual((code, result['status']), (0, 'NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED'), result)
+            self.assertEqual(self.cli('next', **apply)[0]['status'], 'NEXT_ALREADY_ENROLLED')
+            self.assertEqual((handoff.call_count, target.read_bytes()), (1, encode(approved)))
+
     def empty_history(self, operation):
         """An original disposition admits no completion. A changed history cannot authorize reconnect."""
         plan, apply, intent, raw, before, _ = self.interrupt_transfer(operation, released=False)

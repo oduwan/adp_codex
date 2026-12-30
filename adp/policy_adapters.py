@@ -14,6 +14,9 @@ from .policy_types import Document, Ref, RepositorySnapshot, Safety, SourceKind,
 from .schema import require, string
 
 
+UNKNOWN_REMOTE_REFS = ("Remote refs inaccessible; no absent-ref or write authority inferred",)
+
+
 def working_tree_digest(root, *, git_reader=None) -> str | None:
     """Opt-in bounded stage precondition; never follows untracked symlinks."""
     git_reader = git_reader or git
@@ -130,7 +133,7 @@ class GitPolicyAdapter:
             known = True
         except GitError:
             remote_refs, known = (), False
-            diagnostics = ("Remote refs inaccessible; no absent-ref or write authority inferred",)
+            diagnostics = UNKNOWN_REMOTE_REFS
         old = next((r.revision for r in remote_refs if r.name == source_ref), None)
         relation = "UNKNOWN"
         if known and old is None:
