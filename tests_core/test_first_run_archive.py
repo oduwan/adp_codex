@@ -8,12 +8,14 @@ from unittest.mock import patch
 
 from adp.cli import parser
 from adp.codex_runtime import CodexExecRuntime
+from adp.discovery_schema import digest
 from adp.network_git import GitHubTarget
 from adp.personal_cli import run
 from adp.personal_runner import PersonalCoordinator
 from adp.personal_storage import load_state
 from adp.personal_workers import PersonalWorkers
-from adp.schema import key
+from adp.schema import encode, key
+from adp.storage import atomic
 from adp import personal_track_preparation as preparation
 from adp import ticket_preparation as tickets
 from personal_track_fixtures import TrackTransport
@@ -78,28 +80,34 @@ class FirstRunArchiveTests(unittest.TestCase):
     def apply(self, token):
         return self.command('run', '--reviewed', token, '--authorize-execution')
 
-    def blocked(self, response, reason='TICKET_FILE_CAPACITY_EXHAUSTED'):
+    def blocked(self, response, reason='TICKET_FILE_CAPACITY_EXHAUSTED', *, stage=None):
         result, code = response
         self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
         self.assertIsNone(result.get('approval'))
         blocker, = result['blockers']
         self.assertEqual(blocker['code'], reason, result)
+        if stage is not None:
+            controller = result['controller']
+            self.assertEqual((controller['stage'], controller['blocker'], controller['exit_code']), (stage, reason, 4))
         if reason.startswith('TICKET_'):
             self.assertEqual(blocker['cause']['reason'], reason)
         self.assertNotIn(str(self.archive), json.dumps(result))
 
-    def unstarted(self, evidence):
+    def unstarted(self, evidence, *, approved=False):
         c = self.reopen()
         state = c.memory.inspect()
         self.assertTrue(state['local_owner'])
         self.assertFalse(self.parent.memory().inspect()['local_owner'])
         self.assertEqual((state['state']['assignment_sequence'], c.workers.records()), (0, []))
         self.assertFalse(any(c.workers.role_usage().values()))
+        self.assertTrue(all(g['active'] is None for g in state['state']['progress_guard']['requirements'].values()))
         self.assertFalse(self.f.requests or self.f.all_comments or self.f.all_pulls)
         self.f.runtime.dispatch.assert_not_called()
         self.assertFalse(self.pointer.exists())
         self.assertEqual(snapshot(self.archive), evidence)
         task = state['tasks'].get(key(c.task_id))
+        if approved:
+            self.assertIsNotNone(task)
         if task is not None:
             self.assertEqual((task['assignments'], c.record()['phase']), ({}, 'SCOPE'))
             if c.recoverable():
@@ -107,12 +115,14 @@ class FirstRunArchiveTests(unittest.TestCase):
                 self.assertIsNone(clock['open'])
                 self.assertIsNotNone(clock['waiting'])
                 self.assertGreater(clock['charged_ms'], 0)
+                self.assertIsNotNone(c.personal.grant)
+                self.assertEqual(state['state']['execution']['personal_grant'], c.personal.grant)
 
     def shortage(self, count, **choices):
         f = self.enroll(count, **choices)
         before = f.personal.memory().inspect()
         evidence = snapshot(self.archive)
-        self.blocked(self.command('preview', '--for-operation', 'run'))
+        self.blocked(self.command('preview', '--for-operation', 'run'), stage='ENROLLED')
         self.assertEqual(f.personal.memory().inspect(), before)
         self.unstarted(evidence)
         # Withhold only synthetic predecessor copies for a valid earlier approval.
@@ -126,8 +136,13 @@ class FirstRunArchiveTests(unittest.TestCase):
             other = token[:-1] + ('1' if token[-1] != '1' else '0')
             self.blocked(self.apply(other), 'PERSONAL_INVOCATION_CHANGED')
             self.assertEqual(f.personal.memory().inspect(), before)
-        self.blocked(self.apply(token))
-        self.unstarted(evidence)
+        self.blocked(self.apply(token), stage='SCOPE')
+        self.unstarted(evidence, approved=True)
+        if self.reopen().recoverable():
+            c = self.reopen()
+            clock = c.memory.inspect()['tasks'][key(c.task_id)]['execution_clock']
+            self.assertEqual(clock['waiting']['decision'], token.removeprefix('personal-run:'))
+            self.assertEqual(clock['waiting']['choice'], dict(operation='run', seconds=1800, github_ci=False))
 
     def test_one_short_after_legacy_next(self):
         """One free record cannot pay for an original judgment and its packet."""
@@ -136,6 +151,21 @@ class FirstRunArchiveTests(unittest.TestCase):
     def test_full_after_recoverable_next(self):
         """An exact-fit handoff retains the child and stale consent still fails first."""
         self.shortage(62, recoverable=True, family='codex')
+        # A new continuation also proposes execution. Its refusal must keep the
+        # prior grant and park only the exact pending continuation decision.
+        evidence = snapshot(self.archive)
+        grant = self.reopen().personal.grant
+        terms = ('--seconds', '1700', '--no-github-ci')
+        proposal, code = self.command('status', '--for-operation', 'resume', *terms)
+        self.assertEqual((code, proposal['status']), (0, 'CONTINUATION_PROPOSED'), proposal)
+        token = proposal['approval']
+        self.blocked(self.command('resume', '--reviewed', token, *terms, '--authorize-execution'))
+        self.unstarted(evidence, approved=True)
+        c = self.reopen()
+        self.assertEqual(c.personal.grant, grant)
+        clock = c.memory.inspect()['tasks'][key(c.task_id)]['execution_clock']
+        self.assertEqual(clock['waiting']['decision'], token.removeprefix('pc2.'))
+        self.assertEqual(clock['waiting']['choice'], dict(seconds=1700, github_ci=False))
 
     def test_new_observation_after_preview(self):
         """A later selected observation needs its own copy even for unchanged work."""
@@ -172,9 +202,17 @@ class FirstRunArchiveTests(unittest.TestCase):
         self.assertTrue(state['local_owner'])
         self.assertEqual(state['state']['assignment_sequence'], 1)
         self.assertFalse(self.pointer.exists())
-        return row
+        assignment = state['tasks'][key(c.task_id)]['assignments'][row['assignment']['assignment_id']]
+        self.assertEqual((assignment['status'], assignment['worker'], assignment['result']),
+            ('accepted', 'worker:' + row['request']['id'], c.workers.result(row)))
+        guard = state['state']['progress_guard']['requirements'][row['requirement']]
+        self.assertIsNone(guard['active'])
+        self.assertEqual(guard['last']['context'], row['guard_context'])
+        self.assertIn(row['observation']['receipt'], guard['last']['observation']['evidence'])
+        return row, assignment, guard
 
-    def completed(self, response, original):
+    def completed(self, response, settlement):
+        original, _, _ = settlement
         result, code = response
         self.assertEqual((code, result['status']), (0, 'LOCAL_DRAFT_CODE_REVIEWED'), result)
         c = self.reopen()
@@ -209,7 +247,7 @@ class FirstRunArchiveTests(unittest.TestCase):
         with patch.object(owner, name, interrupt):
             self.blocked(self.apply(token), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
         self.assertEqual(len(stopped), 1)
-        original = self.accounted()
+        settlement = self.accounted()
         first, = self.archive.glob('preparation-*.json')
         self.assertEqual(len(list(self.archive.glob('packet-*.json'))), int(packet))
         saved = {p: (p.read_bytes(), p.stat().st_ino) for p in self.archive.glob('*.json')}
@@ -217,11 +255,23 @@ class FirstRunArchiveTests(unittest.TestCase):
         if not packet:
             first.write_bytes(b'{}')
             self.blocked(self.resume(), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
-            self.assertEqual(self.accounted(), original)
+            self.assertEqual(self.accounted(), settlement)
             self.assertEqual(first.read_bytes(), b'{}')
             self.assertFalse(list(self.archive.glob('packet-*.json')))
             first.write_bytes(saved[first][0])
-        self.completed(self.resume(), original)
+            # A matching hash and Worker ID alone cannot authenticate a judgment.
+            held = first.rename(f.base / first.name)
+            changed = json.loads(held.read_bytes())
+            changed['review']['evidence']['reference'] = 'personal-track:' + '0' * 64
+            other = self.archive / ('preparation-' + digest(changed) + '.json')
+            atomic(other, encode(changed, tickets.MAX_ARTIFACT), replace=False)
+            before = snapshot(self.archive)
+            self.blocked(self.resume(), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+            self.assertEqual(self.accounted(), settlement)
+            self.assertEqual(snapshot(self.archive), before)
+            other.rename(f.base / other.name)
+            held.rename(first)
+        self.completed(self.resume(), settlement)
         self.assertEqual({p: (p.read_bytes(), p.stat().st_ino) for p in saved}, saved)
 
     def test_interruption_before_packet(self):
@@ -245,18 +295,18 @@ class FirstRunArchiveTests(unittest.TestCase):
             return dispatch(request, **kwargs)
 
         with patch.object(f.runtime, 'dispatch', side_effect=lose_capacity):
-            self.blocked(self.apply(token))
-        original = self.accounted()
+            self.blocked(self.apply(token), stage='FEATURE')
+        settlement = self.accounted()
         self.assertEqual(len(list(self.archive.glob('*.json'))), 63)
         self.assertFalse(list(self.archive.glob('preparation-*.json')) or list(self.archive.glob('packet-*.json')))
         before = snapshot(self.archive)
         f.now += 3
         self.blocked(self.resume())
-        self.assertEqual(self.accounted(), original)
+        self.assertEqual(self.accounted(), settlement)
         self.assertEqual(snapshot(self.archive), before)
         # Reproduce the original fit in this disposable fixture.
         extra.rename(held)
-        self.completed(self.resume(), original)
+        self.completed(self.resume(), settlement)
 
     def test_stopped_judgment_at_full_archive(self):
         """Settle an actual stopped request exactly once even without room to prepare."""
@@ -270,10 +320,10 @@ class FirstRunArchiveTests(unittest.TestCase):
         before = snapshot(self.archive)
         f.now += 1
         self.blocked(self.resume())
-        original = self.accounted()
-        self.assertEqual(original['request'], stopped['request'])
+        settlement = self.accounted()
+        self.assertEqual(settlement[0]['request'], stopped['request'])
         self.blocked(self.resume())
-        self.assertEqual(self.accounted(), original)
+        self.assertEqual(self.accounted(), settlement)
         self.assertEqual(snapshot(self.archive), before)
 
     def test_composed_run_rechecks_after_scope_construction(self):

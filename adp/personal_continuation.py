@@ -423,6 +423,9 @@ def _clock_apply(c, *, reviewed, seconds=None, github_ci=None, _lease=None):
     choice = {"seconds": grant["expires_at"] - grant["issued_at"], "github_ci": grant["ci"]}
     bound = _revalidate(c, reviewed[4:], choice)
     try:
+        # A new grant also proposes an ordinary resume. Check its fresh Scope
+        # before entering the joint grant and waiting-decision transaction.
+        c.preview_scope()
         attempt_remaining(bound)
         with c.memory.transaction():
             head, state, tasks = c.memory._start()
