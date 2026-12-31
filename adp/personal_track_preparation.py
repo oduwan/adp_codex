@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .config import Config
 from .discovery import DependencyPlanner, inference_resolved, review_subject
-from .discovery_github import API, SKIPPED_DISCUSSION, decision_route
+from .discovery_github import API, SKIPPED_DISCUSSION, decision_route, inferred
 from .discovery_schema import contract_digest, digest, key as identity_key, typed, validate_snapshot, work_contract
 from .discovery_types import (Candidate, Coverage, Identity, ReadinessReview, Relation, Snapshot,
     Status, Target, Text, Track)
@@ -234,10 +234,17 @@ def _minimum_snapshot(original, bundle, selection):
     base = f"/repos/{original.repository.name}/issues/{issue.number}"
     decisions = contract["decisions"]
     coverage = tuple(_minimum_coverage(issue, base, decisions, bundle))
-    # A decision can have aliases. Count each distinct required payload once.
-    sources = {}
-    for reference, author, body in sorted(decisions, key=lambda row: len(row[0])):
-        sources.setdefault((author, body), reference)
+    # Only a local comment can resolve through an ID alias. Every other
+    # governing reference requires its own Text, even with identical prose.
+    texts = [row for row in decisions if not row[0].startswith(issue.url + "#issuecomment-")]
+    counted = {(author, body) for _, author, body in texts}
+    for ref, author, body in sorted(decisions, key=lambda row: len(row[0])):
+        if (author, body) not in counted:
+            texts.append((ref, author, body))
+            counted.add((author, body))
+    comments = tuple(Text("?", body, author, "?", ref) for ref, author, body in texts)
+    comment_edges = (edge for c in comments if "#issuecomment-" in c.source
+        for edge in inferred(c.body, original.repository.name, c.source))
     blockers = (Relation("BLOCKED_BY", Target(*target), "NATIVE", API + base + "/dependencies/blocked_by")
         for target in contract["prerequisites"])
     body_edges = (r for r in issue.relations if r.confidence == "INFERRED" and r.source.startswith(API + base + ":body:"))
@@ -245,8 +252,7 @@ def _minimum_snapshot(original, bundle, selection):
         labels=tuple(sorted(labels)), assignees=tuple(contract["assignees"]),
         milestone=(selection and selection.milestone) or 1, milestone_observed=True,
         labels_observed=True, assignees_observed=True,
-        comments=tuple(Text("?", body, author, "?", ref) for (author, body), ref in sources.items()),
-        relations=(*blockers, *body_edges))
+        comments=comments, relations=(*blockers, *body_edges, *comment_edges))
     return Snapshot(original.repository, (issue,), (), coverage, 0)
 
 

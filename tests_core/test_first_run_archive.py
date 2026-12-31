@@ -395,19 +395,23 @@ class FirstRunArchiveTests(unittest.TestCase):
         seed, _ = discover([issue(1), issue(2)], task=1)
         url = 'https://github.com/alpha/product/issues/'
         rows = [issue(1, body='Architecture: ' + url + '2'),
-            issue(2, body=url + '1#issuecomment-77 ' + url + '2#issuecomment-99')]
+            issue(2, body=url + '1#issuecomment-77 ' + url + '2#issuecomment-99 ' + url + '2#issuecomment-98')]
         route = '/repos/alpha/product/issues/'
         reads = {route + '1/dependencies/blocked_by?per_page=100&page=1': Response(200, [rows[1]])}
-        for number, comment in ((1, 77), (2, 99)):
+        # Two external decisions with identical text require two sources
+        # and two separately sourced relations in the selected Issue.
+        for number, identifiers in ((1, [77]), (2, [98, 99])):
             reads[route + str(number) + '/comments?per_page=100&page=1'] = Response(200, [
-                dict(id=comment, body='Decision ' + str(comment), user=dict(id=9), updated_at='then')])
+                dict(id=i, body='See #3' if number == 2 else 'Local decision', user=dict(id=9), updated_at='then')
+                for i in identifiers])
         current, _ = discover(rows, task=1, changed=reads)
         selected, other = current.issues
         self.assertTrue(complete_snapshot(current, (selected.identity,)))
-        self.assertEqual(len(selected.comments), 3)
+        self.assertEqual(len(selected.comments), 4)
+        self.assertEqual(len(selected.relations), 3)
         original = OriginalTicket(current.repository, selected, current.observed_at)
         projected = preparation._minimum_snapshot(original, dict(snapshot=data(seed), contract_policy={}), None)
-        self.assertEqual(projected.issues[0].relations, selected.relations)
+        self.assertCountEqual(projected.issues[0].relations, selected.relations)
         self.assertEqual({c.source for c in projected.issues[0].comments}, {c.source for c in selected.comments})
         # Other inventory can disappear. All selected decision and native
         # dependency routes in this fixture have fixed names and sources.
