@@ -470,9 +470,15 @@ class FirstRunArchiveTests(unittest.TestCase):
             with self.subTest(chain=chain):
                 reads = observe(2, [(77, '77'), (78, '78')])
                 body = local + '77 ' + local + '78'
+                rows = next(iter(reads.values())).body
                 if chain:
                     body = local + '77'
-                    next(iter(reads.values())).body[0]['body'] = local + '78'
+                    rows[0]['body'] = local + '78'
+                else:
+                    # Enough inferred edges to make the paired alias
+                    # cheaper than retaining the canonical direct source.
+                    for row in rows:
+                        row['body'] = 'See #3 #4 #5 #6'
                 material, _ = discover([issue(2, body=body)], task=2, changed=reads)
                 selected, = material.issues
                 self.assertTrue(complete_snapshot(material, (selected.identity,)))
@@ -480,7 +486,10 @@ class FirstRunArchiveTests(unittest.TestCase):
                 original = OriginalTicket(material.repository, selected, material.observed_at)
                 projected = preparation._minimum_snapshot(original, dict(snapshot=data(material), contract_policy={}), None)
                 self.assertGreaterEqual(sum(':decision-comment:' in c.name for c in projected.coverage), 4)
-                self.assertTrue(any(c.source.startswith('https://github.com/') for c in projected.issues[0].comments))
+                if not chain:
+                    paired, = projected.issues[0].comments
+                    self.assertTrue(paired.source.startswith('https://github.com/'))
+                    self.assertTrue(paired.source.endswith(('#issuecomment-77', '#issuecomment-78')))
                 self.assertLessEqual(width(projected), width(material))
 
         f = self.enroll(10, local_comments=True)
