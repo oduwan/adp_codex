@@ -349,7 +349,11 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         apply = ('--next-issue', '2', '--path', 'product', '--feature-branch', 'work/issue-2',
             *terms, '--reviewed', setup['approval'], '--setup-approved', setup['setup_approval'],
             '--authorize-memory-write')
-        with patch.object(PersonalTrack, 'current', side_effect=AssertionError('No attached replanning')):
+        # A full archive after RUN must not turn reconnect into another pending freeze.
+        from test_ticket_capacity import fill_archive
+        fill_archive(f.c.track, 64)
+        with patch.object(PersonalTrack, 'current', side_effect=AssertionError('No attached replanning')), \
+                patch.object(type(owner.track.archive), 'require_freezable', side_effect=AssertionError('No pending ticket')):
             disputed = encode({**saved, 'completions': []}, LIMIT)
             atomic(admission, disputed)
             denied, code = self.command('next', *apply)

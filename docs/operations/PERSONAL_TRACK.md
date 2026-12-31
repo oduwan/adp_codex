@@ -294,6 +294,17 @@ also has to match the local policy observation the writer will consume,
 including the index digest. Fully attached readback uses the original
 admission without inspecting the current checkout for policy.
 
+For a pending successor, NEXT checks ticket archive capacity before
+offering the transfer and again before releasing the parent. The first
+witness and its content copy must fit together within 64 records and
+16 MiB. Only missing records need space. A busy archive or insufficient
+capacity blocks transfer. The read creates no lock file and reserves no
+space. The writer checks again under its exclusive lock. If capacity
+changes after release, keep the parent released and the original intent
+intact. Reconcile the archive before retrying manually. Never discard
+ticket evidence to make room. Reconnecting an attached child needs no
+new archive space.
+
 Remote reads, local path checks and release cannot be atomic. Each fact
 can change after its own last observation. The post-release base check or
 child setup can therefore detect a later conflict. Before release, preserve

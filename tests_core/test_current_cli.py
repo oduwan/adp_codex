@@ -305,13 +305,15 @@ class CurrentNextCLITests(TrackFixture):
         original = self.shared_evidence()
 
         def refused():
+            contents = snapshot(baseline.parent)
             calls = len(self.transport.calls), len(self.native_calls)
             self.assert_next_blocked(*self.cli('next-preview', required=False, seconds=60))
             self.assert_next_blocked(*self.cli('next', family='codex', **apply))
             self.assertEqual((len(self.transport.calls), len(self.native_calls)), calls)
             self.assertEqual((self.c.memory.inspect(), handoff.call_count, intent.read_bytes()), (before, 0, raw))
             self.assertEqual(self.shared_evidence(), original)
-            self.assertFalse(Path(plan['effects']['directory']).exists())
+            self.assertEqual(snapshot(baseline.parent), contents)
+            self.assertFalse(Path(plan['effects']['directory']).exists() or Path(plan['effects']['marker']).exists())
 
         with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as handoff:
             for name in ('observations', 'admissions', 'links'):
@@ -325,12 +327,18 @@ class CurrentNextCLITests(TrackFixture):
             refused()
             lock.rmdir()
             (self.base / 'saved-lock').rename(lock)
+            # A new identity needs two records even though each fits separately.
+            from test_ticket_capacity import fill_archive
+            extra = fill_archive(self.c.track, 63)
+            copy = baseline.parent / ('original-' + digest(witness) + '.json')
+            self.assertFalse(baseline.exists() or copy.exists())
+            refused()
+            extra.rename(self.base / 'extra-observation')
             wrong = {**witness, 'observed_at': seed.observed_at + 1}
             track.immutable(baseline, wrong)
             refused()
             self.assertEqual(baseline.read_bytes(), encode(wrong))
             baseline.write_bytes(encode(witness))
-            copy = baseline.parent / ('original-' + digest(witness) + '.json')
             self.assertFalse(copy.exists())
             result, code = self.cli('next', **apply)
             self.assertEqual((code, result['status'], handoff.call_count), (0, 'NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED', 1))
