@@ -9,7 +9,7 @@ import os
 import stat
 import time
 from dataclasses import replace
-from itertools import chain, islice
+from itertools import islice
 from pathlib import Path
 
 from .config import safe_path
@@ -21,6 +21,7 @@ from .execution_privacy import credential_shaped
 from .guard_types import Attestation, data
 from .policy import PolicyProvider
 from .policy_schema import product_path
+from .runtime_limits import causal_require
 from .schema import KEY, encode, integer, require, string
 from .storage import atomic, locked, mkdir_private, observing, setup_lock_info
 from .ticket_types import (ChangeKind, Clause, CodexPacket, OriginalScope, OriginalTicket,
@@ -29,6 +30,7 @@ from .ticket_types import (ChangeKind, Clause, CodexPacket, OriginalScope, Origi
 MAX_ARTIFACT = 1024 * 1024
 MAX_ARTIFACTS = 64
 MAX_ARCHIVE = 16 * 1024 * 1024
+MAX_REVIEW_SECONDS = 3600
 ORIGINAL = "ticket-original:"
 PACKET = "ticket-packet:"
 PREPARATION = "ticket-preparation:"
@@ -50,7 +52,7 @@ def _receipt(evidence, authority, purpose, subject, excluded=()):
 def _fresh(start, end, now):
     integer(start)
     integer(end)
-    return start <= now <= end and 0 < end - start <= 3600
+    return start <= now <= end and 0 < end - start <= MAX_REVIEW_SECONDS
 
 
 def _clauses(values):
@@ -95,11 +97,28 @@ def preparation_subject(original, scope, proposal, review, track) -> str:
         "review": data(replace(review, evidence=None)), "track": data(track)})
 
 
+def preparation_fields(scope, proposal, review, additions, track, subject):
+    """The wire envelope shared by admission sizing and exact preparation."""
+    return {"schema_version": 1, "original_reference": scope["original_reference"],
+        "scope": scope, "proposal": proposal, "review": review, "additions": additions,
+        "track": track, "subject": subject}
+
+
 def preparation_value(original, scope, proposal, review, additions, track):
-    return {"schema_version": 1, "original_reference": scope.original_reference,
-        "scope": data(scope), "proposal": data(proposal), "review": data(review),
-        "additions": [data(approval) for approval in additions], "track": data(track),
-        "subject": preparation_subject(original, scope, proposal, review, track)}
+    return preparation_fields(data(scope), data(proposal), data(review), [data(a) for a in additions],
+        data(track), preparation_subject(original, scope, proposal, review, track))
+
+
+def preparation_reference(value):
+    return PREPARATION + _hash(value)
+
+
+def prepared_packet(original, scope, proposal, candidate, source, subject, reference, material):
+    clauses, paths, checks, dependencies = material
+    return CodexPacket(candidate.identity, scope.original_reference, original.issue.revision,
+        candidate.issue.revision, candidate.repository, source.source_ref, source.revision,
+        proposal.policy_digest, subject, reference, scope.goal, clauses, paths, checks, dependencies,
+        proposal.parts, proposal.instructions, proposal.exit_conditions)
 
 
 class TicketArchive:
@@ -142,34 +161,45 @@ class TicketArchive:
         finally:
             os.close(fd)
 
-    def _put(self, prefix, value):
-        raw = encode(value, MAX_ARTIFACT)
-        fingerprint = _hash(value)
-        path = self.directory / (prefix + fingerprint + ".json")
-        self._preflight({path: raw})
-        if path.exists():
-            require(self._read(path) == raw, "Immutable ticket evidence differs")
-        else:
-            atomic(path, raw, replace=False)
-        return fingerprint
+    @staticmethod
+    def _capacity(count, size):
+        causal_require(count <= MAX_ARTIFACTS, "Ticket evidence file capacity exhausted",
+            reason="TICKET_FILE_CAPACITY_EXHAUSTED", phase="ADMISSION", invariant="RESOURCE_BINDING")
+        causal_require(size <= MAX_ARCHIVE, "Ticket evidence byte capacity exhausted",
+            reason="TICKET_BYTE_CAPACITY_EXHAUSTED", phase="ADMISSION", invariant="RESOURCE_BINDING")
+
+    def _paths(self):
+        with os.scandir(self.directory) as entries:
+            files = (self.directory / entry.name for entry in entries if entry.name != "lock")
+            return tuple(islice(files, MAX_ARTIFACTS + 1))
 
     def _preflight(self, additions):
         """Bound the scan even for an overfull archive. Charge only missing records."""
-        with os.scandir(self.directory) as entries:
-            files = (self.directory / entry.name for entry in entries if entry.name != "lock")
-            existing = tuple(islice(files, MAX_ARTIFACTS + 1))
-        missing = [raw for path, raw in additions.items() if not path.exists()]
-        require(len(existing) + len(missing) <= MAX_ARTIFACTS, "Ticket evidence file capacity exhausted")
-        size = 0
-        for raw in chain(missing, map(self._read, existing)):
+        existing = self._paths()
+        missing = {path: raw for path, raw in additions.items() if path not in existing}
+        count = len(existing) + len(missing)
+        size = sum(map(len, missing.values()))
+        self._capacity(count, size)
+        for path in existing:
+            raw = self._read(path)
+            if path in additions:
+                require(raw == additions[path], "Immutable ticket evidence differs")
             size += len(raw)
-            require(size <= MAX_ARCHIVE, "Ticket evidence byte capacity exhausted")
+            self._capacity(count, size)
+        return missing, count, size
+
+    @staticmethod
+    def _put(missing):
+        """Only after preflighting all destinations under the same exclusive lock."""
+        for path, raw in missing.items():
+            atomic(path, raw, replace=False)
 
     def require_freezable(self, snapshot, identity: Identity, *, first_witness=False):
         """Observe the complete freeze without creating a lock or reserving capacity."""
         with observing(self.directory) as available:
             require(available, "Ticket evidence archive is busy")
-            return self._freeze_inputs(snapshot, identity, first_witness=first_witness)
+            _, additions = self._freeze_inputs(snapshot, identity, first_witness=first_witness)
+            self._preflight(additions)
 
     def _freeze_inputs(self, snapshot, identity: Identity, *, first_witness):
         self._directory()
@@ -179,9 +209,14 @@ class TicketArchive:
         matches = tuple(i for i in snapshot.issues if i.identity == identity)
         require(len(matches) == 1, "Original ticket must be uniquely observed")
         original = OriginalTicket(snapshot.repository, matches[0], snapshot.observed_at)
+        return self.original_reference(original), self._witnesses(original, first_witness=first_witness)
+
+    def _witnesses(self, original, *, first_witness=False):
+        identity = original.issue.identity
         value = data(original)
         baseline = self.directory / ("baseline-" + key(identity) + ".json")
-        if baseline.exists():
+        present = baseline.exists()
+        if present:
             saved = json_value(self._read(baseline), MAX_ARTIFACT)
             require(saved["issue"]["identity"] == value["issue"]["identity"]
                     and saved["repository"]["id"] == value["repository"]["id"], "Witness identity changed")
@@ -192,20 +227,42 @@ class TicketArchive:
                         "Retain the original admitted ticket witness")
         raw = encode(value, MAX_ARTIFACT)
         content = self.directory / ("original-" + _hash(value) + ".json")
-        if content.exists():
-            require(self._read(content) == raw, "Immutable ticket evidence differs")
-        self._preflight({baseline: raw, content: raw})
-        return value, raw, baseline, content
+        # A previous baseline is an identity index, never a new version's destination.
+        return {content: raw} if present else {baseline: raw, content: raw}
 
     def freeze(self, snapshot, identity: Identity, *, first_witness=False) -> str:
         with locked(self.directory):
-            value, raw, baseline, _ = self._freeze_inputs(snapshot, identity, first_witness=first_witness)
-            if not baseline.exists():
-                # Immutable identity index, not a mutable task/run journal.
-                # Bind the first version even if its content-copy write stops.
-                atomic(baseline, raw, replace=False)
-            fingerprint = self._put("original-", value)
-        return ORIGINAL + fingerprint
+            reference, additions = self._freeze_inputs(snapshot, identity, first_witness=first_witness)
+            missing, _, _ = self._preflight(additions)
+            self._put(missing)
+        return reference
+
+    @staticmethod
+    def smallest(options, fields):
+        """Compare only the varying wire fields, before taking the archive lock."""
+        return min(options, key=lambda option: len(encode(fields(option), MAX_ARCHIVE)))
+
+    def admit_scope(self, originals, outputs, *, write=False):
+        """A fresh request's attestation and its dependent packet cannot preexist."""
+        minimum = sum(len(encode(fields, MAX_ARTIFACT)) for fields in outputs)
+
+        def check():
+            self._directory()
+            setup_lock_info(self.directory)
+            additions = {}
+            for original in originals:
+                additions.update(self._witnesses(original))
+            missing, count, size = self._preflight(additions)
+            self._capacity(count + len(outputs), size + minimum)
+            return missing
+
+        with observing(self.directory) as available:
+            require(available, "Ticket evidence archive is busy")
+            if not write:
+                check()
+                return
+        with locked(self.directory):
+            self._put(check())
 
     def original(self, reference: str) -> OriginalTicket:
         require(type(reference) is str and reference.startswith(ORIGINAL)
@@ -223,9 +280,13 @@ class TicketArchive:
                 and baseline["repository"]["id"] == value["repository"]["id"], "Original identity baseline differs")
         return original
 
+    @staticmethod
+    def original_reference(original):
+        return ORIGINAL + _hash(data(original))
+
     def reference(self, original):
         """An exact immutable version, distinct from the first identity witness."""
-        reference = ORIGINAL + _hash(data(original))
+        reference = self.original_reference(original)
         require(self.original(reference) == original, "Exact task-version witness is unavailable")
         return reference
 
@@ -241,8 +302,24 @@ class TicketArchive:
         return reference
 
     def save_packet(self, packet: CodexPacket) -> str:
+        return PACKET + self._save("packet-", data(packet))
+
+    def save_prepared(self, value, packet: CodexPacket) -> str:
+        self._require_preparation(value)
+        return PACKET + self._save("packet-", data(packet), preparation=value)
+
+    def _save(self, prefix, value, *, preparation=None):
+        additions = {}
+        if preparation is not None:
+            identity = _hash(preparation)
+            require(value["preparation_reference"] == PREPARATION + identity, "Packet and preparation identities differ")
+            additions[self.directory / ("preparation-" + identity + ".json")] = encode(preparation, MAX_ARTIFACT)
+        fingerprint = _hash(value)
+        additions[self.directory / (prefix + fingerprint + ".json")] = encode(value, MAX_ARTIFACT)
         with locked(self.directory):
-            return PACKET + self._put("packet-", data(packet))
+            missing, _, _ = self._preflight(additions)
+            self._put(missing)
+        return fingerprint
 
     def packet(self, reference):
         """Read an immutable packet; consumers must authenticate its preparation."""
@@ -257,8 +334,25 @@ class TicketArchive:
 
     def save_preparation(self, original, scope, proposal, review, additions, track):
         value = preparation_value(original, scope, proposal, review, additions, track)
-        with locked(self.directory):
-            return PREPARATION + self._put("preparation-", value)
+        self._require_preparation(value)
+        return PREPARATION + self._save("preparation-", value)
+
+    def preparation_for(self, reviewer):
+        """Locate an interrupted write by the original request, never by recency."""
+        found = None
+        with observing(self.directory) as available:
+            require(available, "Ticket evidence archive is busy")
+            paths = self._paths()
+            self._capacity(len(paths), 0)
+            for path in paths:
+                if path.name.startswith("preparation-") and path.suffix == ".json":
+                    reference = PREPARATION + path.stem.removeprefix("preparation-")
+                    value = self.preparation(reference)
+                    review = typed(PreparationReview, value["review"])
+                    if review.evidence is not None and review.evidence.reviewer == reviewer:
+                        require(found is None, "Ambiguous interrupted preparation")
+                        found = reference, value
+        return found
 
     def preparation(self, reference):
         require(type(reference) is str and reference.startswith(PREPARATION)
@@ -266,10 +360,17 @@ class TicketArchive:
         fingerprint = reference[len(PREPARATION):]
         value = json_value(self._read(self.directory / ("preparation-" + fingerprint + ".json")), MAX_ARTIFACT)
         require(_hash(value) == fingerprint, "Preparation evidence hash mismatch")
-        require(type(value) is dict and set(value) == {"schema_version", "original_reference", "scope", "proposal",
-                "review", "additions", "track", "subject"} and value["schema_version"] == 1,
-                "Invalid private preparation schema")
+        self._require_preparation(value)
         return value
+
+    @staticmethod
+    def _require_preparation(value):
+        require(type(value) is dict and set(value) == {"schema_version", "original_reference", "scope", "proposal",
+                "review", "additions", "track", "subject"}
+                and type(value["schema_version"]) is int and value["schema_version"] == 1
+                and type(value["additions"]) is list and len(value["additions"]) <= 16,
+                "Invalid private preparation schema")
+        typed(tuple[ScopeAdditionApproval, ...], value["additions"])
 
 
 def validate_proposal(original, scope, proposal):
@@ -473,14 +574,11 @@ class TicketPreparer:
             return PreparationResult(Status.BLOCKED_OPERATOR, ("READY assessment does not preserve the approved original acceptance",))
         require(candidate.identity in track.order and not track.cycles, "Ready task is not in a complete dependency DAG")
         exact(source.revision, False)
-        preparation_reference = PREPARATION + _hash(preparation_value(original, scope, proposal, review, additions, track))
-        packet = CodexPacket(candidate.identity, scope.original_reference, original.issue.revision,
-            candidate.issue.revision, candidate.repository, source.source_ref, source.revision,
-            inspection.digest, subject, preparation_reference, scope.goal, clauses, paths, checks, dependencies,
-            proposal.parts, proposal.instructions, proposal.exit_conditions)
+        value = preparation_value(original, scope, proposal, review, additions, track)
+        packet = prepared_packet(original, scope, proposal, candidate, source, subject, preparation_reference(value),
+            (clauses, paths, checks, dependencies))
         require(not credential_shaped(data(packet)), "Sensitive preparation output refused; retain original privately")
-        self.archive.save_preparation(original, scope, proposal, review, additions, track)
-        reference = self.archive.save_packet(packet)
+        reference = self.archive.save_prepared(value, packet)
         return PreparationResult(Status.READY, ("Prepared scope only; execution and dependent integration remain blocked",), packet, reference)
 
     def submit_ticket_changes(self, *args, **kwargs):

@@ -27,7 +27,7 @@ from test_worker_context import context
 
 
 class AdmissionFixture(TrackFixture):
-    def selected_ready(self, *, prospective=False):
+    def register_prerequisite(self, *, prospective=False):
         # Native Issue 1 is closed AND independently assessed completed. Closure
         # alone is deliberately insufficient. Issue 2 is the selected original.
         for row in self.transport.api.responses[self.prefix + '/issues?state=all&sort=created&direction=asc&per_page=100&page=1'].body:
@@ -66,6 +66,10 @@ class AdmissionFixture(TrackFixture):
             prospective_results(self)
         self.c.initialize_run()
         if prospective: self.c.open_task_clock()
+        return dependencies
+
+    def selected_ready(self, *, prospective=False):
+        dependencies = self.register_prerequisite(prospective=prospective)
         full = dict(self.c.context('original'), prompt_version=8)
         worker = self.c.workers.execute('original', full, self.a)
         row = self.c.record()
@@ -78,6 +82,30 @@ class AdmissionFixture(TrackFixture):
 
 
 class SelectedAdmissionTests(AdmissionFixture):
+    def test_direct_prerequisite_witnesses_must_fit_before_scope(self):
+        """An unarchived direct Issue needs both its baseline and its exact original."""
+        from test_config import snapshot
+        from test_ticket_capacity import fill_archive
+        dependency, = self.register_prerequisite()
+        self.assertNotIn(dependency, self.track.originals)
+        extra = fill_archive(self.track, 61)
+        folder = self.track.archive.directory
+        before = snapshot(folder)
+        with self.assertRaisesRegex(ADPError, 'file capacity exhausted'):
+            self.c.preview_scope()
+        context = self.c.scope_context()
+        with self.assertRaisesRegex(ADPError, 'file capacity exhausted'):
+            self.c.workers.execute('original', context, self.a)
+        self.assertEqual(snapshot(folder), before)
+        self.assertEqual((self.c.workers.records(), self.requests), ([], []))
+        self.assertEqual(self.c.memory.inspect()['state']['assignment_sequence'], 0)
+        extra.rename(self.base / 'extra')
+        self.c.preview_scope()
+        worker = self.c.workers.execute('original', context, self.a)
+        self.assertEqual(worker['phase'], 'ACCOUNTED')
+        self.assertEqual(len(list(folder.glob('*.json'))), 62)
+        self.assertEqual(self.track.archive.original(self.track.archive.frozen_reference(dependency)).issue.identity, dependency)
+
     def test_actual_ready_and_scope_judgment_reach_every_downstream_role(self):
         packet = self.selected_ready()
         self.c.prepare_feature()

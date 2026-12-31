@@ -1246,6 +1246,15 @@ class PersonalWorkers:
             if row is not None and row["phase"] == "SETTLED":
                 self.successor_ready(row, workspace)
                 predecessor, row = row, None
+
+            def admit_original():
+                if purpose == "original" and self.c.track is not None:
+                    from .personal_track_preparation import admit_scope
+                    admit_scope(self.c.track, context["track_preparation"],
+                        expires_at=self.c.personal.plan["window"]["expires_at"], write=True)
+                    self.c.live()
+
+            retained_prepared = row is not None and row["phase"] == "PREPARED"
             if row is not None:
                 if purpose == "code" and row["phase"] == "RETIRED":
                     raise PersonalBlocked("CODE_REPLAN_REQUIRED",
@@ -1266,6 +1275,8 @@ class PersonalWorkers:
                     return row
                 if row["phase"] == "STOPPED":
                     return self.finish(row)
+                if row["phase"] == "SEED":
+                    admit_original()
             else:
                 require(protocol(context) == 2, "New personal work requires the prospective development contract")
                 if self.c.recoverable() and purpose in ("code", "product"):
@@ -1295,7 +1306,11 @@ class PersonalWorkers:
                     requirement = self.c.requirement(purpose, _admit=purpose in ("original", "candidate", "develop"))
                 if recoverable:
                     self.c.allowed(requirement)  # Exhaustion cannot leave a fourth unadmitted Worker seed.
+                admit_original()
                 now = self.c.clock()
+                if not recoverable and purpose == "original" and self.c.track is not None:
+                    seconds = min(seconds, self.c.execution_window()["expires_at"] - now)
+                    require(seconds > 0, "The original containment deadline expired")
                 if not recoverable and deadline is not None:
                     seconds = min(seconds, deadline - now)
                     require(seconds > 0, "The original containment deadline expired")
@@ -1390,6 +1405,8 @@ class PersonalWorkers:
             if actual.status == RuntimeStatus.NOT_STARTED:
                 require(protocol(row["context"]) == 2, "Legacy work is observation-only; never dispatch under changed instructions")
                 require(row["phase"] == "PREPARED", "Submitted worker evidence is missing; do not redispatch")
+                if retained_prepared:
+                    admit_original()
                 require(("attempt" in row or self.c.clock() < request.deadline) and value(workspace, "rev-parse", "HEAD") == request.revision
                         and source_seal(workspace) == row["source"] and admin_seal(workspace) == row["admin"],
                         "Source or containment changed before worker dispatch")

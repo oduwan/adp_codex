@@ -305,6 +305,64 @@ intact. Reconcile the archive before retrying manually. Never discard
 ticket evidence to make room. Reconnecting an attached child needs no
 new archive space.
 
+The child's first RUN needs separate consent. NEXT can use the last
+record without reserving any space for RUN. A fresh Scope preview checks
+the known selected observation and missing direct prerequisites locally.
+The archive sums canonical bytes for the missing originals and a lower
+bound for both new records. The packet has fixed size for the admitted
+work. The preparation uses the same envelope as the writer, including
+the proposal, selected task, review fields, empty additions and all
+fixed-width request and digest references. Size markers confer no approval.
+The estimate includes governing Issue content, native blocker sources,
+recurring discovery records and the decision reads required by the
+current contract. It includes the diagnostic when discussion is skipped.
+
+Repeated links to the same decision count once. Distinct governing URLs
+still need evidence in both the snapshot and candidate, even with identical
+authors and text. A local link can resolve by comment ID or source suffix.
+One stored comment has one ID and one source, so it can resolve at most
+two distinct local numbers. Native discovery follows the links it reads
+before resolving aliases. The final native source needs a URL. If its body
+links to a further decision, following that link or displacing the source
+requires another read. If a replacement can change which discussion,
+document or inferred relation survives, admission prices the least material
+those possibilities require. This comparison uses only local task facts.
+It does not change the work contract or request additional observations.
+
+Readiness and preparation both record the plan expiry. A fixed window
+supplies its actual expiry. For a prospective grant the approved duration
+is a lower bound because issuance is nonnegative. Apply uses the admitted
+window even after a change of grant. The observation time can change.
+The one-hour freshness rule places it no earlier than expiry minus 3,600
+seconds, floored at zero, in the snapshot and both reviews.
+Later observations, metadata,
+discussion, diagnostics and other inventory can add bytes.
+Equality at the lower bound allows dispatch but cannot
+guarantee a successful write.
+
+Apply repeats the check with the actual Scope inputs before creating
+a Worker request. A later observation time can require another original
+even when the Issue text is unchanged.
+The same check applies to a physical successor. A stopped or accounted
+judgment keeps its existing settlement path.
+
+On `TICKET_FILE_CAPACITY_EXHAUSTED` or `TICKET_BYTE_CAPACITY_EXHAUSTED`
+(exit 4), keep the child and its evidence. Check the original task's
+status and remaining consent before any retry. An approved attempt can
+have consumed preparation time even when it launched no Worker. A later
+shortage can leave an accounted Scope Reviewer. Once both outputs are
+known, the archive checks both immutable destinations and their combined
+missing bytes and records under one writer lock before writing either.
+The two writes can still be interrupted. On an authorized resume the
+accounted request identifies the original preparation. The coordinator
+authenticates its reviewed material, reuses exact bytes, completes a
+missing packet and only then records `prepared-track.json`. Both normal
+readback and recovery require the canonical preparation with integer
+version 1 and an empty additions list. A matching filename and Reviewer
+alone cannot authenticate a preparation. Conflicting evidence requires
+operator reconciliation. Preserve the archive and original accounting
+throughout.
+
 Remote reads, local path checks and release cannot be atomic. Each fact
 can change after its own last observation. The post-release base check or
 child setup can therefore detect a later conflict. Before release, preserve

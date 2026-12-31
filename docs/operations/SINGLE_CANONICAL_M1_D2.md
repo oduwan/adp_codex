@@ -88,9 +88,9 @@ Discovery refuses load errors, an empty suite and repeated IDs. Compare the lane
 outputs byte for byte and investigate any difference at the loader or test
 source. Compare the agreed sorted IDs with the tracked inventory and review every
 addition and removal alongside the test diff. Replace the manifest with the
-reviewed output in the same issue PR. The list limit is 1,024 entries, the next
-doubling of the former 512-entry limit and enough for current discovery plus
-growth. Each ID still has its own 512-character limit.
+reviewed output in the same issue PR. The list limit is 1,037 entries to retain
+all 1,024 existing methods and the 13 first-RUN archive controls from #213.
+Each ID still has its own 512-character limit.
 
 From the clean committed candidate, run the workflow's full qualifier in each
 lane with fresh private evidence directories. CI reads the committed list and

@@ -189,3 +189,113 @@ class TicketCapacityTests(unittest.TestCase):
             self.assertEqual(transfer.call_count, 1)
             self.assertTrue(copy.is_file())
             self.assertEqual(len(list(archive.glob('*.json'))), 64)
+            # The fully attached child can be read back, but its first RUN cannot fit.
+            from adp.personal_storage import load_state
+            f.personal = load_state(trial.child)
+            initial = f.personal.memory().inspect()
+            proposal, code = trial.command('preview', '--for-operation', 'run')
+            self.assertEqual((code, proposal['blockers'][0]['code']), (4, 'TICKET_FILE_CAPACITY_EXHAUSTED'), proposal)
+            self.assertIsNone(proposal.get('approval'))
+            self.assertEqual(f.personal.memory().inspect(), initial)
+            self.assertEqual(len(f.requests), before[2])
+
+    def test_exact_preparation_pair_checks_only_missing_members(self):
+        """One short, conflicting packet, one missing member and full reuse use the same writer."""
+        with tempfile.TemporaryDirectory() as root:
+            project = Project(Path(root))
+            result = project.prepare()
+            archive = project.archive
+            folder = archive.directory
+            value = archive.preparation(result.packet.preparation_reference)
+            first, = folder.glob('preparation-*.json')
+            second, = folder.glob('packet-*.json')
+            expected = {p: p.read_bytes() for p in (first, second)}
+            # A matching packet reference cannot legitimize an untyped approval.
+            invalid = dict(value, additions=[{}])
+            linked = replace(result.packet, preparation_reference=tickets.PREPARATION + digest(invalid))
+            before = snapshot(folder)
+            with self.assertRaisesRegex(ADPError, 'Invalid closed discovery fields'):
+                archive.save_prepared(invalid, linked)
+            self.assertEqual(snapshot(folder), before)
+            for index in range(60):
+                archive.freeze(replace(project.snapshot, observed_at=1 + index), project.original.issue.identity)
+            self.assertEqual(len(list(folder.glob('*.json'))), 64)
+            for missing in ((first, second), (first,), (second,), ()):
+                with self.subTest(missing=len(missing), preparation=first in missing):
+                    for path in missing:
+                        path.rename(Path(root) / path.name)
+                    if missing:
+                        extra = archive.freeze(replace(project.snapshot, observed_at=61), project.original.issue.identity)
+                        before = snapshot(folder)
+                        with self.assertRaisesRegex(ADPError, 'file capacity exhausted'):
+                            archive.save_prepared(value, result.packet)
+                        self.assertEqual(snapshot(folder), before)
+                        (folder / ('original-' + extra.split(':')[1] + '.json')).rename(Path(root) / 'extra')
+                    if missing == (first,):
+                        second.write_bytes(b'{}')
+                        before = snapshot(folder)
+                        with self.assertRaisesRegex(ADPError, 'Immutable ticket evidence differs'):
+                            archive.save_prepared(value, result.packet)
+                        self.assertEqual(snapshot(folder), before)
+                        second.write_bytes(expected[second])
+                    before = snapshot(folder)
+                    with patch.object(archive, '_preflight', wraps=archive._preflight) as scans:
+                        self.assertEqual(archive.save_prepared(value, result.packet), result.packet_reference)
+                    scans.assert_called_once()
+                    self.assertEqual({p: p.read_bytes() for p in expected}, expected)
+                    self.assertEqual({k: v for k, v in snapshot(folder).items() if k in before}, before)
+                    self.assertEqual(len(list(folder.glob('*.json'))), 64)
+
+    def test_pair_exact_byte_cost(self):
+        """One excess byte prevents both writes even with file headroom."""
+        with tempfile.TemporaryDirectory() as root:
+            project = Project(Path(root))
+            result = project.prepare()
+            archive = project.archive
+            folder = archive.directory
+            value = archive.preparation(result.packet.preparation_reference)
+            pair = [*folder.glob('packet-*.json'), *folder.glob('preparation-*.json')]
+            self.assertEqual(len(pair), 2)
+            space = tickets.MAX_ARCHIVE - size(folder)
+            for path in pair:
+                path.rename(Path(root) / path.name)
+            extra, amount = fill_bytes(archive, project.snapshot, project.original.issue, space + 1)
+            before = snapshot(folder)
+            with self.assertRaisesRegex(ADPError, 'byte capacity exhausted'):
+                archive.save_prepared(value, result.packet)
+            self.assertEqual(snapshot(folder), before)
+            extra.rename(Path(root) / 'extra')
+            byte_record(archive, project.snapshot, project.original.issue, 1, amount - 1)
+            self.assertEqual(archive.save_prepared(value, result.packet), result.packet_reference)
+            self.assertEqual(size(folder), 16 * 1024 * 1024)
+            self.assertLess(len(list(folder.glob('*.json'))), 64)
+            full = snapshot(folder)
+            self.assertEqual(archive.save_prepared(value, result.packet), result.packet_reference)
+            self.assertEqual(snapshot(folder), full)
+
+
+def size(folder):
+    return sum(p.stat().st_size for p in folder.glob('*.json'))
+
+
+def byte_record(archive, seed, issue, at, amount):
+    """Fill with a real observation of the requested serialized size."""
+    from adp.discovery_types import Text
+    comments = tuple(Text(str(i), '', 'user', issue.updated_at, 'observation') for i in range(15))
+    ticket = OriginalTicket(seed.repository, replace(issue, comments=comments), at)
+    payload = amount - len(encode(data(ticket), tickets.MAX_ARTIFACT))
+    assert 0 < payload <= len(comments) * 65000
+    comments = tuple(replace(item, body='a' * min(65000, max(0, payload - i * 65000)))
+                     for i, item in enumerate(comments))
+    observed = replace(issue, comments=comments)
+    ref = archive.freeze(replace(seed, issues=(observed,), observed_at=at), issue.identity)
+    path = archive.directory / ('original-' + ref.split(':')[1] + '.json')
+    assert archive.original(ref).issue == observed and path.stat().st_size == amount
+    return path
+
+
+def fill_bytes(archive, seed, issue, amount):
+    part, remainder = divmod(amount, 20)
+    for index in range(2, 21):
+        byte_record(archive, seed, issue, index, part)
+    return byte_record(archive, seed, issue, 1, part + remainder), part + remainder

@@ -21,6 +21,7 @@ from .discovery_types import (Coverage, Identity, Issue, PullRequest, Relation,
     Repository, Snapshot, Target, Text)
 
 API = "https://api.github.com"
+SKIPPED_DISCUSSION = "Non-governing discussion is outside this decision"
 MAX_RESPONSE = 1024 * 1024
 HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+\Z")
 # Never combine or select among competing discovery controls, HTTP framing,
@@ -159,6 +160,71 @@ def _observed_issue_revision(path, item, expected_issue_id):
         return None
 
 
+def decision_route(reference):
+    """Native Issue or comment route for one governing reference."""
+    match = re.fullmatch(r'https://github\.com/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)(?:#issuecomment-([0-9]+))?', reference)
+    name, issue_number, comment_number = match.groups()
+    require(NAME.fullmatch(name), "Unsupported authoritative native repository route")
+    route = f"/repos/{name}/issues/{issue_number}"
+    return name, issue_number, comment_number, route
+
+
+def minimum_decision_texts(issue, decisions, *, terminal=None):
+    """Price only bindings that survive a different native representation."""
+    from .discovery_schema import local_comment_number
+    groups = {}
+    for ref, author, body in decisions:
+        sources, numbers = groups.setdefault((author, body), ([], []))
+        number = local_comment_number(issue, ref)
+        if number is None or ref == terminal:
+            sources.append(ref)
+        else:
+            numbers.append(number)
+    for (author, body), (sources, numbers) in groups.items():
+        # A Text has one source and one ID. Each exact URL can also
+        # match one local number by ID. Any further numbers need more
+        # Texts, even if a single Text matches both an ID and a #N suffix.
+        for ref in sources:
+            yield Text(numbers.pop() if numbers else "?", body, author, "?", ref)
+        while numbers:
+            identifier = numbers.pop()
+            suffix = "#" + numbers.pop() if numbers else "?"
+            yield Text(identifier, body, author, "?", suffix)
+
+
+def with_native_url(aliases):
+    """The last native binding survives, even if it is an additional Text."""
+    if any(c.source.startswith("https://") for c in aliases):
+        return aliases
+    target = next((c for c in aliases if c.source == "?"), aliases[0])
+    source = "https://github.com/?/?/issues/?"
+    if target.source != "?":
+        # Every ID is paired. A URL serving two numbers must carry a
+        # comment number, or another URL-bearing Text must be present.
+        source += "#issuecomment-" + target.source[1:]
+    return tuple(replace(c, source=source) if c is target else c for c in aliases)
+
+
+def native_decisions(issue, decisions):
+    """Native reads forced by the resolved contract, in discovery order.
+
+    An exact source is installed by _issue and its body was traversed.
+    An ID alias can bind different discussion text after replacement.
+    """
+    from .discovery_schema import decision_closure, governing_references, local_comment_number
+    values = {ref: body for ref, _, body in decisions}
+    local = {ref for ref in values if local_comment_number(issue, ref) is not None}
+    if not local:
+        return tuple(values), False, None, False
+    direct = governing_references(issue.body)
+    required = decision_closure(direct, lambda ref: "" if ref in local else values[ref])
+    terminal = required[-1] if len(direct) == len(required) else None
+    # Without a further native read the last direct source survives,
+    # so every link in its resolved body must already have been read.
+    further = bool(terminal and set(governing_references(values[terminal])).difference(required))
+    return required, True, terminal, further
+
+
 def _document_identity(item):
     target = _target(item)
     return {"id": target.issue_id, "url": item["url"].lower(), "number": target.number}
@@ -256,6 +322,14 @@ def inferred(body: str, repository: str, source: str) -> tuple[Relation, ...]:
         result.append(Relation(kind, Target(name, int(number)), "INFERRED", source + ":" + str(match.start())))
         require(len(result) <= 256, "Too many textual references")
     return tuple(result)
+
+
+def body_relations(body, repository, base, references):
+    """A declared Issue document suppresses an incidental RELATED link."""
+    documents = {tuple(re.fullmatch(r'https://github\.com/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)', ref).groups())
+        for ref in references if '#issuecomment-' not in ref}
+    return tuple(edge for edge in inferred(body, repository, API + base + ":body")
+        if edge.kind != "RELATED" or (edge.target.repository, str(edge.target.number)) not in documents)
 
 
 class GitHubDiscoveryAdapter:
@@ -664,7 +738,7 @@ class GitHubDiscoveryAdapter:
                 comments_raw = read(self._pages, base + "/comments", label + ":comments", page_causes=page_causes)
             else:
                 comments_raw = []
-                self._coverage(label + ":comments", base + "/comments", "NOTRUN", None, 0, "Non-governing discussion is outside this decision")
+                self._coverage(label + ":comments", base + "/comments", "NOTRUN", None, 0, SKIPPED_DISCUSSION)
             comments = tuple(sorted((Text(_id(c), c.get("body") or "", _author(c), c["updated_at"],
                 c.get("html_url") or f"{API}{base}/comments#{_id(c)}") for c in comments_raw), key=lambda c: c.id))
             body = row.get("body") or ""
@@ -677,10 +751,7 @@ class GitHubDiscoveryAdapter:
                     continue
                 seen.add(reference)
                 require(len(seen) <= 16, "Required governing reference closure exceeds bounds")
-                match = re.fullmatch(r'https://github\.com/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)(?:#issuecomment-([0-9]+))?', reference)
-                name, issue_number, comment_number = match.groups()
-                require(NAME.fullmatch(name), "Unsupported authoritative native repository route")
-                route = f"/repos/{name}/issues/{issue_number}"
+                name, issue_number, comment_number, route = decision_route(reference)
                 if comment_number is not None:
                     same_issue = name.lower() == repo.name.lower() and int(issue_number) == number
                     if same_issue and not comments_loaded:
@@ -743,10 +814,7 @@ class GitHubDiscoveryAdapter:
                 except (ADPError, KeyError, TypeError, ValueError):
                     self._coverage(label + ":invalid-timeline:" + str(event_index), base + "/timeline", "PARTIAL", None, 0,
                                    "Malformed timeline event/cross-reference; known issue retained")
-            document_targets = {tuple(re.fullmatch(r'https://github\.com/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)', ref).groups())
-                for ref in seen if '#issuecomment-' not in ref}
-            relations.extend(edge for edge in inferred(body, repo.name, API + base + ":body")
-                if edge.kind != "RELATED" or (edge.target.repository, str(edge.target.number)) not in document_targets)
+            relations.extend(body_relations(body, repo.name, base, seen))
             for comment in comments:
                 if comment.source in seen and '#issuecomment-' in comment.source:
                     relations.extend(inferred(comment.body, repo.name, comment.source))

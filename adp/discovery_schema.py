@@ -45,22 +45,40 @@ def governing_references(body):
     return references
 
 
-def referenced_decisions(issue):
-    pending, visited, decisions = list(governing_references(issue.body)), set(), []
+def local_comment_number(issue, reference):
+    """Only links on the selected Issue may resolve by ID or source suffix."""
+    if reference.startswith(issue.url + '#issuecomment-'):
+        return reference.rsplit('issuecomment-', 1)[1]
+    return None
+
+
+def decision_closure(direct, body_for):
+    """Walk each declared URL once, in declaration traversal order."""
+    pending, visited = list(direct), {}
     while pending:
         reference = pending.pop(0)
         if reference in visited:
             continue
-        visited.add(reference)
+        visited[reference] = None
         require(len(visited) <= 16, "Required governing reference closure exceeds bounds")
-        number = reference.rsplit('issuecomment-', 1)[-1]
+        pending.extend(governing_references(body_for(reference)))
+    return tuple(visited)
+
+
+def referenced_decisions(issue):
+    decisions = []
+
+    def resolve(reference):
+        number = local_comment_number(issue, reference)
         matches = [c for c in issue.comments if c.source == reference or
-            '#issuecomment-' in reference and reference.startswith(issue.url + '#') and (c.id == number or c.source.endswith('#' + number))]
+            number is not None and (c.id == number or c.source.endswith('#' + number))]
         require(len(matches) == 1, "Required referenced decision is unavailable: " + reference)
         value = matches[0]
         require(value.author != "UNKNOWN", "Required referenced decision author is unavailable: " + reference)
         decisions.append((reference, value.author, value.body))
-        pending.extend(governing_references(value.body))
+        return value.body
+
+    decision_closure(governing_references(issue.body), resolve)
     return sorted(decisions)
 
 

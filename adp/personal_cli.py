@@ -821,6 +821,8 @@ def _run(args, *, transport=None, ci_transport=None, runtime=None, clock=None, p
                     view, token = execution_preview(c, operation, seconds=args.seconds, github_ci=args.github_ci)
                 else:
                     view, token = c.invocation(operation)
+                    if operation in ("run", "resume"):
+                        c.preview_scope()
                 report.update(status="PREVIEW", result=view, approval=token)
             else:
                 if action in ("reconnect", "doctor") and c.clock() < personal.plan["window"]["expires_at"]:
