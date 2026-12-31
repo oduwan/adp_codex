@@ -313,14 +313,16 @@ bound for both new records. The packet has fixed size for the admitted
 work. The preparation uses the same envelope as the writer, including
 the proposal, selected task, review fields, empty additions and all
 fixed-width request and digest references. Size markers confer no approval.
-Only the governing Issue content and recurring discovery routes are
-certain to survive a refresh. Timestamps, metadata, discussion, diagnostics
-and other inventory can add bytes. Equality at the lower bound therefore
-allows dispatch but cannot guarantee a successful write.
+The estimate includes governing Issue content, native blocker sources,
+recurring discovery records and the decision reads required by the
+current contract. It includes the diagnostic when discussion is skipped.
+Timestamps, metadata, discussion, diagnostics and other inventory can
+add bytes. Equality at the lower bound allows dispatch but cannot
+guarantee a successful write.
 
-Apply repeats the check with the actual
-Scope inputs before creating a Worker request. A later observation time
-can require another original even when the Issue text is unchanged.
+Apply repeats the check with the actual Scope inputs before creating
+a Worker request. A later observation time can require another original
+even when the Issue text is unchanged.
 The same check applies to a physical successor. A stopped or accounted
 judgment keeps its existing settlement path.
 

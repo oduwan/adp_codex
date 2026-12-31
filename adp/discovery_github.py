@@ -21,6 +21,7 @@ from .discovery_types import (Coverage, Identity, Issue, PullRequest, Relation,
     Repository, Snapshot, Target, Text)
 
 API = "https://api.github.com"
+SKIPPED_DISCUSSION = "Non-governing discussion is outside this decision"
 MAX_RESPONSE = 1024 * 1024
 HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+\Z")
 # Never combine or select among competing discovery controls, HTTP framing,
@@ -157,6 +158,15 @@ def _observed_issue_revision(path, item, expected_issue_id):
         return _issue_revision(item)
     except (ADPError, KeyError, TypeError, ValueError):
         return None
+
+
+def decision_route(reference):
+    """Native Issue or comment route for one governing reference."""
+    match = re.fullmatch(r'https://github\.com/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)(?:#issuecomment-([0-9]+))?', reference)
+    name, issue_number, comment_number = match.groups()
+    require(NAME.fullmatch(name), "Unsupported authoritative native repository route")
+    route = f"/repos/{name}/issues/{issue_number}"
+    return name, issue_number, comment_number, route
 
 
 def _document_identity(item):
@@ -664,7 +674,7 @@ class GitHubDiscoveryAdapter:
                 comments_raw = read(self._pages, base + "/comments", label + ":comments", page_causes=page_causes)
             else:
                 comments_raw = []
-                self._coverage(label + ":comments", base + "/comments", "NOTRUN", None, 0, "Non-governing discussion is outside this decision")
+                self._coverage(label + ":comments", base + "/comments", "NOTRUN", None, 0, SKIPPED_DISCUSSION)
             comments = tuple(sorted((Text(_id(c), c.get("body") or "", _author(c), c["updated_at"],
                 c.get("html_url") or f"{API}{base}/comments#{_id(c)}") for c in comments_raw), key=lambda c: c.id))
             body = row.get("body") or ""
@@ -677,10 +687,7 @@ class GitHubDiscoveryAdapter:
                     continue
                 seen.add(reference)
                 require(len(seen) <= 16, "Required governing reference closure exceeds bounds")
-                match = re.fullmatch(r'https://github\.com/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)(?:#issuecomment-([0-9]+))?', reference)
-                name, issue_number, comment_number = match.groups()
-                require(NAME.fullmatch(name), "Unsupported authoritative native repository route")
-                route = f"/repos/{name}/issues/{issue_number}"
+                name, issue_number, comment_number, route = decision_route(reference)
                 if comment_number is not None:
                     same_issue = name.lower() == repo.name.lower() and int(issue_number) == number
                     if same_issue and not comments_loaded:

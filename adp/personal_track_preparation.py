@@ -8,8 +8,8 @@ from pathlib import Path
 
 from .config import Config
 from .discovery import DependencyPlanner, inference_resolved, review_subject
-from .discovery_schema import (COVERAGE, contract_digest, digest, key as identity_key, typed,
-    validate_snapshot, work_contract)
+from .discovery_github import API, SKIPPED_DISCUSSION, decision_route
+from .discovery_schema import contract_digest, digest, key as identity_key, typed, validate_snapshot, work_contract
 from .discovery_types import (Candidate, Coverage, Identity, ReadinessReview, Relation, Snapshot,
     Status, Target, Text, Track)
 from .guard_types import Attestation, data
@@ -189,30 +189,64 @@ def _readiness(identity, scope, references, bundle, observed_at, expires_at):
         governing_assignees=bundle["contract_policy"]["governing_assignees"])
 
 
+def _minimum_coverage(issue, base, decisions, bundle):
+    """Fixed Personal discovery routes. Only the selected contract determines decision reads."""
+    prefix = "issue:" + identity_key(issue.identity) + ":"
+    routes = {"repository", "repository-refresh", "context-stable", "issues", "issues-refresh", "issues-stable",
+        "inventory-stable", "pulls", "pulls-refresh", "pulls-stable"}
+    routes.update(prefix + name for name in ("timeline", "blocked_by", "sub_issues", "current", "stable",
+        "metadata:labels", "metadata:milestone", "metadata:assignees"))
+    # A complete read needs at least one digit for pages and a null
+    # retry. Shorter failure statuses on these routes carry diagnostics.
+    width = "?" * len(issue.revision)
+    complete = "?" * len("COMPLETE")
+    for row in bundle["snapshot"]["coverage"]:
+        if row["name"] in routes:
+            yield Coverage(row["name"], complete, row["source"], width, 0)
+    local_comments = False
+    for reference, _, _ in decisions:
+        _, _, comment, route = decision_route(reference)
+        source = API + route
+        if comment is None:
+            label = prefix + "decision-issue:" + digest(reference)
+            yield Coverage(label, complete, source, width, 1)
+        else:
+            label = prefix + "decision-comment:" + digest(reference)
+            source += "/comments"
+            if route.lower() == base.lower():
+                local_comments = True
+            else:
+                yield Coverage(prefix + "decision:" + comment, complete, source, width, 1)
+            source += "#issuecomment-" + comment
+        for suffix in (":contract", ":identity"):
+            yield Coverage(label + suffix, complete, source, width, 1)
+    if local_comments:
+        yield Coverage(prefix + "comments", complete, API + base + "/comments", width, 1)
+    else:
+        yield Coverage(prefix + "comments", "NOTRUN", API + base + "/comments", width, 0, SKIPPED_DISCUSSION)
+
+
 def _minimum_snapshot(original, bundle, selection):
     """Only material that must survive a successful fresh selected-task read."""
     issue = original.issue
     contract = work_contract(issue, **bundle["contract_policy"])
     labels = set(contract["labels"]) | set(selection.labels if selection else ())
+    base = f"/repos/{original.repository.name}/issues/{issue.number}"
+    decisions = contract["decisions"]
+    coverage = tuple(_minimum_coverage(issue, base, decisions, bundle))
     # A decision can have aliases. Count each distinct required payload once.
-    decisions = {(author, body) for _, author, body in contract["decisions"]}
+    sources = {}
+    for reference, author, body in sorted(decisions, key=lambda row: len(row[0])):
+        sources.setdefault((author, body), reference)
+    blockers = (Relation("BLOCKED_BY", Target(*target), "NATIVE", API + base + "/dependencies/blocked_by")
+        for target in contract["prerequisites"])
+    body_edges = (r for r in issue.relations if r.confidence == "INFERRED" and r.source.startswith(API + base + ":body:"))
     issue = replace(issue, updated_at="?", state_reason="?", authors=("github-user:?",),
         labels=tuple(sorted(labels)), assignees=tuple(contract["assignees"]),
         milestone=(selection and selection.milestone) or 1, milestone_observed=True,
         labels_observed=True, assignees_observed=True,
-        comments=tuple(Text("?", body, author, "?", "?") for author, body in sorted(decisions)),
-        relations=tuple(Relation("BLOCKED_BY", Target(*target), "NATIVE", "?") for target in contract["prerequisites"]))
-    # The Personal adapter repeats these routes for the same repository and
-    # selected Issue. Page counts, diagnostics and unrelated inventory can shrink.
-    prefix = "issue:" + identity_key(issue.identity) + ":"
-    required = {"repository", "repository-refresh", "context-stable", "issues", "issues-refresh", "issues-stable"}
-    required.update(prefix + name for name in ("timeline", "blocked_by", "sub_issues", "current", "stable"))
-    other = {"inventory-stable", "pulls", "pulls-refresh", "pulls-stable"}
-    other.update(prefix + name for name in ("comments", "metadata:labels", "metadata:milestone", "metadata:assignees"))
-    routes = required | other
-    coverage = tuple(Coverage(c["name"], "?" * (len("COMPLETE") if c["name"] in required else min(map(len, COVERAGE))),
-        c["source"], c["digest"], 0, retry_after=None if c["name"] in required else 0)
-        for c in bundle["snapshot"]["coverage"] if c["name"] in routes)
+        comments=tuple(Text("?", body, author, "?", ref) for (author, body), ref in sources.items()),
+        relations=(*blockers, *body_edges))
     return Snapshot(original.repository, (issue,), (), coverage, 0)
 
 

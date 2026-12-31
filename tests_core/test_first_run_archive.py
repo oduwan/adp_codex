@@ -384,12 +384,44 @@ class FirstRunArchiveTests(unittest.TestCase):
         self.unstarted(full)
         self.assertFalse(f.http.effects)
 
+    def check_decision_sizes(self):
+        """A changed contract fixes new governing reads even when the seed had none."""
+        from adp.discovery import complete_snapshot
+        from adp.discovery_github import Response
+        from adp.discovery_schema import key as identity_key
+        from adp.guard_types import data
+        from adp.ticket_types import OriginalTicket
+        from discovery_fixtures import discover, issue
+        seed, _ = discover([issue(1), issue(2)], task=1)
+        url = 'https://github.com/alpha/product/issues/'
+        rows = [issue(1, body='Architecture: ' + url + '2'),
+            issue(2, body=url + '1#issuecomment-77 ' + url + '2#issuecomment-99')]
+        route = '/repos/alpha/product/issues/'
+        reads = {route + '1/dependencies/blocked_by?per_page=100&page=1': Response(200, [rows[1]])}
+        for number, comment in ((1, 77), (2, 99)):
+            reads[route + str(number) + '/comments?per_page=100&page=1'] = Response(200, [
+                dict(id=comment, body='Decision ' + str(comment), user=dict(id=9), updated_at='then')])
+        current, _ = discover(rows, task=1, changed=reads)
+        selected, other = current.issues
+        self.assertTrue(complete_snapshot(current, (selected.identity,)))
+        self.assertEqual(len(selected.comments), 3)
+        original = OriginalTicket(current.repository, selected, current.observed_at)
+        projected = preparation._minimum_snapshot(original, dict(snapshot=data(seed), contract_policy={}), None)
+        self.assertEqual(projected.issues[0].relations, selected.relations)
+        self.assertEqual({c.source for c in projected.issues[0].comments}, {c.source for c in selected.comments})
+        # Other inventory can disappear. All selected decision and native
+        # dependency routes in this fixture have fixed names and sources.
+        expected = {c.name: c.source for c in current.coverage if identity_key(other.identity) not in c.name}
+        self.assertEqual({c.name: c.source for c in projected.coverage}, expected)
+        self.assertLessEqual(len(encode(data(projected))), len(encode(data(replace(current, issues=(selected,))))))
+
     def test_byte_shortage_with_file_headroom(self):
         """Reject known shortages. A larger realized pair settles once and fits at equality."""
-        from adp.discovery_schema import typed
+        from adp.discovery_schema import key as identity_key, typed
         from adp.guard_types import data
         from adp.ticket_types import OriginalTicket
         from test_ticket_capacity import byte_record, fill_bytes, size
+        self.check_decision_sizes()
         f = self.enroll(10)
         token = self.preview()
         track = self.reopen().track
@@ -440,7 +472,21 @@ class FirstRunArchiveTests(unittest.TestCase):
         def observe(archive, value, packet):
             self.assertEqual(snapshot(self.archive), evidence)
             actual = value, data(packet)
-            self.assertEqual([set(v) for v in minimum], [set(v) for v in actual])
+            # Compare the complete fixed projection, including the three
+            # nested receipts. Only times and fresh discovery can vary here.
+            def fixed_width(record):
+                view = json.loads(encode(record, tickets.MAX_ARTIFACT))
+                candidate, = view['track']['candidates']
+                for review in (view['review'], candidate['reviews'][0]):
+                    review.update(observed_at=0, expires_at=0)
+                snap, = view['track']['snapshots']
+                route = 'issue:' + identity_key(selected.issue.identity) + ':comments'
+                comments, = (c for c in snap['coverage'] if c['name'] == route)
+                self.assertEqual(comments['status'], 'NOTRUN')
+                snap.update(issues=[], pulls=[], coverage=[comments], observed_at=0)
+                candidate['issue'] = None
+                return len(encode(view, tickets.MAX_ARTIFACT))
+            self.assertEqual(fixed_width(minimum[0]), fixed_width(value))
             lengths = [len(encode(v, tickets.MAX_ARTIFACT)) for v in actual]
             self.assertEqual(lengths[1], len(encode(minimum[1])))
             costs.append(sum(lengths))
