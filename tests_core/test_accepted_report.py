@@ -340,10 +340,27 @@ class AcceptedReportTests(LifecycleCLI, unittest.TestCase):
         calls, effects, requests = len(f.transport.calls), deepcopy(f.http.effects), len(f.requests)
         f.personal, f.runtime = parent, runtime
         self.reopen()
-        with patch.object(PersonalTrack, 'current', side_effect=AssertionError('No attached replanning')):
-            result = self.ok('next', '--next-issue', '2', '--path', 'product', '--feature-branch', 'work/issue-2',
-                *terms, '--reviewed', setup['approval'], '--setup-approved', setup['setup_approval'],
-                '--authorize-memory-write', status='NEXT_ALREADY_ENROLLED')
+        # A later grant and real work must neither hide a changed admission nor
+        # replace the original setup policy when its exact evidence is restored.
+        admission = owner.track.admission_path()
+        original = admission.read_bytes()
+        saved = json.loads(original)
+        self.assertTrue(saved['completions'])
+        apply = ('--next-issue', '2', '--path', 'product', '--feature-branch', 'work/issue-2',
+            *terms, '--reviewed', setup['approval'], '--setup-approved', setup['setup_approval'],
+            '--authorize-memory-write')
+        # A full archive after RUN must not turn reconnect into another pending freeze.
+        from test_ticket_capacity import fill_archive
+        fill_archive(f.c.track, 64)
+        with patch.object(PersonalTrack, 'current', side_effect=AssertionError('No attached replanning')), \
+                patch.object(type(owner.track.archive), 'require_freezable', side_effect=AssertionError('No pending ticket')):
+            disputed = encode({**saved, 'completions': []}, LIMIT)
+            atomic(admission, disputed)
+            denied, code = self.command('next', *apply)
+            self.assertEqual((code, denied['status'], admission.read_bytes()), (4, 'BLOCKED', disputed))
+            self.assertEqual(child.memory().inspect(), started)
+            atomic(admission, original)
+            result = self.ok('next', *apply, status='NEXT_ALREADY_ENROLLED')
         self.assertEqual(result['result']['directory'], str(directory))
         self.assertEqual(child.memory().inspect(), started)
         self.assertEqual((len(f.transport.calls), f.http.effects, len(f.requests)), (calls, effects, requests))

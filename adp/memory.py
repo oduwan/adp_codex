@@ -28,7 +28,7 @@ _UNREVIEWED_CHECKPOINT = object()
 
 def require_coordination_paths(directory: Path, store: Path, control: Path, inbox: Path, *,
                                setup_ref: str | None = None,
-                               setup_memory: Callable[[], Memory] | None = None) -> None:
+                               setup_memory: Callable[[], Memory] | None = None) -> dict | None:
     """Check paths cheaply. For a retained setup also qualify any existing M1 state."""
     read_only = False
     for path in (directory, store, control, inbox):
@@ -73,6 +73,7 @@ def require_coordination_paths(directory: Path, store: Path, control: Path, inbo
         # claim() persists owner.json before committing the first owner.
         if read_only and not (observed["health"] == "SYNCED" and observed["local_owner"]):
             raise PermissionError("Read-only setup requires the committed first local claim")
+        return observed
 
 
 class Memory:

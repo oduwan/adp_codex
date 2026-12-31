@@ -317,17 +317,49 @@ class TrackHistoryConsumers(TrackFixture):
         with patch.object(track_module,'apply_personal',side_effect=OSError('Controlled after parent release')), self.assertRaises(OSError):original_next()
         retained = read_private(self.personal.state/'next-intent.json')
         self.now = retained['view']['plan']['window']['expires_at'] + 1000
+        local = choices.directory/'private'/track_module.LINK
+        self.assertFalse(local.exists())
+        immutable = track_module.immutable
+        attempted = []
+        def before_local(path, value):
+            if path == local:
+                self.assertFalse(path.exists())
+                attempted.append(value)
+                raise OSError('Interrupted first local link')
+            return immutable(path,value)
+        with patch.object(track_module,'immutable',before_local),self.assertRaisesRegex(OSError,'Interrupted first local link'):
+            original_next()
+        self.assertEqual(len(attempted),1)
+        self.assertEqual(load_state(choices.directory).intent['phase'],'PREPARED')
+        self.assertFalse(local.exists())
         with patch('adp.personal_enrollment.complete_setup',side_effect=OSError('Controlled child PREPARED')), self.assertRaises(OSError):original_next()
         child = load_state(choices.directory)
         self.assertEqual(child.intent['phase'],'PREPARED')
         self.assertEqual(child.admission_plan,retained['view']['plan'])
-        immutable = track_module.immutable
-        for boundary in ('admissions','local','links'):
+        # PREPARED retries check the existing local link. ENROLLED retries
+        # resume only the missing shared admission and link, in that order.
+        original_local = local.read_bytes()
+        self.assertEqual(read_private(local),attempted[0])
+        name = track_module.digest(read_private(local)['identity']) + '.json'
+        admission = self.c.track.root/'admissions'/name
+        shared = self.c.track.root/'links'/name
+        for boundary in (admission, shared):
+            reached = []
             def lost_attachment(path, value):
-                if path.parent == self.c.track.root/boundary or boundary == 'local' and path == child.state/'track-link.json':
+                if path == local:
+                    self.assertEqual((path.read_bytes(),value),(original_local,attempted[0]))
+                if path == boundary:
+                    reached.append(path.exists())
                     raise OSError('Controlled original attachment boundary')
                 return immutable(path,value)
-            with patch.object(track_module,'immutable',lost_attachment),self.assertRaises(OSError):original_next()
+            with patch.object(track_module,'immutable',lost_attachment),self.assertRaisesRegex(OSError,'Controlled original attachment boundary'):
+                original_next()
+            self.assertEqual(reached,[False])
+            self.assertEqual(local.read_bytes(),original_local)
+            self.assertEqual(load_state(choices.directory).intent['phase'],'ENROLLED')
+            self.assertEqual(admission.exists(),boundary == shared)
+            self.assertFalse(shared.exists())
+            self.assertIsNone(self.c.memory.observation()['state']['owner'])
         child = load_state(choices.directory);child_state = child.memory().observation()
         self.assertEqual(child.intent['phase'],'ENROLLED')
         self.assertEqual(child.plan['execution_semantics']['version'],self.personal.plan['execution_semantics']['version'])

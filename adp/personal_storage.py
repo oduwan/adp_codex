@@ -418,6 +418,11 @@ def matches_marker(record: dict | None, directory: Path, approved: str | None) -
             and record == {"schema_version": 1, "directory": str(directory), "approval": approved})
 
 
+def original_marker(personal: PersonalState) -> bool:
+    marker = read_private(Path(personal.admission_plan["effects"]["marker"]))
+    return matches_marker(marker, personal.directory, personal.intent["approval"])
+
+
 def load_state(directory: Path) -> PersonalState:
     return load_with_observation(directory)[0]
 
@@ -492,16 +497,27 @@ def initialize_coordination(personal: PersonalState, *, clock=None):
 def _setup_identity(personal):
     """Finish an admitted immutable setup; this grants no execution window."""
     require(read_private(personal.directory / INTENT) == personal.intent
-            and matches_marker(read_private(Path(personal.admission_plan['effects']['marker'])),
-                               personal.directory, personal.intent['approval']),
+            and original_marker(personal),
             'Original admitted setup changed')
 
 
-def complete_setup(personal: PersonalState, *, clock=None):
+def require_track_setup(personal: PersonalState, expected: dict, *, allow_unwritten=False) -> None:
+    local = read_private(personal.state / "track-link.json", optional=True)
+    if local is None:
+        require(personal.intent["phase"] == "PREPARED", "Do not adopt an enrolled standalone task into a track intent")
+        require(allow_unwritten, "Restore the original local Track link before continuing setup")
+    else:
+        private_directory(personal.state)
+        require(digest(local) == digest(expected), "Conflicting successor attachment; no adoption")
+
+
+def complete_setup(personal: PersonalState, *, clock=None, _track_link=None):
     from .execution_memory import ExecutionJournal
     read_clock = clock or (lambda: int(time.time()))
     _setup_identity(personal)
     with locked(personal.directory):
+        if _track_link is not None:
+            require_track_setup(personal, _track_link)
         initialize_coordination(personal, clock=read_clock)
         _setup_identity(personal)
         memory = personal.memory()
@@ -531,5 +547,7 @@ def complete_setup(personal: PersonalState, *, clock=None):
         current = load_state(personal.directory)
         if current.intent["phase"] != "ENROLLED":
             _setup_identity(personal)
+            if _track_link is not None:
+                require_track_setup(current, _track_link)
             atomic(personal.directory / INTENT, encode({**current.intent, "phase": "ENROLLED"}, LIMIT))
     return load_state(personal.directory)

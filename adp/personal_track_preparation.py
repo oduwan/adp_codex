@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import replace
+import hashlib
 from pathlib import Path
 
 from .config import Config
@@ -11,12 +12,12 @@ from .discovery_schema import contract_digest, digest, typed
 from .discovery_types import Identity, ReadinessReview, Snapshot, Status, Track
 from .guard_types import Attestation, data
 from .personal_enrollment import governance
-from .personal_runner import LocalPolicyAdapter
+from .personal_runner import LocalPolicyAdapter, PersonalCoordinator
 from .personal_storage import read_private
 from .personal_track import immutable, same_observation
 from .policy import PolicyProvider
-from .policy_adapters import MockRepositoryAdapter
-from .policy_types import RepositorySnapshot, SourceClaim, SourceKind
+from .policy_adapters import MockRepositoryAdapter, UNKNOWN_REMOTE_REFS
+from .policy_types import RepositorySnapshot, SourceClaim
 from .schema import fields, key, require
 from .ticket_preparation import (TicketPreparer, original_scope_subject, preparation_subject)
 from .ticket_types import Clause, OriginalScope, Part, PreparationReview, Proposal
@@ -49,17 +50,48 @@ def scope_for(track, identity, paths, checks, *, originals=None):
         tuple(paths), tuple(checks), tuple(sorted(dependencies)))
 
 
-def unsigned_policy(c):
-    p = c.personal.plan
+def local_policy_source(personal):
+    p = personal.plan
     root = Path(p["checkout"]["path"])
     require(digest(governance(root)) == p["governance_digest"], "Original governance changed before preparation")
-    adapter = LocalPolicyAdapter(Config.discover(root, remote=p["checkout"]["remote"], repository_id=c.personal.repository_id),
-        governance=tuple(d["path"] for d in c.personal.intent["governance"]), fingerprint_worktree=True)
-    snapshot = adapter.inspect()
-    start, end = p["window"]["issued_at"], p["window"]["expires_at"]
-    claims = (SourceClaim(SourceKind.OPERATOR, "personal:exact-local-choices", digest(p), c.rules(), start, end),
-        *(SourceClaim(d.kind, d.reference, d.digest, c.rules(), start, end) for d in snapshot.documents))
-    return adapter, snapshot, claims
+    adapter = LocalPolicyAdapter(Config.discover(root, remote=p["checkout"]["remote"], repository_id=personal.repository_id),
+        governance=tuple(d["path"] for d in personal.intent["governance"]), fingerprint_worktree=True)
+    return adapter, adapter.inspect()
+
+
+def unsigned_policy(c):
+    adapter, snapshot = local_policy_source(c.personal)
+    return adapter, snapshot, PersonalCoordinator.plan_claims(c.personal.plan, snapshot, c.rules())
+
+
+def require_admitted_source(view, snapshot):
+    """Bind the frozen source to the admitted checkout and choices, even after a later RUN grant."""
+    from .policy_schema import validate_snapshot
+    validate_snapshot(snapshot)
+    plan = view["plan"]
+    checkout = plan["checkout"]
+    documents = LocalPolicyAdapter.governance_documents(view["governance"])
+    require(snapshot.repository_id == plan["repository"]["repository_id"]
+            and snapshot.remote == checkout["remote"] and snapshot.remote_fingerprint == LocalPolicyAdapter.endpoint_digest(checkout)
+            and snapshot.source_ref == checkout["ref"] and snapshot.revision == checkout["head"]
+            and snapshot.worktree_clean and snapshot.worktree_digest == hashlib.sha256(b"").hexdigest()
+            and not snapshot.remote_refs_known and not snapshot.remote_refs and snapshot.diagnostics == UNKNOWN_REMOTE_REFS
+            and snapshot.push_relation == "UNKNOWN"
+            and snapshot.local_refs == tuple(sorted(snapshot.local_refs, key=lambda ref: ref.name))
+            and any(ref.name == snapshot.source_ref and ref.revision == snapshot.revision for ref in snapshot.local_refs)
+            and snapshot.documents == tuple(sorted(documents, key=lambda doc: doc.reference)),
+            "Original successor policy observation differs")
+
+
+def admitted_policy(view, saved, *, pending=None):
+    plan = view["plan"]
+    snapshot = typed(RepositorySnapshot, saved)
+    if pending is not None:
+        # A partial admission must still match the immutable writer, including
+        # its index digest. A completed attachment never reopens this checkout.
+        _, current = local_policy_source(pending)
+        require(current == snapshot, "Interrupted successor policy observation changed")
+    return snapshot, PersonalCoordinator.plan_claims(plan, snapshot, PersonalCoordinator.plan_rules(plan))
 
 
 def semantic_bundle(track, *, _plan=None, _scope_observed_at=None):

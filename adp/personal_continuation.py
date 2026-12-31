@@ -142,13 +142,12 @@ def _staged_candidate(c, row, workers, subject, observed):
 
 def _subject(c, *, _fence=True, _clock=False):
     """Read-only admission of a quiescent original subject, including after expiry."""
-    from .personal_storage import INTENT, read_private
+    from .personal_storage import INTENT, original_marker, read_private
     from pathlib import Path
     p = c.personal.admission_plan
     require(not c.episode, "Accounting episodes retain their existing continuation contract")
     require(read_private(c.personal.directory / INTENT) == c.personal.intent
-            and read_private(Path(p["effects"]["marker"])) == {"schema_version": 1,
-                "directory": str(c.personal.directory), "approval": c.personal.intent["approval"]}, "Original consent changed")
+            and original_marker(c.personal), "Original consent changed")
     observed = c.memory.observation()
     require(observed["health"] == "SYNCED" and observed["local_owner"]
             and c.personal.intent["phase"] == "ENROLLED", "Original synchronized enrolled owner required")

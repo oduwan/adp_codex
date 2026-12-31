@@ -18,9 +18,9 @@ from .execution_types import RuntimeObservation, RuntimeStatus, WorkerRequest
 from .git import git, value
 from .guard_types import Outcome, Permit, data
 from .personal_enrollment import (PersonalChoices, apply_personal, plan_personal,
-    require_prepared_coordination, require_track_setup, selection)
+    require_prepared_coordination, selection)
 from .personal_storage import (LIMIT, PersonalBlocked, _setup_identity, approval, create_private,
-    load_state, load_with_observation, read_private, token_parts)
+    load_state, load_with_observation, private_directory, read_private, require_track_setup, token_parts)
 from .policy_schema import fingerprint, sha
 from .schema import encode, fields, key, require
 from .storage import atomic, locked
@@ -35,7 +35,7 @@ PULL_IDENTITY_FIELDS = ("id", "number", "repository_id", "url")
 def immutable(path, body):
     create_private(path.parent)
     if path.exists():
-        require(read_private(path) == body, "Immutable track evidence conflicts")
+        require(encode(read_private(path), LIMIT) == encode(body, LIMIT), "Immutable track evidence conflicts")
     else:
         atomic(path, encode(body, LIMIT), replace=False)
 
@@ -377,10 +377,10 @@ class PersonalTrack:
             raise PersonalBlocked("WORK_CONTRACT_CHANGED", "Changed fields: " + ", ".join(changes) + ". Retain historical results; reassess this current task version before dependent work.")
         return True
 
-    def require_attachment(self):
+    def require_attachment(self, *, _next_view=None):
         shared = read_private(self.root / "links" / (digest(self.link["identity"]) + ".json"), optional=True)
         admission = read_private(self.admission_path(), optional=True)
-        require((shared == self.link if not self.c.episode else digest(shared) == self.link["original_link"]
+        require((digest(shared) == digest(self.link) if not self.c.episode else digest(shared) == self.link["original_link"]
                  and self.link["episode"] == self.personal.descriptor["episode"]
                  and admission == self.personal.descriptor["base"]["admission"])
                 and admission is not None,
@@ -389,6 +389,10 @@ class PersonalTrack:
             + (" readiness_review_version" if "readiness_review_version" in admission else ""))
         require("readiness_review_version" not in admission or type(admission["readiness_review_version"]) is int and admission["readiness_review_version"] == 1, "Unsupported admitted readiness provenance")
         self.seed()  # Existence alone is not a qualified immutable snapshot.
+        if _next_view is not None:
+            # Only NEXT consumes the predecessor's receipts. An admitted task
+            # continues to operate on its own evidence and direct blockers.
+            self._require_successor_admission(_next_view, admission)
 
     @with_reads
     def current(self, *, task=None, _accepted=None):
@@ -1199,40 +1203,79 @@ class PersonalTrack:
                     and not observed["inbox_count"] and not (child.state / "run.json").exists(),
                     "Reconcile work before attachment; NEXT requires the unstarted first claim")
 
-    def _successor_attached(self, view, child, observed):
-        """Reject conflicting setup and distinguish a valid interruption from full attachment."""
+    def _successor_link(self, view):
         plan = view["plan"]
-        require((child.admission_plan if child.intent["kind"] == "PERSONAL" else child.plan) == plan
-                and child.intent["approval"] == approval(plan), "Next enrollment differs from durable intent")
-        expected = {"schema_version": 1, "root": str(self.root), "index": self.link["index"],
-            "identity": view["original"]["identity"], "directory": str(child.directory), "setup": child.intent["approval"],
-            "snapshot": digest(view["snapshot"]), "parent": self.link["identity"]}
-        local = require_track_setup(child, expected)
-        shared = read_private(self.root / "links" / (digest(expected["identity"]) + ".json"), optional=True)
-        admission = read_private(self.root / "admissions" / (digest(expected["identity"]) + ".json"), optional=True)
-        require(shared is None or digest(shared) == digest(expected), "Conflicting successor attachment; no adoption")
-        attached = (local is not None and shared is not None and admission is not None
-            and (self.root / "observations" / (expected["snapshot"] + ".json")).exists())
-        if child.intent["phase"] == "ENROLLED":
-            self._require_successor_owner(child, observed, attached=attached)
-        elif not attached:
-            require(not (child.state / "run.json").exists(), "Execution before full attachment requires explicit reconciliation")
-        return attached
+        return {"schema_version": 1, "root": str(self.root), "index": view["index"],
+            "identity": view["original"]["identity"], "directory": plan["effects"]["directory"],
+            "setup": approval(plan), "snapshot": digest(view["snapshot"]), "parent": view["parent"]}
+
+    def _successor_admission(self, view, source, claims):
+        from .personal_track_preparation import require_admitted_source
+        require_admitted_source(view, source)
+        # links() supplied the original receipt order by identity digest.
+        # Authenticate those immutable facts without reopening their workspaces.
+        summaries = []
+        for name, reference in sorted(view["completions"].items()):
+            fingerprint(name)
+            r = read_private(self.root / "accepted" / (name + ".json"))
+            require(digest(r) == reference and digest(r["identity"]) == name,
+                    "Accepted completion differs from the original NEXT handoff")
+            summaries.append({"identity": r["identity"], "original": digest(r["original"]), "packet": r["packet"],
+                "source": r["source"], "merge": r["merge"], "actor": r["actor"], "pull": r["pull"],
+                "project_evidence": r["ci"], "accepted_at": r["accepted_at"]})
+        return {"policy_snapshot": data(source), "policy_sources": [data(claim) for claim in claims],
+            "completions": summaries, "readiness_reviews": view["readiness_reviews"], "readiness_review_version": 1}
+
+    def _require_successor_admission(self, view, admission, *, pending=None):
+        from .personal_track_preparation import admitted_policy
+        source, claims = admitted_policy(view, admission.get("policy_snapshot"), pending=pending)
+        require(digest(admission) == digest(self._successor_admission(view, source, claims)),
+                "Successor admission differs from the original NEXT handoff")
+
+    def _successor_attached(self, view, expected, child, observed):
+        """Check shared destinations even when setup has not created a directory yet."""
+        name = digest(expected["identity"]) + ".json"
+        shared = read_private(self.root / "links" / name, optional=True)
+        enrolled = child is not None and child.intent["phase"] == "ENROLLED"
+        if child is not None:
+            admitted = child.admission_plan if child.intent["kind"] == "PERSONAL" else child.plan
+            require(digest(admitted) == digest(view["plan"]) and child.intent["approval"] == expected["setup"],
+                    "Next enrollment differs from durable intent")
+            if enrolled:
+                require_track_setup(child, expected)
+                self._require_successor_owner(child, observed, attached=shared is not None)
+            else:
+                require(not (child.state / "run.json").exists(), "Execution before full attachment requires explicit reconciliation")
+        if shared is None:
+            for folder in ("observations", "admissions", "links"):
+                private_directory(self.root / folder, missing=True)
+            identity = typed(Identity, expected["identity"])
+            self.archive.require_freezable(typed(Snapshot, view["snapshot"]), identity,
+                                           first_witness=identity not in self.originals)
+            seed = read_private(self.root / "observations" / (expected["snapshot"] + ".json"), optional=True)
+            require(seed is None or digest(seed) == expected["snapshot"], "Conflicting successor observation")
+            admission = read_private(self.root / "admissions" / name, optional=True)
+            if admission is not None:
+                require(enrolled and seed is not None, "Successor admission lacks its original setup or observation")
+                self._require_successor_admission(view, admission, pending=child)
+        else:
+            require(enrolled and digest(shared) == digest(expected), "Conflicting successor attachment; no adoption")
+        return shared is not None
 
     def successor(self, view):
         """Inspect setup AND attachment, not merely personal.json presence."""
-        directory = Path(view["plan"]["effects"]["directory"])
-        if not (directory / "personal.json").exists():
-            return None, False
-        child, observed = load_with_observation(directory)
-        attached = self._successor_attached(view, child, observed)
-        if child.intent["phase"] == "PREPARED":
-            # Refuse known conflicts before discovery. Release and setup still check for later changes.
-            require_prepared_coordination(child)
-        if child.intent["phase"] == "ENROLLED" and attached:
+        expected = self._successor_link(view)
+        directory = Path(expected["directory"])
+        child = observed = None
+        if (directory / "personal.json").exists():
+            child, observed = load_with_observation(directory)
+            if child.intent["phase"] == "PREPARED":
+                require_prepared_coordination(child, expected)
+        if self._successor_attached(view, expected, child, observed):
             from .personal_runner import PersonalCoordinator
             inspector = PersonalCoordinator(child, None, None, clock=self.c.clock)
-            inspector.track.require_attachment()
+            require(inspector.track is not None, "Restore the original local Track link")
+            inspector.track.require_attachment(_next_view=view)
             return child, True
         return child, False
 
@@ -1431,6 +1474,8 @@ class PersonalTrack:
         # Actual observation time is retained, but it grants no scope/authority;
         # repeating the same complete GET contents cannot change the consent.
         view.update(self.next_binding(capture))
+        _, attached = self.successor(view)
+        require(not attached, "A new successor cannot adopt an existing attachment")
         binding = self.next_consent(view)
         return {"status": "NEXT_PROPOSED", "next_decision": "REVIEW_SUCCESSOR_SCOPE", "result": view,
             "approval": ("personal-next2:" if self.c.episode else "personal-next:") + digest(binding), "setup_approval": approval(plan)}
@@ -1438,12 +1483,12 @@ class PersonalTrack:
     def require_release_destination(self, retained):
         """Check the approved destination inside the releasing parent's invocation."""
         from .personal_enrollment import require_private_destination
-        require(self.next_record() == retained, "Original NEXT consent changed before release")
+        require(digest(self.next_record()) == digest(retained), "Original NEXT consent changed before release")
         view = retained["view"]
-        existing, observed = require_private_destination(view["plan"]["effects"], retained["setup"])
-        if existing is not None:
-            require(not self._successor_attached(view, existing, observed),
-                    "Reconnect the already attached successor without another handoff")
+        expected = self._successor_link(view)
+        existing, observed = require_private_destination(view["plan"]["effects"], retained["setup"], track_link=expected)
+        require(not self._successor_attached(view, expected, existing, observed),
+                "Reconnect the already attached successor without another handoff")
         self._check_setup_window(retained["setup"], admitted=True)
         current_budget().check()
 
@@ -1510,11 +1555,10 @@ class PersonalTrack:
                 self.next_binding(None, view)
                 self._check_setup_window(setup_approval, admitted=True)
             require(len(self.links()) < self.selection.maximum_tasks, "Finite admitted task count exhausted")
-            self.archive.freeze(typed(Snapshot, view["snapshot"]), typed(Identity, view["original"]["identity"]))
-            snapshot_reference = content(self.root / "observations", view["snapshot"])
-            link = {"schema_version": 1, "root": str(self.root), "index": self.link["index"],
-                "identity": view["original"]["identity"], "directory": plan["effects"]["directory"], "setup": setup_approval,
-                "snapshot": snapshot_reference, "parent": self.link["identity"]}
+            identity = typed(Identity, view["original"]["identity"])
+            self.archive.freeze(typed(Snapshot, view["snapshot"]), identity, first_witness=identity not in self.originals)
+            link = self._successor_link(view)
+            content(self.root / "observations", view["snapshot"])
             personal = apply_personal(plan, view["original"], view["governance"], approved=setup_approval,
                 authorized=True, transport=self.c.transport, ci_transport=self.c.ci_transport, clock=self.c.clock,
                 _track_link=link)
@@ -1522,24 +1566,24 @@ class PersonalTrack:
             from .personal_track_preparation import unsigned_policy
             c = PersonalCoordinator(personal, None, None, clock=self.c.clock)
             _, source, claims = unsigned_policy(c)
-            summaries = [{"identity": r["identity"], "original": digest(r["original"]), "packet": r["packet"],
-                "source": r["source"], "merge": r["merge"], "actor": r["actor"], "pull": r["pull"],
-                "project_evidence": r["ci"], "accepted_at": r["accepted_at"]} for r in completed.values()]
+            expected = self._successor_admission(view, source, claims)
 
             def require_unstarted_child():
                 _setup_identity(personal)
                 require_track_setup(personal, link)
                 self._require_successor_owner(personal, c.memory.inspect(), attached=False)
+                require(digest(read_private(self.root / "observations" / (link["snapshot"] + ".json"))) == link["snapshot"],
+                        "Conflicting successor observation")
 
             # Setup and policy can outlive a pre-release observation. A new
             # admission is itself a durable interruption point before the link.
             admission = self.root / "admissions" / (digest(link["identity"]) + ".json")
             if not admission.exists():
                 require_unstarted_child()
-            immutable(admission,
-                {"policy_snapshot": data(source), "policy_sources": [data(claim) for claim in claims], "completions": summaries,
-                 "readiness_reviews": view["readiness_reviews"], "readiness_review_version": 1})
+            immutable(admission, expected)
             require_unstarted_child()
+            require(digest(read_private(admission)) == digest(expected),
+                    "Successor admission changed before sharing the link")
             immutable(self.root / "links" / (digest(link["identity"]) + ".json"), link)
             return {"status": "NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED", "next_decision": "REVIEW_RUN_PREVIEW",
                 "issue": plan["issue"],

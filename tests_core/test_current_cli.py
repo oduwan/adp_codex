@@ -8,6 +8,7 @@ import adp.personal_enrollment as enrollment
 import adp.personal_track as track
 from adp.cli import parser
 from adp.discovery_github import Response
+from adp.errors import ADPError
 from adp.memory import Memory
 from adp.personal_cli import run
 from adp.personal_storage import load_state
@@ -238,6 +239,177 @@ class CurrentNextCLITests(TrackFixture):
 
     def test_cancelled_parent_finishes_only_the_admitted_window_after_expiry(self):
         self.interrupted_window('cancel', released=False)
+
+    def test_retained_parent_marker_has_one_type_across_owner_readers(self):
+        """A warm owner must reject the same changed proof as a cold enrollment."""
+        from adp.personal_continuation import _subject
+        self.settled(False)
+        path = Path(self.personal.admission_plan['effects']['marker'])
+        raw = path.read_bytes()
+        before = self.c.memory.inspect()
+        for version in (True, 1.0, 2):
+            path.write_bytes(encode({**json.loads(raw), 'schema_version': version}))
+            self.assertIs(type(json.loads(path.read_bytes())['schema_version']), type(version))
+            for observe in (self.c.factual, self.c.live, lambda: load_state(self.personal.directory)):
+                with self.assertRaises(ADPError):
+                    observe()
+            with self.assertRaisesRegex(ADPError, 'Original consent changed'):
+                _subject(self.c)
+            self.assertEqual(self.c.memory.inspect(), before)
+        path.write_bytes(raw)
+        self.assertEqual(load_state(self.personal.directory), self.personal)
+        for observe in (self.c.factual, self.c.live):
+            self.assertEqual(observe(), before)
+        with patch.object(self.c.memory, 'observation', side_effect=InterruptedError('past binding')), \
+                self.assertRaisesRegex(InterruptedError, 'past binding'):
+            _subject(self.c)
+
+    def test_cancelled_parent_needs_exact_empty_admission_history(self):
+        self.empty_history('cancel')
+
+    def test_conflicting_shared_evidence_cannot_offer_a_fresh_transfer(self):
+        self.settled(False)
+        plan, apply = self.window(1800)
+        before = self.c.memory.inspect()
+        directory = Path(plan['effects']['directory'])
+        target = self.c.track.root / 'admissions' / (directory.name + '.json')
+        track.immutable(target, self.c.track.admission())
+        disputed = self.shared_evidence()
+        with patch.object(Memory, 'handoff', side_effect=AssertionError('No handoff')):
+            self.assert_next_blocked(*self.cli('next-preview', required=False, seconds=1800))
+            self.assert_next_blocked(*self.cli('next', **apply))
+        self.assertFalse(directory.exists() or (self.personal.state / 'next-intent.json').exists())
+        self.assertEqual((self.c.memory.inspect(), self.shared_evidence()), (before, disputed))
+        target.rename(self.base / 'disputed')
+        self.window(1800)
+
+    def test_superseded_parent_needs_exact_empty_admission_history(self):
+        self.empty_history('supersede')
+
+    def test_dynamic_successor_requires_usable_shared_paths_and_first_witness(self):
+        """A new member needs the original ticket copy or its exact interrupted baseline."""
+        from adp.discovery_schema import digest, key, typed
+        from adp.discovery_types import Identity, Snapshot
+        from adp.guard_types import data
+        from adp.ticket_types import OriginalTicket
+        plan, apply, intent, raw, before, _ = self.interrupt_transfer('cancel', released=False)
+        view = json.loads(raw)['view']
+        identity = typed(Identity, view['original']['identity'])
+        self.assertNotIn(identity, self.c.track.originals)
+        seed = typed(Snapshot, view['snapshot'])
+        issue, = [i for i in seed.issues if i.identity == identity]
+        witness = data(OriginalTicket(seed.repository, issue, seed.observed_at))
+        root = self.c.track.root
+        baseline = root / 'archive' / ('baseline-' + key(identity) + '.json')
+        lock = root / 'archive' / 'lock'
+        original = self.shared_evidence()
+
+        def refused():
+            contents = snapshot(baseline.parent)
+            calls = len(self.transport.calls), len(self.native_calls)
+            self.assert_next_blocked(*self.cli('next-preview', required=False, seconds=60))
+            self.assert_next_blocked(*self.cli('next', family='codex', **apply))
+            self.assertEqual((len(self.transport.calls), len(self.native_calls)), calls)
+            self.assertEqual((self.c.memory.inspect(), handoff.call_count, intent.read_bytes()), (before, 0, raw))
+            self.assertEqual(self.shared_evidence(), original)
+            self.assertEqual(snapshot(baseline.parent), contents)
+            self.assertFalse(Path(plan['effects']['directory']).exists() or Path(plan['effects']['marker']).exists())
+
+        with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as handoff:
+            for name in ('observations', 'admissions', 'links'):
+                folder = root / name
+                folder.chmod(0o755)
+                refused()
+                self.assertEqual(folder.stat().st_mode & 0o777, 0o755)
+                folder.chmod(0o700)
+            lock.rename(self.base / 'saved-lock')
+            lock.mkdir(mode=0o700)
+            refused()
+            lock.rmdir()
+            (self.base / 'saved-lock').rename(lock)
+            # A new identity needs two records even though each fits separately.
+            from test_ticket_capacity import fill_archive
+            extra = fill_archive(self.c.track, 63)
+            copy = baseline.parent / ('original-' + digest(witness) + '.json')
+            self.assertFalse(baseline.exists() or copy.exists())
+            refused()
+            extra.rename(self.base / 'extra-observation')
+            wrong = {**witness, 'observed_at': seed.observed_at + 1}
+            track.immutable(baseline, wrong)
+            refused()
+            self.assertEqual(baseline.read_bytes(), encode(wrong))
+            baseline.write_bytes(encode(witness))
+            self.assertFalse(copy.exists())
+            result, code = self.cli('next', **apply)
+            self.assertEqual((code, result['status'], handoff.call_count), (0, 'NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED', 1))
+            self.assertEqual(copy.read_bytes(), baseline.read_bytes())
+            self.assertEqual(self.cli('next', **apply)[0]['status'], 'NEXT_ALREADY_ENROLLED')
+            self.assertEqual(handoff.call_count, 1)
+
+    def test_staged_admission_must_match_the_actual_index_before_handoff(self):
+        """With all other witnesses intact, a wrong but well-formed index must preserve the parent."""
+        from adp.discovery_schema import typed
+        from adp.discovery_types import Identity, Snapshot
+        from adp.personal_runner import PersonalCoordinator
+        from adp.personal_track_preparation import unsigned_policy
+        plan, apply, intent, raw, before, _ = self.interrupt_transfer('supersede', released=False)
+        record = json.loads(raw)
+        view, owner = record['view'], self.c.track
+        identity = typed(Identity, view['original']['identity'])
+        owner.archive.freeze(typed(Snapshot, view['snapshot']), identity)
+        track.content(owner.root / 'observations', view['snapshot'])
+        child = self.stage_successor(record)
+        _, source, claims = unsigned_policy(PersonalCoordinator(child, None, None, clock=lambda: self.now))
+        approved = owner._successor_admission(view, source, claims)
+        target = owner.root / 'admissions' / (track.digest(identity) + '.json')
+        wrong = {**approved, 'policy_snapshot': {**approved['policy_snapshot'], 'index_digest': '0' * 64}}
+        self.assertNotEqual(wrong, approved)
+        track.immutable(target, wrong)
+        unchanged = self.shared_evidence(), snapshot(child.directory)
+        with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as handoff:
+            self.assert_next_blocked(*self.cli('next-preview', required=False, seconds=60))
+            self.assert_next_blocked(*self.cli('next', **apply))
+            self.assertEqual((self.c.memory.inspect(), handoff.call_count, intent.read_bytes()), (before, 0, raw))
+            self.assertEqual((self.shared_evidence(), snapshot(child.directory)), unchanged)
+            target.write_bytes(encode(approved))
+            result, code = self.cli('next', **apply)
+            self.assertEqual((code, result['status']), (0, 'NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED'), result)
+            self.assertEqual(self.cli('next', **apply)[0]['status'], 'NEXT_ALREADY_ENROLLED')
+            self.assertEqual((handoff.call_count, target.read_bytes()), (1, encode(approved)))
+
+    def empty_history(self, operation):
+        """An original disposition admits no completion. A changed history cannot authorize reconnect."""
+        plan, apply, intent, raw, before, _ = self.interrupt_transfer(operation, released=False)
+        link = self.successor_link(json.loads(raw))
+        target = self.c.track.root / 'admissions' / (track.digest(link['identity']) + '.json')
+        seed = self.c.track.root / 'observations' / (link['snapshot'] + '.json')
+        track.immutable(seed, json.loads(raw)['view']['snapshot'])
+        with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as handoff:
+            track.immutable(target, self.c.track.admission())
+            conflict = self.shared_evidence()
+            self.assertEqual(self.c.memory.inspect(), before)
+            for family in ('personal', 'codex'):
+                self.assert_next_blocked(*self.cli('next-preview', family=family, required=False, seconds=60))
+                self.assert_next_blocked(*self.cli('next', family=family, **apply))
+                self.assertFalse(Path(plan['effects']['directory']).exists())
+                self.assertEqual((self.c.memory.inspect(), self.shared_evidence(), handoff.call_count), (before, conflict, 0))
+            target.rename(self.base / 'disputed')
+            result, code = self.cli('next', **apply)
+            self.assertEqual((code, result['status']), (0, 'NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED'), result)
+            exact = target.read_bytes()
+            self.assertEqual(json.loads(exact)['completions'], [])
+            vacant = self.c.memory.inspect()
+            self.assertIsNone(vacant['state']['owner'])
+            target.write_bytes(encode({**json.loads(exact), 'completions': [link['parent']]}))
+            counts = len(self.transport.calls), len(self.native_calls)
+            self.assert_next_blocked(*self.cli('next-preview', required=False, seconds=60))
+            self.assert_next_blocked(*self.cli('next', **apply))
+            target.write_bytes(exact)
+            result, code = self.cli('next', family='codex', **apply)
+            self.assertEqual((code, result['status']), (0, 'NEXT_ALREADY_ENROLLED'))
+            self.assertEqual((len(self.transport.calls), len(self.native_calls)), counts)
+            self.assertEqual((self.c.memory.inspect(), intent.read_bytes(), handoff.call_count), (vacant, raw, 1))
+            self.assertEqual((self.requests, self.all_comments, self.all_pulls), ([], [], []))
 
     def test_superseded_parent_stays_released_during_late_original_attachment(self):
         self.interrupted_window('supersede', released=True)

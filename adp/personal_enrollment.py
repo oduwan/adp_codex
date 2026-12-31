@@ -24,7 +24,7 @@ from .personal_github import owned_repository
 from .personal_git import administration
 from .personal_storage import (INTENT, LIMIT, PersonalBlocked, PersonalState, approval, assert_public,
     complete_setup, create_private, disjoint, load_state, load_with_observation, matches_marker,
-    persist_intent, private_directory, read_private, token_parts)
+    persist_intent, private_directory, read_private, require_track_setup, token_parts)
 from .personal_storage import validate_plan
 from .policy_schema import branch, product_path
 from .project_validation_github import GitHubValidationHTTP
@@ -128,15 +128,18 @@ def _marker_present(pointer: Path, directory: Path, approved: str | None) -> boo
     return True
 
 
-def require_prepared_coordination(personal: PersonalState) -> None:
+def require_prepared_coordination(personal: PersonalState, track_link=None) -> None:
     """Ask M1 whether this interrupted setup can still finish its original first claim."""
     effects = personal.admission_plan["effects"]
-    require_coordination_paths(personal.directory, Path(effects["store"]), Path(effects["control"]),
-                               Path(effects["inbox"]), setup_ref=effects["memory_ref"],
-                               setup_memory=personal.memory)
+    observed = require_coordination_paths(personal.directory, Path(effects["store"]), Path(effects["control"]),
+                                          Path(effects["inbox"]), setup_ref=effects["memory_ref"],
+                                          setup_memory=personal.memory)
+    if track_link is not None:
+        # A committed or pending initialization already consumed the local link.
+        require_track_setup(personal, track_link, allow_unwritten=observed is None or observed["health"] == "UNINITIALIZED")
 
 
-def require_private_destination(effects: dict, approved: str) -> tuple[PersonalState | None, dict | None]:
+def require_private_destination(effects: dict, approved: str, *, track_link=None) -> tuple[PersonalState | None, dict | None]:
     """Recheck the approved private paths without creating either location or taking a setup lock."""
     directory = Path(effects["directory"])
     retained, observed = _private_enrollment(directory, approved)
@@ -148,21 +151,10 @@ def require_private_destination(effects: dict, approved: str) -> tuple[PersonalS
         _require_setup_lock(pointer.parent)
         # A fresh directory is absent or empty. Only interrupted setup can already have M1 paths.
         if retained is not None:
-            require_prepared_coordination(retained)
+            require_prepared_coordination(retained, track_link)
     require(_marker_present(pointer, directory, approved) or retained is None,
             "The original personal enrollment marker is missing or changed")
     return retained, observed
-
-
-def require_track_setup(personal: PersonalState, expected: dict) -> dict | None:
-    """Only PREPARED can be interrupted before the original local Track link is written."""
-    local = read_private(personal.state / "track-link.json", optional=True)
-    if local is None:
-        require(personal.intent["phase"] == "PREPARED", "Do not adopt an enrolled standalone task into a track intent")
-    else:
-        private_directory(personal.state)
-        require(digest(local) == digest(expected), "Conflicting successor attachment; no adoption")
-    return local
 
 
 def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None,
@@ -358,9 +350,9 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
                 "The original enrollment cannot be reapproved or replaced")
         from .personal_storage import _setup_identity
         _setup_identity(existing)
-        if _track_link is not None:
-            require_track_setup(existing, _track_link)
         if existing.intent["phase"] == "ENROLLED":
+            if _track_link is not None:
+                require_track_setup(existing, _track_link)
             candidates = [row for row in observation.snapshot.issues if row.identity.issue_id == plan["issue_id"]]
             require(observation.checkout == checkout and owner == plan["owner"] and len(candidates) == 1
                     and contract_digest(candidates[0], **plan["contract_policy"]) == plan["contract_digest"]
@@ -392,8 +384,16 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
         if not _marker_present(pointer, directory, approved):
             expected = {"schema_version": 1, "directory": str(directory), "approval": approved}
             atomic(pointer, encode(expected), replace=False)
+        resuming = _track_link is not None and retained.exists()
         personal = persist_intent(directory, plan, original, docs)
         if _track_link is not None:
             from .personal_track import immutable
-            immutable(personal.state / "track-link.json", _track_link)
-        return complete_setup(personal, clock=read_clock)
+            local = personal.state / "track-link.json"
+            if resuming and local.exists():
+                # Never turn a lost link into a first write on a second lookup.
+                require_track_setup(personal, _track_link)
+            else:
+                if resuming:
+                    require_prepared_coordination(personal, _track_link)
+                immutable(local, _track_link)
+        return complete_setup(personal, clock=read_clock, _track_link=_track_link)

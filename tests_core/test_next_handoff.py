@@ -645,6 +645,278 @@ class Handoff(LifecycleCLI):
             self.finish_attachment(apply, before, raw)
             self.assertEqual(handoff.call_count, 1)
 
+    def blocked_locally(self, apply):
+        """Cold readers must withhold both approvals without planning or touching either task."""
+        f = self.f
+        before = self.evidence(), snapshot(self.child), len(f.transport.calls)
+        with patch.object(f.http, 'request', side_effect=AssertionError('No publication read')), \
+                patch.object(track.PersonalTrack, 'current', side_effect=AssertionError('No replanning')):
+            for command in (self.command, super().command):
+                for args in (('next-preview', *self.direct), ('next', *apply)):
+                    result, code = command(*args)
+                    self.assertEqual((code, result['status'], result['controller']['proposal']), (4, 'BLOCKED', False), result)
+                    self.assertIsNone(result.get('approval'))
+                    self.assertIsNone(result.get('setup_approval'))
+                    self.assertEqual((self.evidence(), snapshot(self.child), len(f.transport.calls)), before)
+
+    def test_direct_release_qualifies_shared_destinations_and_parent_marker(self):
+        self.release_evidence(composed=False)
+
+    def test_composed_release_qualifies_shared_destinations_and_parent_marker(self):
+        self.release_evidence(composed=True)
+
+    def release_evidence(self, *, composed):
+        """A last-read conflict must preserve the exact owner, even with no child directory."""
+        from adp.discovery_schema import typed
+        from adp.discovery_types import Snapshot
+        from adp.ticket_types import OriginalTicket
+        self.settled_parent()
+        apply, command = self.approved_transfer(composed=composed)
+        self.reopen()
+        f = self.f
+        root = f.c.track.root
+        marker = Path(f.personal.plan['effects']['marker'])
+        original = marker.read_bytes()
+        before = self.evidence()
+        request = f.http.request
+        intent = None
+
+        def inject(method, path, body, **kwargs):
+            nonlocal intent
+            response = request(method, path, body, **kwargs)
+            if method == 'GET' and path == self.target and self.intent.exists():
+                self.assertEqual((response.status, json.loads(response.body)), (200, f.all_comments[0]))
+                self.assertEqual(f.c.memory.inspect(), before[0])
+                self.assertTrue(before[0]['local_owner'])
+                self.assertFalse(self.child.exists() or self.marker.exists())
+                raw = self.intent.read_bytes()
+                if intent is None:
+                    intent = raw
+                self.assertEqual(raw, intent)
+                record = json.loads(raw)
+                view = record['view']
+                self.assertEqual((record['approval'], record['setup']),
+                    (apply[apply.index('--reviewed') + 1], apply[apply.index('--setup-approved') + 1]))
+                self.assertEqual((view['parent_checkpoint'], view['plan']), (before[0]['checkpoint'], self.plan))
+                link = self.expected_link(record)
+                if conflict in ('admission', 'orphan'):
+                    if conflict == 'admission':
+                        track.content(root / 'observations', view['snapshot'])
+                        child = apply_personal(self.plan, view['original'], view['governance'], approved=record['setup'],
+                            authorized=True, transport=f.transport, clock=lambda: f.now, _track_link=link)
+                        self.assertEqual(child.intent['phase'], 'ENROLLED')
+                        self.assertEqual((child.state / track.LINK).read_bytes(), encode(link))
+                        self.assert_unstarted(child)
+                    target = root / 'admissions' / (digest(link['identity']) + '.json')
+                    track.immutable(target, f.c.track.admission())
+                elif conflict == 'snapshot':
+                    target = root / 'observations' / (link['snapshot'] + '.json')
+                    track.immutable(target, json.loads((root / 'observations' / (f.c.track.link['snapshot'] + '.json')).read_bytes()))
+                    self.assertNotEqual(digest(json.loads(target.read_bytes())), link['snapshot'])
+                elif conflict == 'ticket':
+                    seed = typed(Snapshot, view['snapshot'])
+                    issue, = [i for i in seed.issues if i.number == self.plan['issue']]
+                    reference = digest(OriginalTicket(seed.repository, issue, seed.observed_at))
+                    target = root / 'archive' / ('original-' + reference + '.json')
+                    track.immutable(target, {'conflict': True})
+                else:
+                    target = marker
+                    if conflict is None:
+                        target.rename(f.base / 'withheld')
+                    else:
+                        atomic(target, json.dumps({**json.loads(original), 'schema_version': conflict}).encode())
+                        self.assertIs(type(json.loads(target.read_bytes())['schema_version']), type(conflict))
+                seen.append((target, target.read_bytes() if target.exists() else None, snapshot(self.child), len(f.transport.calls)))
+            return response
+
+        with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as handoff:
+            versions = (1.0, True) if composed else (True, 1.0)
+            for conflict in (*versions, 2, None, 'orphan', 'snapshot', 'ticket', 'admission'):
+                seen = []
+                with patch.object(f.http, 'request', inject):
+                    result, code = self.command(*command)
+                self.assertEqual(len(seen), 1, (conflict, result))
+                target, disputed, child_files, offset = seen[0]
+                detail = f.prefix + '/issues/2'
+                self.assertEqual(f.transport.calls[offset:], [detail,
+                    detail + '/dependencies/blocked_by?per_page=100&page=1', f.prefix + '/branches/trunk'])
+                self.assertEqual((code, result['status'], handoff.call_count), (4, 'BLOCKED', 0), result)
+                files = {**before[1], self.intent: intent}
+                if conflict in ('admission', 'orphan'):
+                    files[target] = disputed
+                self.assertEqual(self.evidence(), (before[0], files, *before[2:]))
+                self.assertEqual(snapshot(self.child), child_files)
+                self.blocked_locally(apply)
+                self.assertEqual(handoff.call_count, 0)
+                self.assertEqual(target.read_bytes() if target.exists() else None, disputed)
+                if target == marker:
+                    if disputed is None:
+                        (f.base / 'withheld').rename(marker)
+                    else:
+                        atomic(marker, original)
+                else:
+                    target.rename(f.base / conflict)
+                # The first command uses the selected route. All retained retries are manual.
+                command = ('next', *apply)
+                self.reopen()
+            self.finish_attachment(apply, before, intent)
+            self.assertEqual(handoff.call_count, 1)
+
+    def test_changed_admission_blocks_link_and_reconnect(self):
+        """Consume the exact accepted history and original policy at both shared boundaries."""
+        self.settled_parent()
+        apply, command = self.approved_transfer(composed=True)
+        self.reopen()
+        f = self.f
+        before = self.evidence()
+        write = track.immutable
+        saved = []
+
+        def substitute(path, row):
+            write(path, row)
+            if path.parent == f.c.track.root / 'admissions':
+                self.assertEqual(self.shared_counts(), (2, 1))
+                self.assertEqual(path.read_bytes(), encode(row))
+                other = f.c.track.admission()['policy_sources']
+                self.assertNotEqual(row['policy_sources'], other)
+                atomic(path, encode({**row, 'policy_sources': other}))
+                saved.append((path, row, self.evidence(), snapshot(self.child)))
+
+        with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as handoff:
+            with patch.object(track, 'immutable', substitute):
+                result, code = self.command(*command)
+            self.assertEqual(len(saved), 1)
+            path, row, disputed, files = saved[0]
+            self.assertIsNone(disputed[0]['state']['owner'])
+            self.assertEqual((code, result['status'], handoff.call_count), (4, 'BLOCKED', 1), result)
+            self.assertEqual((self.evidence(), snapshot(self.child)), (disputed, files))
+            self.blocked_locally(apply)
+            atomic(path, encode(row))
+            self.finish_attachment(apply, before, self.intent.read_bytes())
+            self.assertEqual(len(row['completions']), 1)
+            stable = self.evidence()
+            shared = f.c.track.root / 'links' / path.name
+            for field, change in (
+                    ('completions', []),
+                    ('completions', [{**row['completions'][0], 'actor': 'changed'}]),
+                    ('policy_sources', f.c.track.admission()['policy_sources']),
+                    ('policy_snapshot', f.c.track.admission()['policy_snapshot']),
+                    ('policy_snapshot', {**row['policy_snapshot'], 'diagnostics': []}),
+                    ('policy_snapshot', {**row['policy_snapshot'], 'worktree_digest': None}),
+                    ('readiness_reviews', [{}]), ('readiness_review_version', True),
+                    ('readiness_review_version', 1.0), ('shared', True)):
+                with self.subTest(field=field, change=type(change).__name__):
+                    target = shared if field == 'shared' else path
+                    key = 'schema_version' if target == shared else field
+                    exact = stable[1][target]
+                    altered = json.dumps({**json.loads(exact), key: change}).encode()
+                    atomic(target, altered)
+                    self.blocked_locally(apply)
+                    self.assertEqual(target.read_bytes(), altered)
+                    atomic(target, exact)
+            self.reopen()
+            calls = len(f.transport.calls)
+            self.ok('next-preview', *self.direct, status='NEXT_ALREADY_ENROLLED')
+            self.ok('next', *apply, status='NEXT_ALREADY_ENROLLED')
+            self.assertEqual((self.evidence(), handoff.call_count, len(f.transport.calls)), (stable, 1, calls))
+
+    def test_claimed_setup_never_recreates_a_link_or_promotes_without_it(self):
+        """After a real first claim, losing the Track binding cannot make the child standalone."""
+        import adp.personal_enrollment as enrollment
+        from adp.codex_runtime import CodexExecRuntime
+        self.settled_parent()
+        f = self.f
+        apply, command = self.approved_transfer(composed=f.c.recoverable())
+        self.reopen()
+        before = self.evidence()
+        claim, complete = Memory.claim, enrollment.complete_setup
+        claimed = []
+
+        def interrupt(memory, *args, **kwargs):
+            self.assertEqual((memory.directory, handoff.call_count), (self.child, 1))
+            claim(memory, *args, **kwargs)
+            claimed.append(memory.inspect())
+            raise InterruptedError('after original child claim')
+
+        with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as handoff, \
+                patch.object(Memory, 'claim', interrupt):
+            result, code = self.command(*command)
+            self.assertEqual((code, result['status'], self.shared_counts()), (4, 'BLOCKED', (1, 1)))
+            child = load_state(self.child)
+            self.assertEqual(child.intent['phase'], 'PREPARED')
+            self.assertEqual(claimed, [self.assert_unstarted(child)])
+            link = child.state / track.LINK
+            raw = self.intent.read_bytes()
+            exact = encode(self.expected_link(json.loads(raw)))
+            self.assertEqual(link.read_bytes(), exact)
+            released = self.evidence()
+            self.assertIsNone(released[0]['state']['owner'])
+            marker = self.marker.read_bytes()
+            for version in (None, True, 1.0, 2):
+                saved = []
+                def change():
+                    self.assertEqual(link.read_bytes(), exact)
+                    if version is None:
+                        link.rename(f.base / 'held')
+                    else:
+                        atomic(link, json.dumps({**json.loads(exact), 'schema_version': version}).encode())
+                        self.assertIs(type(json.loads(link.read_bytes())['schema_version']), type(version))
+                    saved.append(snapshot(self.child))
+
+                def withdraw(personal, **kwargs):
+                    self.assertEqual(personal.directory, self.child)
+                    if version == 2:
+                        # The entry check succeeded. Change only after setup has
+                        # observed the real local claim, before saving ENROLLED.
+                        inspect = Memory.inspect
+                        def after_inspect(memory, **options):
+                            observed = inspect(memory, **options)
+                            if options.get('initial_only'):
+                                self.assertEqual((memory.directory, observed), (self.child, claimed[0]))
+                                change()
+                            return observed
+                        with patch.object(Memory, 'inspect', after_inspect):
+                            return complete(personal, **kwargs)
+                    change()
+                    return complete(personal, **kwargs)
+
+                self.reopen()
+                with patch.object(enrollment, 'complete_setup', withdraw):
+                    result, code = self.command('next', *apply)
+                self.assertEqual(len(saved), 1)
+                self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+                self.assertEqual(snapshot(self.child), saved[0])
+                self.blocked_locally(apply)
+                runtime = CodexExecRuntime(child.state / 'runtime', executable=f.runtime.executable)
+                with patch.object(runtime, 'dispatch', side_effect=AssertionError('No RUN')):
+                    for args in (('status',), ('preview', '--for-operation', 'run')):
+                        options = parser().parse_args(['personal', *args, '--repo', str(f.a), '--remote', 'forge',
+                            '--directory', str(self.child)])
+                        reply, rc = run(options, transport=f.transport, runtime=runtime, clock=lambda: f.now, publication_transport=f.http)
+                        self.assertEqual((rc, reply['status']), (4, 'BLOCKED'), reply)
+                        self.assertFalse(reply['controller']['proposal'])
+                        self.assertIsNone(reply.get('approval'))
+                # The separate child CLI can retain refusal diagnostics. NEXT above
+                # must have preserved the full snapshot, including the disputed link.
+                current = snapshot(self.child)
+                changed = {p for p in set(current) | set(saved[0]) if current.get(p) != saved[0].get(p)}
+                self.assertTrue(all(p == 'private' or p.startswith('private/runtime-diagnostics') for p in changed), changed)
+                self.assertEqual((self.evidence(), self.marker.read_bytes()), (released, marker))
+                self.assertEqual(claimed, [self.assert_unstarted(load_state(self.child))])
+                self.assertEqual(handoff.call_count, 1)
+                if version is None:
+                    (f.base / 'held').rename(link)
+                else:
+                    atomic(link, exact)
+            immutable = track.immutable
+            def no_recreation(path, row):
+                self.assertNotEqual(path, link, 'A committed claim has no local Track write left')
+                return immutable(path, row)
+            with patch.object(track, 'immutable', no_recreation):
+                self.finish_attachment(apply, before, raw)
+            self.assertEqual((len(claimed), handoff.call_count), (1, 1))
+
+
     def test_marker_requires_integer_version_before_release_and_on_readback(self):
         """Only the exact original enrollment marker may support NEXT, even after attachment."""
         self.settled_parent()
@@ -786,6 +1058,15 @@ class Handoff(LifecycleCLI):
         held = self.f.base / 'withheld'
         saved = []
 
+        def dirty_policy(c):
+            self.assertEqual(c.personal.directory, self.child)
+            self.assertIsNone(self.f.c.memory.inspect()['state']['owner'])
+            self.assertEqual(self.shared_counts(), (1, 1))
+            changed.write_text('untracked during policy observation')
+            result = policy(c)
+            self.assertFalse(result[1].worktree_clean)
+            return result
+
         def withdraw(child):
             self.assertEqual(child.directory, self.child)
             self.assertIsNone(self.f.c.memory.inspect()['state']['owner'])
@@ -806,6 +1087,16 @@ class Handoff(LifecycleCLI):
                 withdraw(load_state(self.child))
 
         with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as handoff:
+            # A real local policy observation can change after setup. Refuse
+            # before saving an admission that reconnect would have to reject.
+            changed = Path(self.plan['checkout']['path']) / 'extra-local'
+            with patch.object(preparation, 'unsigned_policy', dirty_policy):
+                result, code = self.command(*command)
+            self.assertTrue(changed.exists())
+            self.assertEqual((code, result['status'], handoff.call_count), (4, 'BLOCKED', 1), result)
+            self.assertEqual(self.shared_counts(), (1, 1))
+            self.assert_unstarted(load_state(self.child))
+            changed.rename(self.f.base / 'withdrawn-change')
             for count, hook in enumerate((patch.object(preparation, 'unsigned_policy', finish_policy),
                                            patch.object(track, 'immutable', admit)), 1):
                 self.reopen()

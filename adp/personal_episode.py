@@ -21,7 +21,7 @@ from .personal_enrollment import selection
 from .personal_history import archived, _archived_view
 from .personal_recovery import Recovery, engine_digest, grant, immutable, journal_purpose
 from .personal_storage import (PersonalState, ROLE_LIMITS, approval, create_private, load_state,
-                               private_directory, read_private, validate_plan)
+                               original_marker, private_directory, read_private, validate_plan)
 from .schema import bundle, encode, fields, key, require
 from .storage import locked
 
@@ -92,8 +92,7 @@ class EpisodeState(PersonalState):
             private_directory(path)
         require(read_private(self.directory / FILE) == self.descriptor
                 and read_private(self.root.directory / "personal.json") == self.root.intent
-                and read_private(Path(self.root.plan["effects"]["marker"])) == {"schema_version": 1,
-                    "directory": str(self.root.directory), "approval": self.root.intent["approval"]}, "Episode/original enrollment changed")
+                and original_marker(self.root), "Episode/original enrollment changed")
         memory = memory or self.memory()
         capture = _capture if _capture is not None else {}
         m, archive, contexts, observed, workers = _archived_view(self.root, memory=memory, runtime=runtime,

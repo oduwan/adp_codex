@@ -214,9 +214,13 @@ it also asks enrollment to recheck the approved private child directory
 and marker without writing either. The protected directory may be absent,
 empty or contain the original setup. An existing marker must identify the
 exact directory and setup approval. An empty directory grants no authority.
-An interrupted PREPARED setup may still need its local Track link. An
-ENROLLED child must already have that exact link. A standalone enrollment
-cannot be adopted, even with the same setup approval.
+PREPARED can precede the first local Track link write. Once M1 has
+pending or committed initialization, the original link must already
+exist. Restore that exact protected file before retrying. Enrollment
+checks the binding under the setup lock and again before it saves
+ENROLLED. Status reports incomplete setup while the child remains
+PREPARED. A claim alone cannot authorize RUN or standalone adoption,
+even with the same setup approval.
 
 To create a missing directory, the owner needs write and search permission
 on the nearest existing parent. An existing protected directory needs no
@@ -266,10 +270,40 @@ original synchronized local first claim at revision 2, generation 1,
 with no task, grant, inbox work or run journal. NEXT checks this before
 releasing the parent and again before each missing shared write. The
 child's local Track link and enrollment marker must match the original
-setup exactly. The marker uses integer version 1. A boolean or decimal
-version is invalid even on readback. Restore missing original local
+setup exactly. Both parent and child markers use integer version 1.
+Boolean and decimal versions are invalid for live operation, continuation,
+historical observation, episode REPORT and readback. Restore missing original local
 evidence before resuming. A vacant child needs explicit reconciliation.
 NEXT never claims it or substitutes another owner.
+
+Before offering or releasing a successor, NEXT checks the approved
+observation, original ticket archive and shared destinations even when
+the child directory is absent. A saved admission can precede its shared
+link. NEXT checks that admission against the original plan, frozen policy
+sources, readiness evidence and exact accepted receipt summaries before
+publishing the link and on reconnect. An empty history is valid when
+the approved transfer has no accepted predecessors. A later RUN grant
+does not replace the original setup policy. A disputed record stays in
+place for reconciliation.
+
+An unfinished shared write still needs its protected parent directory
+and a compatible archive lock path. For a new member, a first ticket
+witness can await its content copy only when the approved observation
+can supply that exact copy. A retained admission without a shared link
+also has to match the local policy observation the writer will consume,
+including the index digest. Fully attached readback uses the original
+admission without inspecting the current checkout for policy.
+
+For a pending successor, NEXT checks ticket archive capacity before
+offering the transfer and again before releasing the parent. The first
+witness and its content copy must fit together within 64 records and
+16 MiB. Only missing records need space. A busy archive or insufficient
+capacity blocks transfer. The read creates no lock file and reserves no
+space. The writer checks again under its exclusive lock. If capacity
+changes after release, keep the parent released and the original intent
+intact. Reconcile the archive before retrying manually. Never discard
+ticket evidence to make room. Reconnecting an attached child needs no
+new archive space.
 
 Remote reads, local path checks and release cannot be atomic. Each fact
 can change after its own last observation. The post-release base check or
