@@ -52,7 +52,8 @@ class CurrentCoreInventoryTests(unittest.TestCase):
 
     def test_list_and_id_size_boundaries_with_exact_selection(self):
         longest = "test_" + "x" * (512 - len(PREFIX) - len("test_"))
-        methods = [longest, *(f"test_case_{index}" for index in range(1023))]
+        limit = 1037
+        methods = [longest, *(f"test_case_{index}" for index in range(limit - 1))]
         source = "class Cases(unittest.TestCase):\n" + "".join(f"    def {name}(self): pass\n" for name in methods)
         ids = [PREFIX + name for name in methods]
         self.commit(source, json.dumps(ids))
@@ -60,9 +61,9 @@ class CurrentCoreInventoryTests(unittest.TestCase):
         result = self.qualify(ids[0])
         self.assertEqual(result.returncode, 0, result.stderr)
         evidence = json.loads((self.evidence / "suite.json").read_text())
-        self.assertEqual(evidence["original_denominator"], 1024)
+        self.assertEqual(evidence["original_denominator"], limit)
         self.assertEqual(evidence["selected"]["tests"], {ids[0]: "PASS"})
-        self.assertEqual(evidence["counts"]["NOTRUN"], 1023)
+        self.assertEqual(evidence["counts"]["NOTRUN"], limit - 1)
         for selection in ((ids[0], ids[0]), (PREFIX + "test_unknown",)):
             self.assert_refused("Use unique exact current inventory IDs", *selection)
 
