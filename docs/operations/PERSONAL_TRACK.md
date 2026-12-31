@@ -325,7 +325,10 @@ missing bytes and records under one writer lock before writing either.
 The two writes can still be interrupted. On an authorized resume the
 accounted request identifies the original preparation. The coordinator
 authenticates its reviewed material, reuses exact bytes, completes a
-missing packet and only then records `prepared-track.json`. Conflicting
+missing packet and only then records `prepared-track.json`. Both normal
+readback and recovery require the canonical preparation with integer
+version 1 and an empty additions list. A matching filename and Reviewer
+alone cannot authenticate a preparation. Conflicting
 evidence requires operator reconciliation. Preserve the archive and
 original accounting throughout.
 

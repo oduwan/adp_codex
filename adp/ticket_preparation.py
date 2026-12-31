@@ -103,6 +103,10 @@ def preparation_value(original, scope, proposal, review, additions, track):
         "subject": preparation_subject(original, scope, proposal, review, track)}
 
 
+def preparation_reference(value):
+    return PREPARATION + _hash(value)
+
+
 class TicketArchive:
     """Private immutable evidence, never canonical coordination or authority.
 
@@ -288,6 +292,7 @@ class TicketArchive:
         return PACKET + self._save("packet-", data(packet))
 
     def save_prepared(self, value, packet: CodexPacket) -> str:
+        self._require_preparation(value)
         return PACKET + self._save("packet-", data(packet), preparation=value)
 
     def _save(self, prefix, value, *, preparation=None):
@@ -316,6 +321,7 @@ class TicketArchive:
 
     def save_preparation(self, original, scope, proposal, review, additions, track):
         value = preparation_value(original, scope, proposal, review, additions, track)
+        self._require_preparation(value)
         return PREPARATION + self._save("preparation-", value)
 
     def preparation_for(self, reviewer):
@@ -341,10 +347,17 @@ class TicketArchive:
         fingerprint = reference[len(PREPARATION):]
         value = json_value(self._read(self.directory / ("preparation-" + fingerprint + ".json")), MAX_ARTIFACT)
         require(_hash(value) == fingerprint, "Preparation evidence hash mismatch")
-        require(type(value) is dict and set(value) == {"schema_version", "original_reference", "scope", "proposal",
-                "review", "additions", "track", "subject"} and value["schema_version"] == 1,
-                "Invalid private preparation schema")
+        self._require_preparation(value)
         return value
+
+    @staticmethod
+    def _require_preparation(value):
+        require(type(value) is dict and set(value) == {"schema_version", "original_reference", "scope", "proposal",
+                "review", "additions", "track", "subject"}
+                and type(value["schema_version"]) is int and value["schema_version"] == 1
+                and type(value["additions"]) is list and len(value["additions"]) <= 16,
+                "Invalid private preparation schema")
+        typed(tuple[ScopeAdditionApproval, ...], value["additions"])
 
 
 def validate_proposal(original, scope, proposal):
@@ -549,10 +562,9 @@ class TicketPreparer:
         require(candidate.identity in track.order and not track.cycles, "Ready task is not in a complete dependency DAG")
         exact(source.revision, False)
         value = preparation_value(original, scope, proposal, review, additions, track)
-        preparation_reference = PREPARATION + _hash(value)
         packet = CodexPacket(candidate.identity, scope.original_reference, original.issue.revision,
             candidate.issue.revision, candidate.repository, source.source_ref, source.revision,
-            inspection.digest, subject, preparation_reference, scope.goal, clauses, paths, checks, dependencies,
+            inspection.digest, subject, preparation_reference(value), scope.goal, clauses, paths, checks, dependencies,
             proposal.parts, proposal.instructions, proposal.exit_conditions)
         require(not credential_shaped(data(packet)), "Sensitive preparation output refused; retain original privately")
         reference = self.archive.save_prepared(value, packet)

@@ -9,6 +9,7 @@ from unittest.mock import patch
 from adp.cli import parser
 from adp.codex_runtime import CodexExecRuntime
 from adp.discovery_schema import digest
+from adp.errors import ADPError
 from adp.network_git import GitHubTarget
 from adp.personal_cli import run
 from adp.personal_runner import PersonalCoordinator
@@ -253,23 +254,54 @@ class FirstRunArchiveTests(unittest.TestCase):
         saved = {p: (p.read_bytes(), p.stat().st_ino) for p in self.archive.glob('*.json')}
         f.now += 7
         if not packet:
+            archive = self.reopen().track.archive
+            reviewer = 'worker:' + settlement[0]['request']['id']
+            reference = tickets.PREPARATION + first.stem.removeprefix('preparation-')
             first.write_bytes(b'{}')
+            with self.assertRaisesRegex(ADPError, 'hash mismatch'):
+                archive.preparation(reference)
             self.blocked(self.resume(), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
             self.assertEqual(self.accounted(), settlement)
             self.assertEqual(first.read_bytes(), b'{}')
             self.assertFalse(list(self.archive.glob('packet-*.json')))
             first.write_bytes(saved[first][0])
-            # A matching hash and Worker ID alone cannot authenticate a judgment.
-            held = first.rename(f.base / first.name)
-            changed = json.loads(held.read_bytes())
+            # A second matching request is ambiguous even at a valid filename.
+            changed = json.loads(first.read_bytes())
             changed['review']['evidence']['reference'] = 'personal-track:' + '0' * 64
             other = self.archive / ('preparation-' + digest(changed) + '.json')
             atomic(other, encode(changed, tickets.MAX_ARTIFACT), replace=False)
+            with self.assertRaisesRegex(ADPError, 'Ambiguous interrupted preparation'):
+                archive.preparation_for(reviewer)
+            # With only the altered receipt, the normal reader succeeds but
+            # cold recovery must still authenticate the actual judgment.
+            held = first.rename(f.base / first.name)
+            self.assertEqual(archive.preparation_for(reviewer)[1], changed)
             before = snapshot(self.archive)
             self.blocked(self.resume(), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
             self.assertEqual(self.accounted(), settlement)
             self.assertEqual(snapshot(self.archive), before)
             other.rename(f.base / other.name)
+            # These records retain the actual receipt and each has its own
+            # correct digest. Only the envelope is invalid.
+            for field, value in (('schema_version', True), ('schema_version', 1.0),
+                                 ('additions', None), ('additions', False), ('additions', {})):
+                with self.subTest(field=field, value=value):
+                    malformed = json.loads(held.read_bytes())
+                    malformed[field] = value
+                    fingerprint = digest(malformed)
+                    path = self.archive / ('preparation-' + fingerprint + '.json')
+                    atomic(path, encode(malformed, tickets.MAX_ARTIFACT), replace=False)
+                    try:
+                        self.assertEqual(list(self.archive.glob('preparation-*')), [path])
+                        before = snapshot(self.archive)
+                        with self.assertRaisesRegex(ADPError, 'Invalid private preparation schema'):
+                            archive.preparation(tickets.PREPARATION + fingerprint)
+                        self.blocked(self.resume(), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+                        self.assertEqual(self.accounted(), settlement)
+                        self.assertEqual(snapshot(self.archive), before)
+                        self.assertFalse(list(self.archive.glob('packet-*')))
+                    finally:
+                        path.rename(f.base / path.name)
             held.rename(first)
         self.completed(self.resume(), settlement)
         self.assertEqual({p: (p.read_bytes(), p.stat().st_ino) for p in saved}, saved)

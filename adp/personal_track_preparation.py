@@ -19,7 +19,8 @@ from .policy import PolicyProvider
 from .policy_adapters import MockRepositoryAdapter, UNKNOWN_REMOTE_REFS
 from .policy_types import RepositorySnapshot, SourceClaim
 from .schema import fields, key, require
-from .ticket_preparation import (TicketPreparer, original_scope_subject, preparation_subject)
+from .ticket_preparation import (TicketPreparer, original_scope_subject, preparation_reference,
+    preparation_subject, preparation_value)
 from .ticket_types import Clause, OriginalScope, OriginalTicket, Part, PreparationReview, Proposal
 
 
@@ -524,16 +525,19 @@ def _reviewed_packet(track, worker, originals, reference, archived):
             and scope.allowed_paths == tuple(c.personal.admission_plan["paths"])
             and scope.checks == tuple(c.personal.admission_plan["required_check_names"]),
             "Original independently prepared admission changed")
-    subject = preparation_subject(original, scope, proposal, review, historical_track)
+    # Bind the whole envelope, including the version and the empty Personal
+    # additions list. Neither is part of the independent review subject.
+    canonical = preparation_value(original, scope, proposal, review, (), historical_track)
+    require(preparation_reference(canonical) == reference, "Retained preparation envelope differs")
+    subject = canonical["subject"]
     issues = [i for snapshot in historical_track.snapshots for i in snapshot.issues if i.identity == selected]
     candidates = [i for i in historical_track.candidates if i.identity == selected]
     require(data(replace(scope, evidence=None)) == bundle["scope"]
-            and archived["original_reference"] == scope.original_reference and not archived["additions"]
             and [data(part) for part in proposal.parts] == bundle["proposal"]["parts"]
             and not proposal.changes and not proposal.instructions
             and list(proposal.exit_conditions) == bundle["proposal"]["exit_conditions"]
             and proposal.expected_issue_revision == original.issue.revision
-            and archived["subject"] == subject and len(historical_track.snapshots) == 1
+            and len(historical_track.snapshots) == 1
             and historical_track.snapshots[0].repository == typed(Snapshot, bundle["snapshot"]).repository
             and len(issues) == len(candidates) == 1
             and contract_digest(issues[0], **bundle.get("contract_policy", {}))

@@ -210,6 +210,13 @@ class TicketCapacityTests(unittest.TestCase):
             first, = folder.glob('preparation-*.json')
             second, = folder.glob('packet-*.json')
             expected = {p: p.read_bytes() for p in (first, second)}
+            # A matching packet reference cannot legitimize an untyped approval.
+            invalid = dict(value, additions=[{}])
+            linked = replace(result.packet, preparation_reference=tickets.PREPARATION + digest(invalid))
+            before = snapshot(folder)
+            with self.assertRaisesRegex(ADPError, 'Invalid closed discovery fields'):
+                archive.save_prepared(invalid, linked)
+            self.assertEqual(snapshot(folder), before)
             for index in range(60):
                 archive.freeze(replace(project.snapshot, observed_at=1 + index), project.original.issue.identity)
             self.assertEqual(len(list(folder.glob('*.json'))), 64)
