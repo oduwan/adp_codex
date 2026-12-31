@@ -27,7 +27,7 @@ from test_ticket_capacity import fill_archive
 
 
 class FirstRunArchiveTests(unittest.TestCase):
-    def enroll(self, count, *, recoverable=False, family='personal'):
+    def enroll(self, count, *, recoverable=False, family='personal', seconds=1800):
         f = self.f = current.CurrentNextCLITests('runTest')
         f.setUp()
         self.addCleanup(f.doCleanups)
@@ -36,7 +36,7 @@ class FirstRunArchiveTests(unittest.TestCase):
         f.settled(False)
         self.parent = f.personal
         self.archive = f.c.track.archive.directory
-        plan, options = f.window(1800)
+        plan, options = f.window(seconds)
         existing = set(self.archive.iterdir())
         fill_archive(f.c.track, count)
         self.filler = sorted(set(self.archive.iterdir()) - existing)
@@ -419,92 +419,139 @@ class FirstRunArchiveTests(unittest.TestCase):
         self.assertEqual({c.name: c.source for c in projected.coverage}, expected)
         self.assertLessEqual(len(encode(data(projected))), len(encode(data(replace(current, issues=(selected,))))))
 
-    def test_byte_shortage_with_file_headroom(self):
-        """Reject known shortages. A larger realized pair settles once and fits at equality."""
+    def healthy_pair(self):
+        """Derive costs from the actual writer, independently of admission."""
         from adp.discovery_schema import key as identity_key, typed
-        from adp.guard_types import data
         from adp.ticket_types import OriginalTicket
-        from test_ticket_capacity import byte_record, fill_bytes, size
-        self.check_decision_sizes()
-        f = self.enroll(10)
-        token = self.preview()
         track = self.reopen().track
         bundle = preparation.semantic_bundle(track)
         selected, = (typed(OriginalTicket, o) for o in bundle['originals'])
+        self.assertEqual(track.archive.reference(selected), bundle['scope']['original_reference'])
+        self.assertEqual(selected.observed_at, self.f.now)
+        result = self.apply(self.preview())
+        self.completed(result, (self.reopen().original_approval(), None, None), records=14)
+        prep, packet = (next(self.archive.glob(name + '-*.json')).read_bytes() for name in ('preparation', 'packet'))
+        view = json.loads(prep)
+        candidate, = view['track']['candidates']
+        snap, = view['track']['snapshots']
+        issue, = snap['issues']
+        self.assertEqual(issue, candidate['issue'])
+        # Keep the actual nested receipts, complete selected coverage and
+        # packet. Remove incidental inventory and minimize mutable metadata.
+        prefix = 'issue:' + identity_key(selected.issue.identity) + ':'
+        snap['coverage'] = [c for c in snap['coverage']
+            if not c['name'].startswith('issue:') or c['name'].startswith(prefix)]
+        snap['observed_at'] = 0
+        issue.update(labels=[], authors=['github-user:?'], updated_at='?', state_reason='?')
+        candidate['issue'] = issue
+        expiry = self.f.personal.plan['window']['expires_at']
+        for review in (view['review'], candidate['reviews'][0]):
+            self.assertEqual(review['expires_at'], expiry)
+            review['observed_at'] = 0
+        return selected, bundle, track.selection, view, len(packet), len(prep) + len(packet)
+
+    def byte_room(self, free):
+        """Leave exactly the requested headroom using authentic predecessor copies."""
+        from test_ticket_capacity import byte_record, fill_bytes, size
+        track = self.reopen().track
+        issue = next(o.issue for o in track.originals.values() if o.issue.number == 1)
+        seed = track.seed()
+        extra, amount = fill_bytes(track.archive, seed, issue, tickets.MAX_ARCHIVE - size(self.archive) - free)
+        self.assertLess(len(list(self.archive.glob('*.json'))), 62)
+
+        def leave(remaining):
+            nonlocal extra
+            if remaining != tickets.MAX_ARCHIVE - size(self.archive):
+                extra.rename(self.f.base / extra.name)
+                extra = byte_record(track.archive, seed, issue, 1, amount + free - remaining)
+            self.assertEqual(size(self.archive), 16 * 1024 * 1024 - remaining)
+            return snapshot(self.archive)
+
+        return leave
+
+    def refuse_bytes(self, evidence, *, token=None):
+        """No proposed approval, request, ordinal, active Guard or pair on a known shortage."""
+        reason = 'TICKET_BYTE_CAPACITY_EXHAUSTED'
+        if token is None:
+            before = self.f.personal.memory().inspect()
+            self.blocked(self.command('preview', '--for-operation', 'run'), reason, stage='ENROLLED')
+            self.assertEqual(self.f.personal.memory().inspect(), before)
+        else:
+            self.blocked(self.apply(token), reason, stage='SCOPE')
+        self.unstarted(evidence, approved=token is not None)
+
+    def test_byte_shortage_with_file_headroom(self):
+        """Both expiries are mandatory. Only a genuine late loss may spend the Reviewer."""
+        from test_ticket_capacity import size
+        self.check_decision_sizes()
+        self.enroll(10)
+        selected, bundle, selection, view, packet, exact = self.healthy_pair()
         scope = bundle['scope']
-        self.assertEqual(track.archive.reference(selected), scope['original_reference'])
-        self.assertEqual(selected.observed_at, f.now)
         fragment = len(encode({'original_reference': scope['original_reference'], 'scope': scope}))
         fragment += len(encode({k: scope[k] for k in ('original_reference', 'goal', 'clauses',
             'allowed_paths', 'checks', 'dependencies')}))
-        minimum = preparation.minimum_outputs(selected, bundle, track.selection)
-        floor = sum(len(encode(value, tickets.MAX_ARTIFACT)) for value in minimum)
-        self.assertGreater(floor, fragment)
-        issue = next(o.issue for o in track.originals.values() if o.issue.number == 1)
-        seed = track.seed()
-        extra, amount = fill_bytes(track.archive, seed, issue, tickets.MAX_ARCHIVE - size(self.archive) - 1)
-        count = len(list(self.archive.glob('*.json')))
-        self.assertLess(count, 62)
+        expiry = self.f.personal.plan['window']['expires_at']
+        fixed = len(encode(view, tickets.MAX_ARTIFACT)) + packet
+        estimate, proposed = preparation.minimum_outputs(selected, bundle, selection, expires_at=expiry)
+        self.assertEqual((len(encode(estimate, tickets.MAX_ARTIFACT)), len(encode(proposed))), (fixed - packet, packet))
+        for review in (view['review'], view['track']['candidates'][0]['reviews'][0]):
+            review['expires_at'] = 0  # Reconstruct the defective R1 projection only.
+        old = len(encode(view, tickets.MAX_ARTIFACT)) + packet
+        self.assertLess(fragment, old)
+        self.assertLess(old + 1, fixed)
+        self.assertLess(fixed, exact)
+        self.doCleanups()
 
-        def leave(free):
-            nonlocal extra
-            extra.rename(f.base / extra.name)
-            extra = byte_record(track.archive, seed, issue, 1, amount + 1 - free)
-            self.assertEqual(size(self.archive), 16 * 1024 * 1024 - free)
-
-        reason = 'TICKET_BYTE_CAPACITY_EXHAUSTED'
-        before = f.personal.memory().inspect()
-        for free in (1, floor - 1, fragment):
+        f = self.enroll(10)
+        token = self.preview()
+        leave = self.byte_room(1)
+        for free in (1, fragment, old + 1, fixed - 1, old):
             with self.subTest(free=free):
-                if free != 1:
-                    leave(free)
-                self.assertEqual(size(self.archive), tickets.MAX_ARCHIVE - free)
-                evidence = snapshot(self.archive)
-                self.blocked(self.command('preview', '--for-operation', 'run'), reason, stage='ENROLLED')
-                self.assertEqual(f.personal.memory().inspect(), before)
-                self.unstarted(evidence)
-        self.blocked(self.apply(token), reason, stage='SCOPE')
-        self.unstarted(evidence, approved=True)
-
-        # The complete minimum fits. Only the later observation reveals
-        # the additional bytes. No intervening archive change is needed.
-        leave(floor)
-        evidence = snapshot(self.archive)
-        save = tickets.TicketArchive.save_prepared
-        costs = []
-
-        def observe(archive, value, packet):
-            self.assertEqual(snapshot(self.archive), evidence)
-            actual = value, data(packet)
-            # Compare the complete fixed projection, including the three
-            # nested receipts. Only times and fresh discovery can vary here.
-            def fixed_width(record):
-                view = json.loads(encode(record, tickets.MAX_ARTIFACT))
-                candidate, = view['track']['candidates']
-                for review in (view['review'], candidate['reviews'][0]):
-                    review.update(observed_at=0, expires_at=0)
-                snap, = view['track']['snapshots']
-                route = 'issue:' + identity_key(selected.issue.identity) + ':comments'
-                comments, = (c for c in snap['coverage'] if c['name'] == route)
-                self.assertEqual(comments['status'], 'NOTRUN')
-                snap.update(issues=[], pulls=[], coverage=[comments], observed_at=0)
-                candidate['issue'] = None
-                return len(encode(view, tickets.MAX_ARTIFACT))
-            self.assertEqual(fixed_width(minimum[0]), fixed_width(value))
-            lengths = [len(encode(v, tickets.MAX_ARTIFACT)) for v in actual]
-            self.assertEqual(lengths[1], len(encode(minimum[1])))
-            costs.append(sum(lengths))
-            return save(archive, value, packet)
-
-        with patch.object(tickets.TicketArchive, 'save_prepared', observe):
-            self.blocked(self.apply(self.preview()), reason, stage='FEATURE')
-        exact, = costs
-        self.assertGreater(exact, floor)
-        settlement = self.accounted()
-        self.assertEqual(snapshot(self.archive), evidence)
+                evidence = leave(free)
+                self.refuse_bytes(evidence)
+        self.refuse_bytes(evidence, token=token)
+        # Recheck the fragment regression on the same owned, unstarted child.
         leave(exact)
-        self.completed(self.resume(), settlement, records=count + 2)
-        self.assertEqual(size(self.archive), 16 * 1024 * 1024)
+        token = self.preview()
+        self.refuse_bytes(leave(fragment), token=token)
+
+        # The real pair fits when dispatch begins. Lose exactly one byte
+        # during review, then restore capacity for the cold retained judgment.
+        leave(exact)
+        token = self.preview()
+        dispatch = f.runtime.dispatch.side_effect
+        losses = []
+
+        def lose(request):
+            self.assertEqual(size(self.archive), tickets.MAX_ARCHIVE - exact)
+            losses.append(leave(exact - 1))
+            return dispatch(request)
+
+        with patch.object(f.runtime, 'dispatch', side_effect=lose):
+            self.blocked(self.apply(token), 'TICKET_BYTE_CAPACITY_EXHAUSTED', stage='FEATURE')
+        settlement = self.accounted()
+        self.assertEqual(losses, [snapshot(self.archive)])
+        leave(exact)
+        self.completed(self.resume(), settlement, records=34)
+        self.assertEqual(size(self.archive), tickets.MAX_ARCHIVE)
+        self.doCleanups()
+
+        # A prospective 60-second grant can have a two-digit expiry.
+        # Apply knows the actual four-digit value even before allocating.
+        self.enroll(10, recoverable=True, family='codex', seconds=60)
+        token = self.preview()
+        leave = self.byte_room(old + 1)
+        evidence = leave(old + 1)
+        self.refuse_bytes(evidence)
+        self.refuse_bytes(evidence, token=token)
+        evidence = leave(fixed - 1)
+        self.assertEqual(self.preview(), token)
+        self.refuse_bytes(evidence, token=token)
+        self.assertEqual(self.reopen().personal.grant['expires_at'], self.f.now + 60)
+        leave(exact)
+        response = self.apply(token)
+        self.completed(response, (self.reopen().original_approval(), None, None), records=34)
+        self.assertEqual(size(self.archive), tickets.MAX_ARCHIVE)
 
     def test_settled_nonlaunch_needs_capacity_for_a_successor(self):
         """Expiry after allocation spends one ordinal. A later shortage cannot spend another."""

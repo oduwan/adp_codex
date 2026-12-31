@@ -1984,7 +1984,7 @@ class PersonalCoordinator:
         row["phase"] = "DEVELOP"
         self.save(row)
 
-    def preview_scope(self, changed=None):
+    def preview_scope(self, changed=None, *, seconds=None):
         """Check known material without obtaining a new discovery sample."""
         if self.track is None or self.episode:
             return
@@ -1994,10 +1994,18 @@ class PersonalCoordinator:
         from .personal_track_preparation import admit_scope, semantic_bundle
         tail = self.workers.physical_tail([w for w in self.workers.records() if w["purpose"] == "original"])
         if tail is None:
-            admit_scope(self.track, semantic_bundle(self.track, _current=changed))
+            bundle = semantic_bundle(self.track, _current=changed)
         elif tail["phase"] == "SETTLED":
             # A physical successor uses the exact original observation.
-            admit_scope(self.track, tail["context"]["track_preparation"])
+            bundle = tail["context"]["track_preparation"]
+        else:
+            return
+        # A prospective grant has nonnegative issuance. Its approved duration
+        # bounds both expiries even when the previous window was different.
+        window = self.personal.plan["window"]
+        if seconds is None and self.renewable_operation():
+            seconds = window["expires_at"] - window["issued_at"]
+        admit_scope(self.track, bundle, expires_at=window["expires_at"] if seconds is None else seconds)
 
     def scope_context(self):
         """Reconstruct the original logical SCOPE even after the observation clock advances."""

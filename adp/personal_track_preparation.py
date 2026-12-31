@@ -265,7 +265,7 @@ def _task_view(snapshot, issue, scope, reviews, status, reasons):
     return Track((snapshot,), (candidate,), (issue.identity,), (), ())
 
 
-def minimum_outputs(original, bundle, selection):
+def minimum_outputs(original, bundle, selection, *, expires_at):
     """Wire sizes only. Non-hex markers cannot serve as receipts or decisions."""
     identity = original.issue.identity
     scope = typed(OriginalScope, bundle["scope"])
@@ -273,14 +273,14 @@ def minimum_outputs(original, bundle, selection):
     receipt = dict(reviewer="worker:" + width, reference="personal-track:" + width, subject=width)
     proposal = _proposal(scope, original.issue.revision, width, bundle)
     snapshot = _minimum_snapshot(original, bundle, selection)
-    # A later grant and fresh observation can change both timestamps.
-    readiness = _readiness(identity, scope, tuple(s["reference"] for s in bundle["policy_sources"]), bundle, 0, 0)
+    # The fresh observation time is unknown. Both reviews use the same plan expiry.
+    readiness = _readiness(identity, scope, tuple(s["reference"] for s in bundle["policy_sources"]), bundle, 0, expires_at)
     track = _task_view(snapshot, snapshot.issues[0], scope, (readiness,), Status.UNKNOWN, _SCOPE_REASON)
     view = data(track)
     selected = view["candidates"][0]
     selected["status"] = "?" * len(Status.READY)
     selected["reviews"][0].update(specification="?" * len("KNOWN"), policy="?" * len("KNOWN"), evidence=receipt)
-    review = data(PreparationReview("personal:coordinator", 0, 0))
+    review = data(PreparationReview("personal:coordinator", 0, expires_at))
     value = preparation_fields(dict(data(scope), evidence=receipt), data(proposal),
         dict(review, evidence=receipt), [], view, width)
     source = typed(RepositorySnapshot, bundle["policy_snapshot"])
@@ -289,13 +289,14 @@ def minimum_outputs(original, bundle, selection):
     return value, data(packet)
 
 
-def admit_scope(track, bundle, *, write=False):
+def admit_scope(track, bundle, *, expires_at, write=False):
     """Only the selected observation and missing direct originals need freezing."""
     selected = typed(Identity, bundle["selected"])
     originals = [typed(OriginalTicket, row) for row in bundle["originals"]]
     original = next(o for o in originals if o.issue.identity == selected)
     track.archive.admit_scope([o for o in originals if o.issue.identity == selected
-        or o.issue.identity not in track.originals], minimum_outputs(original, bundle, track.selection), write=write)
+        or o.issue.identity not in track.originals],
+        minimum_outputs(original, bundle, track.selection, expires_at=expires_at), write=write)
 
 
 def review_material(context):

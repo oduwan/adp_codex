@@ -1250,7 +1250,8 @@ class PersonalWorkers:
             def admit_original():
                 if purpose == "original" and self.c.track is not None:
                     from .personal_track_preparation import admit_scope
-                    admit_scope(self.c.track, context["track_preparation"], write=True)
+                    admit_scope(self.c.track, context["track_preparation"],
+                        expires_at=self.c.personal.plan["window"]["expires_at"], write=True)
                     self.c.live()
 
             retained_prepared = row is not None and row["phase"] == "PREPARED"
