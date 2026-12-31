@@ -308,8 +308,17 @@ new archive space.
 The child's first RUN needs separate consent. NEXT can use the last
 record without reserving any space for RUN. A fresh Scope preview checks
 the known selected observation and missing direct prerequisites locally.
-It counts a lower bound for the new request's preparation and packet
-without predicting the verdict. Apply repeats the check with the actual
+The archive sums canonical bytes for the missing originals and a lower
+bound for both new records. The packet has fixed size for the admitted
+work. The preparation uses the same envelope as the writer, including
+the proposal, selected task, review fields, empty additions and all
+fixed-width request and digest references. Size markers confer no approval.
+Only the governing Issue content and recurring discovery routes are
+certain to survive a refresh. Timestamps, metadata, discussion, diagnostics
+and other inventory can add bytes. Equality at the lower bound therefore
+allows dispatch but cannot guarantee a successful write.
+
+Apply repeats the check with the actual
 Scope inputs before creating a Worker request. A later observation time
 can require another original even when the Issue text is unchanged.
 The same check applies to a physical successor. A stopped or accounted
@@ -328,9 +337,9 @@ authenticates its reviewed material, reuses exact bytes, completes a
 missing packet and only then records `prepared-track.json`. Both normal
 readback and recovery require the canonical preparation with integer
 version 1 and an empty additions list. A matching filename and Reviewer
-alone cannot authenticate a preparation. Conflicting
-evidence requires operator reconciliation. Preserve the archive and
-original accounting throughout.
+alone cannot authenticate a preparation. Conflicting evidence requires
+operator reconciliation. Preserve the archive and original accounting
+throughout.
 
 Remote reads, local path checks and release cannot be atomic. Each fact
 can change after its own last observation. The post-release base check or

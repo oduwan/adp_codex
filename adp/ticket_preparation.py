@@ -96,15 +96,28 @@ def preparation_subject(original, scope, proposal, review, track) -> str:
         "review": data(replace(review, evidence=None)), "track": data(track)})
 
 
+def preparation_fields(scope, proposal, review, additions, track, subject):
+    """The wire envelope shared by admission sizing and exact preparation."""
+    return {"schema_version": 1, "original_reference": scope["original_reference"],
+        "scope": scope, "proposal": proposal, "review": review, "additions": additions,
+        "track": track, "subject": subject}
+
+
 def preparation_value(original, scope, proposal, review, additions, track):
-    return {"schema_version": 1, "original_reference": scope.original_reference,
-        "scope": data(scope), "proposal": data(proposal), "review": data(review),
-        "additions": [data(approval) for approval in additions], "track": data(track),
-        "subject": preparation_subject(original, scope, proposal, review, track)}
+    return preparation_fields(data(scope), data(proposal), data(review), [data(a) for a in additions],
+        data(track), preparation_subject(original, scope, proposal, review, track))
 
 
 def preparation_reference(value):
     return PREPARATION + _hash(value)
+
+
+def prepared_packet(original, scope, proposal, candidate, source, subject, reference, material):
+    clauses, paths, checks, dependencies = material
+    return CodexPacket(candidate.identity, scope.original_reference, original.issue.revision,
+        candidate.issue.revision, candidate.repository, source.source_ref, source.revision,
+        proposal.policy_digest, subject, reference, scope.goal, clauses, paths, checks, dependencies,
+        proposal.parts, proposal.instructions, proposal.exit_conditions)
 
 
 class TicketArchive:
@@ -223,14 +236,8 @@ class TicketArchive:
             self._put(missing)
         return reference
 
-    def admit_scope(self, originals, scope, *, write=False):
-        """A new request's attestation and its dependent packet cannot preexist.
-
-        Count only fields necessarily serialized in those outputs. The independent
-        result, later observation and grant wrappers are still unknown.
-        """
-        outputs = ({"original_reference": scope["original_reference"], "scope": scope},
-            {k: scope[k] for k in ("original_reference", "goal", "clauses", "allowed_paths", "checks", "dependencies")})
+    def admit_scope(self, originals, outputs, *, write=False):
+        """A fresh request's attestation and its dependent packet cannot preexist."""
         minimum = sum(len(encode(fields, MAX_ARTIFACT)) for fields in outputs)
 
         def check():
@@ -562,10 +569,8 @@ class TicketPreparer:
         require(candidate.identity in track.order and not track.cycles, "Ready task is not in a complete dependency DAG")
         exact(source.revision, False)
         value = preparation_value(original, scope, proposal, review, additions, track)
-        packet = CodexPacket(candidate.identity, scope.original_reference, original.issue.revision,
-            candidate.issue.revision, candidate.repository, source.source_ref, source.revision,
-            inspection.digest, subject, preparation_reference(value), scope.goal, clauses, paths, checks, dependencies,
-            proposal.parts, proposal.instructions, proposal.exit_conditions)
+        packet = prepared_packet(original, scope, proposal, candidate, source, subject, preparation_reference(value),
+            (clauses, paths, checks, dependencies))
         require(not credential_shaped(data(packet)), "Sensitive preparation output refused; retain original privately")
         reference = self.archive.save_prepared(value, packet)
         return PreparationResult(Status.READY, ("Prepared scope only; execution and dependent integration remain blocked",), packet, reference)
