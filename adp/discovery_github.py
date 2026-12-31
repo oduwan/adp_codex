@@ -192,6 +192,19 @@ def minimum_decision_texts(issue, decisions, *, terminal=None):
             yield Text(identifier, body, author, "?", suffix)
 
 
+def with_native_url(aliases):
+    """The last native binding survives, even if it is an additional Text."""
+    if any(c.source.startswith("https://") for c in aliases):
+        return aliases
+    target = next((c for c in aliases if c.source == "?"), aliases[0])
+    source = "https://github.com/?/?/issues/?"
+    if target.source != "?":
+        # Every ID is paired. A URL serving two numbers must carry a
+        # comment number, or another URL-bearing Text must be present.
+        source += "#issuecomment-" + target.source[1:]
+    return tuple(replace(c, source=source) if c is target else c for c in aliases)
+
+
 def native_decisions(issue, decisions):
     """Native reads forced by the resolved contract, in discovery order.
 
@@ -202,10 +215,14 @@ def native_decisions(issue, decisions):
     values = {ref: body for ref, _, body in decisions}
     local = {ref for ref in values if local_comment_number(issue, ref) is not None}
     if not local:
-        return tuple(values), False, False
+        return tuple(values), False, None, False
     direct = governing_references(issue.body)
     required = decision_closure(direct, lambda ref: "" if ref in local else values[ref])
-    return required, True, len(direct) == len(required)
+    terminal = required[-1] if len(direct) == len(required) else None
+    # Without a further native read the last direct source survives,
+    # so every link in its resolved body must already have been read.
+    further = bool(terminal and set(governing_references(values[terminal])).difference(required))
+    return required, True, terminal, further
 
 
 def _document_identity(item):

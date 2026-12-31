@@ -9,7 +9,7 @@ from pathlib import Path
 from .config import Config
 from .discovery import DependencyPlanner, inference_resolved, review_subject
 from .discovery_github import (API, SKIPPED_DISCUSSION, body_relations, decision_route, inferred,
-    minimum_decision_texts, native_decisions)
+    minimum_decision_texts, native_decisions, with_native_url)
 from .discovery_schema import contract_digest, digest, key as identity_key, typed, validate_snapshot, work_contract
 from .discovery_types import (Candidate, Coverage, Identity, ReadinessReview, Relation, Snapshot,
     Status, Target, Text, Track)
@@ -23,7 +23,7 @@ from .policy import PolicyProvider
 from .policy_adapters import MockRepositoryAdapter, UNKNOWN_REMOTE_REFS
 from .policy_types import RepositorySnapshot, SourceClaim
 from .schema import fields, key, require
-from .ticket_preparation import (PREPARATION, TicketArchive, TicketPreparer, original_scope_subject, preparation_fields,
+from .ticket_preparation import (MAX_REVIEW_SECONDS, PREPARATION, TicketArchive, TicketPreparer, original_scope_subject, preparation_fields,
     preparation_reference, preparation_subject, preparation_value, prepared_packet)
 from .ticket_types import Clause, OriginalScope, OriginalTicket, Part, PreparationReview, Proposal
 
@@ -244,7 +244,7 @@ def _minimum_snapshot(original, bundle, selection):
     labels = set(contract["labels"]) | set(selection.labels if selection else ())
     base = f"/repos/{original.repository.name}/issues/{issue.number}"
     decisions = contract["decisions"]
-    required, local, direct = native_decisions(issue, decisions)
+    required, local, terminal, further = native_decisions(issue, decisions)
     coverage = tuple(_minimum_coverage(issue, base, required, bundle))
     blockers = tuple(Relation("BLOCKED_BY", Target(*target), "NATIVE", API + base + "/dependencies/blocked_by")
         for target in contract["prerequisites"])
@@ -260,7 +260,6 @@ def _minimum_snapshot(original, bundle, selection):
         selected = replace(fixed, comments=comments, relations=(*blockers, *edges, *related))
         return Snapshot(original.repository, (selected,), (), records, 0)
 
-    terminal = required[-1] if direct and required else None
     comments = tuple(minimum_decision_texts(issue, decisions, terminal=terminal))
     if not local:
         return project(comments, body)
@@ -268,38 +267,30 @@ def _minimum_snapshot(original, bundle, selection):
     # A displaced comment can introduce an extra native read before
     # resolution. It can replace the last URL and suppress RELATED edges
     # by citing the target as an authoritative document.
-    aliases = tuple(minimum_decision_texts(issue, decisions))
-    raw = aliases
+    raw = tuple(minimum_decision_texts(issue, decisions))
+    aliases = with_native_url(raw)
     other = tuple(r for r in body if r.kind != "RELATED")
     own = tuple(r for r in body if r.kind == "RELATED" and r.target.repository == original.repository.name
         and r.target.number == issue.number)
-    # The final native binding always has a full URL. If none of the
-    # contract URLs is fixed, even an ID-only alias needs that much
-    # source space somewhere in the list (or an additional native Text).
-    if not any(c.source.startswith("https://") for c in aliases):
-        for c in aliases:
-            if c.source == "?":
-                aliases = (*[a for a in aliases if a != c],
-                    replace(c, source="https://github.com/?/?/issues/?"))
-                break
     extra = _extra_read(issue)
     options = [project(aliases, (*other, *own), coverage + extra)]
     if own:
         # Removing the self-links requires a read of this very Issue.
         documents = tuple(_minimum_coverage(issue, base, (*required, issue.url), bundle))
         contents = issue.title + "\n\n" + issue.body
-        if direct and not any(ref == issue.url or text == contents for ref, _, text in decisions):
+        if terminal and not any(ref == issue.url or text == contents for ref, _, text in decisions):
             # If it was the only extra read it is still the last native
             # Text. Otherwise a further observation must be present.
             document = Text(issue.identity.issue_id, contents, "github-user:?", "?", issue.url)
             options.append(project((*raw, document), other, documents))
             documents += extra
         options.append(project(aliases, other, documents))
-    try:
-        options.append(project(comments, body))
-    except (ADPError, ValueError):
-        # Oversized inference excludes this representation, not an alias.
-        pass
+    if not further:
+        try:
+            options.append(project(comments, body))
+        except (ADPError, ValueError):
+            # Oversized inference excludes this representation, not an alias.
+            pass
     return TicketArchive.smallest(options, lambda s: (data(s), data(s.issues[0])))
 
 
@@ -319,15 +310,17 @@ def minimum_outputs(original, bundle, selection, *, expires_at):
     width = "?" * len(original.issue.revision)  # 32-byte request IDs and SHA-256 digests in hex
     receipt = dict(reviewer="worker:" + width, reference="personal-track:" + width, subject=width)
     proposal = _proposal(scope, original.issue.revision, width, bundle)
-    snapshot = _minimum_snapshot(original, bundle, selection)
-    # The fresh observation time is unknown. Both reviews use the same plan expiry.
-    readiness = _readiness(identity, scope, tuple(s["reference"] for s in bundle["policy_sources"]), bundle, 0, expires_at)
+    # The next observation is unknown, but both reviews must be fresh
+    # at this expiry. All three fields use the same observation.
+    earliest = max(0, expires_at - MAX_REVIEW_SECONDS)
+    snapshot = replace(_minimum_snapshot(original, bundle, selection), observed_at=earliest)
+    readiness = _readiness(identity, scope, tuple(s["reference"] for s in bundle["policy_sources"]), bundle, earliest, expires_at)
     track = _task_view(snapshot, snapshot.issues[0], scope, (readiness,), Status.UNKNOWN, _SCOPE_REASON)
     view = data(track)
     selected = view["candidates"][0]
     selected["status"] = "?" * len(Status.READY)
     selected["reviews"][0].update(specification="?" * len("KNOWN"), policy="?" * len("KNOWN"), evidence=receipt)
-    review = data(PreparationReview("personal:coordinator", 0, expires_at))
+    review = data(PreparationReview("personal:coordinator", earliest, expires_at))
     value = preparation_fields(dict(data(scope), evidence=receipt), data(proposal),
         dict(review, evidence=receipt), [], view, width)
     source = typed(RepositorySnapshot, bundle["policy_snapshot"])

@@ -322,7 +322,9 @@ still need evidence in both the snapshot and candidate, even with identical
 authors and text. A local link can resolve by comment ID or source suffix.
 One stored comment has one ID and one source, so it can resolve at most
 two distinct local numbers. Native discovery follows the links it reads
-before resolving aliases. If a replacement can change which discussion,
+before resolving aliases. The final native source needs a URL. If its body
+links to a further decision, following that link or displacing the source
+requires another read. If a replacement can change which discussion,
 document or inferred relation survives, admission prices the least material
 those possibilities require. This comparison uses only local task facts.
 It does not change the work contract or request additional observations.
@@ -330,7 +332,10 @@ It does not change the work contract or request additional observations.
 Readiness and preparation both record the plan expiry. A fixed window
 supplies its actual expiry. For a prospective grant the approved duration
 is a lower bound because issuance is nonnegative. Apply uses the admitted
-window even after a change of grant. Fresh observation times, metadata,
+window even after a change of grant. The observation time can change.
+The one-hour freshness rule places it no earlier than expiry minus 3,600
+seconds, floored at zero, in the snapshot and both reviews.
+Later observations, metadata,
 discussion, diagnostics and other inventory can add bytes.
 Equality at the lower bound allows dispatch but cannot
 guarantee a successful write.

@@ -30,6 +30,7 @@ from .ticket_types import (ChangeKind, Clause, CodexPacket, OriginalScope, Origi
 MAX_ARTIFACT = 1024 * 1024
 MAX_ARTIFACTS = 64
 MAX_ARCHIVE = 16 * 1024 * 1024
+MAX_REVIEW_SECONDS = 3600
 ORIGINAL = "ticket-original:"
 PACKET = "ticket-packet:"
 PREPARATION = "ticket-preparation:"
@@ -51,7 +52,7 @@ def _receipt(evidence, authority, purpose, subject, excluded=()):
 def _fresh(start, end, now):
     integer(start)
     integer(end)
-    return start <= now <= end and 0 < end - start <= 3600
+    return start <= now <= end and 0 < end - start <= MAX_REVIEW_SECONDS
 
 
 def _clauses(values):

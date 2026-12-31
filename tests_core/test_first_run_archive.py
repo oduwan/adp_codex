@@ -432,9 +432,10 @@ class FirstRunArchiveTests(unittest.TestCase):
     def check_local_decisions(self):
         """Identical prose cannot reduce three governing URLs to one Text."""
         from adp.discovery import complete_snapshot
-        from adp.discovery_github import Response
+        from adp.discovery_github import Response, minimum_decision_texts
         from adp.discovery_schema import referenced_decisions
-        from adp.discovery_github import minimum_decision_texts
+        from adp.guard_types import data
+        from adp.ticket_types import OriginalTicket
         from discovery_fixtures import discover, issue
 
         def observe(number, ids):
@@ -457,6 +458,30 @@ class FirstRunArchiveTests(unittest.TestCase):
                 texts = tuple(minimum_decision_texts(selected, referenced_decisions(selected), terminal=max(refs)))
                 self.assertCountEqual([c.source for c in texts], [c.source for c in selected.comments])
                 self.assertEqual(referenced_decisions(replace(selected, comments=texts)), referenced_decisions(selected))
+
+        def width(snapshot):
+            return len(encode((data(snapshot), data(snapshot.issues[0])), tickets.MAX_ARTIFACT))
+
+        # Either the final direct comment survives and its link is read,
+        # or a further native read displaced it. Even paired aliases need
+        # room for the last native source.
+        local = url + '2#issuecomment-'
+        for chain in (False, True):
+            with self.subTest(chain=chain):
+                reads = observe(2, [(77, '77'), (78, '78')])
+                body = local + '77 ' + local + '78'
+                if chain:
+                    body = local + '77'
+                    next(iter(reads.values())).body[0]['body'] = local + '78'
+                material, _ = discover([issue(2, body=body)], task=2, changed=reads)
+                selected, = material.issues
+                self.assertTrue(complete_snapshot(material, (selected.identity,)))
+                self.assertEqual(len(referenced_decisions(selected)), 2)
+                original = OriginalTicket(material.repository, selected, material.observed_at)
+                projected = preparation._minimum_snapshot(original, dict(snapshot=data(material), contract_policy={}), None)
+                self.assertGreaterEqual(sum(':decision-comment:' in c.name for c in projected.coverage), 4)
+                self.assertTrue(any(c.source.startswith('https://github.com/') for c in projected.issues[0].comments))
+                self.assertLessEqual(width(projected), width(material))
 
         f = self.enroll(10, local_comments=True)
         original, bundle, selection, view, packet, exact = self.healthy_pair()
@@ -487,8 +512,9 @@ class FirstRunArchiveTests(unittest.TestCase):
             self.assertEqual(referenced_decisions(other), referenced_decisions(selected))
             self.assertEqual(len(other.comments), 3 if document else 2)
             self.assertEqual(len(other.relations), 0 if document else 5)
-            self.assertEqual(preparation._minimum_snapshot(replace(original, issue=other), bundle, selection),
-                preparation._minimum_snapshot(original, bundle, selection))
+            projected = preparation._minimum_snapshot(replace(original, issue=other), bundle, selection)
+            self.assertEqual(projected, preparation._minimum_snapshot(original, bundle, selection))
+            self.assertLessEqual(width(projected), width(replace(material, repository=original.repository)))
 
         # Reconstruct the one-Text R1 mistake from the actual pair with F3
         # already fixed. Leave room for just one extra minimal Text, even
@@ -594,6 +620,12 @@ class FirstRunArchiveTests(unittest.TestCase):
         fixed = len(encode(view, tickets.MAX_ARTIFACT)) + packet
         estimate, proposed = preparation.minimum_outputs(selected, bundle, selection, expires_at=expiry)
         self.assertEqual((len(encode(estimate, tickets.MAX_ARTIFACT)), len(encode(proposed))), (fixed - packet, packet))
+        # A future observation can move, but the one-hour freshness
+        # rule bounds its width in the snapshot and both review records.
+        epoch = 1_700_002_800
+        later, _ = preparation.minimum_outputs(selected, bundle, selection, expires_at=epoch)
+        self.assertEqual([later['review']['observed_at'], later['track']['snapshots'][0]['observed_at'],
+            later['track']['candidates'][0]['reviews'][0]['observed_at']], [epoch - 3600] * 3)
         for review in (view['review'], view['track']['candidates'][0]['reviews'][0]):
             review['expires_at'] = 0  # Reconstruct the defective R1 projection only.
         old = len(encode(view, tickets.MAX_ARTIFACT)) + packet
