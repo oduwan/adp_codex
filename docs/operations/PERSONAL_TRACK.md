@@ -305,6 +305,30 @@ intact. Reconcile the archive before retrying manually. Never discard
 ticket evidence to make room. Reconnecting an attached child needs no
 new archive space.
 
+The child's first RUN needs separate consent. NEXT can use the last
+record without reserving any space for RUN. A fresh Scope preview checks
+the known selected observation and missing direct prerequisites locally.
+It counts a lower bound for the new request's preparation and packet
+without predicting the verdict. Apply repeats the check with the actual
+Scope inputs before creating a Worker request. A later observation time
+can require another original even when the Issue text is unchanged.
+The same check applies to a physical successor. A stopped or accounted
+judgment keeps its existing settlement path.
+
+On `TICKET_FILE_CAPACITY_EXHAUSTED` or `TICKET_BYTE_CAPACITY_EXHAUSTED`
+(exit 4), keep the child and its evidence. Check the original task's
+status and remaining consent before any retry. An approved attempt can
+have consumed preparation time even when it launched no Worker. A later
+shortage can leave an accounted Scope Reviewer. Once both outputs are
+known, the archive checks both immutable destinations and their combined
+missing bytes and records under one writer lock before writing either.
+The two writes can still be interrupted. On an authorized resume the
+accounted request identifies the original preparation. The coordinator
+authenticates its reviewed material, reuses exact bytes, completes a
+missing packet and only then records `prepared-track.json`. Conflicting
+evidence requires operator reconciliation. Preserve the archive and
+original accounting throughout.
+
 Remote reads, local path checks and release cannot be atomic. Each fact
 can change after its own last observation. The post-release base check or
 child setup can therefore detect a later conflict. Before release, preserve

@@ -1984,22 +1984,35 @@ class PersonalCoordinator:
         row["phase"] = "DEVELOP"
         self.save(row)
 
+    def preview_scope(self, changed=None):
+        """Check known material without obtaining a new discovery sample."""
+        if self.track is None or self.episode:
+            return
+        row = self.record()
+        if row is not None and (row["phase"] != "SCOPE" or "disposition" in row or row["original_review"] is not None):
+            return
+        from .personal_track_preparation import admit_scope, semantic_bundle
+        tail = self.workers.physical_tail([w for w in self.workers.records() if w["purpose"] == "original"])
+        if tail is None:
+            admit_scope(self.track, semantic_bundle(self.track, _current=changed))
+        elif tail["phase"] == "SETTLED":
+            # A physical successor uses the exact original observation.
+            admit_scope(self.track, tail["context"]["track_preparation"])
+
     def scope_context(self):
-        """Use the original logical SCOPE after a proved nonlaunch of the selected task."""
+        """Reconstruct the original logical SCOPE even after the observation clock advances."""
         predecessor = None
-        if self.recoverable() and self.track is not None and self.track.link['parent'] is not None:
+        if self.track is not None and not self.episode:
             original = data(getattr(self, 'admission_issue', self.contract_issue()))
             revision = self.revision()
             lineage = [w for w in self.workers.records() if w['purpose'] == 'original'
                 and w['request']['revision'] == revision and w['context']['original'] == original]
-            tail = self.workers.physical_tail(lineage)
-            if tail is not None and tail['phase'] == 'SETTLED' and self.workers.settled_attempt(tail)['dispatch'] == 'NOT_DISPATCHED':
-                predecessor = tail
+            predecessor = self.workers.physical_tail(lineage)
         if predecessor is None:
             return self.context('original')
         context = self.context('original', _worker=predecessor)
         require(context == predecessor['context'],
-                'Current SCOPE material differs from the original nonlaunch')
+                'Current SCOPE material differs from the original request')
         return context
 
     def reviewed_source_step(self, actions, revision):
@@ -2050,7 +2063,7 @@ class PersonalCoordinator:
         self.original_approval()
         if self.track is not None:
             from .personal_track_preparation import prepare
-            prepare(self.track)
+            prepare(self.track, new_scope=scope_admission)
         elif scope_admission:
             self.fresh()  # Reobserve after the independent scope judgment.
         if self.record()["phase"] in ("CHECKS_TRANSITION", "CANDIDATE_REJECTED"):

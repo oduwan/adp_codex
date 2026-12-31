@@ -67,7 +67,7 @@ class ProductCoordinator(PersonalCoordinator):
         service.bind_control(self.memory.control)
         return target, http, service
 
-    def _advance_proposal(self, choices, transport, *, _consent=None, _lease=None):
+    def _advance_proposal(self, choices, transport, *, _consent=None, _lease=None, _preview=False):
         from .personal_runner import AdvanceSelection
         from .network_git import GitHubCAS, GitHubTarget
         from .personal_product_http import PersonalProductTransport, PersonalProjectRead
@@ -131,6 +131,7 @@ class ProductCoordinator(PersonalCoordinator):
                 (target.api + "/issues/" + str(p["issue"]),), clock=self.clock,
                 request_limit=service.limits.request_limit, _issues=issues)
             require(len(issues) == 1, "Advance original scope unavailable")
+            changed = None
             report = read_private(self.personal.state / "report.json", optional=True)
             if report is not None and report["after"] is not None:
                 require(self.track is not None, "Original reported track required")
@@ -146,12 +147,15 @@ class ProductCoordinator(PersonalCoordinator):
                     # Preview current requirements within the existing finite
                     # paths/roles; actual RUN reconciles before its first Scope.
                     # No old token or already-used judgment is retargeted.
+                    changed = issues[0]
             from .discovery_schema import work_contract
             current_work = work_contract(issues[0], **p["contract_policy"])
             external = {"base_ref": base_ref, "base_sha": base, "expected_old": old, "policy": policy,
                 "feature_policy": service.personal_policy, "credential_provenance": http.credential_provenance,
                 "merge_methods": [m for m, k in (("merge", "allow_merge_commit"), ("squash", "allow_squash_merge")) if repo.get(k) is True]}
             binding = http.credential_binding
+        if _preview and "RUN" in choices.operations:
+            self.preview_scope(changed)
         if _consent is not None:attempt_remaining(preparation)
         require(self.memory.observation()["checkpoint"] == checkpoint, "Advance canonical subject changed")
         retained = {name: digest(read_private(self.personal.state / name, optional=True))
@@ -343,13 +347,13 @@ class ProductCoordinator(PersonalCoordinator):
                     if pending is not None:_resume_decision(self, decision)
                     else:self.open_task_clock()
                     self.preparation_ms(self.memory.observation()['tasks'][key(self.task_id)]['execution_clock'])
-                    view, token, _ = self._advance_proposal(choices, transport, _consent=self.personal.grant, _lease=lease)
+                    view, token, _ = self._advance_proposal(choices, transport, _consent=self.personal.grant, _lease=lease, _preview=True)
                     _park(self, token.removeprefix('personal-advance:'), choice)
                 except (ADPError, OSError):
                     _park_refusal(self, decision, choice, _lease=lease)
                     raise
         else:
-            view, token, _ = self._advance_proposal(choices, transport)
+            view, token, _ = self._advance_proposal(choices, transport, _preview=True)
         if token is None:
             return view
         return {"status": "ADVANCE_PROPOSED", "result": view, "approval": token}

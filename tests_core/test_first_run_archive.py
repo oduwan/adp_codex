@@ -1,0 +1,347 @@
+"""Public first RUN with real archive, Guard, clock and physical Worker accounting."""
+from dataclasses import replace
+import fcntl
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from adp.cli import parser
+from adp.codex_runtime import CodexExecRuntime
+from adp.network_git import GitHubTarget
+from adp.personal_cli import run
+from adp.personal_runner import PersonalCoordinator
+from adp.personal_storage import load_state
+from adp.personal_workers import PersonalWorkers
+from adp.schema import key
+from adp import personal_track_preparation as preparation
+from adp import ticket_preparation as tickets
+from personal_track_fixtures import TrackTransport
+from test_config import snapshot
+import test_current_cli as current
+from test_development_evidence import NATIVE_OBSERVE, prospective_results
+from test_ticket_capacity import fill_archive
+
+
+class FirstRunArchiveTests(unittest.TestCase):
+    def enroll(self, count, *, recoverable=False, family='personal'):
+        f = self.f = current.CurrentNextCLITests('runTest')
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        self.family = family
+        f.choices = replace(f.choices, recoverable_execution=recoverable)
+        f.settled(False)
+        self.parent = f.personal
+        self.archive = f.c.track.archive.directory
+        plan, options = f.window(1800)
+        existing = set(self.archive.iterdir())
+        fill_archive(f.c.track, count)
+        self.filler = sorted(set(self.archive.iterdir()) - existing)
+        result, code = f.cli('next', family=family, **options)
+        self.assertEqual((code, result['status']), (0, 'NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED'), result)
+        self.assertEqual(len(list(self.archive.glob('*.json'))), count + 2)
+        f.personal = load_state(Path(result['result']['directory']))
+        self.assertEqual(f.personal.admission_plan, plan)
+        state = f.personal.memory().inspect()
+        self.assertTrue(state['local_owner'])
+        self.assertFalse(self.parent.memory().inspect()['local_owner'])
+        self.assertFalse(state['tasks'])
+        self.assertIsNone(f.personal.grant)
+        f.runtime = CodexExecRuntime(f.personal.state / 'runtime')
+        self.enterContext(patch.object(f.runtime, 'capabilities', return_value=f.caps))
+        self.enterContext(patch.object(f.runtime, 'dispatch', side_effect=f.dispatch))
+        if recoverable:
+            self.enterContext(patch.object(CodexExecRuntime, 'observe', NATIVE_OBSERVE))
+            prospective_results(f)
+        self.assertEqual(self.reopen().recoverable(), recoverable)
+        self.pointer = f.personal.state / 'prepared-track.json'
+        return f
+
+    def reopen(self):
+        f = self.f
+        return PersonalCoordinator(load_state(f.personal.directory), f.transport, None,
+            runtime=f.runtime, clock=lambda: f.now)
+
+    def command(self, verb, *options):
+        f = self.f
+        words = [self.family, verb] + (['--personal'] if self.family == 'codex' else [])
+        args = parser().parse_args([*words, '--repo', str(f.a), '--remote', 'forge',
+            '--directory', str(f.personal.directory), *options])
+        return run(args, transport=f.transport, runtime=f.runtime, clock=lambda: f.now,
+            publication_transport=getattr(f, 'http', None))
+
+    def preview(self):
+        result, code = self.command('preview', '--for-operation', 'run')
+        self.assertEqual((code, result['status']), (0, 'PREVIEW'), result)
+        return result['approval']
+
+    def apply(self, token):
+        return self.command('run', '--reviewed', token, '--authorize-execution')
+
+    def blocked(self, response, reason='TICKET_FILE_CAPACITY_EXHAUSTED'):
+        result, code = response
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+        self.assertIsNone(result.get('approval'))
+        blocker, = result['blockers']
+        self.assertEqual(blocker['code'], reason, result)
+        if reason.startswith('TICKET_'):
+            self.assertEqual(blocker['cause']['reason'], reason)
+        self.assertNotIn(str(self.archive), json.dumps(result))
+
+    def unstarted(self, evidence):
+        c = self.reopen()
+        state = c.memory.inspect()
+        self.assertTrue(state['local_owner'])
+        self.assertFalse(self.parent.memory().inspect()['local_owner'])
+        self.assertEqual((state['state']['assignment_sequence'], c.workers.records()), (0, []))
+        self.assertFalse(any(c.workers.role_usage().values()))
+        self.assertFalse(self.f.requests or self.f.all_comments or self.f.all_pulls)
+        self.f.runtime.dispatch.assert_not_called()
+        self.assertFalse(self.pointer.exists())
+        self.assertEqual(snapshot(self.archive), evidence)
+        task = state['tasks'].get(key(c.task_id))
+        if task is not None:
+            self.assertEqual((task['assignments'], c.record()['phase']), ({}, 'SCOPE'))
+            if c.recoverable():
+                clock = task['execution_clock']
+                self.assertIsNone(clock['open'])
+                self.assertIsNotNone(clock['waiting'])
+                self.assertGreater(clock['charged_ms'], 0)
+
+    def shortage(self, count, **choices):
+        f = self.enroll(count, **choices)
+        before = f.personal.memory().inspect()
+        evidence = snapshot(self.archive)
+        self.blocked(self.command('preview', '--for-operation', 'run'))
+        self.assertEqual(f.personal.memory().inspect(), before)
+        self.unstarted(evidence)
+        # Withhold only synthetic predecessor copies for a valid earlier approval.
+        held = self.filler[:count - 60]
+        for path in held:
+            path.rename(f.base / path.name)
+        token = self.preview()
+        for path in held:
+            (f.base / path.name).rename(path)
+        if self.reopen().recoverable():
+            other = token[:-1] + ('1' if token[-1] != '1' else '0')
+            self.blocked(self.apply(other), 'PERSONAL_INVOCATION_CHANGED')
+            self.assertEqual(f.personal.memory().inspect(), before)
+        self.blocked(self.apply(token))
+        self.unstarted(evidence)
+
+    def test_one_short_after_legacy_next(self):
+        """One free record cannot pay for an original judgment and its packet."""
+        self.shortage(61)
+
+    def test_full_after_recoverable_next(self):
+        """An exact-fit handoff retains the child and stale consent still fails first."""
+        self.shortage(62, recoverable=True, family='codex')
+
+    def test_new_observation_after_preview(self):
+        """A later selected observation needs its own copy even for unchanged work."""
+        f = self.enroll(60)
+        evidence = snapshot(self.archive)
+        with (self.archive / 'lock').open('rb') as busy:
+            fcntl.flock(busy, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.blocked(self.command('preview', '--for-operation', 'run'), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+        token = self.preview()
+        f.now += 1
+        self.blocked(self.apply(token))
+        self.unstarted(evidence)
+
+    def resume(self):
+        terms = ('--seconds', '1800', '--no-github-ci') if self.reopen().recoverable() else ()
+        result, code = self.command('status', '--for-operation', 'resume', *terms)
+        self.assertEqual(code, 0, result)
+        if result['status'] == 'CONTINUATION_PROPOSED':
+            consent, code = self.command('resume', '--reviewed', result['approval'], *terms, '--authorize-execution')
+            self.assertEqual((code, consent['status']), (0, 'CONTINUATION_AUTHORIZED'), consent)
+            token = consent['result']['execution_preview']['approval']
+        else:
+            self.assertEqual(result['status'], 'PREVIEW', result)
+            token = result['approval']
+        return self.command('resume', '--reviewed', token, *terms, '--authorize-execution')
+
+    def accounted(self):
+        c = self.reopen()
+        row, = c.workers.records()
+        self.assertEqual((row['purpose'], row['phase']), ('original', 'ACCOUNTED'))
+        self.assertEqual((c.record()['phase'], c.record()['original_review']), ('FEATURE', row['request']['id']))
+        self.assertEqual((len(self.f.requests), c.workers.role_usage()['scope_reviewers']), (1, 1))
+        state = c.memory.inspect()
+        self.assertTrue(state['local_owner'])
+        self.assertEqual(state['state']['assignment_sequence'], 1)
+        self.assertFalse(self.pointer.exists())
+        return row
+
+    def completed(self, response, original):
+        result, code = response
+        self.assertEqual((code, result['status']), (0, 'LOCAL_DRAFT_CODE_REVIEWED'), result)
+        c = self.reopen()
+        self.assertEqual(c.original_approval(), original)
+        self.assertEqual(c.memory.inspect()['state']['assignment_sequence'], 4)
+        self.assertEqual([json.loads(r.prompt.split('\n', 1)[1])['purpose'] for r in self.f.requests],
+            ['original', 'develop', 'candidate', 'code'])
+        self.assertTrue(all(n == 1 for n in c.workers.role_usage().values()))
+        self.assertEqual(len(list(self.archive.glob('*.json'))), 64)
+        self.assertEqual(len(list(self.archive.glob('preparation-*.json'))), 1)
+        self.assertEqual(len(list(self.archive.glob('packet-*.json'))), 1)
+        self.assertFalse(self.f.all_comments or self.f.all_pulls)
+        pointer = json.loads(self.pointer.read_bytes())
+        self.assertEqual(pointer['worker'], original['request']['id'])
+        packet = c.track.archive.packet(pointer['packet'])
+        reviewed = c.track.archive.preparation(packet.preparation_reference)
+        self.assertEqual(reviewed['review']['evidence']['reviewer'], 'worker:' + pointer['worker'])
+
+    def interruption(self, *, packet):
+        f = self.enroll(60, recoverable=packet)
+        token = self.preview()
+        owner, name = (preparation, 'immutable') if packet else (tickets, 'atomic')
+        write = getattr(owner, name)
+        stopped = []
+
+        def interrupt(path, *args, **kwargs):
+            if path == self.pointer or path.name.startswith('packet-'):
+                stopped.append(path)
+                raise OSError('injected interruption')
+            return write(path, *args, **kwargs)
+
+        with patch.object(owner, name, interrupt):
+            self.blocked(self.apply(token), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+        self.assertEqual(len(stopped), 1)
+        original = self.accounted()
+        first, = self.archive.glob('preparation-*.json')
+        self.assertEqual(len(list(self.archive.glob('packet-*.json'))), int(packet))
+        saved = {p: (p.read_bytes(), p.stat().st_ino) for p in self.archive.glob('*.json')}
+        f.now += 7
+        if not packet:
+            first.write_bytes(b'{}')
+            self.blocked(self.resume(), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+            self.assertEqual(self.accounted(), original)
+            self.assertEqual(first.read_bytes(), b'{}')
+            self.assertFalse(list(self.archive.glob('packet-*.json')))
+            first.write_bytes(saved[first][0])
+        self.completed(self.resume(), original)
+        self.assertEqual({p: (p.read_bytes(), p.stat().st_ino) for p in saved}, saved)
+
+    def test_interruption_before_packet(self):
+        """A damaged first member blocks retry. Restored evidence completes the original pair."""
+        self.interruption(packet=False)
+
+    def test_interruption_before_pointer(self):
+        """A full valid pair survives a new grant and needs only the task pointer."""
+        self.interruption(packet=True)
+
+    def test_loss_during_review(self):
+        """A last-slot loss after dispatch retains the judgment and writes neither member."""
+        f = self.enroll(60, recoverable=True)
+        token = self.preview()
+        extra = fill_archive(f.c.track, 63)
+        held = extra.rename(f.base / 'extra')
+        dispatch = f.runtime.dispatch.side_effect
+
+        def lose_capacity(request, **kwargs):
+            held.rename(extra)
+            return dispatch(request, **kwargs)
+
+        with patch.object(f.runtime, 'dispatch', side_effect=lose_capacity):
+            self.blocked(self.apply(token))
+        original = self.accounted()
+        self.assertEqual(len(list(self.archive.glob('*.json'))), 63)
+        self.assertFalse(list(self.archive.glob('preparation-*.json')) or list(self.archive.glob('packet-*.json')))
+        before = snapshot(self.archive)
+        f.now += 3
+        self.blocked(self.resume())
+        self.assertEqual(self.accounted(), original)
+        self.assertEqual(snapshot(self.archive), before)
+        # Reproduce the original fit in this disposable fixture.
+        extra.rename(held)
+        self.completed(self.resume(), original)
+
+    def test_stopped_judgment_at_full_archive(self):
+        """Settle an actual stopped request exactly once even without room to prepare."""
+        f = self.enroll(60)
+        token = self.preview()
+        with patch.object(PersonalWorkers, 'finish', side_effect=OSError('interrupted accounting')):
+            self.blocked(self.apply(token), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+        stopped, = self.reopen().workers.records()
+        self.assertEqual(stopped['phase'], 'STOPPED')
+        fill_archive(f.c.track, 64)
+        before = snapshot(self.archive)
+        f.now += 1
+        self.blocked(self.resume())
+        original = self.accounted()
+        self.assertEqual(original['request'], stopped['request'])
+        self.blocked(self.resume())
+        self.assertEqual(self.accounted(), original)
+        self.assertEqual(snapshot(self.archive), before)
+
+    def test_composed_run_rechecks_after_scope_construction(self):
+        """Advance takes the same fresh Worker gate and never mutates the forge."""
+        f = self.enroll(60, family='codex')
+        p = f.personal.plan
+        target = GitHubTarget(f.rid, p['repository']['node_id'], 17, *f.name.split('/'), p['feature']['branch'])
+        f.http = TrackTransport(f, f.store, target)
+        terms = ('--allow-operation', 'RUN', '--stop-after', 'RUN')
+        proposal, code = self.command('advance-preview', *terms)
+        self.assertEqual((code, proposal['status']), (0, 'ADVANCE_PROPOSED'), proposal)
+        extra = fill_archive(f.c.track, 63)
+        full = snapshot(self.archive)
+        self.blocked(self.command('advance-preview', *terms))
+        self.unstarted(full)
+        held = extra.rename(f.base / 'extra')
+        context = PersonalCoordinator.scope_context
+
+        def consume_slot(c):
+            material = context(c)
+            held.rename(extra)
+            return material
+
+        with patch.object(PersonalCoordinator, 'scope_context', consume_slot):
+            self.blocked(self.command('advance', *terms, '--reviewed', proposal['approval'], '--authorize-execution'))
+        self.unstarted(full)
+        self.assertFalse(f.http.effects)
+
+    def test_byte_shortage_with_file_headroom(self):
+        """The lower bound refuses before dispatch without inventing a favorable verdict."""
+        from test_ticket_capacity import fill_bytes, size
+        f = self.enroll(10)
+        token = self.preview()
+        track = f.c.track
+        original = next(o for o in track.originals.values() if o.issue.number == 1)
+        fill_bytes(track.archive, track.seed(), original.issue, tickets.MAX_ARCHIVE - size(self.archive) - 1)
+        self.assertEqual(size(self.archive), 16 * 1024 * 1024 - 1)
+        self.assertLess(len(list(self.archive.glob('*.json'))), 62)
+        evidence = snapshot(self.archive)
+        reason = 'TICKET_BYTE_CAPACITY_EXHAUSTED'
+        self.blocked(self.command('preview', '--for-operation', 'run'), reason)
+        self.blocked(self.apply(token), reason)
+        self.unstarted(evidence)
+
+    def test_settled_nonlaunch_needs_capacity_for_a_successor(self):
+        """Expiry after allocation spends one ordinal. A later shortage cannot spend another."""
+        f = self.enroll(60, recoverable=True)
+        token = self.preview()
+        save = PersonalWorkers.save
+
+        def expire(workers, row):
+            save(workers, row)
+            if row['phase'] == 'PREPARED':
+                f.now = row['expires_at']
+
+        with patch.object(PersonalWorkers, 'save', expire):
+            self.blocked(self.apply(token), 'CONSENT_EXPIRED')
+        c = self.reopen()
+        failed, = c.workers.records()
+        self.assertEqual((failed['phase'], c.workers.settled_attempt(failed)['dispatch']), ('SETTLED', 'NOT_DISPATCHED'))
+        self.assertEqual(self.preview(), token)
+        fill_archive(f.c.track, 63)
+        full = snapshot(self.archive)
+        self.blocked(self.command('preview', '--for-operation', 'run'))
+        self.blocked(self.apply(token))
+        c = self.reopen()
+        self.assertEqual(c.workers.records(), [failed])
+        self.assertEqual(c.workers.role_usage()['scope_reviewers'], 0)
+        self.assertEqual(c.memory.inspect()['state']['assignment_sequence'], 1)
+        self.assertEqual(snapshot(self.archive), full)
+        f.runtime.dispatch.assert_not_called()

@@ -560,6 +560,7 @@ def execution_preview(c, operation, *, seconds=None, github_ci=None, _lease=None
         _reconcile_next_scope(c)
         c.preparation_ms(c.memory.observation()["tasks"][key(c.task_id)]["execution_clock"])
         view, token = c.invocation(operation, _decision=grant["approval"])
+        c.preview_scope()
         _park(c, token.removeprefix("personal-run:"), choice)
         c.preparation_ms(c.memory.observation()["tasks"][key(c.task_id)]["execution_clock"])
         return view, token
@@ -764,6 +765,7 @@ def next_run_preview(c, *, seconds=None, github_ci=None, _before_recovery=None):
         task = initial[0]['tasks'].get(key(c.task_id))
         if task is not None and 'execution_clock' in task:
             c.preparation_ms(task['execution_clock'])
+        c.preview_scope()
         return view, token
 
 
