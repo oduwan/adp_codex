@@ -27,13 +27,19 @@ from test_ticket_capacity import fill_archive
 
 
 class FirstRunArchiveTests(unittest.TestCase):
-    def enroll(self, count, *, recoverable=False, family='personal', seconds=1800):
+    def enroll(self, count, *, recoverable=False, family='personal', seconds=1800, local_comments=False):
         f = self.f = current.CurrentNextCLITests('runTest')
         f.setUp()
         self.addCleanup(f.doCleanups)
         self.family = family
         f.choices = replace(f.choices, recoverable_execution=recoverable)
         f.settled(False)
+        if local_comments:
+            from adp.discovery_github import Response
+            sources = [f'https://github.com/{f.name}/issues/4#issuecomment-{i}' for i in (77, 78, 79, 78)]
+            f.future['body'] += ' ' + ' '.join(sources)
+            f.transport.api.responses[f.prefix + '/issues/4/comments?per_page=100&page=1'] = Response(200, [
+                dict(id=i, body='See #3', user=dict(id=9), updated_at='then') for i in (77, 78, 79)])
         self.parent = f.personal
         self.archive = f.c.track.archive.directory
         plan, options = f.window(seconds)
@@ -412,12 +418,102 @@ class FirstRunArchiveTests(unittest.TestCase):
         original = OriginalTicket(current.repository, selected, current.observed_at)
         projected = preparation._minimum_snapshot(original, dict(snapshot=data(seed), contract_policy={}), None)
         self.assertCountEqual(projected.issues[0].relations, selected.relations)
-        self.assertEqual({c.source for c in projected.issues[0].comments}, {c.source for c in selected.comments})
+        from adp.discovery_schema import referenced_decisions
+        self.assertEqual(referenced_decisions(projected.issues[0]), referenced_decisions(selected))
+        self.assertEqual({c.source for c in projected.issues[0].comments if c.source != '?'},
+            {c.source for c in selected.comments if c.source != url + '1#issuecomment-77'})
+        self.assertEqual([c.id for c in projected.issues[0].comments if c.source == '?'], ['77'])
         # Other inventory can disappear. All selected decision and native
         # dependency routes in this fixture have fixed names and sources.
         expected = {c.name: c.source for c in current.coverage if identity_key(other.identity) not in c.name}
         self.assertEqual({c.name: c.source for c in projected.coverage}, expected)
         self.assertLessEqual(len(encode(data(projected))), len(encode(data(replace(current, issues=(selected,))))))
+
+    def check_local_decisions(self):
+        """Identical prose cannot reduce three governing URLs to one Text."""
+        from adp.discovery import complete_snapshot
+        from adp.discovery_github import Response
+        from adp.discovery_schema import referenced_decisions
+        from adp.discovery_github import minimum_decision_texts
+        from discovery_fixtures import discover, issue
+
+        def observe(number, ids):
+            return {f'/repos/alpha/product/issues/{number}/comments?per_page=100&page=1': Response(200, [
+                dict(id=i, node_id=node, body='See #3', user=dict(id=9), updated_at='t') for i, node in ids])}
+
+        url = 'https://github.com/alpha/product/issues/'
+        for external, opaque, count in ((1, '98', 2), (3, '77', 1)):
+            # An earlier external source cannot displace the final local one.
+            # A later native source with the same ID really can serve both.
+            with self.subTest(external=external):
+                refs = [url + '2#issuecomment-77', url + str(external) + '#issuecomment-98']
+                material, _ = discover([issue(2, body=' '.join(refs))], task=2,
+                    changed=observe(2, [(77, '77')]) | observe(external, [(98, opaque)]))
+                selected, = material.issues
+                self.assertTrue(complete_snapshot(material, (selected.identity,)))
+                self.assertEqual([r[0] for r in referenced_decisions(selected)], sorted(refs))
+                self.assertEqual(len(selected.comments), count)
+                # With no extra native links the final direct URL survives.
+                texts = tuple(minimum_decision_texts(selected, referenced_decisions(selected), terminal=max(refs)))
+                self.assertCountEqual([c.source for c in texts], [c.source for c in selected.comments])
+                self.assertEqual(referenced_decisions(replace(selected, comments=texts)), referenced_decisions(selected))
+
+        f = self.enroll(10, local_comments=True)
+        original, bundle, selection, view, packet, exact = self.healthy_pair()
+        self.assertLess(len(f.requests[0].prompt.encode()), 32768)
+        selected = original.issue
+        refs = [selected.url + '#issuecomment-' + str(i) for i in (77, 78, 79)]
+        self.assertEqual([r[0] for r in referenced_decisions(selected)], refs)
+        current = view['track']['candidates'][0]['issue']
+        self.assertEqual([c['source'] for c in current['comments']], refs)
+        self.assertEqual([c['id'] for c in current['comments']], ['77', '78', '79'])
+        edges = [r for r in current['relations'] if '#issuecomment-' in r['source']]
+        self.assertCountEqual([e['source'] for e in edges], [r + ':4' for r in refs])
+        # Three declared links can survive as two Texts. A displaced
+        # native payload can also cite the Issue as a document, suppressing
+        # its RELATED links. Neither change alters the resolved decisions.
+        row = issue(4, name=f.name, body=selected.body)
+        route = f.prefix + '/issues/4/comments?per_page=100&page=1'
+        for document in (False, True):
+            raw = [dict(id=i, node_id=row['node_id'], body='See #3', user=dict(id=9), updated_at='t')
+                for i in (77, 78, 79)]
+            raw.append(dict(raw[0], id=80, node_id='77', html_url='#78'))
+            if document:
+                raw[0]['body'] = 'Architecture: ' + selected.url
+                raw.append(dict(raw[1], id=81, node_id='79', html_url='?'))
+            material, _ = discover([row], task=4, name=f.name, rid=f.rid, changed={route: Response(200, raw)})
+            other, = material.issues
+            self.assertTrue(complete_snapshot(material, (other.identity,)))
+            self.assertEqual(referenced_decisions(other), referenced_decisions(selected))
+            self.assertEqual(len(other.comments), 3 if document else 2)
+            self.assertEqual(len(other.relations), 0 if document else 5)
+            self.assertEqual(preparation._minimum_snapshot(replace(original, issue=other), bundle, selection),
+                preparation._minimum_snapshot(original, bundle, selection))
+
+        # Reconstruct the one-Text R1 mistake from the actual pair with F3
+        # already fixed. Leave room for just one extra minimal Text, even
+        # though the snapshot and candidate must both pay for the evidence.
+        first = dict(current['comments'][0], id='?', updated_at='?')
+        current['comments'] = [first]
+        current['relations'] = [r for r in current['relations'] if r not in edges or r['source'] == refs[0] + ':4']
+        free = len(encode(view, tickets.MAX_ARTIFACT)) + packet + len(encode(dict(first, source='?')))
+        estimate, _ = preparation.minimum_outputs(original, bundle, selection,
+            expires_at=f.personal.plan['window']['expires_at'])
+        minimum = len(encode(estimate, tickets.MAX_ARTIFACT)) + packet
+        self.assertLess(free, minimum)
+        self.assertLess(minimum, exact)
+        projected, = estimate['track']['snapshots'][0]['issues']
+        self.assertEqual(projected, estimate['track']['candidates'][0]['issue'])
+        self.assertGreaterEqual(len(projected['comments']), 2)
+        self.doCleanups()
+
+        self.enroll(10, family='codex', local_comments=True)
+        token = self.preview()
+        leave = self.byte_room(free)
+        evidence = leave(free)
+        self.refuse_bytes(evidence)
+        self.refuse_bytes(evidence, token=token)
+        self.doCleanups()
 
     def healthy_pair(self):
         """Derive costs from the actual writer, independently of admission."""
@@ -434,6 +530,9 @@ class FirstRunArchiveTests(unittest.TestCase):
         view = json.loads(prep)
         candidate, = view['track']['candidates']
         snap, = view['track']['snapshots']
+        from adp.discovery import complete_snapshot
+        from adp.discovery_types import Snapshot
+        self.assertTrue(complete_snapshot(typed(Snapshot, snap), (selected.issue.identity,)))
         issue, = snap['issues']
         self.assertEqual(issue, candidate['issue'])
         # Keep the actual nested receipts, complete selected coverage and
@@ -484,6 +583,7 @@ class FirstRunArchiveTests(unittest.TestCase):
         """Both expiries are mandatory. Only a genuine late loss may spend the Reviewer."""
         from test_ticket_capacity import size
         self.check_decision_sizes()
+        self.check_local_decisions()
         self.enroll(10)
         selected, bundle, selection, view, packet, exact = self.healthy_pair()
         scope = bundle['scope']

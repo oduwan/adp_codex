@@ -316,6 +316,17 @@ fixed-width request and digest references. Size markers confer no approval.
 The estimate includes governing Issue content, native blocker sources,
 recurring discovery records and the decision reads required by the
 current contract. It includes the diagnostic when discussion is skipped.
+
+Repeated links to the same decision count once. Distinct governing URLs
+still need evidence in both the snapshot and candidate, even with identical
+authors and text. A local link can resolve by comment ID or source suffix.
+One stored comment has one ID and one source, so it can resolve at most
+two distinct local numbers. Native discovery follows the links it reads
+before resolving aliases. If a replacement can change which discussion,
+document or inferred relation survives, admission prices the least material
+those possibilities require. This comparison uses only local task facts.
+It does not change the work contract or request additional observations.
+
 Readiness and preparation both record the plan expiry. A fixed window
 supplies its actual expiry. For a prospective grant the approved duration
 is a lower bound because issuance is nonnegative. Apply uses the admitted

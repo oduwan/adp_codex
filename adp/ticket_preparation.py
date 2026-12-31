@@ -236,6 +236,11 @@ class TicketArchive:
             self._put(missing)
         return reference
 
+    @staticmethod
+    def smallest(options, fields):
+        """Compare only the varying wire fields, before taking the archive lock."""
+        return min(options, key=lambda option: len(encode(fields(option), MAX_ARCHIVE)))
+
     def admit_scope(self, originals, outputs, *, write=False):
         """A fresh request's attestation and its dependent packet cannot preexist."""
         minimum = sum(len(encode(fields, MAX_ARTIFACT)) for fields in outputs)

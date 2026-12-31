@@ -8,10 +8,12 @@ from pathlib import Path
 
 from .config import Config
 from .discovery import DependencyPlanner, inference_resolved, review_subject
-from .discovery_github import API, SKIPPED_DISCUSSION, decision_route, inferred
+from .discovery_github import (API, SKIPPED_DISCUSSION, body_relations, decision_route, inferred,
+    minimum_decision_texts, native_decisions)
 from .discovery_schema import contract_digest, digest, key as identity_key, typed, validate_snapshot, work_contract
 from .discovery_types import (Candidate, Coverage, Identity, ReadinessReview, Relation, Snapshot,
     Status, Target, Text, Track)
+from .errors import ADPError
 from .guard_types import Attestation, data
 from .personal_enrollment import governance
 from .personal_runner import LocalPolicyAdapter, PersonalCoordinator
@@ -21,7 +23,7 @@ from .policy import PolicyProvider
 from .policy_adapters import MockRepositoryAdapter, UNKNOWN_REMOTE_REFS
 from .policy_types import RepositorySnapshot, SourceClaim
 from .schema import fields, key, require
-from .ticket_preparation import (PREPARATION, TicketPreparer, original_scope_subject, preparation_fields,
+from .ticket_preparation import (PREPARATION, TicketArchive, TicketPreparer, original_scope_subject, preparation_fields,
     preparation_reference, preparation_subject, preparation_value, prepared_packet)
 from .ticket_types import Clause, OriginalScope, OriginalTicket, Part, PreparationReview, Proposal
 
@@ -204,7 +206,7 @@ def _minimum_coverage(issue, base, decisions, bundle):
         if row["name"] in routes:
             yield Coverage(row["name"], complete, row["source"], width, 0)
     local_comments = False
-    for reference, _, _ in decisions:
+    for reference in decisions:
         _, _, comment, route = decision_route(reference)
         source = API + route
         if comment is None:
@@ -226,6 +228,15 @@ def _minimum_coverage(issue, base, decisions, bundle):
         yield Coverage(prefix + "comments", "NOTRUN", API + base + "/comments", width, 0, SKIPPED_DISCUSSION)
 
 
+def _extra_read(issue):
+    """Two minimum comment receipts. Even the shortest document has three rows."""
+    width = "?" * len(issue.revision)
+    name = "issue:" + identity_key(issue.identity) + ":decision-comment:" + width
+    source = API + "/repos/?/?/issues/?/comments#issuecomment-?"
+    return tuple(Coverage(name + suffix, "?" * len("COMPLETE"), source, width, 1)
+        for suffix in (":contract", ":identity"))
+
+
 def _minimum_snapshot(original, bundle, selection):
     """Only material that must survive a successful fresh selected-task read."""
     issue = original.issue
@@ -233,27 +244,63 @@ def _minimum_snapshot(original, bundle, selection):
     labels = set(contract["labels"]) | set(selection.labels if selection else ())
     base = f"/repos/{original.repository.name}/issues/{issue.number}"
     decisions = contract["decisions"]
-    coverage = tuple(_minimum_coverage(issue, base, decisions, bundle))
-    # Only a local comment can resolve through an ID alias. Every other
-    # governing reference requires its own Text, even with identical prose.
-    texts = [row for row in decisions if not row[0].startswith(issue.url + "#issuecomment-")]
-    counted = {(author, body) for _, author, body in texts}
-    for ref, author, body in sorted(decisions, key=lambda row: len(row[0])):
-        if (author, body) not in counted:
-            texts.append((ref, author, body))
-            counted.add((author, body))
-    comments = tuple(Text("?", body, author, "?", ref) for ref, author, body in texts)
-    comment_edges = (edge for c in comments if "#issuecomment-" in c.source
-        for edge in inferred(c.body, original.repository.name, c.source))
-    blockers = (Relation("BLOCKED_BY", Target(*target), "NATIVE", API + base + "/dependencies/blocked_by")
+    required, local, direct = native_decisions(issue, decisions)
+    coverage = tuple(_minimum_coverage(issue, base, required, bundle))
+    blockers = tuple(Relation("BLOCKED_BY", Target(*target), "NATIVE", API + base + "/dependencies/blocked_by")
         for target in contract["prerequisites"])
-    body_edges = (r for r in issue.relations if r.confidence == "INFERRED" and r.source.startswith(API + base + ":body:"))
-    issue = replace(issue, updated_at="?", state_reason="?", authors=("github-user:?",),
+    body = body_relations(issue.body, original.repository.name, base, required)
+    fixed = replace(issue, updated_at="?", state_reason="?", authors=("github-user:?",),
         labels=tuple(sorted(labels)), assignees=tuple(contract["assignees"]),
         milestone=(selection and selection.milestone) or 1, milestone_observed=True,
-        labels_observed=True, assignees_observed=True,
-        comments=comments, relations=(*blockers, *body_edges, *comment_edges))
-    return Snapshot(original.repository, (issue,), (), coverage, 0)
+        labels_observed=True, assignees_observed=True)
+
+    def project(comments, edges, records=coverage):
+        related = (edge for c in comments if c.source in required and "#issuecomment-" in c.source
+            for edge in inferred(c.body, original.repository.name, c.source))
+        selected = replace(fixed, comments=comments, relations=(*blockers, *edges, *related))
+        return Snapshot(original.repository, (selected,), (), records, 0)
+
+    terminal = required[-1] if direct and required else None
+    comments = tuple(minimum_decision_texts(issue, decisions, terminal=terminal))
+    if not local:
+        return project(comments, body)
+
+    # A displaced comment can introduce an extra native read before
+    # resolution. It can replace the last URL and suppress RELATED edges
+    # by citing the target as an authoritative document.
+    aliases = tuple(minimum_decision_texts(issue, decisions))
+    raw = aliases
+    other = tuple(r for r in body if r.kind != "RELATED")
+    own = tuple(r for r in body if r.kind == "RELATED" and r.target.repository == original.repository.name
+        and r.target.number == issue.number)
+    # The final native binding always has a full URL. If none of the
+    # contract URLs is fixed, even an ID-only alias needs that much
+    # source space somewhere in the list (or an additional native Text).
+    if not any(c.source.startswith("https://") for c in aliases):
+        for c in aliases:
+            if c.source == "?":
+                aliases = (*[a for a in aliases if a != c],
+                    replace(c, source="https://github.com/?/?/issues/?"))
+                break
+    extra = _extra_read(issue)
+    options = [project(aliases, (*other, *own), coverage + extra)]
+    if own:
+        # Removing the self-links requires a read of this very Issue.
+        documents = tuple(_minimum_coverage(issue, base, (*required, issue.url), bundle))
+        contents = issue.title + "\n\n" + issue.body
+        if direct and not any(ref == issue.url or text == contents for ref, _, text in decisions):
+            # If it was the only extra read it is still the last native
+            # Text. Otherwise a further observation must be present.
+            document = Text(issue.identity.issue_id, contents, "github-user:?", "?", issue.url)
+            options.append(project((*raw, document), other, documents))
+            documents += extra
+        options.append(project(aliases, other, documents))
+    try:
+        options.append(project(comments, body))
+    except (ADPError, ValueError):
+        # Oversized inference excludes this representation, not an alias.
+        pass
+    return TicketArchive.smallest(options, lambda s: (data(s), data(s.issues[0])))
 
 
 _SCOPE_REASON = ("Selected scope over admitted task",)

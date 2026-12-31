@@ -169,6 +169,45 @@ def decision_route(reference):
     return name, issue_number, comment_number, route
 
 
+def minimum_decision_texts(issue, decisions, *, terminal=None):
+    """Price only bindings that survive a different native representation."""
+    from .discovery_schema import local_comment_number
+    groups = {}
+    for ref, author, body in decisions:
+        sources, numbers = groups.setdefault((author, body), ([], []))
+        number = local_comment_number(issue, ref)
+        if number is None or ref == terminal:
+            sources.append(ref)
+        else:
+            numbers.append(number)
+    for (author, body), (sources, numbers) in groups.items():
+        # A Text has one source and one ID. Each exact URL can also
+        # match one local number by ID. Any further numbers need more
+        # Texts, even if a single Text matches both an ID and a #N suffix.
+        for ref in sources:
+            yield Text(numbers.pop() if numbers else "?", body, author, "?", ref)
+        while numbers:
+            identifier = numbers.pop()
+            suffix = "#" + numbers.pop() if numbers else "?"
+            yield Text(identifier, body, author, "?", suffix)
+
+
+def native_decisions(issue, decisions):
+    """Native reads forced by the resolved contract, in discovery order.
+
+    An exact source is installed by _issue and its body was traversed.
+    An ID alias can bind different discussion text after replacement.
+    """
+    from .discovery_schema import decision_closure, governing_references, local_comment_number
+    values = {ref: body for ref, _, body in decisions}
+    local = {ref for ref in values if local_comment_number(issue, ref) is not None}
+    if not local:
+        return tuple(values), False, False
+    direct = governing_references(issue.body)
+    required = decision_closure(direct, lambda ref: "" if ref in local else values[ref])
+    return required, True, len(direct) == len(required)
+
+
 def _document_identity(item):
     target = _target(item)
     return {"id": target.issue_id, "url": item["url"].lower(), "number": target.number}
@@ -266,6 +305,14 @@ def inferred(body: str, repository: str, source: str) -> tuple[Relation, ...]:
         result.append(Relation(kind, Target(name, int(number)), "INFERRED", source + ":" + str(match.start())))
         require(len(result) <= 256, "Too many textual references")
     return tuple(result)
+
+
+def body_relations(body, repository, base, references):
+    """A declared Issue document suppresses an incidental RELATED link."""
+    documents = {tuple(re.fullmatch(r'https://github\.com/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)', ref).groups())
+        for ref in references if '#issuecomment-' not in ref}
+    return tuple(edge for edge in inferred(body, repository, API + base + ":body")
+        if edge.kind != "RELATED" or (edge.target.repository, str(edge.target.number)) not in documents)
 
 
 class GitHubDiscoveryAdapter:
@@ -750,10 +797,7 @@ class GitHubDiscoveryAdapter:
                 except (ADPError, KeyError, TypeError, ValueError):
                     self._coverage(label + ":invalid-timeline:" + str(event_index), base + "/timeline", "PARTIAL", None, 0,
                                    "Malformed timeline event/cross-reference; known issue retained")
-            document_targets = {tuple(re.fullmatch(r'https://github\.com/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)', ref).groups())
-                for ref in seen if '#issuecomment-' not in ref}
-            relations.extend(edge for edge in inferred(body, repo.name, API + base + ":body")
-                if edge.kind != "RELATED" or (edge.target.repository, str(edge.target.number)) not in document_targets)
+            relations.extend(body_relations(body, repo.name, base, seen))
             for comment in comments:
                 if comment.source in seen and '#issuecomment-' in comment.source:
                     relations.extend(inferred(comment.body, repo.name, comment.source))
