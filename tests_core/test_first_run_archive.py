@@ -485,10 +485,13 @@ class FirstRunArchiveTests(unittest.TestCase):
                 self.assertEqual(len(referenced_decisions(selected)), 2)
                 original = OriginalTicket(material.repository, selected, material.observed_at)
                 projected = preparation._minimum_snapshot(original, dict(snapshot=data(material), contract_policy={}), None)
-                self.assertGreaterEqual(sum(':decision-comment:' in c.name for c in projected.coverage), 4)
+                # Two receipts per native read. The paired representation
+                # needs a third read to displace the final direct source.
+                self.assertEqual(sum(':decision-comment:' in c.name for c in projected.coverage), 4 if chain else 6)
+                comments = projected.issues[0].comments
+                self.assertTrue(any(c.source.startswith('https://github.com/') for c in comments))
                 if not chain:
-                    paired, = projected.issues[0].comments
-                    self.assertTrue(paired.source.startswith('https://github.com/'))
+                    paired, = comments
                     self.assertTrue(paired.source.endswith(('#issuecomment-77', '#issuecomment-78')))
                 self.assertLessEqual(width(projected), width(material))
 
