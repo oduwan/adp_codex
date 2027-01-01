@@ -299,7 +299,7 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
 
 
 def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_transport=None, clock=None,
-                   _track_link=None):
+                   _track_link=None, _next_record=None):
     from .discovery_schema import contract_digest, typed
     from .discovery_types import Issue
     read_clock = clock or (lambda: int(time.time()))
@@ -322,7 +322,7 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
                 and _track_link["setup"] == approved and _track_link["identity"] == original["identity"]
                 and _track_link["parent"] is not None, "Next setup requires its exact retained track identity")
         from .personal_track import successor_view
-        view = successor_view(_track_link, plan, original)
+        view = successor_view(_track_link, plan, original, retained=_next_record)
         # Historical accounting transfers retain their explicit setup deadline,
         # including across the fresh selection and marker write below.
         admitted = view["schema_version"] == 1

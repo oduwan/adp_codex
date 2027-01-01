@@ -174,6 +174,9 @@ def _subject(c, *, _fence=True, _clock=False):
             "owner": digest(observed["state"]["owner"]), "completion": digest(accepted),
             "run": accepted["run"], "workers": digest(accepted["workers"]), "source": accepted["source"],
             "ref": report.target.ref, "files": None, "administration": None}
+    if c.track is None:
+        from .personal_track import PersonalTrack
+        PersonalTrack.require_standalone(c.personal)
     if not _clock:
         c.check_administration(c.record())
     for identifier, item in guards.items():

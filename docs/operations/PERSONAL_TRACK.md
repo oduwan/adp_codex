@@ -307,11 +307,13 @@ NEXT with the same approvals. Once attachment is complete, reconnect to
 the child and use its ordinary RUN or resume decision. Do not start a
 standalone enrollment or repeat a stopped Reviewer.
 
-Version 1 setup records remain unchanged. An older NEXT child needs its
-original link, the named parent decision and the receipts identified by
-that decision to check the admission. The reserved child location can
-signal missing evidence but grants no authority. Standalone enrollment,
-initial registration and accounting episodes keep their own contracts.
+Version 1 setup records remain unchanged. An older NEXT child checks its
+link, the named parent's retained NEXT approval and the receipts that
+approval identifies. The directory can locate an original registration.
+Its name alone cannot establish Track membership. A first registration
+that stopped before its local link needs the original reviewed
+`track-enroll` to finish. A genuinely standalone task still uses its own
+setup. Accounting episodes retain their descriptor and admission checks.
 
 An unfinished shared write still needs its protected parent directory
 and a compatible archive lock path. For a new member, a first ticket

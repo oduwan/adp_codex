@@ -2382,6 +2382,9 @@ class PersonalCoordinator:
                     "continuation": _decision, "revision": acceptance["source"], "completion": digest(acceptance),
                     "report": digest(retained), "next_decision": "REVIEW_ORIGINAL_REPORT"}
                 return view, "personal-run:" + digest(view)
+        if operation in ("run", "resume") and self.track is None:
+            from .personal_track import PersonalTrack
+            PersonalTrack.require_standalone(self.personal)
         if _initial is not None:
             require(operation == "run" and _decision is None and not replan_code and not resolve_development,
                     "Initial NEXT-backed approval belongs to RUN")

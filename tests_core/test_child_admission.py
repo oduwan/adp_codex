@@ -15,6 +15,7 @@ from adp.schema import encode, key
 from adp.storage import atomic
 from test_config import snapshot
 import test_current_cli as current
+import test_current_registration as registration
 import test_first_run_archive as first
 import test_next_handoff as handoff
 
@@ -123,6 +124,44 @@ class ChildAdmissionTests(unittest.TestCase):
     def test_independent_recoverable_child_keeps_track(self):
         self.independent(True, 'codex')
 
+    def test_first_registration_cannot_become_standalone(self):
+        """Only registration can finish a missing first link. RUN cannot bypass registration."""
+        x = self.cli
+        f = x.f = registration.RegistrationCLIBase('runTest')
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        f.current_registration()
+        x.family, x.archive = 'personal', f.track.archive.directory
+        token = x.preview()
+        link = f.personal.state / track.LINK
+        before = f.personal.memory().inspect(), snapshot(f.track.root)
+        held = link.rename(f.base / 'first-link')
+        for x.family in ('personal', 'codex'):
+            x.blocked(x.command('preview', '--for-operation', 'run'), 'TRACK_LINK_MISSING')
+            x.blocked(x.apply(token), 'TRACK_LINK_MISSING')
+            x.blocked(x.command('status', '--for-operation', 'resume', '--seconds', '1800'), 'TRACK_LINK_MISSING')
+            self.assertEqual((f.personal.memory().inspect(), snapshot(f.track.root)), before)
+            self.assertFalse(f.requests or link.exists())
+        held.rename(link)
+        self.assertEqual(x.preview(), token)
+
+    def test_standalone_lookalike_path_confers_no_track_identity(self):
+        """A directory layout alone cannot change an approved standalone enrollment."""
+        f = self.cli.f = current.CurrentNextCLITests('runTest')
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        _, original, _ = f.plan()
+        location = f.base / 'private' / 'track' / 'windows' / digest(original['identity'])
+        f.choices = replace(f.choices, directory=location)
+        f.enroll()
+        self.assertEqual(f.personal.directory, location)
+        self.assertIsNone(self.cli.reopen().track)
+        before = f.personal.memory().inspect()
+        self.cli.family = 'codex'
+        self.assertTrue(self.cli.preview())
+        self.assertFalse((f.personal.state / track.LINK).exists() or f.requests)
+        self.assertEqual(f.personal.memory().inspect(), before)
+
     def test_historical_child_needs_named_original_evidence(self):
         """A v1 setup remains usable with exact evidence. Never infer standalone or upgrade it."""
         f = self.cli.enroll(8)
@@ -140,6 +179,13 @@ class ChildAdmissionTests(unittest.TestCase):
         atomic(admission, encode({**json.loads(original), 'policy_sources': []}))
         self.refuse(token, 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
         atomic(admission, original)
+        decision = self.parent.state / 'next-intent.json'
+        retained = decision.read_bytes()
+        for changed in ({**json.loads(retained), 'approval': 'disputed'},
+                        {k: v for k, v in json.loads(retained).items() if k != 'approval'}):
+            atomic(decision, encode(changed))
+            self.refuse(token, 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+        atomic(decision, retained)
         self.assertEqual(self.cli.preview(), token)
         self.assertEqual(path.read_bytes(), encode(old))
 
