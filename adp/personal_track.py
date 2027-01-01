@@ -100,13 +100,17 @@ def _require_next_record(row, link, selection, policy, *, episode):
     validate_evidence_digests(view["plan"])
     require_plan_evidence(view["plan"], view["original"], view["governance"])
     snapshot = typed(Snapshot, view["snapshot"])
+    # freeze uses the Issue in this saved snapshot, while setup uses the saved original.
+    selected = [i for i in snapshot.issues if i.number == view["plan"]["issue"]]
+    require(len(selected) == 1 and data(selected[0]) == view["original"],
+            "Original NEXT Issue differs from its saved observation")
     prefix = "personal-next2:" if episode else "personal-next:"
     require(type(view["readiness_reviews"]) is list, "Missing NEXT readiness list")
     approved = row["approval"] == prefix + digest(_next_consent(view, selection, policy))
     require(type(view["schema_version"]) is int and view["schema_version"] == (2 if episode else 1)
             and approved and row["setup"] == approval(view["plan"])
             and view["index"] == link["index"] and view["parent"] == link["identity"]
-            and complete_snapshot(snapshot, (typed(Identity, view["original"]["identity"]),)),
+            and complete_snapshot(snapshot, (selected[0].identity,)),
             "Original next-intent schema/consent/observation changed")
     sha(view["parent_checkpoint"])
 

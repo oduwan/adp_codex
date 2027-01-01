@@ -198,7 +198,10 @@ A durable NEXT intent admits only the original setup, even before a child
 marker exists. To resume, use the same choices, both approvals and memory
 authorization. Before offering or continuing a retained transfer, Track
 checks the saved plan against its own original Issue and governance records.
-Setup makes the same check before writing the marker or PREPARED state.
+Setup checks the plan against these inputs before writing the marker or
+PREPARED state.
+The selected Issue to freeze in the saved snapshot must also match that
+same original, including its revision.
 The raw Issue and discovery digests remain outside semantic approval.
 An incidental change to a later observation does not invalidate consent.
 If the saved records disagree, preserve them for reconciliation. A parent

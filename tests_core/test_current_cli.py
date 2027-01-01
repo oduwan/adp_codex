@@ -207,18 +207,25 @@ class CurrentNextCLITests(TrackFixture):
         return plan, apply, intent, original, parent, stopped
 
     def test_retained_original_must_match_before_disposition_handoff(self):
-        """One contradictory raw digest must not offer unchanged consent or release a cancelled parent."""
+        """A conflicting plan or first archive witness must not release a cancelled parent."""
         plan, apply, path, original, parent, _ = self.interrupt_transfer('cancel', released=False)
         directory = Path(plan['effects']['directory'])
         record = json.loads(original)
         self.assertEqual((record['approval'], record['setup']), (apply['reviewed'], apply['setup']))
         self.assertEqual(plan['original_digest'], track.digest(record['view']['original']))
+        view = record['view']
+        disputed = json.loads(original)['view']
+        selected, = (i for i in disputed['snapshot']['issues'] if i['number'] == plan['issue'])
+        self.assertEqual(selected, view['original'])
+        self.assertNotIn(track.typed(track.Identity, selected['identity']), self.c.track.originals)
+        selected['revision'] = track.digest('different revision')
+        self.assertNotEqual(selected, view['original'])
         before = snapshot(self.c.track.root), len(self.transport.calls)
         with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as release:
-            for name, value in (('original_digest', track.digest('different')), ('discovery_digest', 'invalid')):
-                bad = dict(plan, **{name: value})
-                self.assertEqual(track.approval(bad), apply['setup'])
-                changed = encode(dict(record, view=dict(record['view'], plan=bad)))
+            for bad in (dict(view, plan=dict(plan, original_digest=track.digest('different'))),
+                        dict(view, plan=dict(plan, discovery_digest='invalid')), disputed):
+                self.assertEqual(track.approval(bad['plan']), apply['setup'])
+                changed = encode(dict(record, view=bad))
                 path.write_bytes(changed)
                 for action, options in [('next-preview', dict(required=False, seconds=60)),
                                         ('next', apply), ('next', dict(apply, family='codex'))]:
