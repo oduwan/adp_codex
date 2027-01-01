@@ -372,9 +372,11 @@ If this fails, retain the original intent and the released parent.
 Reconcile the storage or evidence problem before manually resuming
 that transfer. An attached child needs no new freeze on reconnect.
 
-The child's first RUN requires separate consent. Scope preview checks
-the actual selected observation and missing direct originals without
-writing them. Apply checks and freezes those inputs before a fresh
+The child's first RUN requires separate consent. Scope preview and
+Worker admission check the structure of the original scope, policy
+snapshot and source claims, including for the first registered task.
+Preview checks the selected observation and missing direct originals
+without writing them. Apply checks and freezes those inputs before a fresh
 Reviewer attempt, including an eligible physical successor. A later
 observation can need its own copy even if the contract is unchanged.
 Discovery still follows governing links through Issues and comments,

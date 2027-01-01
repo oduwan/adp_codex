@@ -441,7 +441,7 @@ class FirstRunArchiveTests(unittest.TestCase):
         self.assertFalse(f.http.effects)
 
     def test_native_decision_sources_and_edges(self):
-        """A changed contract fixes new governing reads even when the seed had none."""
+        """Native discovery keeps each governing source and its inferred edges."""
         from adp.discovery import complete_snapshot
         from adp.discovery_github import Response
         from adp.discovery_schema import referenced_decisions

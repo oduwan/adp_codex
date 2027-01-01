@@ -203,6 +203,11 @@ def _task_view(snapshot, issue, scope, reviews, status, reasons):
 def admit_scope(track, bundle, *, write=False):
     """Only the selected observation and missing direct originals need freezing."""
     _require_scope_bundle(bundle)
+    # Validate the actual Reviewer inputs before freezing or spending an attempt.
+    typed(OriginalScope, bundle["scope"])
+    typed(RepositorySnapshot, bundle["policy_snapshot"])
+    for claim in bundle["policy_sources"]:
+        typed(SourceClaim, claim)
     selected = typed(Identity, bundle["selected"])
     originals = [typed(OriginalTicket, row) for row in bundle["originals"]]
     require(sum(o.issue.identity == selected for o in originals) == 1, "Expected one selected original")

@@ -156,7 +156,7 @@ class ChildAdmissionTests(unittest.TestCase):
 
     def test_only_marked_admission_supplies_one_scope_observation(self):
         """Refuse the two prior writer shapes even without a NEXT digest to catch drift."""
-        from adp.personal_track_preparation import semantic_bundle
+        from adp.personal_track_preparation import admit_scope, semantic_bundle
         f, reviewed = self.registered()
         x = self.cli
         token = x.preview()
@@ -191,6 +191,37 @@ class ChildAdmissionTests(unittest.TestCase):
         self.assertEqual(bundle['readiness_reviews'], [])
         self.assertEqual(bundle['readiness_review_version'], 1)
         self.assertEqual(x.preview(), token)
+
+        # A ROOT registration has no NEXT seal. Both preview and Worker
+        # admission still need the complete policy inputs to the judgment.
+        archive = snapshot(x.archive)
+        incomplete = deepcopy(bundle)
+        del incomplete['scope']['goal']
+        with self.assertRaisesRegex(ADPError, 'Invalid closed discovery fields'):
+            admit_scope(f.track, incomplete, write=True)
+        for field in ('index_digest', 'reference'):
+            with self.subTest(field=field):
+                token = x.preview()
+                before = f.c.memory.inspect()
+                bad = json.loads(saved)
+                source = bad['policy_snapshot'] if field == 'index_digest' else bad['policy_sources'][0]
+                del source[field]
+                atomic(path, encode(bad))
+                try:
+                    reason = 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED'
+                    x.blocked(x.command('preview', '--for-operation', 'run'), reason)
+                    self.assertEqual(f.c.memory.inspect(), before)
+                    x.blocked(x.apply(token), reason, stage='SCOPE')
+                    current = f.c.memory.inspect()
+                    self.assertEqual(current['state']['assignment_sequence'], 0)
+                    self.assertEqual(current['tasks'][key(f.c.task_id)]['assignments'], {})
+                    self.assertFalse(f.requests or f.c.workers.records() or any(f.c.workers.role_usage().values()))
+                    self.assertEqual(snapshot(x.archive), archive)
+                finally:
+                    atomic(path, saved)
+        result, code = x.apply(x.preview())
+        self.assertEqual((code, result['status']), (0, 'LOCAL_DRAFT_CODE_REVIEWED'), result)
+        self.assertEqual(f.c.workers.role_usage()['scope_reviewers'], 1)
 
     def test_retired_selector_and_registration_refuse_original_approval(self):
         """Keep valid raw witnesses. Obsolete consent or a frozen index cannot resume."""
