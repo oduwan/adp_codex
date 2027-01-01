@@ -357,9 +357,17 @@ admission without inspecting the current checkout for policy.
 
 For a pending successor, NEXT checks the selected ticket witness and
 its exact content destination before offering the transfer and again
-before releasing the parent. A busy archive, unsafe destination or
-conflicting evidence blocks transfer. Observation creates no lock
-file. The writer checks again under its exclusive lock after release.
+before releasing the parent. At release, Track also reopens each
+original named by the approved registration index and the first
+witness for each member admitted later through NEXT. The child needs
+these copies even when the new observation has a different timestamp
+or revision. A baseline alone cannot supply an indexed copy. If a
+required copy is missing or disputed, keep the parent and its intent,
+restore the exact protected evidence and resume with the same approvals.
+
+A busy archive, unsafe destination or conflicting evidence blocks
+transfer. Observation creates no lock file. The writer checks again
+under its exclusive lock after release.
 If this fails, retain the original intent and the released parent.
 Reconcile the storage or evidence problem before manually resuming
 that transfer. An attached child needs no new freeze on reconnect.

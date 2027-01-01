@@ -478,6 +478,38 @@ class CurrentNextCLITests(TrackFixture):
             self.assertEqual(self.cli('next', **apply)[0]['status'], 'NEXT_ALREADY_ENROLLED')
             self.assertEqual(handoff.call_count, 1)
 
+        # Issue 4 was first frozen by NEXT, outside the registration index.
+        # Opening Issue 5 still needs that copy after Issue 4 is superseded.
+        from adp.personal_runner import PersonalCoordinator
+        child = load_state(Path(plan['effects']['directory']))
+        owner = PersonalCoordinator(child, self.transport, None, clock=lambda: self.now)
+        _, token = owner.invocation('supersede')
+        owner.run(reviewed=token, authorized=True, operation='supersede')
+        self.add_native(5)
+        choices = enrollment.PersonalChoices(5, owner.track.next_directory(5), ('product',),
+            branch='work/issue-5', github_ci=False)
+        proposal = owner.track.next_preview(None, choices)
+        consent = dict(reviewed=proposal['approval'], setup_approval=proposal['setup_approval'], authorized=True)
+        parent = owner.memory.inspect()
+        close = owner.close_task_clock
+
+        def dispute_after_settlement():
+            close()
+            self.assertEqual(owner.track.next_record()['approval'], proposal['approval'])
+            copy.chmod(0o400)
+
+        try:
+            with patch.object(owner, 'close_task_clock', dispute_after_settlement):
+                with self.assertRaisesRegex(ADPError, 'Unsafe private ticket artifact'):
+                    owner.track.next(None, choices, **consent)
+            self.assertEqual(copy.stat().st_mode & 0o777, 0o400)
+            self.assertEqual(owner.memory.inspect(), parent)
+            self.assertFalse(choices.directory.exists())
+        finally:
+            copy.chmod(0o600)
+        self.assertEqual(owner.track.next(None, choices, **consent)['execution'], 'NOT_STARTED')
+        self.assertEqual((len(owner.track.links()), self.requests), (3, []))
+
     def test_staged_admission_must_match_the_actual_index_before_handoff(self):
         """With all other witnesses intact, a wrong but well-formed index must preserve the parent."""
         from adp.discovery_schema import typed

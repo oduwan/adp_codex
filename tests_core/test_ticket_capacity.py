@@ -1,6 +1,7 @@
 """NEXT and immutable writes check actual destinations regardless of archive history."""
 from dataclasses import replace
 import fcntl
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -145,15 +146,21 @@ class TicketCapacityTests(unittest.TestCase):
         apply, command = trial.approved_transfer(composed=composed)
         trial.reopen()
         before = trial.evidence()
-        archive = f.c.track.archive.directory
+        track = f.c.track
+        archive = track.archive.directory
+        indexed, = (r for r in track.index['originals'] if track.archive.original(r).issue.number == 2)
+        first = archive / ('original-' + indexed.split(':')[1] + '.json')
+        original = first.read_bytes()
+        inode = first.stat().st_ino
         fill_archive(f.c.track, 70)
         clean = snapshot(archive)
         held = f.base / 'disputed'
+        withheld = f.base / 'indexed'
         atomic(held, b'{}', replace=False)
         request = f.http.request
         seen = []
 
-        def dispute_content(method, path, body, **kwargs):
+        def dispute_content(method, path, body, *, fault='destination', **kwargs):
             response = request(method, path, body, **kwargs)
             if method == 'GET' and path == trial.target and trial.intent.exists():
                 self.assertEqual((response.status, json.loads(response.body)), (200, f.all_comments[0]))
@@ -166,11 +173,22 @@ class TicketCapacityTests(unittest.TestCase):
                     (apply[apply.index('--reviewed') + 1], apply[apply.index('--setup-approved') + 1]))
                 seed = typed(Snapshot, view['snapshot'])
                 selected, = [i for i in seed.issues if i.number == view['plan']['issue']]
-                self.assertTrue((archive / ('baseline-' + key(selected.identity) + '.json')).is_file())
+                baseline = archive / ('baseline-' + key(selected.identity) + '.json')
+                self.assertEqual(baseline.read_bytes(), original)
                 ticket = OriginalTicket(seed.repository, selected, seed.observed_at)
                 copy = archive / ('original-' + digest(ticket) + '.json')
+                self.assertNotEqual(first, copy)
+                self.assertEqual((first.stat().st_ino, first.stat().st_mode & 0o777, first.read_bytes()),
+                                 (inode, 0o600, original))
                 self.assertFalse(copy.exists())
-                held.rename(copy)
+                if fault == 'destination':
+                    held.rename(copy)
+                elif fault == 'mode':
+                    first.chmod(0o400)
+                else:
+                    first.rename(withheld)
+                    if fault == 'bytes':
+                        atomic(first, encode(data(ticket)), replace=False)
                 seen.append((raw, copy, len(f.transport.calls)))
             return response
 
@@ -183,7 +201,8 @@ class TicketCapacityTests(unittest.TestCase):
             held.rename(copy)
             return result
 
-        with patch.object(Memory, 'handoff', autospec=True, side_effect=change_after_release) as transfer:
+        with patch.object(Memory, 'handoff', autospec=True, side_effect=change_after_release) as transfer, \
+                patch.object(Memory, 'claim', autospec=True, side_effect=Memory.claim) as claim:
             with (archive / 'lock').open('rb') as busy:
                 fcntl.flock(busy, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 trial.refused('next-preview', *trial.direct)
@@ -206,8 +225,39 @@ class TicketCapacityTests(unittest.TestCase):
             self.assertEqual((transfer.call_count, snapshot(archive)), (0, full))
             self.assertFalse(trial.child.exists() or trial.marker.exists())
 
-            # Now let the actual handoff finish before the same record returns.
             copy.rename(held)
+            # The child needs the indexed original as well as the later
+            # destination. Dispute only that input during the final REPORT GET.
+            for fault in ('mode', 'missing', 'bytes'):
+                with self.subTest(fault=fault):
+                    seen.clear()
+                    try:
+                        with patch.object(f.http, 'request', partial(dispute_content, fault=fault)):
+                            result, code = trial.command('next', *apply)
+                        self.assertEqual([row[:2] for row in seen], [(raw, copy)])
+                        self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+                        self.assertFalse(result.get('approval') or result.get('setup_approval'))
+                        if fault == 'mode':
+                            self.assertEqual((first.stat().st_mode & 0o777, first.read_bytes()), (0o400, original))
+                        elif fault == 'missing':
+                            self.assertFalse(first.exists())
+                        else:
+                            self.assertEqual(digest(json.loads(first.read_bytes())), copy.stem.removeprefix('original-'))
+                        self.assertEqual(trial.evidence(), (before[0], {**before[1], trial.intent: raw}, *before[2:]))
+                        disputed = snapshot(archive)
+                        trial.blocked_locally(apply)
+                        self.assertEqual(snapshot(archive), disputed)
+                        self.assertFalse(copy.exists() or trial.marker.exists() or trial.child.exists())
+                        self.assertEqual((transfer.call_count, claim.call_count, trial.shared_counts()), (0, 0, (1, 1)))
+                    finally:
+                        if fault == 'mode':
+                            first.chmod(0o600)
+                        elif withheld.exists():
+                            withheld.replace(first)
+                    self.assertEqual(first.stat().st_ino, inode)
+                    self.assertEqual(snapshot(archive), clean)
+
+            # Now let the actual handoff finish before the destination conflict returns.
             result, code = trial.command('next', *apply)
             self.assertEqual((code, result['status'], transfer.call_count), (4, 'BLOCKED', 1), result)
             released = trial.evidence()
@@ -225,7 +275,7 @@ class TicketCapacityTests(unittest.TestCase):
             self.assertEqual((transfer.call_count, snapshot(archive)), (1, full))
             copy.rename(held)
             trial.finish_attachment(apply, before, raw)
-            self.assertEqual(transfer.call_count, 1)
+            self.assertEqual((transfer.call_count, claim.call_count), (1, 1))
             self.assertTrue(copy.is_file())
             self.assertEqual(len(list(archive.glob('*.json'))), 71)
             # Attached readback still needs a separate child approval.

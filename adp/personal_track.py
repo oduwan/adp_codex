@@ -24,7 +24,7 @@ from .personal_storage import (LIMIT, PersonalBlocked, _setup_identity, approval
     require_track_setup, token_parts, validate_evidence_digests)
 from .policy_schema import fingerprint, sha
 from .schema import encode, fields, key, require
-from .storage import atomic, locked
+from .storage import atomic, locked, observing
 from .ticket_preparation import TicketArchive
 from .personal_history_track import with_reads
 from .runtime_limits import causal_require, current_budget, network_operation, read_operation
@@ -242,11 +242,7 @@ class PersonalTrack:
                     and pointer["identity"] == personal.intent["original"]["identity"] and path.stem == digest(identity),
                     "Admitted setup link differs")
             if identity not in self.originals:
-                reference = self.archive.frozen_reference(identity)
-                require(reference is not None, "Retain the actual admitted original witness")
-                original = self.archive.original(reference)
-                require(data(original.issue) == personal.intent["original"], "Setup witness differs from admitted original")
-                self.originals[identity] = original
+                self.originals[identity] = self._linked_original(identity, personal.intent["original"])
         require(any(data(i) == self.link["identity"] for i in self.originals), "Missing owning admitted identity")
         # The registration index remains the first identity witness. A later
         # admitted version is already named by the existing prepared packet.
@@ -285,6 +281,13 @@ class PersonalTrack:
                     and packet.checks == tuple(personal.admission_plan["required_check_names"]),
                     "Prepared task version is not its original independent judgment")
             self.originals[identity] = witness
+
+    def _linked_original(self, identity, admitted):
+        reference = self.archive.frozen_reference(identity)
+        require(reference is not None, "Retain the actual admitted original witness")
+        original = self.archive.original(reference)
+        require(data(original.issue) == admitted, "Setup witness differs from admitted original")
+        return original
 
     @staticmethod
     @read_operation("track.registration", transport=lambda c, numbers, **k: c.transport)
@@ -1556,6 +1559,19 @@ class PersonalTrack:
         existing, observed = require_private_destination(view["plan"]["effects"], retained["setup"], track_link=expected)
         require(not self._successor_attached(view, expected, existing, observed),
                 "Reconnect the already attached successor without another handoff")
+        # Opening the child still needs the indexed copies, even when NEXT
+        # will freeze a different observation of an already registered Issue.
+        index = read_private(self.root / "index.json")
+        require(digest(index) == view["index"], "Original finite track identity changed")
+        with observing(self.archive.directory) as available:
+            require(available, "Ticket evidence archive is busy")
+            registered = {self.archive.original(r).issue.identity for r in index["originals"]}
+            for identity in self.originals.keys() - registered:
+                # Only the owning task can have replaced its first witness
+                # in self.originals with a later prepared version.
+                admitted = (self.personal.intent["original"] if data(identity) == self.link["identity"]
+                            else data(self.originals[identity].issue))
+                self._linked_original(identity, admitted)
         self._check_setup_window(retained["setup"], admitted=True)
         current_budget().check()
 
