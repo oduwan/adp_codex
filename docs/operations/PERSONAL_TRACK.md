@@ -196,7 +196,15 @@ existing lifetime. Explicit accounting episode deadlines still apply.
 
 A durable NEXT intent admits only the original setup, even before a child
 marker exists. To resume, use the same choices, both approvals and memory
-authorization. The original window, limits and accounting stay fixed across
+authorization. Before offering or continuing a retained transfer, Track
+checks the saved plan against its own original Issue and governance records.
+Setup makes the same check before writing the marker or PREPARED state.
+The raw Issue and discovery digests remain outside semantic approval.
+An incidental change to a later observation does not invalidate consent.
+If the saved records disagree, preserve them for reconciliation. A parent
+that already released stays vacant.
+
+The original window, limits and accounting stay fixed across
 an interruption before or after release. Completing an admitted setup late
 does not extend an expired execution right. First RUN needs separate consent.
 

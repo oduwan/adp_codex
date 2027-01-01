@@ -88,8 +88,8 @@ Discovery refuses load errors, an empty suite and repeated IDs. Compare the lane
 outputs byte for byte and investigate any difference at the loader or test
 source. Compare the agreed sorted IDs with the tracked inventory and review every
 addition and removal alongside the test diff. Replace the manifest with the
-reviewed output in the same issue PR. The list limit is 1,054 entries to retain
-the 1,050 prior controls (two renamed) and four current format and consent checks.
+reviewed output in the same issue PR. The list limit is 1,060 entries to retain
+the 1,054 prior controls and add six checks of retained NEXT and setup evidence.
 Each ID still has its own 512-character limit.
 
 From the clean committed candidate, run the workflow's full qualifier in each

@@ -230,6 +230,17 @@ def local_execution_record(row):
             require(len(matches) == 1 and matches[0].get('readbacks') == readbacks, 'Original local readback projection differs')
 
 
+def validate_evidence_digests(plan):
+    """Validate the stored digest shapes without reopening the checkout."""
+    for name in ("original_digest", "discovery_digest", "governance_digest", "contract_digest"):
+        require(type(plan[name]) is str and re.fullmatch("[0-9a-f]{64}", plan[name]), "Invalid personal evidence digest")
+
+
+def require_plan_evidence(plan, original, governance):
+    """Match the plan to its own saved inputs, independently of semantic consent."""
+    require(plan["original_digest"] == digest(original) and plan["governance_digest"] == digest(governance),
+            "Retained original or governance evidence changed")
+
 
 def validate_plan(plan, directory):
     """Closed personal data never widens an existing signed or M2 contract."""
@@ -318,8 +329,7 @@ def validate_plan(plan, directory):
         product_path(path)
     integer(plan["issue"], 1)
     string(plan["issue_id"])
-    for name in ("original_digest", "discovery_digest", "governance_digest", "contract_digest"):
-        require(type(plan[name]) is str and re.fullmatch("[0-9a-f]{64}", plan[name]), "Invalid personal evidence digest")
+    validate_evidence_digests(plan)
     fields(plan["contract_policy"], "governing_labels governing_assignees")
     from .discovery_schema import compact
     require(type(plan["contract_policy"]["governing_labels"]) is list, "Invalid governing-label configuration")
@@ -453,9 +463,7 @@ def load_with_observation(directory: Path) -> tuple[PersonalState, dict | None]:
     marker = read_private(Path(row["plan"]["effects"]["marker"]), optional=True)
     require(matches_marker(marker, directory, row["approval"]),
             "The original personal enrollment marker is missing or changed")
-    require(row["plan"]["original_digest"] == digest(row["original"])
-            and row["plan"]["governance_digest"] == digest(row["governance"]),
-            "Retained original or governance evidence changed")
+    require_plan_evidence(row["plan"], row["original"], row["governance"])
     require(row["original"]["identity"]["repository_id"] == row["plan"]["repository"]["repository_id"]
             and row["original"]["identity"]["issue_id"] == row["plan"]["issue_id"]
             and row["original"]["number"] == row["plan"]["issue"]
@@ -486,6 +494,7 @@ def persist_intent(directory, plan, original, governance, *, successor=False, tr
     """The caller already reobserved and compared explicit operator consent."""
     _require_binding(successor, track_binding)
     validate_plan(plan, directory)
+    require_plan_evidence(plan, original, governance)
     create_private(directory)
     with locked(directory):
         path = directory / INTENT

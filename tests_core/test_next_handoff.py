@@ -659,6 +659,73 @@ class Handoff(LifecycleCLI):
                     self.assertIsNone(result.get('setup_approval'))
                     self.assertEqual((self.evidence(), snapshot(self.child), len(f.transport.calls)), before)
 
+    def test_direct_retained_original_before_and_after_release(self):
+        self.retained_original(composed=False)
+
+    def test_composed_retained_original_before_and_after_release(self):
+        self.retained_original(composed=True)
+
+    def retained_original(self, *, composed):
+        """A disputed saved original cannot release the parent or start a child after a real release."""
+        self.settled_parent()
+        f = self.f
+        apply, command = self.approved_transfer(composed=composed)
+        self.reopen()
+        before = self.evidence()
+        write = track.immutable
+
+        def stop(path, row):
+            write(path, row)
+            if path == self.intent:
+                raise InterruptedError('after original consent')
+
+        with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as release, \
+                patch.object(Memory, 'claim', autospec=True, side_effect=Memory.claim) as claim:
+            with patch.object(track, 'immutable', stop):
+                result, code = self.command(*command)
+            self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+            raw = self.intent.read_bytes()
+            record = json.loads(raw)
+            view = record['view']
+            self.assertEqual((record['approval'], record['setup']),
+                (apply[apply.index('--reviewed') + 1], apply[apply.index('--setup-approved') + 1]))
+            self.assertEqual((view['parent_checkpoint'], view['plan']), (before[0]['checkpoint'], self.plan))
+            self.assertEqual(self.plan['original_digest'], digest(view['original']))
+            view['plan']['original_digest'] = digest('different')
+            self.assertEqual(track.approval(view['plan']), record['setup'])
+            changed = encode(record)
+            self.assertEqual(self.evidence(), (before[0], {**before[1], self.intent: raw}, *before[2:]))
+
+            for releases in (0, 1):
+                self.intent.write_bytes(changed)
+                self.reopen()
+                frozen = self.evidence(), snapshot(f.c.track.root)
+                self.assertEqual(frozen[0][0]['local_owner'], not releases)
+                self.blocked_locally(apply)
+                if composed:
+                    result, code = self.command(*command)
+                    self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+                    self.assertFalse(result.get('approval') or result.get('setup_approval'))
+                self.assertEqual((self.evidence(), snapshot(f.c.track.root)), frozen)
+                self.assertEqual(self.intent.read_bytes(), changed)
+                self.assertEqual((self.shared_counts(), release.call_count, claim.call_count), ((1, 1), releases, 0))
+                self.assertFalse(self.child.exists() or self.marker.exists())
+                self.intent.write_bytes(raw)
+                if not releases:
+                    if composed:
+                        result, code = self.command(*command)
+                        self.assertEqual((code, result['status']), (4, 'NEXT_PROPOSED_RETAINED'))
+                        self.assertEqual((result['approval'], result['setup_approval']), (record['approval'], record['setup']))
+                        release.assert_not_called()
+                    with patch.object(track, 'apply_personal', side_effect=InterruptedError('before setup')) as setup:
+                        result, code = self.command('next', *apply)
+                    self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+                    setup.assert_called_once()
+                    self.assertIsNone(f.c.memory.inspect()['state']['owner'])
+                    self.assertFalse(self.child.exists() or self.marker.exists())
+            self.finish_attachment(apply, before, raw)
+            self.assertEqual((release.call_count, claim.call_count), (1, 1))
+
     def test_direct_release_qualifies_shared_destinations_and_parent_marker(self):
         self.release_evidence(composed=False)
 

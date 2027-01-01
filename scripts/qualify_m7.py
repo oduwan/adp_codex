@@ -14,7 +14,7 @@ from qualification_support import HonestResult, STATUSES, accounting, private_di
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 CURRENT = "docs/operations/CURRENT_CORE_TEST_INVENTORY.json"
-MAX_CURRENT_CASES = 1054
+MAX_CURRENT_CASES = 1060
 MAX_TEST_ID_LENGTH = 512
 
 

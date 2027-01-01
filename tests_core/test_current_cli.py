@@ -206,6 +206,42 @@ class CurrentNextCLITests(TrackFixture):
         self.assertEqual(self.requests, [])
         return plan, apply, intent, original, parent, stopped
 
+    def test_retained_original_must_match_before_disposition_handoff(self):
+        """One contradictory raw digest must not offer unchanged consent or release a cancelled parent."""
+        plan, apply, path, original, parent, _ = self.interrupt_transfer('cancel', released=False)
+        directory = Path(plan['effects']['directory'])
+        record = json.loads(original)
+        self.assertEqual((record['approval'], record['setup']), (apply['reviewed'], apply['setup']))
+        self.assertEqual(plan['original_digest'], track.digest(record['view']['original']))
+        before = snapshot(self.c.track.root), len(self.transport.calls)
+        with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as release:
+            for name, value in (('original_digest', track.digest('different')), ('discovery_digest', 'invalid')):
+                bad = dict(plan, **{name: value})
+                self.assertEqual(track.approval(bad), apply['setup'])
+                changed = encode(dict(record, view=dict(record['view'], plan=bad)))
+                path.write_bytes(changed)
+                for action, options in [('next-preview', dict(required=False, seconds=60)),
+                                        ('next', apply), ('next', dict(apply, family='codex'))]:
+                    result, code = self.cli(action, **options)
+                    self.assertEqual((code, result['status'], result['controller']['proposal']), (4, 'BLOCKED', False))
+                    self.assertFalse(result.get('approval') or result.get('setup_approval'))
+                    self.assertEqual(self.c.memory.inspect(), parent)
+                    self.assertEqual(path.read_bytes(), changed)
+                    self.assertEqual((snapshot(self.c.track.root), len(self.transport.calls)), before)
+                    self.assertFalse(directory.exists() or Path(plan['effects']['marker']).exists() or self.requests)
+                    release.assert_not_called()
+            path.write_bytes(original)
+            for status in ('NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED', 'NEXT_ALREADY_ENROLLED'):
+                result, code = self.cli('next', **apply)
+                self.assertEqual((code, result['status'], release.call_count), (0, status, 1))
+                child = load_state(directory)
+                self.assertEqual(child.admission_plan, plan)
+                observed = child.memory().inspect()
+                self.assertTrue(observed['local_owner'])
+                self.assertEqual((observed['state']['generation'], observed['tasks'], child.grant), (1, {}, None))
+                self.assertEqual(tuple(map(len, self.shared_evidence())), (2, 2))
+                self.assertFalse(self.requests or self.all_comments)
+
     def test_retired_next_cannot_release_or_offer_consent(self):
         """A valid old digest with no readiness field cannot resume a current transfer."""
         plan, apply, path, original, parent, _ = self.interrupt_transfer('cancel', released=False)

@@ -20,7 +20,8 @@ from .guard_types import Outcome, Permit, data
 from .personal_enrollment import (PersonalChoices, apply_personal, plan_personal,
     require_prepared_coordination, selection)
 from .personal_storage import (LIMIT, PersonalBlocked, _setup_identity, approval, create_private,
-    load_state, load_with_observation, private_directory, read_private, require_track_setup, token_parts)
+    load_state, load_with_observation, private_directory, read_private, require_plan_evidence,
+    require_track_setup, token_parts, validate_evidence_digests)
 from .policy_schema import fingerprint, sha
 from .schema import encode, fields, key, require
 from .storage import atomic, locked
@@ -96,6 +97,8 @@ def _require_next_record(row, link, selection, policy, *, episode):
     view = row["view"]
     fields(view, "schema_version index parent parent_checkpoint parent_generation completions plan snapshot original governance readiness_reviews"
            + (" historical_basis" if episode else ""))
+    validate_evidence_digests(view["plan"])
+    require_plan_evidence(view["plan"], view["original"], view["governance"])
     snapshot = typed(Snapshot, view["snapshot"])
     prefix = "personal-next2:" if episode else "personal-next:"
     require(type(view["readiness_reviews"]) is list, "Missing NEXT readiness list")

@@ -24,8 +24,8 @@ from .personal_github import owned_repository
 from .personal_git import administration
 from .personal_storage import (INTENT, LIMIT, PersonalBlocked, PersonalState, approval, assert_public,
     complete_setup, create_private, disjoint, load_state, load_with_observation, matches_marker,
-    persist_intent, private_directory, read_private, require_track_setup, token_parts)
-from .personal_storage import validate_plan
+    persist_intent, private_directory, read_private, require_plan_evidence, require_track_setup,
+    token_parts, validate_plan)
 from .policy_schema import branch, product_path
 from .project_validation_github import GitHubValidationHTTP
 from .schema import encode, fields, require, string
@@ -307,6 +307,7 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
     # Refuse unsupported representations before marker, intent or track-link writes.
     validate_plan(plan, Path(plan["effects"]["directory"]))
     require(authorized and approved == approval(plan), "Approve the exact personal plan and local memory writes")
+    require_plan_evidence(plan, original, docs)
     directory = Path(plan["effects"]["directory"])
     pointer = Path(plan["effects"]["marker"])
     admitted = _marker_present(pointer, directory, approved)
