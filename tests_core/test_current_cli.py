@@ -220,10 +220,26 @@ class CurrentNextCLITests(TrackFixture):
         self.assertNotIn(track.typed(track.Identity, selected['identity']), self.c.track.originals)
         selected['revision'] = track.digest('different revision')
         self.assertNotEqual(selected, view['original'])
+        # Dropping an explicit default leaves the decoded Issue unchanged
+        # but would give the attachment a different snapshot identity.
+        omissions = []
+        for number in (4, 2):
+            incomplete = json.loads(original)['view']
+            saved = incomplete['snapshot']
+            issue, = (i for i in saved['issues'] if i['number'] == number)
+            if number == 4:
+                self.assertTrue(issue['labels'])
+                self.assertIs(issue.pop('labels_observed'), True)
+            else:
+                self.assertIsNone(issue.pop('milestone'))
+            expanded = track.typed(track.Snapshot, saved)
+            self.assertEqual(track.data(expanded), view['snapshot'])
+            self.assertNotEqual(track.digest(saved), track.digest(expanded))
+            omissions.append(incomplete)
         before = snapshot(self.c.track.root), len(self.transport.calls)
         with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as release:
             for bad in (dict(view, plan=dict(plan, original_digest=track.digest('different'))),
-                        dict(view, plan=dict(plan, discovery_digest='invalid')), disputed):
+                        dict(view, plan=dict(plan, discovery_digest='invalid')), disputed, *omissions):
                 self.assertEqual(track.approval(bad['plan']), apply['setup'])
                 changed = encode(dict(record, view=bad))
                 path.write_bytes(changed)

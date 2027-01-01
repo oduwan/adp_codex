@@ -1,13 +1,16 @@
 """Registration consent binds its decision; raw snapshots remain witnesses."""
 from copy import deepcopy
 from dataclasses import replace
+import json
 from unittest.mock import patch
 
 from adp.errors import ADPError
 from adp.personal_runner import PersonalCoordinator
 from adp.personal_storage import read_private
 from adp.personal_track import PersonalTrack
+from adp.schema import encode
 from personal_track_fixtures import TrackFixture
+from test_config import snapshot
 
 
 class CurrentRegistrationTests(TrackFixture):
@@ -123,8 +126,27 @@ class CurrentRegistrationTests(TrackFixture):
             return result
         with patch.object(module, 'immutable', side_effect=stop), self.assertRaises(Interrupted):
             PersonalTrack.register(self.c, self.numbers, reviewed=token, authorized=True)
-        retained = (self.personal.state / 'track/registration.json').read_bytes()
+        path = self.personal.state / 'track/registration.json'
+        retained = path.read_bytes()
         canonical = self.c.memory.inspect()
+        if boundary == 'registration':
+            # A defaulted field on a future Issue must block before even
+            # the first freeze. The exact retained witness may still resume.
+            row = json.loads(retained)
+            saved = row['view']['snapshot']
+            future, = (i for i in saved['issues'] if i['number'] == 2)
+            self.assertIsNone(future.pop('milestone'))
+            self.assertEqual(module.data(module.typed(module.Snapshot, saved)), before['snapshot'])
+            path.write_bytes(encode(row))
+            frozen = snapshot(path.parent)
+            cold = PersonalCoordinator(self.personal, self.transport, None, runtime=self.runtime, clock=lambda: self.now)
+            with self.assertRaisesRegex(ADPError, 'complete original Track snapshot'):
+                PersonalTrack.register(cold, self.numbers, reviewed=token, authorized=True)
+            self.assertEqual(snapshot(path.parent), frozen)
+            self.assertFalse((self.personal.state / module.LINK).exists())
+            self.assertEqual(self.c.memory.inspect(), canonical)
+            self.assertFalse(self.requests)
+            path.write_bytes(retained)
         self.incidental()
         cold = PersonalCoordinator(self.personal, self.transport, None, runtime=self.runtime, clock=lambda: self.now)
         track = PersonalTrack.register(cold, self.numbers, reviewed=token, authorized=True)

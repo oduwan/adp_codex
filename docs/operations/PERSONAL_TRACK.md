@@ -202,6 +202,11 @@ Setup checks the plan against these inputs before writing the marker or
 PREPARED state.
 The selected Issue to freeze in the saved snapshot must also match that
 same original, including its revision.
+Registration, retained NEXT and attached readback require the complete
+saved observation, including explicit defaults on every Issue and pull
+request. Discovery defaults cannot replace omitted evidence. Keep a
+disputed record intact for reconciliation, even when it decodes to the
+same work contract. The link still names the original stored observation.
 The raw Issue and discovery digests remain outside semantic approval.
 An incidental change to a later observation does not invalidate consent.
 If the saved records disagree, preserve them for reconciliation. A parent

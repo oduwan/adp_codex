@@ -63,11 +63,17 @@ def _selection_subject(snapshot, selector, selected, work_policy):
         "work": relevant_context((snapshot,), selected, work_policy=work_policy)}
 
 
-def _registration_binding(view, plan):
+def _stored_snapshot(raw):
+    """Track stores a complete observation. Discovery defaults must not change its identity."""
+    snapshot = typed(Snapshot, raw)
+    require(data(snapshot) == raw, "Retain the complete original Track snapshot")
+    return snapshot
+
+
+def _registration_binding(view, plan, snapshot):
     fields(view, "schema_version repository setup numbers snapshot checkpoint selection readiness_reviews")
     require(type(view["schema_version"]) is int and view["schema_version"] == 3
             and type(view["readiness_reviews"]) is list, "Unsupported registration consent")
-    snapshot = typed(Snapshot, view["snapshot"])
     selected = next(i.identity for i in snapshot.issues if i.number == plan["issue"])
     subject = _selection_subject(snapshot, typed(Selection, view["selection"]), selected, plan["contract_policy"])
     witnesses = [(i.number, data(i.identity), i.state) for i in snapshot.issues if i.number in view["numbers"]]
@@ -83,11 +89,10 @@ def _next_subject(snapshot, issue_number, selection, policy, completions):
     return _selection_subject(snapshot, selection, selected, policy)
 
 
-def _next_consent(view, selection, policy):
+def _next_consent(view, selection, policy, snapshot):
     from .discovery_schema import contract_digest
-    snapshot = _next_subject(typed(Snapshot, view["snapshot"]), view["plan"]["issue"], selection, policy,
-                             view["completions"])
-    return {**view, "snapshot": snapshot, "plan": approval(view["plan"]),
+    subject = _next_subject(snapshot, view["plan"]["issue"], selection, policy, view["completions"])
+    return {**view, "snapshot": subject, "plan": approval(view["plan"]),
         "original": contract_digest(typed(Issue, view["original"]), **view["plan"]["contract_policy"]),
         "readiness_reviews": PersonalTrack.review_claims(tuple(typed(ReadinessReview, r) for r in view["readiness_reviews"]))}
 
@@ -99,14 +104,14 @@ def _require_next_record(row, link, selection, policy, *, episode):
            + (" historical_basis" if episode else ""))
     validate_evidence_digests(view["plan"])
     require_plan_evidence(view["plan"], view["original"], view["governance"])
-    snapshot = typed(Snapshot, view["snapshot"])
+    snapshot = _stored_snapshot(view["snapshot"])
     # freeze uses the Issue in this saved snapshot, while setup uses the saved original.
     selected = [i for i in snapshot.issues if i.number == view["plan"]["issue"]]
     require(len(selected) == 1 and data(selected[0]) == view["original"],
             "Original NEXT Issue differs from its saved observation")
     prefix = "personal-next2:" if episode else "personal-next:"
     require(type(view["readiness_reviews"]) is list, "Missing NEXT readiness list")
-    approved = row["approval"] == prefix + digest(_next_consent(view, selection, policy))
+    approved = row["approval"] == prefix + digest(_next_consent(view, selection, policy, snapshot))
     require(type(view["schema_version"]) is int and view["schema_version"] == (2 if episode else 1)
             and approved and row["setup"] == approval(view["plan"])
             and view["index"] == link["index"] and view["parent"] == link["identity"]
@@ -213,7 +218,8 @@ class PersonalTrack:
         registration = read_private(self.root / "registration.json")
         fields(registration, "view approval")
         view = registration["view"]
-        binding = _registration_binding(view, first.admission_plan)
+        snapshot = _stored_snapshot(view["snapshot"])
+        binding = _registration_binding(view, first.admission_plan, snapshot)
         require(registration["approval"] == "personal-track:" + digest(binding)
                 and view["repository"] == self.index["repository"]
                 and view["setup"] == first.intent["approval"]
@@ -221,7 +227,7 @@ class PersonalTrack:
                 and read_private(first.state / LINK)["snapshot"] == digest(view["snapshot"]),
                 "Retain the exact original track selection/approval evidence")
         require(view["selection"] == self.index["selection"]
-                and sorted((i.number, i.identity) for i in typed(Snapshot, view["snapshot"]).issues if i.number in view["numbers"])
+                and sorted((i.number, i.identity) for i in snapshot.issues if i.number in view["numbers"])
                     == sorted((o.issue.number, o.issue.identity) for o in originals),
                 "Registration selector/native witnesses differ")
         # Additional admitted identities are authenticated by the existing
@@ -319,7 +325,7 @@ class PersonalTrack:
         require(candidate.status in (Status.READY, Status.NEEDS_SPEC)
                 and all(next(item for item in planned.candidates if item.identity == dependency).status == Status.DONE
                     for dependency in candidate.prerequisites), "Initial task prerequisites need accepted facts or independent external readiness")
-        binding = _registration_binding(view, c.personal.admission_plan)
+        binding = _registration_binding(view, c.personal.admission_plan, snapshot)
         # Qualify the observed context bodies this decision actually uses. An
         # unresolved external target remains an explicit operand, not acceptance.
         known = {i.identity for i in snapshot.issues}
@@ -372,16 +378,17 @@ class PersonalTrack:
             root = c.personal.state / "track"
             create_private(root)
             retained = read_private(root / "registration.json", optional=True)
+            snapshot = typed(Snapshot, view["snapshot"])
             if retained is not None:
-                expected = _registration_binding(retained["view"], c.personal.admission_plan)
-                current = _registration_binding(view, c.personal.admission_plan)
-                require(retained["approval"] == reviewed and expected == current, "Original track registration changed")
+                current = _registration_binding(view, c.personal.admission_plan, snapshot)
                 view = retained["view"]
+                snapshot = _stored_snapshot(view["snapshot"])
+                expected = _registration_binding(view, c.personal.admission_plan, snapshot)
+                require(retained["approval"] == reviewed and expected == current, "Original track registration changed")
             else:
                 immutable(root / "registration.json", {"view": view, "approval": reviewed})
             archive = TicketArchive(root / "archive", protected_roots=(c.personal.feature,
                 Path(c.personal.plan["checkout"]["path"]), c.memory.store, c.memory.control, c.memory.inbox, Path(__file__).resolve().parents[1]))
-            snapshot = typed(Snapshot, view["snapshot"])
             references = [archive.frozen_reference(i.identity) or archive.freeze(snapshot, i.identity)
                 for i in sorted(snapshot.issues, key=lambda i: i.number) if i.number in numbers]
             index = {"schema_version": 2, "selection": view["selection"], "repository": view["repository"], "first": str(c.personal.directory), "originals": references}
@@ -391,7 +398,7 @@ class PersonalTrack:
             immutable(root / "admissions" / (digest(c.personal.intent["original"]["identity"]) + ".json"),
                 {"policy_snapshot": data(source), "policy_sources": [data(claim) for claim in claims], "completions": [],
                  "readiness_reviews": view["readiness_reviews"], "readiness_review_version": 1})
-            snapshot_reference = content(root / "observations", data(snapshot))
+            snapshot_reference = content(root / "observations", view["snapshot"])
             link = {"schema_version": 1, "root": str(root), "index": digest(index),
                 "identity": c.personal.intent["original"]["identity"], "directory": str(c.personal.directory),
                 "setup": c.personal.intent["approval"], "snapshot": snapshot_reference, "parent": None}
@@ -439,8 +446,9 @@ class PersonalTrack:
         return self.root / "accepted" / (digest(identity) + ".json")
 
     def seed(self):
-        snapshot = typed(Snapshot, read_private(self.root / "observations" / (self.link["snapshot"] + ".json")))
-        require(digest(snapshot) == self.link["snapshot"] and complete_snapshot(snapshot, (typed(Identity, self.link["identity"]),)), "Original admission snapshot unavailable")
+        raw = read_private(self.root / "observations" / (self.link["snapshot"] + ".json"))
+        snapshot = _stored_snapshot(raw)
+        require(digest(raw) == self.link["snapshot"] and complete_snapshot(snapshot, (typed(Identity, self.link["identity"]),)), "Original admission snapshot unavailable")
         return snapshot
 
     def witnessed_issue(self, identity):
@@ -1535,7 +1543,7 @@ class PersonalTrack:
         view.update(self.next_binding(capture))
         _, attached = self.successor(view)
         require(not attached, "A new successor cannot adopt an existing attachment")
-        binding = _next_consent(view, self.selection, self.personal.plan["contract_policy"])
+        binding = _next_consent(view, self.selection, self.personal.plan["contract_policy"], observation.snapshot)
         return {"status": "NEXT_PROPOSED", "next_decision": "REVIEW_SUCCESSOR_SCOPE", "result": view,
             "approval": ("personal-next2:" if self.c.episode else "personal-next:") + digest(binding), "setup_approval": approval(plan)}
 

@@ -691,26 +691,33 @@ class Handoff(LifecycleCLI):
                 (apply[apply.index('--reviewed') + 1], apply[apply.index('--setup-approved') + 1]))
             self.assertEqual((view['parent_checkpoint'], view['plan']), (before[0]['checkpoint'], self.plan))
             self.assertEqual(self.plan['original_digest'], digest(view['original']))
+            # This omission changes the link digest but survives generic decoding.
+            incomplete = deepcopy(record)
+            saved = incomplete['view']['snapshot']
+            selected, = (i for i in saved['issues'] if i['number'] == self.plan['issue'])
+            self.assertIs(selected.pop('labels_observed'), True)
+            self.assertEqual(track.data(track.typed(track.Snapshot, saved)), view['snapshot'])
+            self.assertNotEqual(digest(saved), digest(view['snapshot']))
             view['plan']['original_digest'] = digest('different')
             self.assertEqual(track.approval(view['plan']), record['setup'])
-            changed = encode(record)
             self.assertEqual(self.evidence(), (before[0], {**before[1], self.intent: raw}, *before[2:]))
 
             for releases in (0, 1):
-                self.intent.write_bytes(changed)
-                self.reopen()
-                frozen = self.evidence(), snapshot(f.c.track.root)
-                self.assertEqual(frozen[0][0]['local_owner'], not releases)
-                self.blocked_locally(apply)
-                if composed:
-                    result, code = self.command(*command)
-                    self.assertEqual((code, result['status']), (4, 'BLOCKED'))
-                    self.assertFalse(result.get('approval') or result.get('setup_approval'))
-                self.assertEqual((self.evidence(), snapshot(f.c.track.root)), frozen)
-                self.assertEqual(self.intent.read_bytes(), changed)
-                self.assertEqual((self.shared_counts(), release.call_count, claim.call_count), ((1, 1), releases, 0))
-                self.assertFalse(self.child.exists() or self.marker.exists())
-                self.intent.write_bytes(raw)
+                for changed in (encode(record), encode(incomplete)):
+                    self.intent.write_bytes(changed)
+                    self.reopen()
+                    frozen = self.evidence(), snapshot(f.c.track.root)
+                    self.assertEqual(frozen[0][0]['local_owner'], not releases)
+                    self.blocked_locally(apply)
+                    if composed:
+                        result, code = self.command(*command)
+                        self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+                        self.assertFalse(result.get('approval') or result.get('setup_approval'))
+                    self.assertEqual((self.evidence(), snapshot(f.c.track.root)), frozen)
+                    self.assertEqual(self.intent.read_bytes(), changed)
+                    self.assertEqual((self.shared_counts(), release.call_count, claim.call_count), ((1, 1), releases, 0))
+                    self.assertFalse(self.child.exists() or self.marker.exists())
+                    self.intent.write_bytes(raw)
                 if not releases:
                     if composed:
                         result, code = self.command(*command)
@@ -724,6 +731,18 @@ class Handoff(LifecycleCLI):
                     self.assertIsNone(f.c.memory.inspect()['state']['owner'])
                     self.assertFalse(self.child.exists() or self.marker.exists())
             self.finish_attachment(apply, before, raw)
+            # Inverse drift of the observation alone must stop cold parent
+            # readback, even though its decoded digest still matches the link.
+            path = f.c.track.root / 'observations' / (digest(view['snapshot']) + '.json')
+            attached = path.read_bytes()
+            self.assertEqual(json.loads(attached), view['snapshot'])
+            path.write_bytes(encode(saved))
+            self.blocked_locally(apply)
+            self.assertEqual(path.read_bytes(), encode(saved))
+            path.write_bytes(attached)
+            restored = self.evidence(), snapshot(f.c.track.root), len(f.transport.calls)
+            self.ok('next', *apply, status='NEXT_ALREADY_ENROLLED')
+            self.assertEqual((self.evidence(), snapshot(f.c.track.root), len(f.transport.calls)), restored)
             self.assertEqual((release.call_count, claim.call_count), (1, 1))
 
     def test_direct_release_qualifies_shared_destinations_and_parent_marker(self):

@@ -120,6 +120,19 @@ class ChildAdmissionTests(unittest.TestCase):
         self.missing_link()
         token = self.cli.preview()
         self.missing_link(token)
+        # Discovery can supply this default, but an attached child cannot
+        # use an incomplete observation for fresh or already approved RUN.
+        path = self.owner.track.root / 'observations' / (self.owner.track.link['snapshot'] + '.json')
+        saved = path.read_bytes()
+        raw = json.loads(saved)
+        selected, = (i for i in raw['issues'] if i['number'] == 4)
+        self.assertIs(selected.pop('labels_observed'), True)
+        self.assertEqual(digest(track.typed(track.Snapshot, raw)), self.owner.track.link['snapshot'])
+        self.assertNotEqual(digest(raw), self.owner.track.link['snapshot'])
+        atomic(path, encode(raw))
+        self.refuse(token, 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+        self.assertEqual(path.read_bytes(), encode(raw))
+        atomic(path, saved)
         packet, visible = self.finish(token, family)
         self.assertEqual(packet.dependencies, ())
         self.assertEqual((visible['issues'], visible['completion_observations']), ([], []))
@@ -452,9 +465,9 @@ class ChildAdmissionTests(unittest.TestCase):
         record = json.loads(saved)
         view = record['view']
         policy = self.parent.plan['contract_policy']
-        alternate = track._next_consent(view, t.f.c.track.selection, policy)
-        alternate['snapshot'] = track._next_subject(track.typed(track.Snapshot, view['snapshot']),
-            view['plan']['issue'], t.f.c.track.selection, policy, {})
+        saved_snapshot = track.typed(track.Snapshot, view['snapshot'])
+        alternate = track._next_consent(view, t.f.c.track.selection, policy, saved_snapshot)
+        alternate['snapshot'] = track._next_subject(saved_snapshot, view['plan']['issue'], t.f.c.track.selection, policy, {})
         old = 'personal-next:' + digest(alternate)
         self.assertNotEqual(old, record['approval'])
         atomic(decision, encode(dict(record, approval=old)))
