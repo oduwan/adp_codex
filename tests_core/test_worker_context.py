@@ -38,8 +38,10 @@ def context(purpose='original'):
         'scope_limit':'Only complete original scope','evidence_limit':'UNKNOWN is not PASS',
         'commit_message':'Task 1','commit_body':'Refs #1','supported_operations':'Only bounded local operations',
         'local_validation':'Developer local readiness, not independent review',
-        'track_preparation':{'selected':original['identity'],'snapshot':data(native),
-            'originals':[{'issue':data(i)} for i in native.issues],
+        'track_preparation':{'schema_version':2,'selected':original['identity'],'snapshot':data(native),
+            'readiness_review_version':1,'readiness_reviews':[],
+            'contract_policy':{'governing_labels':[], 'governing_assignees':False},
+            'originals':[{'issue':deepcopy(original)}],
             'scope':{'allowed_paths':['product'],'checks':['unit'],'dependencies':[],'goal':'Complete original'},
             'proposal':{'parts':['complete original'],'changes':[]},'policy_sources':sources,
             'policy_snapshot':{'documents':[],'diagnostics':[]},'completion_observations':[],
@@ -94,16 +96,26 @@ class RoleProjectionTests(unittest.TestCase):
                 'target':{'repository':repository,'number':number,'issue_id':rows[number-1]['identity']['issue_id']}}
         full['original']['relations']=[relation(2),relation(3,kind='DUPLICATE')]
         rows[0]=deepcopy(full['original']);rows[1]['relations']=[relation(3),relation(1,repository='foreign/project')]
-        bundle['originals'][0]['issue']=deepcopy(full['original'])
+        bundle['originals']=[{'issue':deepcopy(i)} for i in rows[:2]]
+        bundle['scope']['dependencies']=[rows[1]['identity']]
         visible=review_material(full)['native_prerequisites']
-        self.assertEqual([x['number'] for x in visible['issues']],[2,3])
-        self.assertEqual(visible['issues'][0]['body'],rows[1]['body'])
-        self.assertEqual(visible['unresolved_targets'][0]['observation'],'UNAVAILABLE_OR_AMBIGUOUS')
+        # The direct prerequisite retains its own native, foreign and ambiguous
+        # edges, but those edges do not confer Scope authority over Issue 3.
+        self.assertEqual(visible['issues'],[rows[1]])
+        self.assertEqual(visible['issues'][0]['relations'][1]['target']['repository'],'foreign/project')
         self.assertFalse(visible['completion_observations'])
-        self.assertEqual(reviewed_identities(full),{typed(Identity,i['identity']) for i in rows})
+        bundle['completion_observations'] = [{'identity': x['identity']} for x in rows[1:]]
+        self.assertEqual(review_material(full)['native_prerequisites']['completion_observations'],
+                         bundle['completion_observations'][:1])
+        self.assertEqual(reviewed_identities(full),{typed(Identity,i['identity']) for i in rows[:2]})
+        self.assertIn('DUPLICATE',prompt('original',full))
         # A visible related Issue is not automatically a reviewed prerequisite.
         full['original']['relations']=[relation(3,kind='DUPLICATE'),relation(2,confidence='TENTATIVE')]
-        rows[0]=deepcopy(full['original']);bundle['originals'][0]['issue']=deepcopy(full['original'])
+        rows[0]=deepcopy(full['original'])
+        bundle['originals']=[{'issue':deepcopy(full['original'])}]
+        bundle['scope']['dependencies']=[]
+        self.assertEqual(review_material(full)['native_prerequisites']['issues'],[])
+        self.assertEqual(review_material(full)['native_prerequisites']['completion_observations'],[])
         self.assertEqual(reviewed_identities(full),{typed(Identity,full['original']['identity'])})
         self.assertIn('TENTATIVE',prompt('original',full))
 
@@ -133,6 +145,14 @@ class RoleProjectionTests(unittest.TestCase):
             if version is None:bad.pop('prompt_version')
             else:bad['prompt_version']=version
             with self.subTest(version=version),self.assertRaisesRegex(ADPError,'prompt version'):
+                prompt('original',bad)
+        for key,version in (('schema_version',None),('schema_version',1),('schema_version',2.0),
+                            ('readiness_review_version',None),('readiness_review_version',True),
+                            ('readiness_review_version',1.0),('readiness_reviews',None)):
+            bad=deepcopy(full)
+            if version is None:bad['track_preparation'].pop(key)
+            else:bad['track_preparation'][key]=version
+            with self.subTest(key=key,version=version),self.assertRaisesRegex(ADPError,'Track preparation format'):
                 prompt('original',bad)
         with self.assertRaises(ADPError):prompt('code',full)
         self.assertEqual(full,before)

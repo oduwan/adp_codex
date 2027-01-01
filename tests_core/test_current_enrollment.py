@@ -209,17 +209,31 @@ class CurrentPersonalEnrollmentTests(PersonalFixture):
         old['effects'].update(coordination=str(self.directory/'coordination'),
             coordination_remote=str(self.directory/'coordination.git'), memory=str(self.directory/'memory'))
         old.pop('backup_repository')
+        # Version 2 lacked the independent current work contract.
+        prior = dict(plan, schema_version=2, criterion='original-ticket:' + original['revision'])
+        prior.pop('contract_digest')
+        prior.pop('contract_policy')
+        # Construct the retired wire value without a production compatibility writer.
+        from adp.discovery_schema import digest
+        window = old['window']
+        retired = '.'.join(('p1', str(window['issued_at']), str(window['expires_at']), window['nonce'], digest(old)))
         before = snapshot(self.base)
         with patch('adp.personal_enrollment.selection', side_effect=AssertionError('Refuse format before external observation')):
+            previous = '.'.join(('p1', str(window['issued_at']), str(window['expires_at']), window['nonce'], digest(prior)))
             with self.assertRaises(ADPError):
-                apply_personal(old, original, docs, approved=approval(old), authorized=True,
+                approval(prior)
+            with self.assertRaises(ADPError):
+                apply_personal(prior, original, docs, approved=previous, authorized=True,
+                               transport=self.transport, clock=lambda:self.now)
+            with self.assertRaises(ADPError):
+                apply_personal(old, original, docs, approved=retired, authorized=True,
                                transport=self.transport, clock=lambda:self.now)
         self.assertEqual(snapshot(self.base), before)
         self.assertFalse(self.directory.exists())
         self.assertFalse(Path(plan['effects']['marker']).exists())
         self.directory.mkdir(mode=0o700)
         atomic(self.directory/'personal.json',encode({'schema_version':1,'kind':'PERSONAL','phase':'PREPARED',
-            'plan':old,'original':original,'governance':docs,'approval':approval(old)}))
+            'plan':old,'original':original,'governance':docs,'approval':retired}))
         before=snapshot(self.base)
         with self.assertRaises(ADPError):
             apply_personal(plan,original,docs,approved=approval(plan),authorized=True,

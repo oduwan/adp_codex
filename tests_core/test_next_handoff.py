@@ -241,7 +241,7 @@ class Handoff(LifecycleCLI):
         stage = 'before first claim' if at_claim else 'before original local link'
         with hook, self.assertRaisesRegex(InterruptedError, stage):
             apply_personal(view['plan'], view['original'], view['governance'], approved=record['setup'],
-                authorized=True, transport=f.transport, clock=lambda: f.now, _track_link=expected)
+                authorized=True, transport=f.transport, clock=lambda: f.now, _track_link=expected, _next_record=record)
         child = load_state(self.child)
         self.assertEqual((child.intent['phase'], child.intent['approval']), ('PREPARED', record['setup']))
         self.assertEqual(child.admission_plan, self.plan)
@@ -462,7 +462,7 @@ class Handoff(LifecycleCLI):
                 def setup():
                     return apply_personal(view['plan'], view['original'], view['governance'],
                         approved=record['setup'], authorized=True, transport=f.transport, clock=lambda: f.now,
-                        _track_link=None if standalone else expected)
+                        _track_link=None if standalone else expected, _next_record=None if standalone else record)
 
                 if prepared:
                     claim = Memory.claim
@@ -703,7 +703,7 @@ class Handoff(LifecycleCLI):
                     if conflict == 'admission':
                         track.content(root / 'observations', view['snapshot'])
                         child = apply_personal(self.plan, view['original'], view['governance'], approved=record['setup'],
-                            authorized=True, transport=f.transport, clock=lambda: f.now, _track_link=link)
+                            authorized=True, transport=f.transport, clock=lambda: f.now, _track_link=link, _next_record=record)
                         self.assertEqual(child.intent['phase'], 'ENROLLED')
                         self.assertEqual((child.state / track.LINK).read_bytes(), encode(link))
                         self.assert_unstarted(child)

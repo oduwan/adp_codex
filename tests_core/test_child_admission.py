@@ -9,6 +9,7 @@ from unittest.mock import patch
 from adp import personal_track as track
 from adp.codex_runtime import CodexExecRuntime
 from adp.discovery_schema import digest
+from adp.errors import ADPError
 from adp.personal_storage import PersonalBlocked, load_state
 from adp.personal_workers import PersonalWorkers
 from adp.schema import encode, key
@@ -41,6 +42,7 @@ class ChildAdmissionTests(unittest.TestCase):
     def unstarted(self):
         self.owner = c = self.cli.reopen()
         self.assertEqual(c.personal.intent['phase'], 'ENROLLED')
+        self.assertIs(c.personal.intent['successor'], True)
         self.assertIsNone(self.parent.memory().inspect()['state']['owner'])
         state = c.memory.inspect()
         self.assertTrue(state['local_owner'])
@@ -96,6 +98,10 @@ class ChildAdmissionTests(unittest.TestCase):
         self.assertEqual(worker['phase'], 'ACCOUNTED')
         request = dispatch.call_args_list[0].args[0]
         self.assertEqual(worker['request']['prompt'], request.prompt)
+        bundle = worker['context']['track_preparation']
+        self.assertEqual(bundle['schema_version'], 2)
+        self.assertCountEqual([o['issue']['identity'] for o in bundle['originals']],
+                              [bundle['selected'], *bundle['scope']['dependencies']])
         pointer = json.loads(x.pointer.read_bytes())
         self.assertEqual(pointer['worker'], request.id)
         packet = c.track.archive.packet(pointer['packet'])
@@ -124,14 +130,96 @@ class ChildAdmissionTests(unittest.TestCase):
     def test_independent_recoverable_child_keeps_track(self):
         self.independent(True, 'codex')
 
-    def test_first_registration_cannot_become_standalone(self):
-        """Only registration can finish a missing first link. RUN cannot bypass registration."""
+    def registered(self):
         x = self.cli
         f = x.f = registration.RegistrationCLIBase('runTest')
         f.setUp()
         self.addCleanup(f.doCleanups)
-        f.current_registration()
+        reviewed = f.current_registration()
         x.family, x.archive = 'personal', f.track.archive.directory
+        self.assertIs(f.personal.intent['successor'], False)
+        self.assertEqual(f.personal.intent['track_binding'], 'ROOT')
+        return f, reviewed
+
+    def test_only_marked_admission_supplies_one_scope_observation(self):
+        """Refuse the two prior writer shapes even without a NEXT digest to catch drift."""
+        from adp.personal_track_preparation import semantic_bundle
+        f, reviewed = self.registered()
+        x = self.cli
+        token = x.preview()
+        path = f.track.admission_path()
+        saved = path.read_bytes()
+        row = json.loads(saved)
+        # 491cbc5d wrote the list without provenance. 22775095 wrote neither.
+        unmarked = dict(row)
+        unmarked.pop('readiness_review_version')
+        earliest = dict(unmarked)
+        earliest.pop('readiness_reviews')
+        missing = dict(row)
+        missing.pop('readiness_reviews')
+        self.assertEqual(row['readiness_reviews'], [])
+        for bad in (unmarked, earliest, missing, dict(row, readiness_reviews=None),
+                    dict(row, readiness_review_version=True), dict(row, readiness_review_version=1.0)):
+            atomic(path, encode(bad))
+            before = f.c.memory.inspect(), snapshot(f.track.root)
+            with self.assertRaises(ADPError):
+                f.track.admission()
+            for x.family in ('personal', 'codex'):
+                x.blocked(x.command('preview', '--for-operation', 'run'), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+                x.blocked(x.apply(token), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+            x.blocked(f.registration_cli('track-enroll', reviewed=reviewed, authorized=True),
+                      'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+            self.assertEqual((f.c.memory.inspect(), snapshot(f.track.root)), before)
+            self.assertFalse(f.requests or f.c.workers.records() or f.c.path.exists())
+        atomic(path, saved)
+        with patch.object(f.track, 'admission', wraps=f.track.admission) as read:
+            bundle = semantic_bundle(f.track)
+            read.assert_called_once_with()
+        self.assertEqual(bundle['readiness_reviews'], [])
+        self.assertEqual(bundle['readiness_review_version'], 1)
+        self.assertEqual(x.preview(), token)
+
+    def test_retired_selector_and_registration_refuse_original_approval(self):
+        """Keep valid raw witnesses. Obsolete consent or a frozen index cannot resume."""
+        f, _ = self.registered()
+        token = self.cli.preview()
+        root = f.track.root
+        path = root / 'registration.json'
+        saved = path.read_bytes()
+        for version in (1, 2):
+            view = json.loads(saved)['view']
+            view['schema_version'] = version
+            view.pop('readiness_reviews')
+            if version == 1:
+                view.pop('selection')
+            raw = {**view, 'snapshot': {**view['snapshot'], 'observed_at': 0}}
+            atomic(path, encode(dict(view=view, approval='personal-track:' + digest(raw))))
+            before = snapshot(root)
+            with self.assertRaisesRegex(ADPError, 'registration consent|fields'):
+                self.cli.reopen()
+            self.cli.blocked(self.cli.apply(token), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+            self.assertEqual(snapshot(root), before)
+        atomic(path, saved)
+        index, link = root / 'index.json', f.personal.state / track.LINK
+        current, local = index.read_bytes(), link.read_bytes()
+        frozen = dict(json.loads(current), schema_version=1)
+        frozen.pop('selection')
+        atomic(index, encode(frozen))
+        atomic(link, encode(dict(json.loads(local), index=digest(frozen))))
+        before = snapshot(root), f.c.memory.inspect()
+        with self.assertRaises(ADPError):
+            self.cli.reopen()
+        self.cli.blocked(self.cli.apply(token), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+        self.assertEqual((snapshot(root), f.c.memory.inspect()), before)
+        self.assertFalse(f.requests)
+        atomic(index, current)
+        atomic(link, local)
+        self.assertEqual(self.cli.preview(), token)
+
+    def test_first_registration_cannot_become_standalone(self):
+        """Only registration can finish a missing first link. RUN cannot bypass registration."""
+        x = self.cli
+        f, _ = self.registered()
         token = x.preview()
         link = f.personal.state / track.LINK
         before = f.personal.memory().inspect(), snapshot(f.track.root)
@@ -162,32 +250,57 @@ class ChildAdmissionTests(unittest.TestCase):
         self.assertFalse((f.personal.state / track.LINK).exists() or f.requests)
         self.assertEqual(f.personal.memory().inspect(), before)
 
-    def test_historical_child_needs_named_original_evidence(self):
-        """A v1 setup remains usable with exact evidence. Never infer standalone or upgrade it."""
+    def test_retired_child_never_runs_or_becomes_standalone(self):
+        """An original approval cannot make a retired setup executable."""
         f = self.cli.enroll(8)
         self.parent = self.cli.parent
-        path = f.personal.directory / 'personal.json'
-        old = json.loads(path.read_bytes())
-        old.pop('track_binding')
-        old['schema_version'] = 1
-        atomic(path, encode(old))
         self.unstarted()
         token = self.cli.preview()
-        self.missing_link(token)
-        admission = self.owner.track.admission_path()
-        original = admission.read_bytes()
-        atomic(admission, encode({**json.loads(original), 'policy_sources': []}))
+        path = f.personal.directory / 'personal.json'
+        current = path.read_bytes()
+        old = json.loads(current)
+        old.pop('track_binding')
+        old.pop('successor')
+        old['schema_version'] = 1
+        atomic(path, encode(old))
+        self.refuse(token, 'FRESH_ENROLLMENT_REQUIRED')
+        link = f.personal.state / track.LINK
+        held = link.rename(f.base / 'saved-child-link')
+        self.refuse(token, 'FRESH_ENROLLMENT_REQUIRED')
+        self.assertEqual(path.read_bytes(), encode(old))
+        # A ROOT substitution used to lose the only successor discriminator.
+        for bad in (None, '', False, 'ROOT'):
+            atomic(path, encode({**json.loads(current), 'track_binding': bad}))
+            self.refuse(token, 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+        atomic(path, encode({k: v for k, v in json.loads(current).items() if k != 'track_binding'}))
         self.refuse(token, 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
-        atomic(admission, original)
+        for bad in (None, 1, False):
+            atomic(path, encode({**json.loads(current), 'successor': bad}))
+            self.refuse(token, 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+        held.rename(link)
+        atomic(path, current)
+        self.assertEqual(self.cli.preview(), token)
+        # A well-formed but unrelated digest is no authority either.
+        atomic(path, encode({**json.loads(current), 'track_binding': '0' * 64}))
+        self.refuse(token, 'TRACK_ADMISSION_CHANGED')
+        atomic(path, current)
+
+        # The parent validates its own NEXT record. The sealed child does
+        # not consult that record to reconstruct an admission.
         decision = self.parent.state / 'next-intent.json'
         retained = decision.read_bytes()
-        for changed in ({**json.loads(retained), 'approval': 'disputed'},
-                        {k: v for k, v in json.loads(retained).items() if k != 'approval'}):
+        record = json.loads(retained)
+        unmarked = deepcopy(record)
+        unmarked['view'].pop('readiness_reviews')
+        for changed in ({**record, 'approval': 'disputed'},
+                        {k: v for k, v in record.items() if k != 'approval'}, unmarked):
             atomic(decision, encode(changed))
-            self.refuse(token, 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+            with self.assertRaises(ADPError):
+                f.c.track.next_record()
+            self.assertEqual(self.cli.preview(), token)
         atomic(decision, retained)
+        self.assertEqual(f.c.track.next_record(), record)
         self.assertEqual(self.cli.preview(), token)
-        self.assertEqual(path.read_bytes(), encode(old))
 
     def test_stopped_scope_preserves_its_request_until_restoration(self):
         """A missing link cannot replace a stopped legacy Reviewer on resume."""
@@ -222,6 +335,8 @@ class ChildAdmissionTests(unittest.TestCase):
         settlement = x.accounted()
         self.owner = c = x.reopen()
         self.assertIsNotNone(c.personal.grant)
+        self.assertEqual(c.personal.intent['track_binding'],
+                         digest([c.track.link, c.track.admission()]))
         clock = c.memory.inspect()['tasks'][key(c.task_id)]['execution_clock']
         self.assertIsNone(clock['open'])
         self.assertGreater(clock['charged_ms'], 0)
@@ -330,6 +445,22 @@ class ChildAdmissionTests(unittest.TestCase):
         self.cli.pointer = f.personal.state / 'prepared-track.json'
         self.unstarted()
         self.cli.archive = self.owner.track.archive.directory
+        # Reintroducing completed Issues into the consent subject was a
+        # different approval, even with an otherwise identical current view.
+        decision = self.parent.state / 'next-intent.json'
+        saved = decision.read_bytes()
+        record = json.loads(saved)
+        view = record['view']
+        policy = self.parent.plan['contract_policy']
+        alternate = track._next_consent(view, t.f.c.track.selection, policy)
+        alternate['snapshot'] = track._next_subject(track.typed(track.Snapshot, view['snapshot']),
+            view['plan']['issue'], t.f.c.track.selection, policy, {})
+        old = 'personal-next:' + digest(alternate)
+        self.assertNotEqual(old, record['approval'])
+        atomic(decision, encode(dict(record, approval=old)))
+        with self.assertRaisesRegex(ADPError, 'next-intent'):
+            t.f.c.track.next_record()
+        atomic(decision, saved)
         admission = self.owner.track.admission_path()
         original = admission.read_bytes()
         row = json.loads(original)
@@ -341,6 +472,10 @@ class ChildAdmissionTests(unittest.TestCase):
         self.refuse(None, 'TRACK_ADMISSION_CHANGED')
         atomic(admission, original)
         token = self.cli.preview()
+        for removed in (('readiness_review_version',), ('readiness_review_version', 'readiness_reviews')):
+            atomic(admission, encode({k: v for k, v in row.items() if k not in removed}))
+            self.refuse(token, 'TRACK_ADMISSION_CHANGED')
+            atomic(admission, original)
         for dispute in ({'completions': []}, {'completions': [{**completion, 'source': '0' * 40}]},
                         {'policy_sources': []}, {'readiness_review_version': True}):
             changed = encode({**row, **dispute})

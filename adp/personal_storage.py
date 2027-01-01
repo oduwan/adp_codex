@@ -23,6 +23,7 @@ from .storage import atomic, locked, mkdir_private, require_creation_access
 
 LIMIT = 131072
 INTENT = "personal.json"
+_ROOT_BINDING = "ROOT"
 TOKEN = re.compile(r"p1\.([0-9]{1,12})\.([0-9]{1,12})\.([0-9a-f]{32})\.([0-9a-f]{64})\Z")
 ROLE_LIMITS = {"maximum_tasks": 1, "maximum_rounds": 1, "maximum_parallel": 1,
                "scope_reviewers": 1, "developers": 2, "candidate_reviewers": 2,
@@ -152,8 +153,8 @@ def token_parts(token: str, now: int, *, admitted=False):
 def approval(plan: dict) -> str:
     window = plan["window"]
     # Raw observations authenticate provenance, not a second work contract.
-    # Historical v2 receipts remain readable; only v3 is prospectively enrolled.
-    subject = {k: v for k, v in plan.items() if k not in ("original_digest", "discovery_digest")} if plan["schema_version"] == 3 else plan
+    require(type(plan["schema_version"]) is int and plan["schema_version"] == 3, "Unsupported personal plan")
+    subject = {k: v for k, v in plan.items() if k not in ("original_digest", "discovery_digest")}
     return ".".join(("p1", str(window["issued_at"]), str(window["expires_at"]),
                      window["nonce"], digest(subject)))
 
@@ -241,10 +242,9 @@ def validate_plan(plan, directory):
     fields(plan, "schema_version mode repository owner checkout administration issue issue_id original_digest discovery_digest "
         "governance_digest governance native_prerequisites admission feature paths criterion commit_message commit_body "
         "checks check_requirements required_check_names check_identity_status unresolved_check_names accept_native_job_records "
-        "branch_rules operations merge_mode publication author window guard effects backup_repository" +
-        (" execution_semantics" if "execution_semantics" in plan else "") +
-        (" contract_digest contract_policy" if plan.get("schema_version") == 3 else ""))
-    require(type(plan["schema_version"]) is int and plan["schema_version"] in (2, 3) and plan["mode"] == "PERSONAL",
+        "branch_rules operations merge_mode publication author window guard effects backup_repository contract_digest contract_policy" +
+        (" execution_semantics" if "execution_semantics" in plan else ""))
+    require(type(plan["schema_version"]) is int and plan["schema_version"] == 3 and plan["mode"] == "PERSONAL",
             "Unsupported personal plan")
     repository, checkout, feature, window, effects = (plan[name] for name in ("repository", "checkout", "feature", "window", "effects"))
     fields(repository, "repository_id database_id node_id name default_branch")
@@ -272,7 +272,7 @@ def validate_plan(plan, directory):
             and type(window["nonce"]) is str and re.fullmatch("[0-9a-f]{32}", window["nonce"]), "Invalid personal finite window")
     if "execution_semantics" in plan:
         semantics = plan["execution_semantics"]
-        require(plan["schema_version"] == 3 and type(semantics) is dict and type(semantics.get('version')) is int
+        require(type(semantics) is dict and type(semantics.get('version')) is int
             and semantics['version'] in (1, 2, 3), "Unsupported prospective execution contract")
         expected = {"version": semantics['version'], "task_ms": (window["expires_at"] - window["issued_at"]) * 1000,
             "attempts": 128, "samples": 128000, "payload_bytes": 134217728}
@@ -318,14 +318,13 @@ def validate_plan(plan, directory):
         product_path(path)
     integer(plan["issue"], 1)
     string(plan["issue_id"])
-    for name in ("original_digest", "discovery_digest", "governance_digest", *(("contract_digest",) if plan["schema_version"] == 3 else ())):
+    for name in ("original_digest", "discovery_digest", "governance_digest", "contract_digest"):
         require(type(plan[name]) is str and re.fullmatch("[0-9a-f]{64}", plan[name]), "Invalid personal evidence digest")
-    if plan["schema_version"] == 3:
-        fields(plan["contract_policy"], "governing_labels governing_assignees")
-        from .discovery_schema import compact
-        require(type(plan["contract_policy"]["governing_labels"]) is list, "Invalid governing-label configuration")
-        compact(tuple(plan["contract_policy"]["governing_labels"]), 64, 128)
-        require(type(plan["contract_policy"]["governing_assignees"]) is bool, "Invalid governing assignee selection")
+    fields(plan["contract_policy"], "governing_labels governing_assignees")
+    from .discovery_schema import compact
+    require(type(plan["contract_policy"]["governing_labels"]) is list, "Invalid governing-label configuration")
+    compact(tuple(plan["contract_policy"]["governing_labels"]), 64, 128)
+    require(type(plan["contract_policy"]["governing_assignees"]) is bool, "Invalid governing assignee selection")
     expected_ops = ["INSPECT", "EDIT", "STAGE", "COMMIT", "VALIDATE"] + (["BRANCH"] if feature["prepare"] else [])
     require(plan["operations"] == expected_ops and plan["merge_mode"] == "MANUAL"
             and plan["publication"] == "NOT_DELEGATED", "Personal mode has no implicit external effects")
@@ -364,6 +363,10 @@ class PersonalState:
     directory: Path
     intent: dict
     grant: dict | None = field(default=None, kw_only=True)
+
+    @property
+    def is_successor(self):
+        return self.intent["successor"]
 
     @property
     def admission_plan(self):
@@ -434,13 +437,14 @@ def load_with_observation(directory: Path) -> tuple[PersonalState, dict | None]:
         from .personal_episode import load_episode
         return load_episode(directory), None
     row = read_private(directory / INTENT)
-    bound = row.get("schema_version") == 2
-    fields(row, "schema_version kind phase plan original governance approval" + (" track_binding" if bound else ""))
-    if bound:
-        from .policy_schema import fingerprint
-        fingerprint(row["track_binding"])
-    require(type(row["schema_version"]) is int and row["schema_version"] in (1, 2)
-            and row["kind"] == "PERSONAL" and row["phase"] in ("PREPARED", "ENROLLED")
+    if type(row) is not dict or type(row.get("schema_version")) is not int or row["schema_version"] != 2:
+        raise PersonalBlocked("FRESH_ENROLLMENT_REQUIRED",
+            "Preserve the unsupported enrollment. Use a separate current enrollment for new work.")
+    fields(row, "schema_version kind phase plan original governance approval successor track_binding")
+    # Losing a local link and substituting ROOT for a digest must not
+    # reclassify a child. Check the original route independently.
+    _require_binding(row["successor"], row["track_binding"])
+    require(row["kind"] == "PERSONAL" and row["phase"] in ("PREPARED", "ENROLLED")
             and type(row["plan"]) is dict and row["approval"] == approval(row["plan"]),
             "Unsupported or changed personal enrollment")
     require(row["plan"]["effects"]["directory"] == str(directory),
@@ -455,12 +459,11 @@ def load_with_observation(directory: Path) -> tuple[PersonalState, dict | None]:
     require(row["original"]["identity"]["repository_id"] == row["plan"]["repository"]["repository_id"]
             and row["original"]["identity"]["issue_id"] == row["plan"]["issue_id"]
             and row["original"]["number"] == row["plan"]["issue"]
-            and row["plan"]["criterion"] == "original-ticket:" + (row["plan"]["contract_digest"] if row["plan"]["schema_version"] == 3 else row["original"]["revision"]),
+            and row["plan"]["criterion"] == "original-ticket:" + row["plan"]["contract_digest"],
             "Original ticket and personal scope identity differ")
-    if row["plan"]["schema_version"] == 3:
-        from .discovery_schema import contract_digest, typed
-        from .discovery_types import Issue
-        require(row["plan"]["contract_digest"] == contract_digest(typed(Issue, row["original"]), **row["plan"]["contract_policy"]), "Retained work contract changed")
+    from .discovery_schema import contract_digest, typed
+    from .discovery_types import Issue
+    require(row["plan"]["contract_digest"] == contract_digest(typed(Issue, row["original"]), **row["plan"]["contract_policy"]), "Retained work contract changed")
     personal = PersonalState(directory, row)
     observed = None
     if row["phase"] == "ENROLLED":
@@ -470,16 +473,25 @@ def load_with_observation(directory: Path) -> tuple[PersonalState, dict | None]:
     return personal, observed
 
 
-def persist_intent(directory, plan, original, governance, *, track_binding=None):
+def _require_binding(successor, binding):
+    from .policy_schema import fingerprint
+    require(type(successor) is bool, "Invalid personal enrollment route")
+    if successor:
+        fingerprint(binding)
+    else:
+        require(binding == _ROOT_BINDING, "Invalid root enrollment binding")
+
+
+def persist_intent(directory, plan, original, governance, *, successor=False, track_binding=_ROOT_BINDING):
     """The caller already reobserved and compared explicit operator consent."""
+    _require_binding(successor, track_binding)
     validate_plan(plan, directory)
     create_private(directory)
     with locked(directory):
         path = directory / INTENT
-        row = {"schema_version": 1, "kind": "PERSONAL", "phase": "PREPARED", "plan": plan,
-               "original": original, "governance": governance, "approval": approval(plan)}
-        if track_binding is not None:
-            row.update(schema_version=2, track_binding=track_binding)
+        row = {"schema_version": 2, "kind": "PERSONAL", "phase": "PREPARED", "plan": plan,
+               "original": original, "governance": governance, "approval": approval(plan),
+               "successor": successor, "track_binding": track_binding}
         if path.exists():
             current = load_state(directory)
             require({**current.intent, "phase": "PREPARED"} == row,
@@ -508,6 +520,7 @@ def _setup_identity(personal):
 
 
 def require_track_setup(personal: PersonalState, expected: dict, *, allow_unwritten=False) -> None:
+    require(personal.is_successor, "NEXT requires its original admission binding")
     local = read_private(personal.state / "track-link.json", optional=True)
     if local is None:
         require(personal.intent["phase"] == "PREPARED", "Do not adopt an enrolled standalone task into a track intent")
@@ -522,7 +535,7 @@ def complete_setup(personal: PersonalState, *, clock=None, _track_link=None):
     read_clock = clock or (lambda: int(time.time()))
     _setup_identity(personal)
     with locked(personal.directory):
-        require(_track_link is not None or "track_binding" not in personal.intent,
+        require((_track_link is not None) == personal.is_successor,
                 "Finish the original NEXT setup through its parent")
         if _track_link is not None:
             require_track_setup(personal, _track_link)

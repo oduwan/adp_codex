@@ -37,13 +37,12 @@ the signed confirmation; Scope obtains any missing direct context from the
 existing admission completion's packet and exact original, without predecessor
 reads or requalification. Missing facts and conflicting identities still stop.
 
-Existing admission records and Scope bundles mark the verified readiness rows
-with `readiness_review_version: 1`; cold task execution reuses those facts.
-Unmarked legacy rows require local authentication at the original observation
-time before presentation. No predecessor qualification or validity extension is
-implied, and an unverifiable presentation row cannot resolve an inference.
-A retained pre-correction READY packet also stops if its selected relationships
-remain unresolved; an authoritative COMPLETE fact remains terminal.
+Ordinary Track admissions and version 2 Scope bundles must carry an
+explicit readiness list and integer `readiness_review_version` equal to 1.
+An empty list is valid. Missing provenance stops the operation. The reader
+does not reconstruct a provider decision or extend its original validity.
+A retained READY packet still stops if selected relationships are unresolved.
+An authoritative COMPLETE fact remains terminal.
 
 COMPLETE qualifies the current result once and writes the existing immutable
 receipt. Re-entry consumes it. REPORT keeps R10's informational receipt path;
@@ -104,7 +103,10 @@ completion nor permission to admit a successor. UNKNOWN/403 is not absence.
 
 Each Issue retains its original one-task/one-round/one-context-at-a-time window,
 role limits, M1 owner and M2 counters. This is an evidence index over canonical
-histories, not another authoritative READY/DONE database. Old personal enrollments remain readable history; prospective work uses enrollment/run format 3. Signed-provider behavior remains separately selected. Track index format 2 and prospective registration view 3 record the selector; old frozen tracks remain historical evidence and need fresh isolated enrollment for this route. No portable-memory or Progress Guard schema migration is introduced.
+histories. Personal plans use format 3, Track indexes use format 2 and
+registration views use format 3. New and resumed work require the current
+selector. Signed-provider behavior remains separately selected. Portable
+memory and Progress Guard retain their existing formats.
 
 The exact currently observed native merged base **must already be present in
 the selected owned local source**. ADP does not fetch/import objects. A missing
@@ -307,13 +309,27 @@ NEXT with the same approvals. Once attachment is complete, reconnect to
 the child and use its ordinary RUN or resume decision. Do not start a
 standalone enrollment or repeat a stopped Reviewer.
 
-Version 1 setup records remain unchanged. An older NEXT child checks its
-link, the named parent's retained NEXT approval and the receipts that
-approval identifies. The directory can locate an original registration.
-Its name alone cannot establish Track membership. A first registration
-that stopped before its local link needs the original reviewed
-`track-enroll` to finish. A genuinely standalone task still uses its own
-setup. Accounting episodes retain their descriptor and admission checks.
+All ordinary enrollments write version 2 of `personal.json`. A standalone
+task or first registration records `successor: false` and `track_binding: ROOT`.
+NEXT records `successor: true` and the digest of the original link and
+admission before claiming the child. Both fields are mandatory. They must
+agree even when the local link is missing. A first
+registration interrupted before its local link needs the original reviewed
+`track-enroll`. Accounting episodes retain their own descriptor and
+admission checks. Both current execution modes remain supported.
+
+The version numbers belong to these individual records. Use only the
+approval computed by the current NEXT writer. Before each pending shared
+write the parent checks that its authorized intent is still intact.
+A child never rebuilds missing evidence from its parent or a new provider.
+Scope reads completions and readiness from one authenticated admission
+and projects only direct dependencies. A still-applicable signed adverse
+decision remains blocking when the provider omits it.
+
+Version 1 enrollments return `FRESH_ENROLLMENT_REQUIRED`. Preserve the old
+directory and pilot evidence for inspection with the corresponding source
+revision. Use a separate current enrollment for new work. Never relabel a
+saved record, copy an old approval or start a disputed child as standalone.
 
 An unfinished shared write still needs its protected parent directory
 and a compatible archive lock path. For a new member, a first ticket
@@ -537,7 +553,7 @@ PR; historical #41 initial-publication ERROR remains UNKNOWN and unchanged.
 
 ## Current storage cutover
 
-Current personal plans use version2 and actual single-store namespace selectors.
+Current Personal plans use version 3 and actual single-store namespace selectors.
 Completion, REPORT and NEXT retain their semantic receipt/authority boundaries
 while sharing the current canonical reader. No old storage/plan import or owner
 renewal is supported. The inventories above remain historical source evidence;
@@ -594,9 +610,8 @@ that retained raw snapshot and approval, without duplicate enrollment or Worker
 execution. A replay of an already attached registration checks its exact stored
 approval, selector and original witnessed numbers; subsequently admitted tasks
 do not replace that original selection record. The replay grants no new work or
-freshness authority. Historical version 1/2 evidence keeps its original verifier;
-an interrupted older-format registration needs a fresh isolated enrollment,
-without rewriting retained pilot evidence or resetting accounting.
+freshness authority. Retired registration formats cannot resume. Preserve
+their bytes and accounting for audit.
 
 NEXT uses existing planner eligibility and selector ordering. A complete native
 cycle blocks that component and its dependants; it does not veto an independent
