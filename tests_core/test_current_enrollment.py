@@ -10,7 +10,7 @@ from personal_fixtures import PersonalFixture
 from test_config import snapshot
 from adp.errors import ADPError
 from adp.personal_enrollment import apply_personal, require_private_destination
-from adp.personal_storage import approval, complete_setup, load_state
+from adp.personal_storage import approval, complete_setup, load_state, persist_intent
 from adp.schema import encode
 from adp.storage import atomic
 
@@ -176,6 +176,25 @@ class CurrentPersonalEnrollmentTests(PersonalFixture):
         atomic(pointer, original)
         self.assertEqual(apply().intent, {**prepared.intent, 'phase': 'ENROLLED'})
 
+    def test_saved_inputs_must_match_before_marker_or_prepared_write(self):
+        """A semantic approval cannot authorize an internally inconsistent setup, even on first write."""
+        from adp.discovery_schema import digest
+        plan, original, docs = self.plan()
+        token = approval(plan)
+        self.assertEqual(approval(dict(plan, discovery_digest=digest('other observation'))), token)
+        before = snapshot(self.base), len(self.transport.calls)
+        for field in ('original_digest', 'governance_digest'):
+            changed = dict(plan, **{field: digest('different')})
+            if field == 'original_digest':
+                self.assertEqual(approval(changed), token)
+            with self.assertRaisesRegex(ADPError, 'Retained original or governance evidence changed'):
+                apply_personal(changed, original, docs, approved=approval(changed), authorized=True,
+                               transport=self.transport, clock=lambda: self.now)
+            with self.assertRaisesRegex(ADPError, 'Retained original or governance evidence changed'):
+                persist_intent(self.directory, changed, original, docs)
+            self.assertEqual((snapshot(self.base), len(self.transport.calls)), before)
+            self.assertFalse(self.directory.exists() or Path(plan['effects']['marker']).exists())
+
     def test_current_personal_enrollment_one_store_and_repeat_preserves_owner(self):
         before = snapshot(self.base)
         plan, original, docs = self.plan()
@@ -196,6 +215,7 @@ class CurrentPersonalEnrollmentTests(PersonalFixture):
         self.assertEqual(again.memory().inspect(), observed)
         self.transport.api.responses[self.prefix + '/issues/1'].body['updated_at'] = '2026-12-07T00:00:00Z'
         refreshed, witness, governance = self.plan(approved=approval(plan))
+        self.assertNotEqual(refreshed['original_digest'], plan['original_digest'])
         self.assertEqual(approval(refreshed), approval(plan))
         same = apply_personal(refreshed, witness, governance, approved=approval(plan), authorized=True,
                               transport=self.transport, clock=lambda: self.now)
@@ -209,17 +229,31 @@ class CurrentPersonalEnrollmentTests(PersonalFixture):
         old['effects'].update(coordination=str(self.directory/'coordination'),
             coordination_remote=str(self.directory/'coordination.git'), memory=str(self.directory/'memory'))
         old.pop('backup_repository')
+        # Version 2 lacked the independent current work contract.
+        prior = dict(plan, schema_version=2, criterion='original-ticket:' + original['revision'])
+        prior.pop('contract_digest')
+        prior.pop('contract_policy')
+        # Construct the retired wire value without a production compatibility writer.
+        from adp.discovery_schema import digest
+        window = old['window']
+        retired = '.'.join(('p1', str(window['issued_at']), str(window['expires_at']), window['nonce'], digest(old)))
         before = snapshot(self.base)
         with patch('adp.personal_enrollment.selection', side_effect=AssertionError('Refuse format before external observation')):
+            previous = '.'.join(('p1', str(window['issued_at']), str(window['expires_at']), window['nonce'], digest(prior)))
             with self.assertRaises(ADPError):
-                apply_personal(old, original, docs, approved=approval(old), authorized=True,
+                approval(prior)
+            with self.assertRaises(ADPError):
+                apply_personal(prior, original, docs, approved=previous, authorized=True,
+                               transport=self.transport, clock=lambda:self.now)
+            with self.assertRaises(ADPError):
+                apply_personal(old, original, docs, approved=retired, authorized=True,
                                transport=self.transport, clock=lambda:self.now)
         self.assertEqual(snapshot(self.base), before)
         self.assertFalse(self.directory.exists())
         self.assertFalse(Path(plan['effects']['marker']).exists())
         self.directory.mkdir(mode=0o700)
         atomic(self.directory/'personal.json',encode({'schema_version':1,'kind':'PERSONAL','phase':'PREPARED',
-            'plan':old,'original':original,'governance':docs,'approval':approval(old)}))
+            'plan':old,'original':original,'governance':docs,'approval':retired}))
         before=snapshot(self.base)
         with self.assertRaises(ADPError):
             apply_personal(plan,original,docs,approved=approval(plan),authorized=True,

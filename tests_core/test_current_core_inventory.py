@@ -52,7 +52,7 @@ class CurrentCoreInventoryTests(unittest.TestCase):
 
     def test_list_and_id_size_boundaries_with_exact_selection(self):
         longest = "test_" + "x" * (512 - len(PREFIX) - len("test_"))
-        limit = 1037
+        limit = 1060
         methods = [longest, *(f"test_case_{index}" for index in range(limit - 1))]
         source = "class Cases(unittest.TestCase):\n" + "".join(f"    def {name}(self): pass\n" for name in methods)
         ids = [PREFIX + name for name in methods]

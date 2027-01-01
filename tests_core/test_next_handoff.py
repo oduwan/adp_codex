@@ -241,7 +241,7 @@ class Handoff(LifecycleCLI):
         stage = 'before first claim' if at_claim else 'before original local link'
         with hook, self.assertRaisesRegex(InterruptedError, stage):
             apply_personal(view['plan'], view['original'], view['governance'], approved=record['setup'],
-                authorized=True, transport=f.transport, clock=lambda: f.now, _track_link=expected)
+                authorized=True, transport=f.transport, clock=lambda: f.now, _track_link=expected, _next_record=record)
         child = load_state(self.child)
         self.assertEqual((child.intent['phase'], child.intent['approval']), ('PREPARED', record['setup']))
         self.assertEqual(child.admission_plan, self.plan)
@@ -462,7 +462,7 @@ class Handoff(LifecycleCLI):
                 def setup():
                     return apply_personal(view['plan'], view['original'], view['governance'],
                         approved=record['setup'], authorized=True, transport=f.transport, clock=lambda: f.now,
-                        _track_link=None if standalone else expected)
+                        _track_link=None if standalone else expected, _next_record=None if standalone else record)
 
                 if prepared:
                     claim = Memory.claim
@@ -659,6 +659,92 @@ class Handoff(LifecycleCLI):
                     self.assertIsNone(result.get('setup_approval'))
                     self.assertEqual((self.evidence(), snapshot(self.child), len(f.transport.calls)), before)
 
+    def test_direct_retained_original_before_and_after_release(self):
+        self.retained_original(composed=False)
+
+    def test_composed_retained_original_before_and_after_release(self):
+        self.retained_original(composed=True)
+
+    def retained_original(self, *, composed):
+        """A disputed saved original cannot release the parent or start a child after a real release."""
+        self.settled_parent()
+        f = self.f
+        apply, command = self.approved_transfer(composed=composed)
+        self.reopen()
+        before = self.evidence()
+        write = track.immutable
+
+        def stop(path, row):
+            write(path, row)
+            if path == self.intent:
+                raise InterruptedError('after original consent')
+
+        with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as release, \
+                patch.object(Memory, 'claim', autospec=True, side_effect=Memory.claim) as claim:
+            with patch.object(track, 'immutable', stop):
+                result, code = self.command(*command)
+            self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+            raw = self.intent.read_bytes()
+            record = json.loads(raw)
+            view = record['view']
+            self.assertEqual((record['approval'], record['setup']),
+                (apply[apply.index('--reviewed') + 1], apply[apply.index('--setup-approved') + 1]))
+            self.assertEqual((view['parent_checkpoint'], view['plan']), (before[0]['checkpoint'], self.plan))
+            self.assertEqual(self.plan['original_digest'], digest(view['original']))
+            # This omission changes the link digest but survives generic decoding.
+            incomplete = deepcopy(record)
+            saved = incomplete['view']['snapshot']
+            selected, = (i for i in saved['issues'] if i['number'] == self.plan['issue'])
+            self.assertIs(selected.pop('labels_observed'), True)
+            self.assertEqual(track.data(track.typed(track.Snapshot, saved)), view['snapshot'])
+            self.assertNotEqual(digest(saved), digest(view['snapshot']))
+            view['plan']['original_digest'] = digest('different')
+            self.assertEqual(track.approval(view['plan']), record['setup'])
+            self.assertEqual(self.evidence(), (before[0], {**before[1], self.intent: raw}, *before[2:]))
+
+            for releases in (0, 1):
+                for changed in (encode(record), encode(incomplete)):
+                    self.intent.write_bytes(changed)
+                    self.reopen()
+                    frozen = self.evidence(), snapshot(f.c.track.root)
+                    self.assertEqual(frozen[0][0]['local_owner'], not releases)
+                    self.blocked_locally(apply)
+                    if composed:
+                        result, code = self.command(*command)
+                        self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+                        self.assertFalse(result.get('approval') or result.get('setup_approval'))
+                    self.assertEqual((self.evidence(), snapshot(f.c.track.root)), frozen)
+                    self.assertEqual(self.intent.read_bytes(), changed)
+                    self.assertEqual((self.shared_counts(), release.call_count, claim.call_count), ((1, 1), releases, 0))
+                    self.assertFalse(self.child.exists() or self.marker.exists())
+                    self.intent.write_bytes(raw)
+                if not releases:
+                    if composed:
+                        result, code = self.command(*command)
+                        self.assertEqual((code, result['status']), (4, 'NEXT_PROPOSED_RETAINED'))
+                        self.assertEqual((result['approval'], result['setup_approval']), (record['approval'], record['setup']))
+                        release.assert_not_called()
+                    with patch.object(track, 'apply_personal', side_effect=InterruptedError('before setup')) as setup:
+                        result, code = self.command('next', *apply)
+                    self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+                    setup.assert_called_once()
+                    self.assertIsNone(f.c.memory.inspect()['state']['owner'])
+                    self.assertFalse(self.child.exists() or self.marker.exists())
+            self.finish_attachment(apply, before, raw)
+            # Inverse drift of the observation alone must stop cold parent
+            # readback, even though its decoded digest still matches the link.
+            path = f.c.track.root / 'observations' / (digest(view['snapshot']) + '.json')
+            attached = path.read_bytes()
+            self.assertEqual(json.loads(attached), view['snapshot'])
+            path.write_bytes(encode(saved))
+            self.blocked_locally(apply)
+            self.assertEqual(path.read_bytes(), encode(saved))
+            path.write_bytes(attached)
+            restored = self.evidence(), snapshot(f.c.track.root), len(f.transport.calls)
+            self.ok('next', *apply, status='NEXT_ALREADY_ENROLLED')
+            self.assertEqual((self.evidence(), snapshot(f.c.track.root), len(f.transport.calls)), restored)
+            self.assertEqual((release.call_count, claim.call_count), (1, 1))
+
     def test_direct_release_qualifies_shared_destinations_and_parent_marker(self):
         self.release_evidence(composed=False)
 
@@ -703,7 +789,7 @@ class Handoff(LifecycleCLI):
                     if conflict == 'admission':
                         track.content(root / 'observations', view['snapshot'])
                         child = apply_personal(self.plan, view['original'], view['governance'], approved=record['setup'],
-                            authorized=True, transport=f.transport, clock=lambda: f.now, _track_link=link)
+                            authorized=True, transport=f.transport, clock=lambda: f.now, _track_link=link, _next_record=record)
                         self.assertEqual(child.intent['phase'], 'ENROLLED')
                         self.assertEqual((child.state / track.LINK).read_bytes(), encode(link))
                         self.assert_unstarted(child)

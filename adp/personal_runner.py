@@ -166,9 +166,9 @@ class PersonalCoordinator:
         self.path = personal.state / "run.json"
         self.track = None
         self.operation_preparation = None
-        if _track and (personal.state / "track-link.json").exists():
+        if _track:
             from .personal_track import PersonalTrack
-            self.track = PersonalTrack(self)
+            self.track = PersonalTrack.for_enrollment(self)
 
     def live(self, *, _history_capture=None):
         report = getattr(self, 'product', None)
@@ -181,8 +181,6 @@ class PersonalCoordinator:
         # Recheck immutable retained consent and the actual owner. Do not rerun
         # Git configuration discovery for every nested evidence verification.
         p = self.personal.plan
-        if self.personal.admission_plan["schema_version"] != 3:
-            raise PersonalBlocked("FRESH_ENROLLMENT_REQUIRED", "Preserve the historical enrollment; prepare an isolated current-format enrollment.")
         if self.track is not None:
             self.track.require_attachment()
         if self.episode:
@@ -666,17 +664,15 @@ class PersonalCoordinator:
         own = verified[0] if verified else None
         effective = own
         if effective is None and admitted and self.track is not None:
-            # Missing provider output cannot erase an applicable signed adverse
-            # decision retained by a pre-correction admission.
-            from .discovery_types import ReadinessReview
-            historical = [typed(ReadinessReview, row)
-                for row in self.track.admission().get("readiness_reviews", ()) if row["identity"] == data(issue.identity)]
-            if any(adverse_readiness(r) and r.observed_at <= self.clock() <= r.expires_at for r in historical):
+            # A missing provider row cannot erase an applicable signed adverse decision.
+            adverse = next((r for r in self.track.admitted_reviews()
+                if r.identity == issue.identity and adverse_readiness(r)
+                and r.observed_at <= self.clock() <= r.expires_at), None)
+            if adverse is not None:
                 from .discovery_schema import contract_digest
                 seed = next(i for i in self.track.seed().issues if i.identity == issue.identity)
                 if contract_digest(seed, **self.personal.plan["contract_policy"]) == contract_digest(issue, **self.personal.plan["contract_policy"]):
-                    effective = next((r for r in self.track.admitted_reviews() if r.identity == issue.identity
-                        and r.observed_at <= self.clock() <= r.expires_at), None)
+                    effective = adverse
         if effective is not None and adverse_readiness(effective):
             raise PersonalBlocked("CURRENT_READINESS_REASSESSMENT_REQUIRED",
                 "The current independent task disposition does not permit new execution; retain historical results.")
@@ -700,8 +696,6 @@ class PersonalCoordinator:
     def fresh(self, *, _history_capture=None, _reconcile=False, _continuation=False, _planning=False):
         """Complete remote admission; routine local transitions use local()."""
         self.factual() if _continuation else self.live()
-        if self.track is not None and self.track.selection is None:
-            raise PersonalBlocked("FRESH_ENROLLMENT_REQUIRED", "Retain the frozen track as historical evidence; prepare a new isolated current selector enrollment.")
         plan = self.personal.plan
         observation, owner = selection(Path(plan["checkout"]["path"]), plan["checkout"]["remote"], self.personal.repository_id, self.transport, backlog=self.track.selection if self.track else None, task=None if _planning else plan["issue"])
         self._check_checkout(observation.checkout)
@@ -714,16 +708,16 @@ class PersonalCoordinator:
                 "The selected stable Issue identity is not completely observed. Resolve its required native Issue/decision observations before dispatch.")
         from .discovery import complete_snapshot
         required_fields = set()
-        if plan["contract_policy"]["governing_labels"] or self.track and self.track.selection and self.track.selection.labels:
+        if plan["contract_policy"]["governing_labels"] or self.track and self.track.selection.labels:
             required_fields.add("labels")
         if plan["contract_policy"]["governing_assignees"]:
             required_fields.add("assignees")
-        if self.track and self.track.selection and self.track.selection.milestone is not None:
+        if self.track and self.track.selection.milestone is not None:
             required_fields.add("milestone")
         if not complete_snapshot(observation.snapshot, (original[0].identity,), fields=required_fields):
             raise PersonalBlocked("REQUIRED_TASK_OBSERVATION_INCOMPLETE", "Resolve required selected-Issue identity, dependency, reference or membership observations before dispatch.")
         self.current_observation = observation
-        if self.track is not None and self.track.selection is not None:
+        if self.track is not None:
             from .discovery import selected_member
             member = selected_member(self.track.selection, original[0])
             if member is not True or original[0].identity in self.track.selection.context:
@@ -2382,6 +2376,9 @@ class PersonalCoordinator:
                     "continuation": _decision, "revision": acceptance["source"], "completion": digest(acceptance),
                     "report": digest(retained), "next_decision": "REVIEW_ORIGINAL_REPORT"}
                 return view, "personal-run:" + digest(view)
+        if operation in ("run", "resume") and self.track is None:
+            from .personal_track import PersonalTrack
+            PersonalTrack.require_standalone(self.personal)
         if _initial is not None:
             require(operation == "run" and _decision is None and not replan_code and not resolve_development,
                     "Initial NEXT-backed approval belongs to RUN")
@@ -2837,8 +2834,6 @@ class PersonalCoordinator:
             native_blockers.append("OWNING_GENERATION_CHANGED")
         if not self.episode and observed["state"]["execution"].get("personal_grant") != self.personal.grant:
             native_blockers.append("EXECUTION_GRANT_SUPERSEDED")
-        if self.personal.admission_plan["schema_version"] != 3:
-            native_blockers.append("FRESH_ENROLLMENT_REQUIRED")
         if status == phase and native_blockers:
             status = native_blockers[0]
         permission = {"status": "NOT_GRANTED_BY_STATUS", "blocker": None if status == phase else status,

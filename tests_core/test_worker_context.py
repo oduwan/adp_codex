@@ -38,8 +38,10 @@ def context(purpose='original'):
         'scope_limit':'Only complete original scope','evidence_limit':'UNKNOWN is not PASS',
         'commit_message':'Task 1','commit_body':'Refs #1','supported_operations':'Only bounded local operations',
         'local_validation':'Developer local readiness, not independent review',
-        'track_preparation':{'selected':original['identity'],'snapshot':data(native),
-            'originals':[{'issue':data(i)} for i in native.issues],
+        'track_preparation':{'schema_version':2,'selected':original['identity'],'snapshot':data(native),
+            'readiness_review_version':1,'readiness_reviews':[],
+            'contract_policy':{'governing_labels':[], 'governing_assignees':False},
+            'originals':[{'issue':deepcopy(original)}],
             'scope':{'allowed_paths':['product'],'checks':['unit'],'dependencies':[],'goal':'Complete original'},
             'proposal':{'parts':['complete original'],'changes':[]},'policy_sources':sources,
             'policy_snapshot':{'documents':[],'diagnostics':[]},'completion_observations':[],
@@ -94,16 +96,26 @@ class RoleProjectionTests(unittest.TestCase):
                 'target':{'repository':repository,'number':number,'issue_id':rows[number-1]['identity']['issue_id']}}
         full['original']['relations']=[relation(2),relation(3,kind='DUPLICATE')]
         rows[0]=deepcopy(full['original']);rows[1]['relations']=[relation(3),relation(1,repository='foreign/project')]
-        bundle['originals'][0]['issue']=deepcopy(full['original'])
+        bundle['originals']=[{'issue':deepcopy(i)} for i in rows[:2]]
+        bundle['scope']['dependencies']=[rows[1]['identity']]
         visible=review_material(full)['native_prerequisites']
-        self.assertEqual([x['number'] for x in visible['issues']],[2,3])
-        self.assertEqual(visible['issues'][0]['body'],rows[1]['body'])
-        self.assertEqual(visible['unresolved_targets'][0]['observation'],'UNAVAILABLE_OR_AMBIGUOUS')
+        # The direct prerequisite retains its own native, foreign and ambiguous
+        # edges, but those edges do not confer Scope authority over Issue 3.
+        self.assertEqual(visible['issues'],[rows[1]])
+        self.assertEqual(visible['issues'][0]['relations'][1]['target']['repository'],'foreign/project')
         self.assertFalse(visible['completion_observations'])
-        self.assertEqual(reviewed_identities(full),{typed(Identity,i['identity']) for i in rows})
+        bundle['completion_observations'] = [{'identity': x['identity']} for x in rows[1:]]
+        self.assertEqual(review_material(full)['native_prerequisites']['completion_observations'],
+                         bundle['completion_observations'][:1])
+        self.assertEqual(reviewed_identities(full),{typed(Identity,i['identity']) for i in rows[:2]})
+        self.assertIn('DUPLICATE',prompt('original',full))
         # A visible related Issue is not automatically a reviewed prerequisite.
         full['original']['relations']=[relation(3,kind='DUPLICATE'),relation(2,confidence='TENTATIVE')]
-        rows[0]=deepcopy(full['original']);bundle['originals'][0]['issue']=deepcopy(full['original'])
+        rows[0]=deepcopy(full['original'])
+        bundle['originals']=[{'issue':deepcopy(full['original'])}]
+        bundle['scope']['dependencies']=[]
+        self.assertEqual(review_material(full)['native_prerequisites']['issues'],[])
+        self.assertEqual(review_material(full)['native_prerequisites']['completion_observations'],[])
         self.assertEqual(reviewed_identities(full),{typed(Identity,full['original']['identity'])})
         self.assertIn('TENTATIVE',prompt('original',full))
 
@@ -133,6 +145,14 @@ class RoleProjectionTests(unittest.TestCase):
             if version is None:bad.pop('prompt_version')
             else:bad['prompt_version']=version
             with self.subTest(version=version),self.assertRaisesRegex(ADPError,'prompt version'):
+                prompt('original',bad)
+        for key,version in (('schema_version',None),('schema_version',1),('schema_version',2.0),
+                            ('readiness_review_version',None),('readiness_review_version',True),
+                            ('readiness_review_version',1.0),('readiness_reviews',None)):
+            bad=deepcopy(full)
+            if version is None:bad['track_preparation'].pop(key)
+            else:bad['track_preparation'][key]=version
+            with self.subTest(key=key,version=version),self.assertRaisesRegex(ADPError,'Track preparation format'):
                 prompt('original',bad)
         with self.assertRaises(ADPError):prompt('code',full)
         self.assertEqual(full,before)
@@ -212,18 +232,29 @@ class WorkerContextTrackTests(TrackFixture):
         material=visible['track_preparation']['native_prerequisites']
         self.assertEqual([x['number'] for x in material['issues']],[1])
         self.assertEqual([typed(Identity,x['identity']) for x in material['completion_observations']],[by_number[1]])
+        self.assertEqual(worker['request']['prompt'], self.requests[-1].prompt)
+        self.assertEqual(json.loads(self.requests[-1].prompt.split('\n', 1)[1]), visible)
+        self.assertEqual(material['issues'], [completed['original']['issue']])
+        self.assertEqual(material['completion_observations'], self.track.admission()['completions'])
+        self.assertEqual(material['completion_observations'][0]['source'], completed['source'])
         self.assertEqual(len(self.requests),6)
         self.assertEqual(worker['phase'],'ACCOUNTED')
 
     def test_actual_five_role_inputs_preserve_review_binding_and_current_ci(self):
+        """Only the independent selection reaches Scope. All five real requests must keep their exact prompt."""
         captured=[];execute=PersonalWorkers.execute
         def observe(workers,purpose,full,workspace,**kwargs):
             rendered=prompt(purpose,full);visible=json.loads(rendered.split('\n',1)[1])
             self.assertEqual(visible['original'],json.loads(json.dumps(work_contract(typed(Issue, full['original']), **full['contract_policy']))));self.assertEqual(visible['governance'],full['governance'])
             if purpose=='original':
-                self.assertEqual(len(full['track_preparation']['originals']),3)
+                bundle = full['track_preparation']
+                self.assertEqual(bundle['selected'], selected['identity'])
+                self.assertEqual(full['original'], selected)
+                self.assertEqual([o['issue'] for o in bundle['originals']], [selected])
+                self.assertEqual(bundle['scope']['dependencies'], [])
                 self.assertNotIn('snapshot',visible['track_preparation'])
                 self.assertEqual(visible['track_preparation']['native_prerequisites']['issues'],[])
+                self.assertEqual(visible['track_preparation']['native_prerequisites']['completion_observations'], [])
             if purpose in ('candidate','code'):self.assertEqual(visible['diff'],full['diff'])
             if purpose=='product':
                 self.assertNotIn('diff',visible)
@@ -231,10 +262,15 @@ class WorkerContextTrackTests(TrackFixture):
             if purpose=='product':self.assertEqual(visible['actual_post_pr_evidence'],full['actual_post_pr_evidence'])
             result=execute(workers,purpose,full,workspace,**kwargs)
             self.assertEqual(result['request']['prompt'],rendered)
+            self.assertEqual(self.requests[-1].prompt, rendered)
             captured.append((purpose,len(rendered.encode())))
             return result
         with patch.object(PersonalWorkers,'execute',observe):
-            self.enroll_track();self.local_and_publish();self.create_pr()
+            self.enroll_track()
+            selected = self.personal.intent['original']
+            self.assertEqual(selected['number'], 1)
+            self.assertEqual({o.issue.number for o in self.track.originals.values()}, {1, 2, 3})
+            self.local_and_publish();self.create_pr()
             self.assertEqual(self.execute_product('CI',accept_native=True)['status'],'PASS')
             self.assertEqual(self.execute_product('REVIEW')['status'],'PRODUCT_REVIEWED')
         self.assertEqual([x[0] for x in captured],['original','develop','candidate','code','product'])

@@ -24,8 +24,8 @@ from .personal_github import owned_repository
 from .personal_git import administration
 from .personal_storage import (INTENT, LIMIT, PersonalBlocked, PersonalState, approval, assert_public,
     complete_setup, create_private, disjoint, load_state, load_with_observation, matches_marker,
-    persist_intent, private_directory, read_private, require_track_setup, token_parts)
-from .personal_storage import validate_plan
+    persist_intent, private_directory, read_private, require_plan_evidence, require_track_setup,
+    token_parts, validate_plan)
 from .policy_schema import branch, product_path
 from .project_validation_github import GitHubValidationHTTP
 from .schema import encode, fields, require, string
@@ -299,15 +299,15 @@ def plan_personal(observation, owner, choices: PersonalChoices, *, approved=None
 
 
 def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_transport=None, clock=None,
-                   _track_link=None):
+                   _track_link=None, _next_record=None):
     from .discovery_schema import contract_digest, typed
     from .discovery_types import Issue
     read_clock = clock or (lambda: int(time.time()))
     now = read_clock()
     # Refuse unsupported representations before marker, intent or track-link writes.
     validate_plan(plan, Path(plan["effects"]["directory"]))
-    require(plan["schema_version"] == 3, "Fresh setup requires the current work-contract format; preserve historical enrollments")
     require(authorized and approved == approval(plan), "Approve the exact personal plan and local memory writes")
+    require_plan_evidence(plan, original, docs)
     directory = Path(plan["effects"]["directory"])
     pointer = Path(plan["effects"]["marker"])
     admitted = _marker_present(pointer, directory, approved)
@@ -321,13 +321,11 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
                 and _track_link["directory"] == plan["effects"]["directory"]
                 and _track_link["setup"] == approved and _track_link["identity"] == original["identity"]
                 and _track_link["parent"] is not None, "Next setup requires its exact retained track identity")
-        parent_link = read_private(Path(_track_link['root']) / 'links' / (digest(_track_link['parent']) + '.json'))
-        original_next = read_private(Path(parent_link['directory']) / 'private' / 'next-intent.json')
-        require(original_next['setup'] == approved and original_next['view']['plan'] == plan
-                and original_next['view']['original'] == original, 'Original admitted NEXT setup differs')
+        from .personal_track import successor_view
+        view = successor_view(_track_link, plan, original, retained=_next_record)
         # Historical accounting transfers retain their explicit setup deadline,
         # including across the fresh selection and marker write below.
-        admitted = original_next["view"]["schema_version"] == 1
+        admitted = view["schema_version"] == 1
     token_parts(approved, now, admitted=admitted)
     checkout = plan["checkout"]
     observation, owner = selection(Path(checkout["path"]), checkout["remote"],
@@ -336,7 +334,8 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
         from .discovery_types import Selection
         from .discovery import selected_member
         index = read_private(Path(_track_link["root"]) / "index.json")
-        require(digest(index) == _track_link["index"] and index["schema_version"] == 2, "Current selector index is required")
+        require(digest(index) == _track_link["index"] and type(index["schema_version"]) is int
+                and index["schema_version"] == 2, "Current selector index is required")
         selector = typed(Selection, index["selection"])
         candidates = [i for i in observation.snapshot.issues if i.identity.issue_id == plan["issue_id"]]
         required_fields = (("milestone",) if selector.milestone is not None else ()) + (("labels",) if selector.labels else ())
@@ -344,12 +343,15 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
             and candidates[0].identity not in selector.context and complete_snapshot(observation.snapshot, (candidates[0].identity,), fields=required_fields),
             "Current successor left the approved selector or its required fields are incomplete")
     retained = directory / INTENT
+    existing = None
     if retained.exists():
         existing = load_state(retained.parent)
         require(approval(existing.admission_plan) == approval(plan) and existing.intent["approval"] == approved,
                 "The original enrollment cannot be reapproved or replaced")
         from .personal_storage import _setup_identity
         _setup_identity(existing)
+        require((_track_link is not None) == existing.is_successor,
+                "Use the original setup route for this enrollment")
         if existing.intent["phase"] == "ENROLLED":
             if _track_link is not None:
                 require_track_setup(existing, _track_link)
@@ -374,6 +376,10 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
     require(approval(current) == approval(plan) and contract_digest(typed(Issue, current_original), **plan["contract_policy"]) == contract_digest(typed(Issue, original), **plan["contract_policy"])
             and current_docs == docs,
             "Current source, original ticket, policy or personal plan changed")
+    setup = {}
+    if _track_link is not None:
+        from .personal_track import successor_binding
+        setup = dict(successor=True, track_binding=successor_binding(_track_link, view))
     token_parts(approved, read_clock(), admitted=admitted)
     create_private(pointer.parent)
     _require_setup_lock(pointer.parent)
@@ -385,7 +391,7 @@ def apply_personal(plan, original, docs, *, approved, authorized, transport, ci_
             expected = {"schema_version": 1, "directory": str(directory), "approval": approved}
             atomic(pointer, encode(expected), replace=False)
         resuming = _track_link is not None and retained.exists()
-        personal = persist_intent(directory, plan, original, docs)
+        personal = persist_intent(directory, plan, original, docs, **setup)
         if _track_link is not None:
             from .personal_track import immutable
             local = personal.state / "track-link.json"

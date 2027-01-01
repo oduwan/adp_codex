@@ -206,6 +206,132 @@ class CurrentNextCLITests(TrackFixture):
         self.assertEqual(self.requests, [])
         return plan, apply, intent, original, parent, stopped
 
+    def test_retained_original_must_match_before_disposition_handoff(self):
+        """A conflicting plan or first archive witness must not release a cancelled parent."""
+        plan, apply, path, original, parent, _ = self.interrupt_transfer('cancel', released=False)
+        directory = Path(plan['effects']['directory'])
+        record = json.loads(original)
+        self.assertEqual((record['approval'], record['setup']), (apply['reviewed'], apply['setup']))
+        self.assertEqual(plan['original_digest'], track.digest(record['view']['original']))
+        view = record['view']
+        disputed = json.loads(original)['view']
+        selected, = (i for i in disputed['snapshot']['issues'] if i['number'] == plan['issue'])
+        self.assertEqual(selected, view['original'])
+        self.assertNotIn(track.typed(track.Identity, selected['identity']), self.c.track.originals)
+        selected['revision'] = track.digest('different revision')
+        self.assertNotEqual(selected, view['original'])
+        # Dropping an explicit default leaves the decoded Issue unchanged
+        # but would give the attachment a different snapshot identity.
+        omissions = []
+        for number in (4, 2):
+            incomplete = json.loads(original)['view']
+            saved = incomplete['snapshot']
+            issue, = (i for i in saved['issues'] if i['number'] == number)
+            if number == 4:
+                self.assertTrue(issue['labels'])
+                self.assertIs(issue.pop('labels_observed'), True)
+            else:
+                self.assertIsNone(issue.pop('milestone'))
+            expanded = track.typed(track.Snapshot, saved)
+            self.assertEqual(track.data(expanded), view['snapshot'])
+            self.assertNotEqual(track.digest(saved), track.digest(expanded))
+            omissions.append(incomplete)
+        before = snapshot(self.c.track.root), len(self.transport.calls)
+        with patch.object(Memory, 'handoff', autospec=True, side_effect=Memory.handoff) as release:
+            for bad in (dict(view, plan=dict(plan, original_digest=track.digest('different'))),
+                        dict(view, plan=dict(plan, discovery_digest='invalid')), disputed, *omissions):
+                self.assertEqual(track.approval(bad['plan']), apply['setup'])
+                changed = encode(dict(record, view=bad))
+                path.write_bytes(changed)
+                for action, options in [('next-preview', dict(required=False, seconds=60)),
+                                        ('next', apply), ('next', dict(apply, family='codex'))]:
+                    result, code = self.cli(action, **options)
+                    self.assertEqual((code, result['status'], result['controller']['proposal']), (4, 'BLOCKED', False))
+                    self.assertFalse(result.get('approval') or result.get('setup_approval'))
+                    self.assertEqual(self.c.memory.inspect(), parent)
+                    self.assertEqual(path.read_bytes(), changed)
+                    self.assertEqual((snapshot(self.c.track.root), len(self.transport.calls)), before)
+                    self.assertFalse(directory.exists() or Path(plan['effects']['marker']).exists() or self.requests)
+                    release.assert_not_called()
+            path.write_bytes(original)
+            for status in ('NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED', 'NEXT_ALREADY_ENROLLED'):
+                result, code = self.cli('next', **apply)
+                self.assertEqual((code, result['status'], release.call_count), (0, status, 1))
+                child = load_state(directory)
+                self.assertEqual(child.admission_plan, plan)
+                observed = child.memory().inspect()
+                self.assertTrue(observed['local_owner'])
+                self.assertEqual((observed['state']['generation'], observed['tasks'], child.grant), (1, {}, None))
+                self.assertEqual(tuple(map(len, self.shared_evidence())), (2, 2))
+                self.assertFalse(self.requests or self.all_comments)
+
+    def test_retired_next_cannot_release_or_offer_consent(self):
+        """A valid old digest with no readiness field cannot resume a current transfer."""
+        plan, apply, path, original, parent, _ = self.interrupt_transfer('cancel', released=False)
+        view = json.loads(original)['view']
+        view.pop('readiness_reviews')
+        old = 'personal-next:' + track.digest({**view, 'snapshot': {**view['snapshot'], 'observed_at': 0}})
+        changed = encode(dict(json.loads(original), view=view, approval=old))
+        path.write_bytes(changed)
+        before = snapshot(self.c.track.root), len(self.transport.calls)
+        for action, options in [('next-preview', {}), ('next', dict(apply, reviewed=old)), ('next', apply)]:
+            answer, code = self.cli(action, **options)
+            self.assertEqual((code, answer['status']), (4, 'BLOCKED'))
+            self.assertFalse(answer.get('approval') or answer.get('setup_approval'))
+            self.assertEqual(self.c.memory.inspect(), parent)
+            self.assertEqual(path.read_bytes(), changed)
+            self.assertEqual((snapshot(self.c.track.root), len(self.transport.calls)), before)
+            self.assertFalse(self.requests or Path(plan['effects']['directory']).exists())
+        path.write_bytes(original)
+        self.assertEqual(self.cli('next', **apply)[0]['status'], 'NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
+
+    def test_parent_consent_survives_both_shared_write_boundaries(self):
+        """Consent lost after release blocks each pending write. Only exact restoration resumes."""
+        self.settled(False, operation='supersede')
+        plan, apply = self.window(1800)
+        root = self.c.track.root
+        path = self.personal.state / 'next-intent.json'
+        setup, immutable = track.apply_personal, track.immutable
+        saved = []
+        def dispute():
+            saved.append(path.read_bytes())
+            path.write_bytes(encode(dict(json.loads(saved[-1]), approval='disputed')))
+        def after_setup(*args, **kwargs):
+            result = setup(*args, **kwargs)
+            dispute()
+            return result
+        def after_admission(target, row):
+            immutable(target, row)
+            if target.parent == root / 'admissions':
+                dispute()
+        before = self.c.memory.inspect()
+        for count, hook in enumerate((patch.object(track, 'apply_personal', after_setup),
+                                      patch.object(track, 'immutable', after_admission)), 1):
+            with hook:
+                result, code = self.cli('next', **apply)
+            self.assertEqual((code, result['status']), (4, 'BLOCKED'))
+            self.assertEqual(saved, [saved[0]] * count)
+            self.assertEqual(json.loads(path.read_bytes())['approval'], 'disputed')
+            self.assertEqual(len(list((root / 'admissions').glob('*.json'))), count)
+            self.assertEqual(len(list((root / 'links').glob('*.json'))), 1)
+            child = load_state(Path(plan['effects']['directory']))
+            self.assertEqual(child.intent['phase'], 'ENROLLED')
+            released = self.c.memory.inspect()
+            self.assertEqual(released['state'], {**before['state'], 'owner': None,
+                'revision': before['state']['revision'] + 1})
+            observed = child.memory().inspect()
+            self.assertTrue(observed['local_owner'])
+            self.assertEqual((observed['state']['generation'], observed['tasks'], child.grant), (1, {}, None))
+            self.assertEqual(self.cli('next', **apply)[1], 4)
+            self.assertEqual((self.c.memory.inspect(), child.memory().inspect()), (released, observed))
+            path.write_bytes(saved[0])
+        for status in ('NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED', 'NEXT_ALREADY_ENROLLED'):
+            result, code = self.cli('next', **apply)
+            self.assertEqual((code, result['status']), (0, status))
+            self.assertEqual((self.c.memory.inspect(), child.memory().inspect()), (released, observed))
+            self.assertEqual(len(self.c.track.links()), 2)
+            self.assertFalse(self.requests)
+
     def interrupted_window(self, operation, *, released):
         plan, apply, intent, original, parent, stopped = self.interrupt_transfer(operation, released=released)
         self.now = plan['window']['expires_at'] + 1
@@ -360,7 +486,7 @@ class CurrentNextCLITests(TrackFixture):
         track.content(owner.root / 'observations', view['snapshot'])
         child = self.stage_successor(record)
         _, source, claims = unsigned_policy(PersonalCoordinator(child, None, None, clock=lambda: self.now))
-        approved = owner._successor_admission(view, source, claims)
+        approved = track.successor_admission(owner.root, view, source, claims)
         target = owner.root / 'admissions' / (track.digest(identity) + '.json')
         wrong = {**approved, 'policy_snapshot': {**approved['policy_snapshot'], 'index_digest': '0' * 64}}
         self.assertNotEqual(wrong, approved)
@@ -423,7 +549,7 @@ class CurrentNextCLITests(TrackFixture):
     def stage_successor(self, record):
         view = record['view']
         return track.apply_personal(view['plan'], view['original'], view['governance'], approved=record['setup'],
-            authorized=True, transport=self.transport, clock=lambda: self.now, _track_link=self.successor_link(record))
+            authorized=True, transport=self.transport, clock=lambda: self.now, _track_link=self.successor_link(record), _next_record=record)
 
     def shared_evidence(self):
         root = self.c.track.root
