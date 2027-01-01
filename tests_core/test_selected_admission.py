@@ -82,28 +82,33 @@ class AdmissionFixture(TrackFixture):
 
 
 class SelectedAdmissionTests(AdmissionFixture):
-    def test_direct_prerequisite_witnesses_must_fit_before_scope(self):
+    def test_direct_prerequisite_witnesses_checked_before_scope(self):
         """An unarchived direct Issue needs both its baseline and its exact original."""
         from test_config import snapshot
         from test_ticket_capacity import fill_archive
         dependency, = self.register_prerequisite()
         self.assertNotIn(dependency, self.track.originals)
-        extra = fill_archive(self.track, 61)
+        from adp.discovery_schema import digest
+        from adp.storage import atomic
+        fill_archive(self.track, 70)
         folder = self.track.archive.directory
-        before = snapshot(folder)
-        with self.assertRaisesRegex(ADPError, 'file capacity exhausted'):
-            self.c.preview_scope()
         context = self.c.scope_context()
-        with self.assertRaisesRegex(ADPError, 'file capacity exhausted'):
+        direct, = [o for o in context['track_preparation']['originals'] if o['issue']['identity'] == data(dependency)]
+        copy = folder / ('original-' + digest(direct) + '.json')
+        atomic(copy, b'{}', replace=False)
+        before = snapshot(folder)
+        with self.assertRaisesRegex(ADPError, 'Immutable ticket evidence differs'):
+            self.c.preview_scope()
+        with self.assertRaisesRegex(ADPError, 'Immutable ticket evidence differs'):
             self.c.workers.execute('original', context, self.a)
         self.assertEqual(snapshot(folder), before)
         self.assertEqual((self.c.workers.records(), self.requests), ([], []))
         self.assertEqual(self.c.memory.inspect()['state']['assignment_sequence'], 0)
-        extra.rename(self.base / 'extra')
+        copy.rename(self.base / 'disputed')
         self.c.preview_scope()
         worker = self.c.workers.execute('original', context, self.a)
         self.assertEqual(worker['phase'], 'ACCOUNTED')
-        self.assertEqual(len(list(folder.glob('*.json'))), 62)
+        self.assertEqual(len(list(folder.glob('*.json'))), 72)
         self.assertEqual(self.track.archive.original(self.track.archive.frozen_reference(dependency)).issue.identity, dependency)
 
     def test_actual_ready_and_scope_judgment_reach_every_downstream_role(self):

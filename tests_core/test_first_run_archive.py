@@ -23,7 +23,7 @@ from personal_track_fixtures import TrackTransport
 from test_config import snapshot
 import test_current_cli as current
 from test_development_evidence import NATIVE_OBSERVE, prospective_results
-from test_ticket_capacity import fill_archive
+from test_ticket_capacity import fill_archive, fill_bytes, size
 
 
 class FirstRunArchiveTests(unittest.TestCase):
@@ -43,9 +43,7 @@ class FirstRunArchiveTests(unittest.TestCase):
         self.parent = f.personal
         self.archive = f.c.track.archive.directory
         plan, options = f.window(seconds)
-        existing = set(self.archive.iterdir())
         fill_archive(f.c.track, count)
-        self.filler = sorted(set(self.archive.iterdir()) - existing)
         result, code = f.cli('next', family=family, **options)
         self.assertEqual((code, result['status']), (0, 'NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED'), result)
         self.assertEqual(len(list(self.archive.glob('*.json'))), count + 2)
@@ -53,6 +51,7 @@ class FirstRunArchiveTests(unittest.TestCase):
         self.assertEqual(f.personal.admission_plan, plan)
         state = f.personal.memory().inspect()
         self.assertTrue(state['local_owner'])
+        self.assertEqual(state['state']['generation'], 1)
         self.assertFalse(self.parent.memory().inspect()['local_owner'])
         self.assertFalse(state['tasks'])
         self.assertIsNone(f.personal.grant)
@@ -87,7 +86,7 @@ class FirstRunArchiveTests(unittest.TestCase):
     def apply(self, token):
         return self.command('run', '--reviewed', token, '--authorize-execution')
 
-    def blocked(self, response, reason='TICKET_FILE_CAPACITY_EXHAUSTED', *, stage=None):
+    def blocked(self, response, reason, *, stage=None):
         result, code = response
         self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
         self.assertIsNone(result.get('approval'))
@@ -96,8 +95,6 @@ class FirstRunArchiveTests(unittest.TestCase):
         if stage is not None:
             controller = result['controller']
             self.assertEqual((controller['stage'], controller['blocker'], controller['exit_code']), (stage, reason, 4))
-        if reason.startswith('TICKET_'):
-            self.assertEqual(blocker['cause']['reason'], reason)
         self.assertNotIn(str(self.archive), json.dumps(result))
 
     def unstarted(self, evidence, *, approved=False):
@@ -125,39 +122,40 @@ class FirstRunArchiveTests(unittest.TestCase):
                 self.assertIsNotNone(c.personal.grant)
                 self.assertEqual(state['state']['execution']['personal_grant'], c.personal.grant)
 
-    def shortage(self, count, **choices):
-        f = self.enroll(count, **choices)
-        before = f.personal.memory().inspect()
-        evidence = snapshot(self.archive)
-        self.blocked(self.command('preview', '--for-operation', 'run'), stage='ENROLLED')
-        self.assertEqual(f.personal.memory().inspect(), before)
-        self.unstarted(evidence)
-        # Withhold only synthetic predecessor copies for a valid earlier approval.
-        held = self.filler[:count - 60]
-        for path in held:
-            path.rename(f.base / path.name)
-        token = self.preview()
-        for path in held:
-            (f.base / path.name).rename(path)
-        if self.reopen().recoverable():
-            other = token[:-1] + ('1' if token[-1] != '1' else '0')
-            self.blocked(self.apply(other), 'PERSONAL_INVOCATION_CHANGED')
-            self.assertEqual(f.personal.memory().inspect(), before)
-        self.blocked(self.apply(token), stage='SCOPE')
-        self.unstarted(evidence, approved=True)
-        if self.reopen().recoverable():
-            c = self.reopen()
-            clock = c.memory.inspect()['tasks'][key(c.task_id)]['execution_clock']
-            self.assertEqual(clock['waiting']['decision'], token.removeprefix('personal-run:'))
-            self.assertEqual(clock['waiting']['choice'], dict(operation='run', seconds=1800, github_ci=False))
+    def finish_run(self, token, records):
+        with patch.object(tickets.TicketArchive, 'preparation_for', side_effect=AssertionError('No fresh scan')):
+            response = self.apply(token)
+        self.completed(response, (self.reopen().original_approval(), None, None), records=records)
 
-    def test_one_short_after_legacy_next(self):
-        """One free record cannot pay for an original judgment and its packet."""
-        self.shortage(61)
+    def test_legacy_pair_crosses_former_boundary(self):
+        """61 records before NEXT leave 63 at the independent RUN decision."""
+        self.enroll(61)
+        evidence = snapshot(self.archive)
+        token = self.preview()
+        self.unstarted(evidence)
+        self.finish_run(token, 65)
 
     def test_full_after_recoverable_next(self):
-        """An exact-fit handoff retains the child and stale consent still fails first."""
-        self.shortage(62, recoverable=True, family='codex')
+        """Volume cannot veto RUN. Stale consent and contention still stop before allocation."""
+        f = self.enroll(62, recoverable=True, family='codex')
+        before = f.personal.memory().inspect()
+        evidence = snapshot(self.archive)
+        token = self.preview()
+        other = token[:-1] + ('1' if token[-1] != '1' else '0')
+        self.blocked(self.apply(other), 'PERSONAL_INVOCATION_CHANGED')
+        self.assertEqual(f.personal.memory().inspect(), before)
+        with (self.archive / 'lock').open('rb') as busy:
+            fcntl.flock(busy, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.blocked(self.command('preview', '--for-operation', 'run'),
+                         'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED', stage='ENROLLED')
+            self.assertEqual(f.personal.memory().inspect(), before)
+            self.unstarted(evidence)
+            self.blocked(self.apply(token), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED', stage='SCOPE')
+        self.unstarted(evidence, approved=True)
+        c = self.reopen()
+        clock = c.memory.inspect()['tasks'][key(c.task_id)]['execution_clock']
+        self.assertEqual(clock['waiting']['decision'], token.removeprefix('personal-run:'))
+        self.assertEqual(clock['waiting']['choice'], dict(operation='run', seconds=1800, github_ci=False))
         # A new continuation also proposes execution. Its refusal must keep the
         # prior grant and park only the exact pending continuation decision.
         evidence = snapshot(self.archive)
@@ -166,13 +164,17 @@ class FirstRunArchiveTests(unittest.TestCase):
         proposal, code = self.command('status', '--for-operation', 'resume', *terms)
         self.assertEqual((code, proposal['status']), (0, 'CONTINUATION_PROPOSED'), proposal)
         token = proposal['approval']
-        self.blocked(self.command('resume', '--reviewed', token, *terms, '--authorize-execution'))
+        with (self.archive / 'lock').open('rb') as busy:
+            fcntl.flock(busy, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.blocked(self.command('resume', '--reviewed', token, *terms, '--authorize-execution'),
+                         'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
         self.unstarted(evidence, approved=True)
         c = self.reopen()
         self.assertEqual(c.personal.grant, grant)
         clock = c.memory.inspect()['tasks'][key(c.task_id)]['execution_clock']
         self.assertEqual(clock['waiting']['decision'], token.removeprefix('pc2.'))
         self.assertEqual(clock['waiting']['choice'], dict(seconds=1700, github_ci=False))
+        self.completed(self.resume(seconds=1700), (self.reopen().original_approval(), None, None), records=66)
 
     def test_new_observation_after_preview(self):
         """A later selected observation needs its own copy even for unchanged work."""
@@ -183,11 +185,14 @@ class FirstRunArchiveTests(unittest.TestCase):
             self.blocked(self.command('preview', '--for-operation', 'run'), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
         token = self.preview()
         f.now += 1
-        self.blocked(self.apply(token))
         self.unstarted(evidence)
+        self.finish_run(token, 65)
+        c = self.reopen()
+        scope = c.original_approval()['context']['track_preparation']['scope']
+        self.assertEqual(c.track.archive.original(scope['original_reference']).observed_at, f.now)
 
-    def resume(self):
-        terms = ('--seconds', '1800', '--no-github-ci') if self.reopen().recoverable() else ()
+    def resume(self, seconds=1800):
+        terms = ('--seconds', str(seconds), '--no-github-ci') if self.reopen().recoverable() else ()
         result, code = self.command('status', '--for-operation', 'resume', *terms)
         self.assertEqual(code, 0, result)
         if result['status'] == 'CONTINUATION_PROPOSED':
@@ -218,7 +223,7 @@ class FirstRunArchiveTests(unittest.TestCase):
         self.assertIn(row['observation']['receipt'], guard['last']['observation']['evidence'])
         return row, assignment, guard
 
-    def completed(self, response, settlement, *, records=64):
+    def completed(self, response, settlement, *, records):
         original, _, _ = settlement
         result, code = response
         self.assertEqual((code, result['status']), (0, 'LOCAL_DRAFT_CODE_REVIEWED'), result)
@@ -237,6 +242,8 @@ class FirstRunArchiveTests(unittest.TestCase):
         packet = c.track.archive.packet(pointer['packet'])
         reviewed = c.track.archive.preparation(packet.preparation_reference)
         self.assertEqual(reviewed['review']['evidence']['reviewer'], 'worker:' + pointer['worker'])
+        admission = preparation.selected_admission(c.track)
+        self.assertEqual((admission['packet'], admission['preparation']), (pointer['packet'], packet.preparation_reference))
 
     def interruption(self, *, packet):
         f = self.enroll(60, recoverable=packet)
@@ -246,17 +253,28 @@ class FirstRunArchiveTests(unittest.TestCase):
         stopped = []
 
         def interrupt(path, *args, **kwargs):
-            if path == self.pointer or path.name.startswith('packet-'):
+            if path == self.pointer:
                 stopped.append(path)
-                raise OSError('injected interruption')
+                raise InterruptedError('before pointer')
+            if path.name.startswith('packet-'):
+                # Real no-replace delivery fails after the first durable write.
+                path.mkdir()
+                try:
+                    return write(path, *args, **kwargs)
+                except FileExistsError:
+                    stopped.append(path)
+                    raise
+                finally:
+                    path.rmdir()
             return write(path, *args, **kwargs)
 
         with patch.object(owner, name, interrupt):
-            self.blocked(self.apply(token), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+            self.blocked(self.apply(token), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED', stage='FEATURE')
         self.assertEqual(len(stopped), 1)
         settlement = self.accounted()
         first, = self.archive.glob('preparation-*.json')
         self.assertEqual(len(list(self.archive.glob('packet-*.json'))), int(packet))
+        fill_archive(f.c.track, 145)
         saved = {p: (p.read_bytes(), p.stat().st_ino) for p in self.archive.glob('*.json')}
         f.now += 7
         if not packet:
@@ -278,6 +296,8 @@ class FirstRunArchiveTests(unittest.TestCase):
             atomic(other, encode(changed, tickets.MAX_ARTIFACT), replace=False)
             with self.assertRaisesRegex(ADPError, 'Ambiguous interrupted preparation'):
                 archive.preparation_for(reviewer)
+            self.blocked(self.resume(), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+            self.assertEqual(self.accounted(), settlement)
             # With only the altered receipt, the normal reader succeeds but
             # cold recovery must still authenticate the actual judgment.
             held = first.rename(f.base / first.name)
@@ -309,8 +329,18 @@ class FirstRunArchiveTests(unittest.TestCase):
                     finally:
                         path.rename(f.base / path.name)
             held.rename(first)
-        self.completed(self.resume(), settlement)
+        self.completed(self.resume(), settlement, records=145 if packet else 146)
         self.assertEqual({p: (p.read_bytes(), p.stat().st_ino) for p in saved}, saved)
+        if packet:
+            # Lose a previously authenticated pointer and reopen from its actual journal.
+            expected = self.pointer.read_bytes()
+            self.pointer.rename(f.base / 'lost-pointer')
+            owner = self.reopen()
+            before = snapshot(self.archive)
+            preparation.prepare(owner.track)
+            self.assertEqual(self.pointer.read_bytes(), expected)
+            self.assertEqual(snapshot(self.archive), before)
+            self.assertEqual(len(f.requests), 4)
 
     def test_interruption_before_packet(self):
         """A damaged first member blocks retry. Restored evidence completes the original pair."""
@@ -320,49 +350,51 @@ class FirstRunArchiveTests(unittest.TestCase):
         """A full valid pair survives a new grant and needs only the task pointer."""
         self.interruption(packet=True)
 
-    def test_loss_during_review(self):
-        """A last-slot loss after dispatch retains the judgment and writes neither member."""
+    def test_growth_during_review(self):
+        """Grow at the real Scope dispatch. No archive search or lost judgment."""
         f = self.enroll(60, recoverable=True)
         token = self.preview()
-        extra = fill_archive(f.c.track, 63)
-        held = extra.rename(f.base / 'extra')
         dispatch = f.runtime.dispatch.side_effect
 
-        def lose_capacity(request, **kwargs):
-            held.rename(extra)
+        def grow(request, **kwargs):
+            if not f.requests:
+                fill_archive(f.c.track, 80)
             return dispatch(request, **kwargs)
 
-        with patch.object(f.runtime, 'dispatch', side_effect=lose_capacity):
-            self.blocked(self.apply(token), stage='FEATURE')
-        settlement = self.accounted()
-        self.assertEqual(len(list(self.archive.glob('*.json'))), 63)
-        self.assertFalse(list(self.archive.glob('preparation-*.json')) or list(self.archive.glob('packet-*.json')))
-        before = snapshot(self.archive)
-        f.now += 3
-        self.blocked(self.resume())
-        self.assertEqual(self.accounted(), settlement)
-        self.assertEqual(snapshot(self.archive), before)
-        # Reproduce the original fit in this disposable fixture.
-        extra.rename(held)
-        self.completed(self.resume(), settlement)
+        with patch.object(f.runtime, 'dispatch', side_effect=grow):
+            self.finish_run(token, 82)
 
     def test_stopped_judgment_at_full_archive(self):
-        """Settle an actual stopped request exactly once even without room to prepare."""
+        """Settle the stopped request once. A real pair conflict preserves accounting."""
         f = self.enroll(60)
         token = self.preview()
         with patch.object(PersonalWorkers, 'finish', side_effect=OSError('interrupted accounting')):
             self.blocked(self.apply(token), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
         stopped, = self.reopen().workers.records()
         self.assertEqual(stopped['phase'], 'STOPPED')
-        fill_archive(f.c.track, 64)
-        before = snapshot(self.archive)
+        fill_archive(f.c.track, 75)
+        save = tickets.TicketArchive.save_prepared
+        disputed = []
+
+        def conflict(archive, value, packet):
+            path = self.archive / ('packet-' + digest(packet) + '.json')
+            atomic(path, b'{}', replace=False)
+            disputed.append(path)
+            return save(archive, value, packet)
+
         f.now += 1
-        self.blocked(self.resume())
+        with patch.object(tickets.TicketArchive, 'save_prepared', conflict):
+            self.blocked(self.resume(), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
         settlement = self.accounted()
         self.assertEqual(settlement[0]['request'], stopped['request'])
-        self.blocked(self.resume())
+        self.assertFalse(list(self.archive.glob('preparation-*.json')))
+        before = snapshot(self.archive)
+        self.blocked(self.resume(), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
         self.assertEqual(self.accounted(), settlement)
         self.assertEqual(snapshot(self.archive), before)
+        path, = disputed
+        path.rename(f.base / 'disputed')
+        self.completed(self.resume(), settlement, records=77)
 
     def test_composed_run_rechecks_after_scope_construction(self):
         """Advance takes the same fresh Worker gate and never mutates the forge."""
@@ -373,32 +405,29 @@ class FirstRunArchiveTests(unittest.TestCase):
         terms = ('--allow-operation', 'RUN', '--stop-after', 'RUN')
         proposal, code = self.command('advance-preview', *terms)
         self.assertEqual((code, proposal['status']), (0, 'ADVANCE_PROPOSED'), proposal)
-        extra = fill_archive(f.c.track, 63)
+        fill_archive(f.c.track, 75)
         full = snapshot(self.archive)
-        self.blocked(self.command('advance-preview', *terms))
+        self.assertEqual(self.command('advance-preview', *terms)[0]['approval'], proposal['approval'])
         self.unstarted(full)
-        held = extra.rename(f.base / 'extra')
         context = PersonalCoordinator.scope_context
+        with (self.archive / 'lock').open('rb') as busy:
+            def contend(c):
+                material = context(c)
+                fcntl.flock(busy, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return material
 
-        def consume_slot(c):
-            material = context(c)
-            held.rename(extra)
-            return material
-
-        with patch.object(PersonalCoordinator, 'scope_context', consume_slot):
-            self.blocked(self.command('advance', *terms, '--reviewed', proposal['approval'], '--authorize-execution'))
+            with patch.object(PersonalCoordinator, 'scope_context', contend):
+                self.blocked(self.command('advance', *terms, '--reviewed', proposal['approval'], '--authorize-execution'),
+                             'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
         self.unstarted(full)
         self.assertFalse(f.http.effects)
 
-    def check_decision_sizes(self):
+    def test_native_decision_sources_and_edges(self):
         """A changed contract fixes new governing reads even when the seed had none."""
         from adp.discovery import complete_snapshot
         from adp.discovery_github import Response
-        from adp.discovery_schema import key as identity_key
-        from adp.guard_types import data
-        from adp.ticket_types import OriginalTicket
+        from adp.discovery_schema import referenced_decisions
         from discovery_fixtures import discover, issue
-        seed, _ = discover([issue(1), issue(2)], task=1)
         url = 'https://github.com/alpha/product/issues/'
         rows = [issue(1, body='Architecture: ' + url + '2'),
             issue(2, body=url + '1#issuecomment-77 ' + url + '2#issuecomment-99 ' + url + '2#issuecomment-98')]
@@ -411,31 +440,21 @@ class FirstRunArchiveTests(unittest.TestCase):
                 dict(id=i, body='See #3' if number == 2 else 'Local decision', user=dict(id=9), updated_at='then')
                 for i in identifiers])
         current, _ = discover(rows, task=1, changed=reads)
-        selected, other = current.issues
+        selected, _ = current.issues
         self.assertTrue(complete_snapshot(current, (selected.identity,)))
         self.assertEqual(len(selected.comments), 4)
         self.assertEqual(len(selected.relations), 3)
-        original = OriginalTicket(current.repository, selected, current.observed_at)
-        projected = preparation._minimum_snapshot(original, dict(snapshot=data(seed), contract_policy={}), None)
-        self.assertCountEqual(projected.issues[0].relations, selected.relations)
-        from adp.discovery_schema import referenced_decisions
-        self.assertEqual(referenced_decisions(projected.issues[0]), referenced_decisions(selected))
-        self.assertEqual({c.source for c in projected.issues[0].comments if c.source != '?'},
-            {c.source for c in selected.comments if c.source != url + '1#issuecomment-77'})
-        self.assertEqual([c.id for c in projected.issues[0].comments if c.source == '?'], ['77'])
-        # Other inventory can disappear. All selected decision and native
-        # dependency routes in this fixture have fixed names and sources.
-        expected = {c.name: c.source for c in current.coverage if identity_key(other.identity) not in c.name}
-        self.assertEqual({c.name: c.source for c in projected.coverage}, expected)
-        self.assertLessEqual(len(encode(data(projected))), len(encode(data(replace(current, issues=(selected,))))))
+        self.assertCountEqual([row[0] for row in referenced_decisions(selected)],
+            [url + '2', url + '1#issuecomment-77', url + '2#issuecomment-98', url + '2#issuecomment-99'])
+        self.assertEqual(sum(r.kind == 'BLOCKED_BY' for r in selected.relations), 1)
+        self.assertCountEqual([r.source for r in selected.relations if r.kind == 'RELATED'],
+                              [url + '2#issuecomment-98:4', url + '2#issuecomment-99:4'])
 
-    def check_local_decisions(self):
+    def test_local_decision_aliases(self):
         """Identical prose cannot reduce three governing URLs to one Text."""
         from adp.discovery import complete_snapshot
-        from adp.discovery_github import Response, minimum_decision_texts
+        from adp.discovery_github import Response
         from adp.discovery_schema import referenced_decisions
-        from adp.guard_types import data
-        from adp.ticket_types import OriginalTicket
         from discovery_fixtures import discover, issue
 
         def observe(number, ids):
@@ -454,17 +473,6 @@ class FirstRunArchiveTests(unittest.TestCase):
                 self.assertTrue(complete_snapshot(material, (selected.identity,)))
                 self.assertEqual([r[0] for r in referenced_decisions(selected)], sorted(refs))
                 self.assertEqual(len(selected.comments), count)
-                # With no extra native links the final direct URL survives.
-                texts = tuple(minimum_decision_texts(selected, referenced_decisions(selected), terminal=max(refs)))
-                self.assertCountEqual([c.source for c in texts], [c.source for c in selected.comments])
-                self.assertEqual(referenced_decisions(replace(selected, comments=texts)), referenced_decisions(selected))
-
-        def width(snapshot):
-            return len(encode((data(snapshot), data(snapshot.issues[0])), tickets.MAX_ARTIFACT))
-
-        # Either the final direct comment survives and its link is read,
-        # or a further native read displaced it. Even paired aliases need
-        # room for the last native source.
         local = url + '2#issuecomment-'
         for chain in (False, True):
             with self.subTest(chain=chain):
@@ -475,30 +483,21 @@ class FirstRunArchiveTests(unittest.TestCase):
                     body = local + '77'
                     rows[0]['body'] = local + '78'
                 else:
-                    # Enough inferred edges to make the paired alias
-                    # cheaper than retaining the canonical direct source.
+                    # Both direct native sources contribute inferred edges.
                     for row in rows:
                         row['body'] = 'See #3 #4 #5 #6'
                 material, _ = discover([issue(2, body=body)], task=2, changed=reads)
                 selected, = material.issues
                 self.assertTrue(complete_snapshot(material, (selected.identity,)))
                 self.assertEqual(len(referenced_decisions(selected)), 2)
-                original = OriginalTicket(material.repository, selected, material.observed_at)
-                projected = preparation._minimum_snapshot(original, dict(snapshot=data(material), contract_policy={}), None)
-                # Two receipts per native read. The paired representation
-                # needs a third read to displace the final direct source.
-                self.assertEqual(sum(':decision-comment:' in c.name for c in projected.coverage), 4 if chain else 6)
-                comments = projected.issues[0].comments
-                self.assertTrue(any(c.source.startswith('https://github.com/') for c in comments))
-                if not chain:
-                    paired, = comments
-                    self.assertTrue(paired.source.endswith(('#issuecomment-77', '#issuecomment-78')))
-                self.assertLessEqual(width(projected), width(material))
+                self.assertEqual(sum(':decision-comment:' in c.name for c in material.coverage), 4)
+                self.assertCountEqual([c.source for c in selected.comments], [local + '77', local + '78'])
 
         f = self.enroll(10, local_comments=True)
-        original, bundle, selection, view, packet, exact = self.healthy_pair()
+        self.finish_run(self.preview(), 14)
+        view = json.loads(next(self.archive.glob('preparation-*.json')).read_bytes())
         self.assertLess(len(f.requests[0].prompt.encode()), 32768)
-        selected = original.issue
+        selected = self.reopen().contract_issue()
         refs = [selected.url + '#issuecomment-' + str(i) for i in (77, 78, 79)]
         self.assertEqual([r[0] for r in referenced_decisions(selected)], refs)
         current = view['track']['candidates'][0]['issue']
@@ -524,181 +523,62 @@ class FirstRunArchiveTests(unittest.TestCase):
             self.assertEqual(referenced_decisions(other), referenced_decisions(selected))
             self.assertEqual(len(other.comments), 3 if document else 2)
             self.assertEqual(len(other.relations), 0 if document else 5)
-            projected = preparation._minimum_snapshot(replace(original, issue=other), bundle, selection)
-            self.assertEqual(projected, preparation._minimum_snapshot(original, bundle, selection))
-            self.assertLessEqual(width(projected), width(replace(material, repository=original.repository)))
+            self.assertEqual(len(referenced_decisions(other)), 3)
 
-        # Reconstruct the one-Text R1 mistake from the actual pair with F3
-        # already fixed. Leave room for just one extra minimal Text, even
-        # though the snapshot and candidate must both pay for the evidence.
-        first = dict(current['comments'][0], id='?', updated_at='?')
-        current['comments'] = [first]
-        current['relations'] = [r for r in current['relations'] if r not in edges or r['source'] == refs[0] + ':4']
-        free = len(encode(view, tickets.MAX_ARTIFACT)) + packet + len(encode(dict(first, source='?')))
-        estimate, _ = preparation.minimum_outputs(original, bundle, selection,
-            expires_at=f.personal.plan['window']['expires_at'])
-        minimum = len(encode(estimate, tickets.MAX_ARTIFACT)) + packet
-        self.assertLess(free, minimum)
-        self.assertLess(minimum, exact)
-        projected, = estimate['track']['snapshots'][0]['issues']
-        self.assertEqual(projected, estimate['track']['candidates'][0]['issue'])
-        self.assertGreaterEqual(len(projected['comments']), 2)
-        self.doCleanups()
-
-        self.enroll(10, family='codex', local_comments=True)
-        token = self.preview()
-        leave = self.byte_room(free)
-        evidence = leave(free)
-        self.refuse_bytes(evidence)
-        self.refuse_bytes(evidence, token=token)
-        self.doCleanups()
-
-    def healthy_pair(self):
-        """Derive costs from the actual writer, independently of admission."""
-        from adp.discovery_schema import key as identity_key, typed
-        from adp.ticket_types import OriginalTicket
-        track = self.reopen().track
-        bundle = preparation.semantic_bundle(track)
-        selected, = (typed(OriginalTicket, o) for o in bundle['originals'])
-        self.assertEqual(track.archive.reference(selected), bundle['scope']['original_reference'])
-        self.assertEqual(selected.observed_at, self.f.now)
-        result = self.apply(self.preview())
-        self.completed(result, (self.reopen().original_approval(), None, None), records=14)
-        prep, packet = (next(self.archive.glob(name + '-*.json')).read_bytes() for name in ('preparation', 'packet'))
-        view = json.loads(prep)
-        candidate, = view['track']['candidates']
-        snap, = view['track']['snapshots']
+    def test_transitive_documents_across_former_byte_limit(self):
+        """Use actual native Issue and comment evidence, including a second hop."""
         from adp.discovery import complete_snapshot
+        from adp.discovery_github import Response
+        from adp.discovery_schema import typed, work_contract
         from adp.discovery_types import Snapshot
-        self.assertTrue(complete_snapshot(typed(Snapshot, snap), (selected.issue.identity,)))
-        issue, = snap['issues']
-        self.assertEqual(issue, candidate['issue'])
-        # Keep the actual nested receipts, complete selected coverage and
-        # packet. Remove incidental inventory and minimize mutable metadata.
-        prefix = 'issue:' + identity_key(selected.issue.identity) + ':'
-        snap['coverage'] = [c for c in snap['coverage']
-            if not c['name'].startswith('issue:') or c['name'].startswith(prefix)]
-        snap['observed_at'] = 0
-        issue.update(labels=[], authors=['github-user:?'], updated_at='?', state_reason='?')
-        candidate['issue'] = issue
-        expiry = self.f.personal.plan['window']['expires_at']
-        for review in (view['review'], candidate['reviews'][0]):
-            self.assertEqual(review['expires_at'], expiry)
-            review['observed_at'] = 0
-        return selected, bundle, track.selection, view, len(packet), len(prep) + len(packet)
+        from discovery_fixtures import issue
+        native = current.CurrentNextCLITests.window
+        for deep, free in ((False, 14025), (True, 14297)):
+            with self.subTest(deep=deep):
+                def window(f, seconds):
+                    url = 'https://github.com/' + f.name + '/issues/4#issuecomment-'
+                    f.future['body'] = 'Architecture: https://github.com/alpha/product/issues/5'
+                    f.transport.api.responses['/repos/alpha/product/issues/5'] = Response(200,
+                        issue(5, name='alpha/product', body=url + '77'))
+                    f.transport.api.responses[f.prefix + '/issues/4/comments?per_page=100&page=1'] = Response(200, [
+                        dict(id=77, body=url + '78' if deep else 'Text', user=dict(id=9), updated_at='t'),
+                        dict(id=78, body='OK', user=dict(id=10), updated_at='t')])
+                    return native(f, seconds)
 
-    def byte_room(self, free):
-        """Leave exactly the requested headroom using authentic predecessor copies."""
-        from test_ticket_capacity import byte_record, fill_bytes, size
-        track = self.reopen().track
-        issue = next(o.issue for o in track.originals.values() if o.issue.number == 1)
-        seed = track.seed()
-        extra, amount = fill_bytes(track.archive, seed, issue, tickets.MAX_ARCHIVE - size(self.archive) - free)
-        self.assertLess(len(list(self.archive.glob('*.json'))), 62)
+                with patch.object(current.CurrentNextCLITests, 'window', window):
+                    f = self.enroll(10, family='codex' if deep else 'personal',
+                                    recoverable=deep, seconds=60 if deep else 1800)
+                token = self.preview()
+                c = self.reopen()
+                original = c.contract_issue()
+                origin = next(o for o in c.track.originals.values() if o.issue.number == 1)
+                limit = 16 * 1024 * 1024
+                fill_bytes(c.track.archive, c.track.seed(), origin.issue, limit - size(self.archive) - free)
+                self.assertEqual(size(self.archive), limit - free)
+                self.assertEqual(self.preview(), token)
+                self.finish_run(token, 34)
+                self.assertGreater(size(self.archive), limit)
+                view = json.loads(next(self.archive.glob('preparation-*.json')).read_bytes())
+                candidate, = view['track']['candidates']
+                raw, = view['track']['snapshots']
+                self.assertEqual(raw['issues'], [candidate['issue']])
+                observed = typed(Snapshot, raw)
+                self.assertTrue(complete_snapshot(observed, (original.identity,)))
+                selected, = observed.issues
+                self.assertEqual(work_contract(selected), work_contract(original))
+                self.assertEqual(len(work_contract(selected)['decisions']), 3 if deep else 2)
+                self.assertEqual([c.id for c in selected.comments[1:]], ['77', '78'] if deep else ['77'])
+                self.assertEqual([c.author for c in selected.comments[1:]],
+                    ['github-user:9', 'github-user:10'] if deep else ['github-user:9'])
+                expires = self.reopen().personal.plan['window']['expires_at']
+                self.assertEqual(expires, f.now + (60 if deep else 1800))
+                for review in (view['review'], candidate['reviews'][0]):
+                    self.assertEqual(review['expires_at'], expires)
+                    self.assertEqual(review['observed_at'], observed.observed_at)
+                self.doCleanups()
 
-        def leave(remaining):
-            nonlocal extra
-            if remaining != tickets.MAX_ARCHIVE - size(self.archive):
-                extra.rename(self.f.base / extra.name)
-                extra = byte_record(track.archive, seed, issue, 1, amount + free - remaining)
-            self.assertEqual(size(self.archive), 16 * 1024 * 1024 - remaining)
-            return snapshot(self.archive)
-
-        return leave
-
-    def refuse_bytes(self, evidence, *, token=None):
-        """No proposed approval, request, ordinal, active Guard or pair on a known shortage."""
-        reason = 'TICKET_BYTE_CAPACITY_EXHAUSTED'
-        if token is None:
-            before = self.f.personal.memory().inspect()
-            self.blocked(self.command('preview', '--for-operation', 'run'), reason, stage='ENROLLED')
-            self.assertEqual(self.f.personal.memory().inspect(), before)
-        else:
-            self.blocked(self.apply(token), reason, stage='SCOPE')
-        self.unstarted(evidence, approved=token is not None)
-
-    def test_byte_shortage_with_file_headroom(self):
-        """Both expiries are mandatory. Only a genuine late loss may spend the Reviewer."""
-        from test_ticket_capacity import size
-        self.check_decision_sizes()
-        self.check_local_decisions()
-        self.enroll(10)
-        selected, bundle, selection, view, packet, exact = self.healthy_pair()
-        scope = bundle['scope']
-        fragment = len(encode({'original_reference': scope['original_reference'], 'scope': scope}))
-        fragment += len(encode({k: scope[k] for k in ('original_reference', 'goal', 'clauses',
-            'allowed_paths', 'checks', 'dependencies')}))
-        expiry = self.f.personal.plan['window']['expires_at']
-        fixed = len(encode(view, tickets.MAX_ARTIFACT)) + packet
-        estimate, proposed = preparation.minimum_outputs(selected, bundle, selection, expires_at=expiry)
-        self.assertEqual((len(encode(estimate, tickets.MAX_ARTIFACT)), len(encode(proposed))), (fixed - packet, packet))
-        # A future observation can move, but the one-hour freshness
-        # rule bounds its width in the snapshot and both review records.
-        epoch = 1_700_002_800
-        later, _ = preparation.minimum_outputs(selected, bundle, selection, expires_at=epoch)
-        self.assertEqual([later['review']['observed_at'], later['track']['snapshots'][0]['observed_at'],
-            later['track']['candidates'][0]['reviews'][0]['observed_at']], [epoch - 3600] * 3)
-        for review in (view['review'], view['track']['candidates'][0]['reviews'][0]):
-            review['expires_at'] = 0  # Reconstruct the defective R1 projection only.
-        old = len(encode(view, tickets.MAX_ARTIFACT)) + packet
-        self.assertLess(fragment, old)
-        self.assertLess(old + 1, fixed)
-        self.assertLess(fixed, exact)
-        self.doCleanups()
-
-        f = self.enroll(10)
-        token = self.preview()
-        leave = self.byte_room(1)
-        for free in (1, fragment, old + 1, fixed - 1, old):
-            with self.subTest(free=free):
-                evidence = leave(free)
-                self.refuse_bytes(evidence)
-        self.refuse_bytes(evidence, token=token)
-        # Recheck the fragment regression on the same owned, unstarted child.
-        leave(exact)
-        token = self.preview()
-        self.refuse_bytes(leave(fragment), token=token)
-
-        # The real pair fits when dispatch begins. Lose exactly one byte
-        # during review, then restore capacity for the cold retained judgment.
-        leave(exact)
-        token = self.preview()
-        dispatch = f.runtime.dispatch.side_effect
-        losses = []
-
-        def lose(request):
-            self.assertEqual(size(self.archive), tickets.MAX_ARCHIVE - exact)
-            losses.append(leave(exact - 1))
-            return dispatch(request)
-
-        with patch.object(f.runtime, 'dispatch', side_effect=lose):
-            self.blocked(self.apply(token), 'TICKET_BYTE_CAPACITY_EXHAUSTED', stage='FEATURE')
-        settlement = self.accounted()
-        self.assertEqual(losses, [snapshot(self.archive)])
-        leave(exact)
-        self.completed(self.resume(), settlement, records=34)
-        self.assertEqual(size(self.archive), tickets.MAX_ARCHIVE)
-        self.doCleanups()
-
-        # A prospective 60-second grant can have a two-digit expiry.
-        # Apply knows the actual four-digit value even before allocating.
-        self.enroll(10, recoverable=True, family='codex', seconds=60)
-        token = self.preview()
-        leave = self.byte_room(old + 1)
-        evidence = leave(old + 1)
-        self.refuse_bytes(evidence)
-        self.refuse_bytes(evidence, token=token)
-        evidence = leave(fixed - 1)
-        self.assertEqual(self.preview(), token)
-        self.refuse_bytes(evidence, token=token)
-        self.assertEqual(self.reopen().personal.grant['expires_at'], self.f.now + 60)
-        leave(exact)
-        response = self.apply(token)
-        self.completed(response, (self.reopen().original_approval(), None, None), records=34)
-        self.assertEqual(size(self.archive), tickets.MAX_ARCHIVE)
-
-    def test_settled_nonlaunch_needs_capacity_for_a_successor(self):
-        """Expiry after allocation spends one ordinal. A later shortage cannot spend another."""
+    def test_settled_nonlaunch_keeps_linked_successor_across_growth(self):
+        """Only an eligible linked successor may use ordinal two after expiry."""
         f = self.enroll(60, recoverable=True)
         token = self.preview()
         save = PersonalWorkers.save
@@ -714,13 +594,25 @@ class FirstRunArchiveTests(unittest.TestCase):
         failed, = c.workers.records()
         self.assertEqual((failed['phase'], c.workers.settled_attempt(failed)['dispatch']), ('SETTLED', 'NOT_DISPATCHED'))
         self.assertEqual(self.preview(), token)
-        fill_archive(f.c.track, 63)
+        fill_archive(f.c.track, 72)
         full = snapshot(self.archive)
-        self.blocked(self.command('preview', '--for-operation', 'run'))
-        self.blocked(self.apply(token))
+        with (self.archive / 'lock').open('rb') as busy:
+            fcntl.flock(busy, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.blocked(self.command('preview', '--for-operation', 'run'), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+            self.blocked(self.apply(token), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
         c = self.reopen()
         self.assertEqual(c.workers.records(), [failed])
         self.assertEqual(c.workers.role_usage()['scope_reviewers'], 0)
         self.assertEqual(c.memory.inspect()['state']['assignment_sequence'], 1)
         self.assertEqual(snapshot(self.archive), full)
         f.runtime.dispatch.assert_not_called()
+        result, code = self.apply(token)
+        self.assertEqual((code, result['status']), (0, 'LOCAL_DRAFT_CODE_REVIEWED'), result)
+        c = self.reopen()
+        scope = c.original_approval()
+        self.assertEqual(scope['attempt']['predecessor'], failed['request']['id'])
+        self.assertEqual(scope['context'], failed['context'])
+        _, _, guard = c.guard._snapshot(c.task_id, scope['requirement'])
+        self.assertEqual(guard['last']['settlement']['lineage']['ordinal'], 2)
+        self.assertEqual(c.workers.role_usage()['scope_reviewers'], 1)
+        self.assertEqual(len(f.requests), 4)

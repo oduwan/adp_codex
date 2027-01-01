@@ -8,12 +8,8 @@ from pathlib import Path
 
 from .config import Config
 from .discovery import DependencyPlanner, inference_resolved, review_subject
-from .discovery_github import (API, SKIPPED_DISCUSSION, body_relations, decision_route, inferred,
-    minimum_decision_texts, native_decisions, with_native_url)
-from .discovery_schema import contract_digest, digest, key as identity_key, typed, validate_snapshot, work_contract
-from .discovery_types import (Candidate, Coverage, Identity, ReadinessReview, Relation, Snapshot,
-    Status, Target, Text, Track)
-from .errors import ADPError
+from .discovery_schema import contract_digest, digest, typed, validate_snapshot
+from .discovery_types import Candidate, Identity, ReadinessReview, Snapshot, Status, Track
 from .guard_types import Attestation, data
 from .personal_enrollment import governance
 from .personal_runner import LocalPolicyAdapter, PersonalCoordinator
@@ -23,7 +19,7 @@ from .policy import PolicyProvider
 from .policy_adapters import MockRepositoryAdapter, UNKNOWN_REMOTE_REFS
 from .policy_types import RepositorySnapshot, SourceClaim
 from .schema import fields, key, require
-from .ticket_preparation import (MAX_REVIEW_SECONDS, PREPARATION, TicketArchive, TicketPreparer, original_scope_subject, preparation_fields,
+from .ticket_preparation import (TicketPreparer, original_scope_subject,
     preparation_reference, preparation_subject, preparation_value, prepared_packet)
 from .ticket_types import Clause, OriginalScope, OriginalTicket, Part, PreparationReview, Proposal
 
@@ -195,109 +191,6 @@ def _readiness(identity, scope, references, bundle, observed_at, expires_at):
         governing_assignees=bundle["contract_policy"]["governing_assignees"])
 
 
-def _minimum_coverage(issue, base, decisions, bundle):
-    """Fixed Personal discovery routes. Only the selected contract determines decision reads."""
-    prefix = "issue:" + identity_key(issue.identity) + ":"
-    routes = {"repository", "repository-refresh", "context-stable", "issues", "issues-refresh", "issues-stable",
-        "inventory-stable", "pulls", "pulls-refresh", "pulls-stable"}
-    routes.update(prefix + name for name in ("timeline", "blocked_by", "sub_issues", "current", "stable",
-        "metadata:labels", "metadata:milestone", "metadata:assignees"))
-    # A complete read needs at least one digit for pages and a null
-    # retry. Shorter failure statuses on these routes carry diagnostics.
-    width = "?" * len(issue.revision)
-    complete = "?" * len("COMPLETE")
-    for row in bundle["snapshot"]["coverage"]:
-        if row["name"] in routes:
-            yield Coverage(row["name"], complete, row["source"], width, 0)
-    local_comments = False
-    for reference in decisions:
-        _, _, comment, route = decision_route(reference)
-        source = API + route
-        if comment is None:
-            label = prefix + "decision-issue:" + digest(reference)
-            yield Coverage(label, complete, source, width, 1)
-        else:
-            label = prefix + "decision-comment:" + digest(reference)
-            source += "/comments"
-            if route.lower() == base.lower():
-                local_comments = True
-            else:
-                yield Coverage(prefix + "decision:" + comment, complete, source, width, 1)
-            source += "#issuecomment-" + comment
-        for suffix in (":contract", ":identity"):
-            yield Coverage(label + suffix, complete, source, width, 1)
-    if local_comments:
-        yield Coverage(prefix + "comments", complete, API + base + "/comments", width, 1)
-    else:
-        yield Coverage(prefix + "comments", "NOTRUN", API + base + "/comments", width, 0, SKIPPED_DISCUSSION)
-
-
-def _extra_read(issue):
-    """Two minimum comment receipts. Even the shortest document has three rows."""
-    width = "?" * len(issue.revision)
-    name = "issue:" + identity_key(issue.identity) + ":decision-comment:" + width
-    source = API + "/repos/?/?/issues/?/comments#issuecomment-?"
-    return tuple(Coverage(name + suffix, "?" * len("COMPLETE"), source, width, 1)
-        for suffix in (":contract", ":identity"))
-
-
-def _minimum_snapshot(original, bundle, selection):
-    """Only material that must survive a successful fresh selected-task read."""
-    issue = original.issue
-    contract = work_contract(issue, **bundle["contract_policy"])
-    labels = set(contract["labels"]) | set(selection.labels if selection else ())
-    base = f"/repos/{original.repository.name}/issues/{issue.number}"
-    decisions = contract["decisions"]
-    required, local, terminal, further = native_decisions(issue, decisions)
-    coverage = tuple(_minimum_coverage(issue, base, required, bundle))
-    blockers = tuple(Relation("BLOCKED_BY", Target(*target), "NATIVE", API + base + "/dependencies/blocked_by")
-        for target in contract["prerequisites"])
-    body = body_relations(issue.body, original.repository.name, base, required)
-    fixed = replace(issue, updated_at="?", state_reason="?", authors=("github-user:?",),
-        labels=tuple(sorted(labels)), assignees=tuple(contract["assignees"]),
-        milestone=(selection and selection.milestone) or 1, milestone_observed=True,
-        labels_observed=True, assignees_observed=True)
-
-    def project(comments, edges, records=coverage):
-        related = (edge for c in comments if c.source in required and "#issuecomment-" in c.source
-            for edge in inferred(c.body, original.repository.name, c.source))
-        selected = replace(fixed, comments=comments, relations=(*blockers, *edges, *related))
-        return Snapshot(original.repository, (selected,), (), records, 0)
-
-    comments = tuple(minimum_decision_texts(issue, decisions, terminal=terminal))
-    if not local:
-        return project(comments, body)
-
-    # A displaced comment can introduce an extra native read before
-    # resolution. It can replace the last URL and suppress RELATED edges
-    # by citing the target as an authoritative document.
-    raw = tuple(minimum_decision_texts(issue, decisions))
-    aliases = with_native_url(raw)
-    other = tuple(r for r in body if r.kind != "RELATED")
-    own = tuple(r for r in body if r.kind == "RELATED" and r.target.repository == original.repository.name
-        and r.target.number == issue.number)
-    extra = _extra_read(issue)
-    options = [project(aliases, (*other, *own), coverage + extra)]
-    if own:
-        # Removing the self-links requires a read of this very Issue.
-        documents = tuple(_minimum_coverage(issue, base, (*required, issue.url), bundle))
-        contents = issue.title + "\n\n" + issue.body
-        if terminal and not any(ref == issue.url or text == contents for ref, _, text in decisions):
-            # If it was the only extra read it is still the last native
-            # Text. Otherwise a further observation must be present.
-            document = Text(issue.identity.issue_id, contents, "github-user:?", "?", issue.url)
-            options.append(project((*raw, document), other, documents))
-            documents += extra
-        options.append(project(aliases, other, documents))
-    if not further:
-        try:
-            options.append(project(comments, body))
-        except (ADPError, ValueError):
-            # Oversized inference excludes this representation, not an alias.
-            pass
-    return TicketArchive.smallest(options, lambda s: (data(s), data(s.issues[0])))
-
-
 _SCOPE_REASON = ("Selected scope over admitted task",)
 
 
@@ -307,41 +200,14 @@ def _task_view(snapshot, issue, scope, reviews, status, reasons):
     return Track((snapshot,), (candidate,), (issue.identity,), (), ())
 
 
-def minimum_outputs(original, bundle, selection, *, expires_at):
-    """Wire sizes only. Non-hex markers cannot serve as receipts or decisions."""
-    identity = original.issue.identity
-    scope = typed(OriginalScope, bundle["scope"])
-    width = "?" * len(original.issue.revision)  # 32-byte request IDs and SHA-256 digests in hex
-    receipt = dict(reviewer="worker:" + width, reference="personal-track:" + width, subject=width)
-    proposal = _proposal(scope, original.issue.revision, width, bundle)
-    # The next observation is unknown, but both reviews must be fresh
-    # at this expiry. All three fields use the same observation.
-    earliest = max(0, expires_at - MAX_REVIEW_SECONDS)
-    snapshot = replace(_minimum_snapshot(original, bundle, selection), observed_at=earliest)
-    readiness = _readiness(identity, scope, tuple(s["reference"] for s in bundle["policy_sources"]), bundle, earliest, expires_at)
-    track = _task_view(snapshot, snapshot.issues[0], scope, (readiness,), Status.UNKNOWN, _SCOPE_REASON)
-    view = data(track)
-    selected = view["candidates"][0]
-    selected["status"] = "?" * len(Status.READY)
-    selected["reviews"][0].update(specification="?" * len("KNOWN"), policy="?" * len("KNOWN"), evidence=receipt)
-    review = data(PreparationReview("personal:coordinator", earliest, expires_at))
-    value = preparation_fields(dict(data(scope), evidence=receipt), data(proposal),
-        dict(review, evidence=receipt), [], view, width)
-    source = typed(RepositorySnapshot, bundle["policy_snapshot"])
-    packet = prepared_packet(original, scope, proposal, track.candidates[0], source, width, PREPARATION + width,
-        (scope.clauses, scope.allowed_paths, scope.checks, scope.dependencies))
-    return value, data(packet)
-
-
-def admit_scope(track, bundle, *, expires_at, write=False):
+def admit_scope(track, bundle, *, write=False):
     """Only the selected observation and missing direct originals need freezing."""
     _require_scope_bundle(bundle)
     selected = typed(Identity, bundle["selected"])
     originals = [typed(OriginalTicket, row) for row in bundle["originals"]]
-    original = next(o for o in originals if o.issue.identity == selected)
+    require(sum(o.issue.identity == selected for o in originals) == 1, "Expected one selected original")
     track.archive.admit_scope([o for o in originals if o.issue.identity == selected
-        or o.issue.identity not in track.originals],
-        minimum_outputs(original, bundle, track.selection, expires_at=expires_at), write=write)
+        or o.issue.identity not in track.originals], write=write)
 
 
 def _require_scope_bundle(bundle):

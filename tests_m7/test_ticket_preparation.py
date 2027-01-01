@@ -348,29 +348,29 @@ class TicketPreparationTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(data(first.packet)["original_reference"], self.project.reference)
 
-    def test_atomic_freeze_preflights_both_original_and_baseline_capacity(self):
-        import adp.ticket_preparation as module
+    def test_freeze_checks_both_original_and_baseline_before_delivery(self):
         from adp.schema import encode
+        from adp.storage import atomic
         from adp.ticket_types import OriginalTicket
-        from unittest.mock import patch
-        for bound in ("files", "bytes"):
-            folder = self.root / ("capacity-" + bound)
-            folder.mkdir()
-            p = Project(folder)
-            new = replace(p.original.issue, identity=Identity(p.snapshot.repository.id, "second-issue"),
-                number=2, url=p.snapshot.repository.url + "/issues/2", revision="a" * 64)
-            snapshot = replace(p.snapshot, issues=(new,))
-            value = data(OriginalTicket(snapshot.repository, new, snapshot.observed_at))
-            before = {path.name: path.read_bytes() for path in p.archive.directory.iterdir()}
-            if bound == "files":
-                parameter, maximum = "MAX_ARTIFACTS", 3  # Two originals already; both new copies need two slots.
-            else:
-                parameter = "MAX_ARCHIVE"
-                maximum = sum(len(raw) for name, raw in before.items() if name != "lock") + len(encode(value, module.MAX_ARTIFACT))
-            with self.subTest(bound=bound), patch.object(module, parameter, maximum):
-                with self.assertRaisesRegex(ADPError, "capacity"):
-                    p.archive.freeze(snapshot, new.identity)
-                self.assertEqual({path.name: path.read_bytes() for path in p.archive.directory.iterdir()}, before)
+        p = self.project
+        new = replace(p.original.issue, identity=Identity(p.snapshot.repository.id, "second-issue"),
+            number=2, url=p.snapshot.repository.url + "/issues/2", revision="a" * 64)
+        snapshot = replace(p.snapshot, issues=(new,))
+        value = data(OriginalTicket(snapshot.repository, new, snapshot.observed_at))
+        folder = p.archive.directory
+        baseline = folder / ("baseline-" + key(new.identity) + ".json")
+        content = folder / ("original-" + digest(value) + ".json")
+        atomic(content, b"{}", replace=False)
+        before = {path.name: path.read_bytes() for path in folder.iterdir()}
+        with self.assertRaisesRegex(ADPError, "Immutable ticket evidence differs"):
+            p.archive.freeze(snapshot, new.identity)
+        self.assertEqual({path.name: path.read_bytes() for path in folder.iterdir()}, before)
+        self.assertFalse(baseline.exists())
+        content.write_bytes(encode(value))
+        inode = content.stat().st_ino
+        p.archive.freeze(snapshot, new.identity)
+        self.assertEqual(content.stat().st_ino, inode)
+        self.assertEqual(baseline.read_bytes(), encode(value))
 
     def test_observation_elapsed_time_rechecks_all_final_evidence_lifetimes(self):
         for expiring in ("preparation", "readiness", "policy", "addition"):

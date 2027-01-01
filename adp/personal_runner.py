@@ -1978,7 +1978,7 @@ class PersonalCoordinator:
         row["phase"] = "DEVELOP"
         self.save(row)
 
-    def preview_scope(self, changed=None, *, seconds=None):
+    def preview_scope(self, changed=None):
         """Check known material without obtaining a new discovery sample."""
         if self.track is None or self.episode:
             return
@@ -1994,12 +1994,7 @@ class PersonalCoordinator:
             bundle = tail["context"]["track_preparation"]
         else:
             return
-        # A prospective grant has nonnegative issuance. Its approved duration
-        # bounds both expiries even when the previous window was different.
-        window = self.personal.plan["window"]
-        if seconds is None and self.renewable_operation():
-            seconds = window["expires_at"] - window["issued_at"]
-        admit_scope(self.track, bundle, expires_at=window["expires_at"] if seconds is None else seconds)
+        admit_scope(self.track, bundle)
 
     def scope_context(self):
         """Reconstruct the original logical SCOPE even after the observation clock advances."""

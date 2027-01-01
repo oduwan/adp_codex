@@ -453,13 +453,15 @@ class CurrentNextCLITests(TrackFixture):
             refused()
             lock.rmdir()
             (self.base / 'saved-lock').rename(lock)
-            # A new identity needs two records even though each fits separately.
+            # A disputed second destination must block even without a baseline.
             from test_ticket_capacity import fill_archive
-            extra = fill_archive(self.c.track, 63)
+            fill_archive(self.c.track, 68)
             copy = baseline.parent / ('original-' + digest(witness) + '.json')
             self.assertFalse(baseline.exists() or copy.exists())
+            track.immutable(copy, {'disputed': True})
             refused()
-            extra.rename(self.base / 'extra-observation')
+            self.assertFalse(baseline.exists())
+            copy.rename(self.base / 'disputed-copy')
             wrong = {**witness, 'observed_at': seed.observed_at + 1}
             track.immutable(baseline, wrong)
             refused()

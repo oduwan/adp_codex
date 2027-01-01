@@ -481,15 +481,27 @@ class ChildAdmissionTests(unittest.TestCase):
         receipt = json.loads(next((self.owner.track.root / 'accepted').glob('*.json')).read_bytes())
         self.assertEqual((completion['identity'], completion['source'], completion['merge']),
             (receipt['identity'], receipt['source'], receipt['merge']))
-        atomic(admission, encode({**row, 'completions': []}))
-        self.refuse(None, 'TRACK_ADMISSION_CHANGED')
-        atomic(admission, original)
-        token = self.cli.preview()
+        # Losing either binding must stop consent and use of an earlier
+        # healthy preview, independently of unrelated ticket history.
+        from test_ticket_capacity import fill_archive
+        for large in (False, True):
+            if large:
+                fill_archive(t.f.c.track, 75)
+            self.missing_link()
+            atomic(admission, encode({**row, 'completions': []}))
+            self.refuse(None, 'TRACK_ADMISSION_CHANGED')
+            atomic(admission, original)
+            token = self.cli.preview()
+            self.missing_link(token)
+            atomic(admission, encode({**row, 'completions': []}))
+            self.refuse(token, 'TRACK_ADMISSION_CHANGED')
+            atomic(admission, original)
+            self.assertEqual(self.cli.preview(), token)
         for removed in (('readiness_review_version',), ('readiness_review_version', 'readiness_reviews')):
             atomic(admission, encode({k: v for k, v in row.items() if k not in removed}))
             self.refuse(token, 'TRACK_ADMISSION_CHANGED')
             atomic(admission, original)
-        for dispute in ({'completions': []}, {'completions': [{**completion, 'source': '0' * 40}]},
+        for dispute in ({'completions': [{**completion, 'source': '0' * 40}]},
                         {'policy_sources': []}, {'readiness_review_version': True}):
             changed = encode({**row, **dispute})
             self.assertNotEqual(changed, original)

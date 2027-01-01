@@ -109,11 +109,14 @@ the scope interpretation, full proposed changes, specific operator approvals,
 independent preparation review and current track observations; a hash alone is
 not used as a replacement for this evidence.
 
-Artifacts are at most 1 MiB each; an archive holds at most 64 artifact files
-(plus its lock) and 16 MiB. Freeze preflights both original copies together before
-writing either; repeat calls account only for missing files.
-Capacity or unsafe paths/links cause refusal, never truncation or deletion of the
-authority baseline. Protect and retain the private archive across handoff when its
+Each artifact is limited to 1 MiB. There is no aggregate file or byte
+quota. The exclusive writer validates the actual destinations for the
+baseline and original together, and for the preparation and packet together.
+It reuses exact copies and refuses conflicting bytes or unsafe paths
+before writing any missing member. A later storage failure can leave a
+partial pair. Preserve the first witness, reconcile storage and recover
+the exact missing evidence. The archive performs no automatic cleanup.
+Protect and retain the private archive across handoff when its
 references are needed. No raw ticket body, credential or diagnostic evidence is
 written to product Git or canonical portable memory by this service.
 
