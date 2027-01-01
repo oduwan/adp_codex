@@ -232,18 +232,29 @@ class WorkerContextTrackTests(TrackFixture):
         material=visible['track_preparation']['native_prerequisites']
         self.assertEqual([x['number'] for x in material['issues']],[1])
         self.assertEqual([typed(Identity,x['identity']) for x in material['completion_observations']],[by_number[1]])
+        self.assertEqual(worker['request']['prompt'], self.requests[-1].prompt)
+        self.assertEqual(json.loads(self.requests[-1].prompt.split('\n', 1)[1]), visible)
+        self.assertEqual(material['issues'], [completed['original']['issue']])
+        self.assertEqual(material['completion_observations'], self.track.admission()['completions'])
+        self.assertEqual(material['completion_observations'][0]['source'], completed['source'])
         self.assertEqual(len(self.requests),6)
         self.assertEqual(worker['phase'],'ACCOUNTED')
 
     def test_actual_five_role_inputs_preserve_review_binding_and_current_ci(self):
+        """Only the independent selection reaches Scope. All five real requests must keep their exact prompt."""
         captured=[];execute=PersonalWorkers.execute
         def observe(workers,purpose,full,workspace,**kwargs):
             rendered=prompt(purpose,full);visible=json.loads(rendered.split('\n',1)[1])
             self.assertEqual(visible['original'],json.loads(json.dumps(work_contract(typed(Issue, full['original']), **full['contract_policy']))));self.assertEqual(visible['governance'],full['governance'])
             if purpose=='original':
-                self.assertEqual(len(full['track_preparation']['originals']),3)
+                bundle = full['track_preparation']
+                self.assertEqual(bundle['selected'], selected['identity'])
+                self.assertEqual(full['original'], selected)
+                self.assertEqual([o['issue'] for o in bundle['originals']], [selected])
+                self.assertEqual(bundle['scope']['dependencies'], [])
                 self.assertNotIn('snapshot',visible['track_preparation'])
                 self.assertEqual(visible['track_preparation']['native_prerequisites']['issues'],[])
+                self.assertEqual(visible['track_preparation']['native_prerequisites']['completion_observations'], [])
             if purpose in ('candidate','code'):self.assertEqual(visible['diff'],full['diff'])
             if purpose=='product':
                 self.assertNotIn('diff',visible)
@@ -251,10 +262,15 @@ class WorkerContextTrackTests(TrackFixture):
             if purpose=='product':self.assertEqual(visible['actual_post_pr_evidence'],full['actual_post_pr_evidence'])
             result=execute(workers,purpose,full,workspace,**kwargs)
             self.assertEqual(result['request']['prompt'],rendered)
+            self.assertEqual(self.requests[-1].prompt, rendered)
             captured.append((purpose,len(rendered.encode())))
             return result
         with patch.object(PersonalWorkers,'execute',observe):
-            self.enroll_track();self.local_and_publish();self.create_pr()
+            self.enroll_track()
+            selected = self.personal.intent['original']
+            self.assertEqual(selected['number'], 1)
+            self.assertEqual({o.issue.number for o in self.track.originals.values()}, {1, 2, 3})
+            self.local_and_publish();self.create_pr()
             self.assertEqual(self.execute_product('CI',accept_native=True)['status'],'PASS')
             self.assertEqual(self.execute_product('REVIEW')['status'],'PRODUCT_REVIEWED')
         self.assertEqual([x[0] for x in captured],['original','develop','candidate','code','product'])
