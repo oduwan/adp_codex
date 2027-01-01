@@ -181,6 +181,13 @@ class SelectedAdmissionTests(AdmissionFixture):
 
 class HistoricalPromptTests(unittest.TestCase):
     def test_frozen_original_renderers_match_accepted_baseline(self):
+        # The same 8809eccc renderer with the current marked, direct Scope
+        # fixture. Pin the actual bytes before comparing the older projection.
+        marked = {
+            'original:5': '187efa4e7abd7ba96ba1fbd735d90bd201611d4235a0fc1aaad2d16a7d361b0b',
+            'original:6': 'df7492702e828a8dacd479495cbd44248fa11915ff51b542c328fe661f9dda92',
+            'original:8': 'e5493d8397e493142876e5d5003fc9ec100a95d91b2343e682875c9f828d4a5d',
+        }
         # SHA256 of synthetic test_worker_context.context prompts at 8809eccc.
         expected = {
             'original:5': '22ec56daa01ccc4fa0304e26eb10975964226cb7fe820751cc462aca25ba209e',
@@ -210,4 +217,26 @@ class HistoricalPromptTests(unittest.TestCase):
             if role == 'product' and int(version) in (6, 7, 9):
                 material['acceptance_policy'] = {'github_ci': 'NOT_REQUIRED'}
             with self.subTest(key=key):
-                self.assertEqual(hashlib.sha256(prompt(role, material).encode()).hexdigest(), sha)
+                rendered = prompt(role, material)
+                if role == 'original':
+                    self.assertEqual(hashlib.sha256(rendered.encode()).hexdigest(), marked[key])
+                    retired = deepcopy(material)
+                    bundle = retired['track_preparation']
+                    for field in ('schema_version', 'readiness_reviews', 'readiness_review_version'):
+                        del bundle[field]
+                    bundle['originals'] = [{'issue': i} for i in bundle['snapshot']['issues']]
+                    if version != '8':
+                        del bundle['contract_policy']
+                    with self.assertRaisesRegex(ADPError, 'Unsupported Track preparation format'):
+                        prompt(role, retired)
+
+                    # Preserve the frozen byte checks for every other field
+                    # without allowing the retired bundle back into Scope.
+                    instruction, payload = rendered.split('\n', 1)
+                    visible = json.loads(payload)
+                    scope = visible['track_preparation']
+                    self.assertEqual(scope.pop('readiness_reviews'), [])
+                    if version != '8':
+                        scope['contract_policy'] = {}
+                    rendered = instruction + '\n' + json.dumps(visible, sort_keys=True)
+                self.assertEqual(hashlib.sha256(rendered.encode()).hexdigest(), sha)
