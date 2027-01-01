@@ -392,7 +392,8 @@ After resolving the storage problem, resume through the original
 task under current authority. With no pointer, recovery searches the
 archive for the exact Reviewer request. Ambiguous or invalid evidence
 requires reconciliation. The coordinator authenticates the reviewed
-material, reuses exact bytes, completes a missing packet and only then
+material and rechecks current authority after the search. It reuses
+exact bytes, completes a missing packet and only then
 records `prepared-track.json`. Both readback and recovery require the
 canonical preparation with integer version 1 and an empty additions
 list. Never choose by date, discard evidence or repeat the judgment.

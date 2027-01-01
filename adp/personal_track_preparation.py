@@ -601,6 +601,9 @@ def prepare(track, *, new_scope=False):
     if interrupted is not None:
         reference, archived = interrupted
         packet, _ = _reviewed_packet(track, worker, originals, reference, archived)
+        # A complete request search can outlive the current grant. The
+        # retained approval authenticates the packet, never fresh authority.
+        c.live()
         packet_reference = track.archive.save_prepared(archived, packet)
     else:
         packet, packet_reference = _prepare_current(track, worker, originals, current, policy, inspection)

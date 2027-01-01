@@ -458,6 +458,10 @@ class CurrentNextCLITests(TrackFixture):
             fill_archive(self.c.track, 68)
             copy = baseline.parent / ('original-' + digest(witness) + '.json')
             self.assertFalse(baseline.exists() or copy.exists())
+            from adp.storage import temporary_slot
+            temporary_slot(copy).mkdir()
+            refused()
+            temporary_slot(copy).rmdir()
             track.immutable(copy, {'disputed': True})
             refused()
             self.assertFalse(baseline.exists())

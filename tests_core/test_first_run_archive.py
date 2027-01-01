@@ -329,6 +329,21 @@ class FirstRunArchiveTests(unittest.TestCase):
                     finally:
                         path.rename(f.base / path.name)
             held.rename(first)
+        else:
+            search = tickets.TicketArchive.preparation_for
+            found = []
+
+            def expire(archive, reviewer):
+                match = search(archive, reviewer)
+                self.assertIsNotNone(match)
+                found.append(reviewer)
+                f.now = self.reopen().execution_window()['expires_at']
+                return match
+
+            with patch.object(tickets.TicketArchive, 'preparation_for', expire):
+                self.blocked(self.resume(), 'CONSENT_EXPIRED')
+            self.assertEqual(found, ['worker:' + settlement[0]['request']['id']])
+            self.assertEqual(self.accounted(), settlement)
         self.completed(self.resume(), settlement, records=145 if packet else 146)
         self.assertEqual({p: (p.read_bytes(), p.stat().st_ino) for p in saved}, saved)
         if packet:
@@ -410,16 +425,19 @@ class FirstRunArchiveTests(unittest.TestCase):
         self.assertEqual(self.command('advance-preview', *terms)[0]['approval'], proposal['approval'])
         self.unstarted(full)
         context = PersonalCoordinator.scope_context
+        reached = []
         with (self.archive / 'lock').open('rb') as busy:
             def contend(c):
                 material = context(c)
                 fcntl.flock(busy, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                reached.append(True)
                 return material
 
             with patch.object(PersonalCoordinator, 'scope_context', contend):
                 self.blocked(self.command('advance', *terms, '--reviewed', proposal['approval'], '--authorize-execution'),
                              'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
-        self.unstarted(full)
+        self.assertEqual(reached, [True])
+        self.unstarted(full, approved=True)
         self.assertFalse(f.http.effects)
 
     def test_native_decision_sources_and_edges(self):
@@ -550,7 +568,13 @@ class FirstRunArchiveTests(unittest.TestCase):
                                     recoverable=deep, seconds=60 if deep else 1800)
                 token = self.preview()
                 c = self.reopen()
+                from adp.ticket_types import OriginalTicket
+                bundle = preparation.semantic_bundle(c.track)
+                witness, = (typed(OriginalTicket, o) for o in bundle['originals'])
+                self.assertEqual(c.track.archive.reference(witness), bundle['scope']['original_reference'])
+                self.assertEqual(witness.observed_at, f.now)
                 original = c.contract_issue()
+                self.assertEqual(witness.issue, original)
                 origin = next(o for o in c.track.originals.values() if o.issue.number == 1)
                 limit = 16 * 1024 * 1024
                 fill_bytes(c.track.archive, c.track.seed(), origin.issue, limit - size(self.archive) - free)

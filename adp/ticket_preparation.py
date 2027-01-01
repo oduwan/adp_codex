@@ -21,7 +21,7 @@ from .guard_types import Attestation, data
 from .policy import PolicyProvider
 from .policy_schema import product_path
 from .schema import KEY, encode, integer, require, string
-from .storage import atomic, locked, mkdir_private, observing, setup_lock_info
+from .storage import atomic, locked, mkdir_private, observing, setup_lock_info, temporary_slot
 from .ticket_types import (ChangeKind, Clause, CodexPacket, OriginalScope, OriginalTicket,
     PreparationResult, PreparationReview, Proposal, ScopeAdditionApproval)
 
@@ -170,6 +170,11 @@ class TicketArchive:
             if self._present(path):
                 require(self._read(path) == raw, "Immutable ticket evidence differs")
             else:
+                # atomic() needs this exact scratch path for a missing member.
+                # Observe any interrupted file without clearing it.
+                slot = temporary_slot(path)
+                if self._present(slot):
+                    self._read(slot)
                 missing[path] = raw
         return missing
 

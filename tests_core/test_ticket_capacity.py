@@ -14,7 +14,7 @@ from adp.errors import ADPError
 from adp.guard_types import data
 from adp.memory import Memory
 from adp.schema import encode
-from adp.storage import atomic
+from adp.storage import atomic, temporary_slot
 from adp import ticket_preparation as tickets
 from adp.ticket_types import OriginalTicket
 from test_config import snapshot
@@ -85,6 +85,15 @@ class TicketCapacityTests(unittest.TestCase):
             archive = tickets.TicketArchive(folder, protected_roots=(project.product,))
             identity = project.original.issue.identity
             copy = folder / ('original-' + digest(project.original) + '.json')
+            slot = temporary_slot(copy)
+            slot.mkdir()
+            for operation in (archive.require_freezable, archive.freeze):
+                with self.assertRaisesRegex(ADPError, 'Unsafe private ticket artifact'):
+                    operation(project.snapshot, identity)
+                self.assertTrue(slot.is_dir())
+                self.assertFalse(list(folder.glob('*.json')))
+                self.assertEqual((folder / 'lock').exists(), operation == archive.freeze)
+            slot.rmdir()
             for invalid in ('directory', 'dangling', 'mismatch', 'permissions', 'hardlink', 'oversize'):
                 with self.subTest(invalid=invalid):
                     if invalid == 'directory':
@@ -92,7 +101,8 @@ class TicketCapacityTests(unittest.TestCase):
                     elif invalid == 'dangling':
                         copy.symlink_to(Path(root) / 'absent')
                     else:
-                        atomic(copy, b'{}', replace=False)
+                        raw = b'{}' if invalid == 'mismatch' else encode(data(project.original))
+                        atomic(copy, raw, replace=False)
                         if invalid == 'permissions':
                             copy.chmod(0o644)
                         if invalid == 'hardlink':
@@ -100,12 +110,14 @@ class TicketCapacityTests(unittest.TestCase):
                         if invalid == 'oversize':
                             copy.write_bytes(b'a' * (tickets.MAX_ARTIFACT + 1))
                     before = snapshot(folder)
-                    with self.assertRaises(ADPError):
+                    reason = {'dangling': 'Symlinked', 'mismatch': 'Immutable ticket evidence differs'}.get(
+                        invalid, 'Unsafe private ticket artifact')
+                    with self.assertRaisesRegex(ADPError, reason):
                         archive.require_freezable(project.snapshot, identity)
                     self.assertEqual(snapshot(folder), before)
-                    with self.assertRaises(ADPError):
+                    with self.assertRaisesRegex(ADPError, reason):
                         archive.freeze(project.snapshot, identity)
-                    self.assertEqual(set(folder.iterdir()), {copy, folder / 'lock'})
+                    self.assertEqual(snapshot(folder), before)
                     copy.rename(Path(root) / invalid)
 
     def test_historical_quota_diagnostics_still_decode(self):
@@ -251,6 +263,17 @@ class TicketCapacityTests(unittest.TestCase):
                 with self.subTest(missing=len(missing), preparation=first in missing):
                     for path in missing:
                         path.rename(Path(root) / path.name)
+                    if missing == (first, second):
+                        slot = temporary_slot(second)
+                        slot.symlink_to(Path(root) / 'absent')
+                        before = snapshot(folder)
+                        with self.assertRaisesRegex(ADPError, 'Symlinked'):
+                            archive.save_prepared(value, result.packet)
+                        self.assertEqual(snapshot(folder), before)
+                        slot.unlink()
+                    if not missing:
+                        # Reuse needs no scratch file and must leave this path alone.
+                        temporary_slot(second).mkdir()
                     if missing == (first,):
                         second.write_bytes(b'{}')
                         before = snapshot(folder)

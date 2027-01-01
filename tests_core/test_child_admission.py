@@ -501,7 +501,7 @@ class ChildAdmissionTests(unittest.TestCase):
             atomic(admission, encode({k: v for k, v in row.items() if k not in removed}))
             self.refuse(token, 'TRACK_ADMISSION_CHANGED')
             atomic(admission, original)
-        for dispute in ({'completions': [{**completion, 'source': '0' * 40}]},
+        for dispute in ({'completions': []}, {'completions': [{**completion, 'source': '0' * 40}]},
                         {'policy_sources': []}, {'readiness_review_version': True}):
             changed = encode({**row, **dispute})
             self.assertNotEqual(changed, original)
