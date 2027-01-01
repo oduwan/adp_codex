@@ -286,6 +286,33 @@ the approved transfer has no accepted predecessors. A later RUN grant
 does not replace the original setup policy. A disputed record stays in
 place for reconciliation.
 
+A new NEXT setup records one digest in version 2 of the child's
+`personal.json` while it is still PREPARED. Track derives it from the
+exact local link and the admission that NEXT will publish, including
+the original policy observation, readiness reviews and approved
+completion summaries. It stays fixed through enrollment and later
+execution grants. The local link alone cannot authorize RUN.
+
+Before offering or consuming a RUN decision, the child checks its local
+and shared links and admission. Scope preparation checks the admission
+it reads for the Reviewer. A direct predecessor's original and accepted
+completion travel together. Independent external readiness still uses
+its own evidence. A bound child needs no new predecessor lookup to
+verify its admission.
+
+On `TRACK_LINK_MISSING` or `TRACK_ADMISSION_CHANGED`, preserve the owner,
+receipt, clock and Worker history. Restore only authentic original evidence.
+If a shared write never finished, reconnect through the original parent's
+NEXT with the same approvals. Once attachment is complete, reconnect to
+the child and use its ordinary RUN or resume decision. Do not start a
+standalone enrollment or repeat a stopped Reviewer.
+
+Version 1 setup records remain unchanged. An older NEXT child needs its
+original link, the named parent decision and the receipts identified by
+that decision to check the admission. The reserved child location can
+signal missing evidence but grants no authority. Standalone enrollment,
+initial registration and accounting episodes keep their own contracts.
+
 An unfinished shared write still needs its protected parent directory
 and a compatible archive lock path. For a new member, a first ticket
 witness can await its content copy only when the approved observation

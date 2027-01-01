@@ -1,0 +1,321 @@
+"""A NEXT child needs its admitted Track evidence through its own first RUN."""
+from copy import deepcopy
+from dataclasses import replace
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from adp import personal_track as track
+from adp.codex_runtime import CodexExecRuntime
+from adp.discovery_schema import digest
+from adp.personal_storage import PersonalBlocked, load_state
+from adp.personal_workers import PersonalWorkers
+from adp.schema import encode, key
+from adp.storage import atomic
+from test_config import snapshot
+import test_current_cli as current
+import test_first_run_archive as first
+import test_next_handoff as handoff
+
+
+class ChildAdmissionTests(unittest.TestCase):
+    def setUp(self):
+        self.cli = first.FirstRunArchiveTests('runTest')
+        self.addCleanup(self.cli.doCleanups)
+
+    def evidence(self):
+        """Read durable state independently, including while ordinary reconnect is denied."""
+        c, f = self.owner, self.cli.f
+        files = [self.parent.state / 'next-intent.json', self.parent.state / 'report.json',
+            f.personal.directory / 'personal.json', f.personal.state / track.LINK, c.path,
+            self.cli.pointer, Path(f.personal.admission_plan['effects']['marker'])]
+        for folder in ('admissions', 'links', 'accepted'):
+            files.extend((c.track.root / folder).glob('*.json'))
+        return (self.parent.memory().inspect(), c.memory.inspect(), c.workers.records(),
+            c.workers.role_usage(), {p: p.read_bytes() for p in files if p.exists()},
+            snapshot(c.track.archive.directory), len(f.requests), deepcopy(f.all_pulls),
+            deepcopy(f.all_comments), deepcopy(getattr(getattr(f, 'http', None), 'effects', None)))
+
+    def unstarted(self):
+        self.owner = c = self.cli.reopen()
+        self.assertEqual(c.personal.intent['phase'], 'ENROLLED')
+        self.assertIsNone(self.parent.memory().inspect()['state']['owner'])
+        state = c.memory.inspect()
+        self.assertTrue(state['local_owner'])
+        self.assertEqual(state['tasks'], {})
+        self.assertEqual((state['state']['generation'], state['state']['assignment_sequence']), (1, 0))
+        self.assertIsNone(c.personal.grant)
+        self.assertFalse(c.workers.records() or any(c.workers.role_usage().values()))
+        self.assertFalse(c.path.exists() or self.cli.pointer.exists())
+
+    def refuse(self, token, reason):
+        """Each spelling must block cold consent and use of any previously valid approval."""
+        before = self.evidence()
+        with patch.object(self.cli.f.runtime, 'dispatch', wraps=self.cli.f.runtime.dispatch) as launches:
+            for family in ('personal', 'codex'):
+                self.cli.family = family
+                self.cli.blocked(self.cli.command('preview', '--for-operation', 'run'), reason)
+                self.assertEqual(self.evidence(), before)
+                if token:
+                    self.cli.blocked(self.cli.apply(token), reason)
+                    self.assertEqual(self.evidence(), before)
+            launches.assert_not_called()
+
+    def missing_link(self, token=None):
+        link = self.cli.f.personal.state / track.LINK
+        original = link.read_bytes()
+        held = self.cli.f.base / 'withheld-child-link'
+        link.rename(held)
+        self.refuse(token, 'TRACK_LINK_MISSING')
+        self.assertFalse(link.exists())
+        self.assertEqual(held.read_bytes(), original)
+        held.rename(link)
+
+    def finish(self, token, family):
+        """The same approval reaches one real preparation with the exact dispatched context."""
+        x = self.cli
+        x.family = family
+        self.assertEqual(x.preview(), token)
+        parent = self.parent.memory().inspect()
+        with patch.object(x.f.runtime, 'dispatch', wraps=x.f.runtime.dispatch) as dispatch:
+            result, code = x.apply(token)
+        self.assertEqual((code, result['status']), (0, 'LOCAL_DRAFT_CODE_REVIEWED'), result)
+        self.assertEqual(dispatch.call_count, 4)
+        c = x.reopen()
+        observed = c.memory.inspect()
+        self.assertTrue(observed['local_owner'])
+        self.assertEqual(observed['state']['assignment_sequence'], 4)
+        self.assertEqual(sum(c.workers.role_usage().values()), 4)
+        if c.recoverable():
+            clock = observed['tasks'][key(c.task_id)]['execution_clock']
+            self.assertIsNone(clock['open'])
+            self.assertGreater(clock['charged_ms'], 0)
+        worker = c.original_approval()
+        self.assertEqual(worker['phase'], 'ACCOUNTED')
+        request = dispatch.call_args_list[0].args[0]
+        self.assertEqual(worker['request']['prompt'], request.prompt)
+        pointer = json.loads(x.pointer.read_bytes())
+        self.assertEqual(pointer['worker'], request.id)
+        packet = c.track.archive.packet(pointer['packet'])
+        self.assertEqual(self.parent.memory().inspect(), parent)
+        before = self.evidence()
+        result, code = x.command('reconnect')
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.evidence(), before)
+        return packet, json.loads(request.prompt.split('\n', 1)[1])['track_preparation']['native_prerequisites']
+
+    def independent(self, recoverable, family):
+        """With ample capacity, losing a link must never turn Issue 4 into standalone work."""
+        self.cli.enroll(8, recoverable=recoverable, family=family)
+        self.parent = self.cli.parent
+        self.unstarted()
+        self.missing_link()
+        token = self.cli.preview()
+        self.missing_link(token)
+        packet, visible = self.finish(token, family)
+        self.assertEqual(packet.dependencies, ())
+        self.assertEqual((visible['issues'], visible['completion_observations']), ([], []))
+
+    def test_independent_legacy_child_keeps_track(self):
+        self.independent(False, 'personal')
+
+    def test_independent_recoverable_child_keeps_track(self):
+        self.independent(True, 'codex')
+
+    def test_historical_child_needs_named_original_evidence(self):
+        """A v1 setup remains usable with exact evidence. Never infer standalone or upgrade it."""
+        f = self.cli.enroll(8)
+        self.parent = self.cli.parent
+        path = f.personal.directory / 'personal.json'
+        old = json.loads(path.read_bytes())
+        old.pop('track_binding')
+        old['schema_version'] = 1
+        atomic(path, encode(old))
+        self.unstarted()
+        token = self.cli.preview()
+        self.missing_link(token)
+        admission = self.owner.track.admission_path()
+        original = admission.read_bytes()
+        atomic(admission, encode({**json.loads(original), 'policy_sources': []}))
+        self.refuse(token, 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+        atomic(admission, original)
+        self.assertEqual(self.cli.preview(), token)
+        self.assertEqual(path.read_bytes(), encode(old))
+
+    def test_stopped_scope_preserves_its_request_until_restoration(self):
+        """A missing link cannot replace a stopped legacy Reviewer on resume."""
+        x = self.cli
+        x.enroll(8)
+        self.parent = x.parent
+        self.unstarted()
+        token = x.preview()
+        with patch.object(PersonalWorkers, 'finish', side_effect=OSError('before accounting')):
+            x.blocked(x.apply(token), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+        stopped, = x.reopen().workers.records()
+        self.assertEqual(stopped['phase'], 'STOPPED')
+        self.recover_scope(stopped)
+
+    def test_accounted_scope_preserves_its_request_and_grant_until_restoration(self):
+        """With a parked clock the same accounted Scope result must complete its original packet."""
+        from adp import personal_track_preparation
+        x = self.cli
+        x.enroll(8, recoverable=True, family='codex')
+        self.parent = x.parent
+        self.unstarted()
+        token = x.preview()
+        write = personal_track_preparation.immutable
+
+        def stop(path, row):
+            if path == x.pointer:
+                raise InterruptedError('before original prepared pointer')
+            write(path, row)
+
+        with patch.object(personal_track_preparation, 'immutable', stop):
+            x.blocked(x.apply(token), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+        settlement = x.accounted()
+        self.owner = c = x.reopen()
+        self.assertIsNotNone(c.personal.grant)
+        clock = c.memory.inspect()['tasks'][key(c.task_id)]['execution_clock']
+        self.assertIsNone(clock['open'])
+        self.assertGreater(clock['charged_ms'], 0)
+        self.recover_scope(settlement[0])
+        final = c.memory.inspect()['tasks'][key(c.task_id)]['execution_clock']
+        self.assertIsNone(final['open'])
+        self.assertGreater(final['charged_ms'], clock['charged_ms'])
+        self.assertLessEqual(final['charged_ms'], final['allowance_ms'])
+
+    def recover_scope(self, worker):
+        x = self.cli
+        link = x.f.personal.state / track.LINK
+        held = link.rename(x.f.base / 'stopped-link')
+        before = self.evidence()
+        x.blocked(x.command('status', '--for-operation', 'resume'), 'TRACK_LINK_MISSING')
+        self.assertEqual(self.evidence(), before)
+        held.rename(link)
+        result, code = x.resume()
+        self.assertEqual((code, result['status']), (0, 'LOCAL_DRAFT_CODE_REVIEWED'), result)
+        self.assertEqual(x.reopen().original_approval()['request'], worker['request'])
+        self.assertEqual(len(x.f.requests), 4)
+        self.assertEqual(json.loads(x.pointer.read_bytes())['worker'], worker['request']['id'])
+
+    def interrupted(self, stage, recoverable, family):
+        """An original parent can finish a missing shared write. The child cannot bypass it."""
+        f = self.cli.f = current.CurrentNextCLITests('runTest')
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        f.choices = replace(f.choices, recoverable_execution=recoverable)
+        f.settled(False)
+        plan, options = f.window(1800)
+        self.parent = f.personal
+        root = f.c.track.root
+        before = f.c.memory.inspect()
+        immutable = track.immutable
+        stopped = []
+
+        def interrupt(path, row):
+            if path.parent == root / stage:
+                stopped.append(path)
+                raise InterruptedError('before shared child write')
+            immutable(path, row)
+
+        with patch.object(track, 'immutable', interrupt):
+            result, code = f.cli('next', family=family, **options)
+        self.assertEqual((code, result['status']), (4, 'BLOCKED'), result)
+        directory = Path(plan['effects']['directory'])
+        f.personal = load_state(directory)
+        self.cli.pointer = f.personal.state / 'prepared-track.json'
+        self.cli.archive = root / 'archive'
+        self.unstarted()
+        released = f.c.memory.inspect()
+        self.assertEqual(released['state'], {**before['state'], 'owner': None,
+            'revision': before['state']['revision'] + 1})
+        expected = root / stage / (digest(f.personal.intent['original']['identity']) + '.json')
+        self.assertEqual(stopped, [expected])
+        self.assertFalse(expected.exists())
+        original = f.personal.memory().inspect()
+        self.refuse(None, 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED')
+        self.missing_link()
+        f.personal = self.parent
+        for status in ('NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED', 'NEXT_ALREADY_ENROLLED'):
+            result, code = f.cli('next', family=family, **options)
+            self.assertEqual((code, result['status']), (0, status), result)
+            self.assertTrue(expected.exists())
+            self.assertEqual(f.c.memory.inspect(), released)
+            self.assertEqual(load_state(directory).memory().inspect(), original)
+        f.personal = load_state(directory)
+        self.assertTrue(self.cli.preview())
+        self.assertEqual(len(f.requests), 0)
+
+    def test_legacy_before_shared_admission(self):
+        self.interrupted('admissions', False, 'personal')
+
+    def test_recoverable_before_shared_admission(self):
+        self.interrupted('admissions', True, 'codex')
+
+    def test_legacy_before_shared_link(self):
+        self.interrupted('links', False, 'codex')
+
+    def test_recoverable_before_shared_link(self):
+        self.interrupted('links', True, 'personal')
+
+    def dependent(self, recoverable, family):
+        """Start the child first. A summary must match the admitted original and acceptance."""
+        t = (handoff.RecoverableNextTests if recoverable else handoff.LegacyNextTests)('runTest')
+        t.setUp()
+        self.addCleanup(t.doCleanups)
+        t.settled_parent()
+        f = self.cli.f = t.f
+        self.parent = f.personal
+        _, command = t.approved_transfer(composed=family == 'codex')
+        t.reopen()
+        t.ok(*command, status='NEXT_ENROLLED_SCOPE_REVIEW_REQUIRED')
+        f.personal = load_state(t.child)
+        if recoverable:
+            script = f.command.read_text()
+            self.assertEqual(script.count('original ticket implemented'), 1)
+            f.command.write_text(script.replace('original ticket implemented', 'controlled Issue 2 change'))
+            f.runtime = CodexExecRuntime(f.personal.state / 'runtime', executable=str(f.command))
+        else:
+            f.runtime = CodexExecRuntime(f.personal.state / 'runtime')
+            self.enterContext(patch.object(f.runtime, 'capabilities', return_value=f.caps))
+            self.enterContext(patch.object(f.runtime, 'dispatch', side_effect=f.dispatch))
+        self.cli.family = family
+        self.cli.pointer = f.personal.state / 'prepared-track.json'
+        self.unstarted()
+        self.cli.archive = self.owner.track.archive.directory
+        admission = self.owner.track.admission_path()
+        original = admission.read_bytes()
+        row = json.loads(original)
+        completion, = row['completions']
+        receipt = json.loads(next((self.owner.track.root / 'accepted').glob('*.json')).read_bytes())
+        self.assertEqual((completion['identity'], completion['source'], completion['merge']),
+            (receipt['identity'], receipt['source'], receipt['merge']))
+        atomic(admission, encode({**row, 'completions': []}))
+        self.refuse(None, 'TRACK_ADMISSION_CHANGED')
+        atomic(admission, original)
+        token = self.cli.preview()
+        for dispute in ({'completions': []}, {'completions': [{**completion, 'source': '0' * 40}]},
+                        {'policy_sources': []}, {'readiness_review_version': True}):
+            changed = encode({**row, **dispute})
+            self.assertNotEqual(changed, original)
+            atomic(admission, changed)
+            self.refuse(token, 'TRACK_ADMISSION_CHANGED')
+            # The live consumer of Reviewer material must also reject a
+            # change made after it opened the original Track.
+            with self.assertRaises(PersonalBlocked) as blocked:
+                self.owner.track.admission()
+            self.assertEqual(blocked.exception.reason, 'TRACK_ADMISSION_CHANGED')
+            self.assertEqual(admission.read_bytes(), changed)
+            atomic(admission, original)
+        packet, visible = self.finish(token, family)
+        self.assertEqual([vars(i) for i in packet.dependencies], [receipt['identity']])
+        self.assertEqual(visible['issues'], [receipt['original']['issue']])
+        self.assertEqual(visible['completion_observations'], [completion])
+        self.assertEqual((len(f.all_comments), len(f.all_pulls)), (1, 1))
+
+    def test_legacy_child_checks_direct_completion_before_run(self):
+        self.dependent(False, 'personal')
+
+    def test_recoverable_child_checks_direct_completion_before_run(self):
+        self.dependent(True, 'codex')

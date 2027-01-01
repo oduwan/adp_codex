@@ -77,7 +77,60 @@ def _registration_binding(view, plan):
     return binding
 
 
+def successor_view(link, plan, original):
+    """Locate only this setup's original NEXT decision, including for v1 enrollments."""
+    parent = read_private(Path(link["root"]) / "links" / (digest(link["parent"]) + ".json"))
+    record = read_private(Path(parent["directory"]) / "private" / "next-intent.json")
+    view = record["view"]
+    require("readiness_reviews" in view and parent["identity"] == view["parent"] == link["parent"]
+            and parent["index"] == view["index"] == link["index"]
+            and record["setup"] == link["setup"] == approval(plan) and digest(view["plan"]) == digest(plan)
+            and digest(view["governance"]) == plan["governance_digest"]
+            and digest(view["original"]) == digest(original) and digest(view["snapshot"]) == link["snapshot"],
+            "Original admitted NEXT setup differs")
+    return view
+
+
+def successor_admission(root, view, source, claims):
+    from .personal_track_preparation import require_admitted_source
+    require_admitted_source(view, source)
+    # links() supplied the original receipt order by identity digest.
+    # Authenticate those immutable facts without reopening their workspaces.
+    summaries = []
+    for name, reference in sorted(view["completions"].items()):
+        fingerprint(name)
+        r = read_private(root / "accepted" / (name + ".json"))
+        require(digest(r) == reference and digest(r["identity"]) == name,
+                "Accepted completion differs from the original NEXT handoff")
+        summaries.append({"identity": r["identity"], "original": digest(r["original"]), "packet": r["packet"],
+            "source": r["source"], "merge": r["merge"], "actor": r["actor"], "pull": r["pull"],
+            "project_evidence": r["ci"], "accepted_at": r["accepted_at"]})
+    return {"policy_snapshot": data(source), "policy_sources": [data(claim) for claim in claims],
+        "completions": summaries, "readiness_reviews": view["readiness_reviews"], "readiness_review_version": 1}
+
+
+def successor_binding(link, view):
+    """Seal the handoff while its original evidence is still available to NEXT."""
+    from .personal_track_preparation import setup_policy
+    _, source, claims = setup_policy(view["plan"], view["governance"])
+    return digest([link, successor_admission(Path(link["root"]), view, source, claims)])
+
+
 class PersonalTrack:
+    @classmethod
+    def for_enrollment(cls, coordinator):
+        personal = coordinator.personal
+        if (personal.state / LINK).exists():
+            return cls(coordinator)
+        # v1 children predate the seal. Their reserved location can signal
+        # ambiguity, never authorize execution or supply a replacement link.
+        if (coordinator.episode or "track_binding" in personal.intent
+                or personal.directory.parts[-4:] == ("private", "track", "windows", digest(personal.intent["original"]["identity"]))):
+            if not coordinator.episode and personal.intent["phase"] == "PREPARED":
+                raise PersonalBlocked("SETUP_INCOMPLETE", "Resume the original NEXT setup through its parent.")
+            raise PersonalBlocked("TRACK_LINK_MISSING", "Restore the original local Track link and reconnect.")
+        return None
+
     def __init__(self, coordinator):
         self.c, self.personal = coordinator, coordinator.personal
         self.link = read_private(self.personal.state / LINK)
@@ -322,7 +375,18 @@ class PersonalTrack:
                 self.root / "admissions" / (digest(self.link["identity"]) + ".json"))
 
     def admission(self):
-        return read_private(self.admission_path())
+        row = read_private(self.admission_path())
+        if not self.c.episode and ("track_binding" in self.personal.intent or self.link["parent"] is not None):
+            require_track_setup(self.personal, self.link)
+            if "track_binding" in self.personal.intent:
+                if digest([self.link, row]) != self.personal.intent["track_binding"]:
+                    raise PersonalBlocked("TRACK_ADMISSION_CHANGED", "Restore the original NEXT link and admission before continuing.")
+            else:
+                # Earlier children have no independent digest. Check their named
+                # handoff and receipts without rebuilding policy from today's checkout.
+                view = successor_view(self.link, self.personal.admission_plan, self.personal.intent["original"])
+                self._require_successor_admission(view, row)
+        return row
 
     def completion_path(self, identity):
         require(identity in self.originals, "Completion outside original track")
@@ -379,7 +443,7 @@ class PersonalTrack:
 
     def require_attachment(self, *, _next_view=None):
         shared = read_private(self.root / "links" / (digest(self.link["identity"]) + ".json"), optional=True)
-        admission = read_private(self.admission_path(), optional=True)
+        admission = self.admission()
         require((digest(shared) == digest(self.link) if not self.c.episode else digest(shared) == self.link["original_link"]
                  and self.link["episode"] == self.personal.descriptor["episode"]
                  and admission == self.personal.descriptor["base"]["admission"])
@@ -390,8 +454,8 @@ class PersonalTrack:
         require("readiness_review_version" not in admission or type(admission["readiness_review_version"]) is int and admission["readiness_review_version"] == 1, "Unsupported admitted readiness provenance")
         self.seed()  # Existence alone is not a qualified immutable snapshot.
         if _next_view is not None:
-            # Only NEXT consumes the predecessor's receipts. An admitted task
-            # continues to operate on its own evidence and direct blockers.
+            # Parent readback still qualifies the actual handoff. Sealed
+            # children need only their own admission and direct context.
             self._require_successor_admission(_next_view, admission)
 
     @with_reads
@@ -1209,27 +1273,10 @@ class PersonalTrack:
             "identity": view["original"]["identity"], "directory": plan["effects"]["directory"],
             "setup": approval(plan), "snapshot": digest(view["snapshot"]), "parent": view["parent"]}
 
-    def _successor_admission(self, view, source, claims):
-        from .personal_track_preparation import require_admitted_source
-        require_admitted_source(view, source)
-        # links() supplied the original receipt order by identity digest.
-        # Authenticate those immutable facts without reopening their workspaces.
-        summaries = []
-        for name, reference in sorted(view["completions"].items()):
-            fingerprint(name)
-            r = read_private(self.root / "accepted" / (name + ".json"))
-            require(digest(r) == reference and digest(r["identity"]) == name,
-                    "Accepted completion differs from the original NEXT handoff")
-            summaries.append({"identity": r["identity"], "original": digest(r["original"]), "packet": r["packet"],
-                "source": r["source"], "merge": r["merge"], "actor": r["actor"], "pull": r["pull"],
-                "project_evidence": r["ci"], "accepted_at": r["accepted_at"]})
-        return {"policy_snapshot": data(source), "policy_sources": [data(claim) for claim in claims],
-            "completions": summaries, "readiness_reviews": view["readiness_reviews"], "readiness_review_version": 1}
-
     def _require_successor_admission(self, view, admission, *, pending=None):
         from .personal_track_preparation import admitted_policy
         source, claims = admitted_policy(view, admission.get("policy_snapshot"), pending=pending)
-        require(digest(admission) == digest(self._successor_admission(view, source, claims)),
+        require(digest(admission) == digest(successor_admission(self.root, view, source, claims)),
                 "Successor admission differs from the original NEXT handoff")
 
     def _successor_attached(self, view, expected, child, observed):
@@ -1258,6 +1305,9 @@ class PersonalTrack:
             if admission is not None:
                 require(enrolled and seed is not None, "Successor admission lacks its original setup or observation")
                 self._require_successor_admission(view, admission, pending=child)
+            if child is not None and "track_binding" in child.intent:
+                binding = digest([expected, admission]) if admission is not None else successor_binding(expected, view)
+                require(binding == child.intent["track_binding"], "Retained NEXT binding differs before transfer")
         else:
             require(enrolled and digest(shared) == digest(expected), "Conflicting successor attachment; no adoption")
         return shared is not None
@@ -1566,7 +1616,9 @@ class PersonalTrack:
             from .personal_track_preparation import unsigned_policy
             c = PersonalCoordinator(personal, None, None, clock=self.c.clock)
             _, source, claims = unsigned_policy(c)
-            expected = self._successor_admission(view, source, claims)
+            expected = successor_admission(self.root, view, source, claims)
+            if "track_binding" in personal.intent:
+                require(personal.intent["track_binding"] == digest([link, expected]), "Original NEXT binding changed")
 
             def require_unstarted_child():
                 _setup_identity(personal)

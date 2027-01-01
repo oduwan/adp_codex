@@ -166,9 +166,9 @@ class PersonalCoordinator:
         self.path = personal.state / "run.json"
         self.track = None
         self.operation_preparation = None
-        if _track and (personal.state / "track-link.json").exists():
+        if _track:
             from .personal_track import PersonalTrack
-            self.track = PersonalTrack(self)
+            self.track = PersonalTrack.for_enrollment(self)
 
     def live(self, *, _history_capture=None):
         report = getattr(self, 'product', None)

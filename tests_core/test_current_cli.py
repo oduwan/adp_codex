@@ -360,7 +360,7 @@ class CurrentNextCLITests(TrackFixture):
         track.content(owner.root / 'observations', view['snapshot'])
         child = self.stage_successor(record)
         _, source, claims = unsigned_policy(PersonalCoordinator(child, None, None, clock=lambda: self.now))
-        approved = owner._successor_admission(view, source, claims)
+        approved = track.successor_admission(owner.root, view, source, claims)
         target = owner.root / 'admissions' / (track.digest(identity) + '.json')
         wrong = {**approved, 'policy_snapshot': {**approved['policy_snapshot'], 'index_digest': '0' * 64}}
         self.assertNotEqual(wrong, approved)

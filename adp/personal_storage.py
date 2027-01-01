@@ -434,8 +434,12 @@ def load_with_observation(directory: Path) -> tuple[PersonalState, dict | None]:
         from .personal_episode import load_episode
         return load_episode(directory), None
     row = read_private(directory / INTENT)
-    fields(row, "schema_version kind phase plan original governance approval")
-    require(type(row["schema_version"]) is int and row["schema_version"] == 1
+    bound = row.get("schema_version") == 2
+    fields(row, "schema_version kind phase plan original governance approval" + (" track_binding" if bound else ""))
+    if bound:
+        from .policy_schema import fingerprint
+        fingerprint(row["track_binding"])
+    require(type(row["schema_version"]) is int and row["schema_version"] in (1, 2)
             and row["kind"] == "PERSONAL" and row["phase"] in ("PREPARED", "ENROLLED")
             and type(row["plan"]) is dict and row["approval"] == approval(row["plan"]),
             "Unsupported or changed personal enrollment")
@@ -466,7 +470,7 @@ def load_with_observation(directory: Path) -> tuple[PersonalState, dict | None]:
     return personal, observed
 
 
-def persist_intent(directory, plan, original, governance):
+def persist_intent(directory, plan, original, governance, *, track_binding=None):
     """The caller already reobserved and compared explicit operator consent."""
     validate_plan(plan, directory)
     create_private(directory)
@@ -474,6 +478,8 @@ def persist_intent(directory, plan, original, governance):
         path = directory / INTENT
         row = {"schema_version": 1, "kind": "PERSONAL", "phase": "PREPARED", "plan": plan,
                "original": original, "governance": governance, "approval": approval(plan)}
+        if track_binding is not None:
+            row.update(schema_version=2, track_binding=track_binding)
         if path.exists():
             current = load_state(directory)
             require({**current.intent, "phase": "PREPARED"} == row,
@@ -516,6 +522,8 @@ def complete_setup(personal: PersonalState, *, clock=None, _track_link=None):
     read_clock = clock or (lambda: int(time.time()))
     _setup_identity(personal)
     with locked(personal.directory):
+        require(_track_link is not None or "track_binding" not in personal.intent,
+                "Finish the original NEXT setup through its parent")
         if _track_link is not None:
             require_track_setup(personal, _track_link)
         initialize_coordination(personal, clock=read_clock)

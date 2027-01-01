@@ -55,18 +55,21 @@ def scope_for(track, identity, paths, checks, *, originals=None):
         tuple(paths), tuple(checks), tuple(sorted(dependencies)))
 
 
-def local_policy_source(personal):
-    p = personal.plan
+def local_policy_source(p, documents):
     root = Path(p["checkout"]["path"])
     require(digest(governance(root)) == p["governance_digest"], "Original governance changed before preparation")
-    adapter = LocalPolicyAdapter(Config.discover(root, remote=p["checkout"]["remote"], repository_id=personal.repository_id),
-        governance=tuple(d["path"] for d in personal.intent["governance"]), fingerprint_worktree=True)
+    adapter = LocalPolicyAdapter(Config.discover(root, remote=p["checkout"]["remote"], repository_id=p["repository"]["repository_id"]),
+        governance=tuple(d["path"] for d in documents), fingerprint_worktree=True)
     return adapter, adapter.inspect()
 
 
+def setup_policy(plan, documents):
+    adapter, snapshot = local_policy_source(plan, documents)
+    return adapter, snapshot, PersonalCoordinator.plan_claims(plan, snapshot, PersonalCoordinator.plan_rules(plan))
+
+
 def unsigned_policy(c):
-    adapter, snapshot = local_policy_source(c.personal)
-    return adapter, snapshot, PersonalCoordinator.plan_claims(c.personal.plan, snapshot, c.rules())
+    return setup_policy(c.personal.plan, c.personal.intent["governance"])
 
 
 def require_admitted_source(view, snapshot):
@@ -94,7 +97,7 @@ def admitted_policy(view, saved, *, pending=None):
     if pending is not None:
         # A partial admission must still match the immutable writer, including
         # its index digest. A completed attachment never reopens this checkout.
-        _, current = local_policy_source(pending)
+        _, current = local_policy_source(pending.plan, pending.intent["governance"])
         require(current == snapshot, "Interrupted successor policy observation changed")
     return snapshot, PersonalCoordinator.plan_claims(plan, snapshot, PersonalCoordinator.plan_rules(plan))
 
