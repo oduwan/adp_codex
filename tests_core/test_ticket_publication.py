@@ -4,6 +4,8 @@ from dataclasses import replace
 import fcntl
 import json
 import os
+from pathlib import Path
+import sys
 from threading import Event
 from unittest.mock import patch
 
@@ -20,6 +22,7 @@ from adp.schema import encode, key
 from adp.storage import lock_held, temporary_slot
 from adp.ticket_preparation import MAX_ARTIFACT, TicketArchive, TicketPreparer, preparation_subject
 from adp.ticket_publication import DependencyEdit, TicketPublisher
+sys.path.append(str(Path(__file__).resolve().parents[1] / "tests_m7"))
 import test_autonomous_lifecycle as fixtures
 
 
@@ -27,6 +30,9 @@ class TicketEvidenceTests(fixtures.Cases):
     publication = fixtures.TicketPublicationTests.publication
 
     def setUp(self):
+        self.start_publication()
+
+    def start_publication(self):
         self.f = f = self.fixture()
         self.publisher, self.inputs, self.track = self.publication(f)
         self.preparer = f.scope.preparer
@@ -231,6 +237,14 @@ class TicketEvidenceTests(fixtures.Cases):
 
     def test_present_without_native_stop_cannot_acquire_a_receipt(self):
         """Withhold only the original owner after PATCH, then restore its exact bytes."""
+        for delivered in (True, False):
+            with self.subTest(delivered=delivered):
+                if not delivered:
+                    self.start_publication()
+                    self.f.server.loss = "before"
+                self.withhold_stop(delivered)
+
+    def withhold_stop(self, delivered):
         f = self.f
         observe = f.readiness.observe
         missing = self.folder.parent / "withheld"
@@ -244,7 +258,8 @@ class TicketEvidenceTests(fixtures.Cases):
 
         with patch.object(f.readiness, "observe", side_effect=without_owner):
             self.assertEqual(self.publish(), "UNKNOWN")
-        self.assertEqual(f.discovery.snapshot.issues[0].title, self.inputs.proposal.changes[0].after)
+        change = self.inputs.proposal.changes[0]
+        self.assertEqual(f.discovery.snapshot.issues[0].title, change.after if delivered else change.before)
         self.reopen()
         self.assertFalse(self.recover())
         self.assertEqual(self.publish(), "UNKNOWN")
@@ -255,8 +270,13 @@ class TicketEvidenceTests(fixtures.Cases):
         with self.assertRaisesRegex(ADPError, "Unreconciled ticket effect"):
             self.publisher.c.handoff(authorized=True)
         missing.rename(self.publisher.service.effect_path(identifier) / "owner.json")
-        self.assertTrue(self.recover())
-        self.assert_observed(identifier, self.effects()[identifier])
+        self.assertEqual(self.recover(), delivered)
+        if delivered:
+            self.assert_observed(identifier, self.effects()[identifier])
+        else:
+            facts = self.publisher.c.journal.effect_prior(identifier, self.publisher.c.guard)
+            self.assertEqual((facts["stop"], facts["effect"]), ("STOPPED", "UNKNOWN"))
+            self.assertFalse(self.publisher.c.guard.retryable(facts))
         self.assertEqual(self.writes(), ["PATCH"])
 
     def test_unconfirmed_transport_keeps_actual_stop_false_and_fences_handoff(self):
@@ -394,15 +414,39 @@ class TicketEvidenceTests(fixtures.Cases):
         self.assertFalse(list(f.memory.control.glob("ticket-intent-*")))
 
     def test_observed_patch_survives_partial_dependency_removal(self):
-        """PATCH advances the version for DELETE. Recover the second effect only."""
+        """Both canonical map orders must recover the same partial bundle."""
+        for patch_first, direct in ((True, False), (False, False), (True, True)):
+            with self.subTest(patch_first=patch_first, direct=direct):
+                if not patch_first or direct:
+                    self.start_publication()
+                self.partial_removal(patch_first, direct)
+
+    def partial_removal(self, patch_first, direct):
         f = self.f
         original, other = f.discovery.snapshot.issues
         edge = Relation("BLOCKED_BY", Target("demo/project", other.number, other.identity.issue_id),
             "NATIVE", "fixture:external-drift")
         f.discovery.snapshot = replace(f.discovery.snapshot, issues=(replace(original, revision="e" * 64,
             relations=(edge,)), other))
+        edge = DependencyEdit(other.identity, 102, False)
         self.publisher, inputs, self.track = self.publication(f)
-        self.inputs = replace(inputs, dependency_edits=(DependencyEdit(other.identity, 102, False),))
+        original = self.preparer.archive.original(inputs.scope.original_reference)
+        # Only vary reviewed inputs. M1 persists a digest-sorted map, not dispatch order.
+        for n in range(64):
+            change = replace(inputs.proposal.changes[0], after=f"Clarified title {n}")
+            proposal = replace(inputs.proposal, changes=(change,))
+            subject = preparation_subject(original, inputs.scope, proposal, inputs.review, self.track)
+            review = replace(inputs.review, evidence=f.authority.grant(purpose="ticket/preparation", subject=subject))
+            self.inputs = replace(inputs, proposal=proposal, review=review, dependency_edits=(edge,))
+            bundle = self.proposal()
+            bundle["edges"] = [data(edge)]
+            bundle["operations"].append(["DELETE", "/repos/demo/project/issues/1/dependencies/blocked_by/102",
+                None, {"edge": data(edge)}])
+            ids = [digest({"bundle": digest(bundle), "index": i, "repository": f.config.identity}) for i in (0, 1)]
+            if (ids[0] < ids[1]) == patch_first:
+                break
+        else:
+            self.fail("Did not construct requested M1 order")
         link = os.link
 
         def interrupt(source, destination, **kwargs):
@@ -413,13 +457,17 @@ class TicketEvidenceTests(fixtures.Cases):
         with patch("os.link", side_effect=interrupt), self.assertRaisesRegex(OSError, "second readback"):
             self.publish()
         rows = self.effects()
+        self.assertEqual(list(rows), sorted(ids))
         first, = (r for r in rows.values() if r["status"] == "OBSERVED")
         second, = (r for r in rows.values() if r["status"] == "SUBMITTED")
         self.assertEqual(second["request"]["issue_revision"], first["observed_revision"])
         self.assertEqual(second["reference"], first["reference"])
         self.assertEqual(f.discovery.snapshot.issues[0].relations, ())
         self.reopen()
-        self.assertTrue(self.recover())
+        if direct:
+            self.assertEqual(self.publish(), "PREPARING")
+        else:
+            self.assertTrue(self.recover())
         self.assertIn(first, self.effects().values())
         self.assertEqual(self.publish(), "PREPARING")
         self.assertEqual(len(self.effects()), 2)
@@ -441,15 +489,19 @@ class TicketEvidenceTests(fixtures.Cases):
         self.assertEqual(f.discovery.snapshot, before)
         self.assertFalse(f.guard.retryable(facts))
         self.assertEqual(self.publish(), "UNKNOWN")
-        owner = f.memory.observation()["state"]["owner"]["id"]
-        (f.memory.control / "owner.json").unlink()
-        f.memory.claim("replacement", takeover=True, confirmed_stopped_owner=owner)
-        self.reopen()
+        self.take_over()
         with self.assertRaisesRegex(ADPError, "unfinished ticket effects"):
             self.recover()
         self.assertEqual(self.effects(), {identifier: row})
         self.assertEqual(self.writes(), ["PATCH"])
         self.assertEqual(f.discovery.snapshot, before)
+
+    def take_over(self):
+        f = self.f
+        owner = f.memory.observation()["state"]["owner"]["id"]
+        (f.memory.control / "owner.json").unlink()
+        f.memory.claim("replacement", takeover=True, confirmed_stopped_owner=owner)
+        self.reopen()
 
     def test_track_blocks_without_publisher_and_requires_new_review_after_edit(self):
         """PREPARING needs a complete fresh DAG and independently reviewed packet."""
@@ -499,3 +551,92 @@ class TicketEvidenceTests(fixtures.Cases):
         self.assertEqual(packet.execution_authority, "UNKNOWN")
         self.assertEqual(self.writes(), ["PATCH"])
         self.assertEqual(f.runtime.dispatch_count, 0)
+
+    def test_repeat_after_takeover_cannot_record_a_visible_old_submission(self):
+        """Refuse before projecting an old owner's pending observation or facts."""
+        link = os.link
+
+        def interrupt(source, destination, **kwargs):
+            if destination.name.startswith("effect-observation-"):
+                raise OSError("observation link")
+            return link(source, destination, **kwargs)
+
+        with patch("os.link", side_effect=interrupt), self.assertRaisesRegex(OSError, "observation link"):
+            self.publish()
+        self.take_over()
+        state = self.f.memory.observation()
+        with self.assertRaisesRegex(ADPError, "generation"):
+            self.publish()
+        self.assertEqual(self.f.memory.observation(), state)
+        self.assertFalse(list(self.folder.glob("effect-observation-*")))
+        self.assertEqual(self.writes(), ["PATCH"])
+
+    def test_unknown_ticket_stop_fences_another_ready_track_task(self):
+        """A missing stop cannot report quiescence or let the next lane dispatch."""
+        f = self.f
+        two, other = f.dependent_track(dependent=False)
+        spec = replace(f.spec, assess=lambda *_: self.inputs, ticket_publisher=self.publisher)
+        caller = AutonomousTrack(f.conductor, two.window, (spec, two.tasks[1]))
+        observe = f.readiness.observe
+        missing = f.base / "withheld"
+
+        def withhold():
+            track = observe()
+            if self.writes() and not missing.exists():
+                identifier, = self.effects()
+                (f.service.effect_path(identifier) / "owner.json").rename(missing)
+            return track
+
+        initial = observe()
+        self.assertIn(other.identity, initial.order)
+        with patch.object(f.readiness, "observe", side_effect=withhold):
+            result = caller.run(authorized=True)
+        self.assertTrue(missing.exists())
+        self.assertEqual((result["status"], result["background_work"]), ("UNKNOWN", "UNKNOWN"))
+        self.assertTrue(result["unconfirmed_contexts"])
+        self.assertEqual(f.runtime.dispatch_count, 0)
+        self.assertEqual(caller.run(authorized=True)["status"], "UNKNOWN")
+        self.assertEqual(f.runtime.dispatch_count, 0)
+        identifier, = self.effects()
+        missing.rename(f.service.effect_path(identifier) / "owner.json")
+        self.assertTrue(self.recover())
+        self.assertEqual(self.writes(), ["PATCH"])
+
+    def test_adopt_successful_successor_without_promoting_nonlaunch(self):
+        """Only the observed successor is accepted. Its predecessor remains spent."""
+        from adp.network_http import RequestNotLaunched
+        from adp.runtime_limits import authorization_require, AuthorizationPredicate
+        f = self.f
+        spec = replace(f.spec, ticket_publisher=self.publisher)
+        caller = AutonomousTrack(f.conductor, f.window, (spec,))
+        caller._window(create=True)
+        request = f.server.request
+
+        def refuse(method, *args, **kwargs):
+            if method == "PATCH":
+                try:
+                    authorization_require(False, "Controlled completed refusal", "CALLBACK_DENIED")
+                except AuthorizationPredicate as error:
+                    raise RequestNotLaunched(error)
+            return request(method, *args, **kwargs)
+
+        with patch.object(f.server, "request", side_effect=refuse):
+            self.assertEqual(self.publish(), "UNKNOWN")
+        (identifier, original), = self.effects().items()
+        self.assertTrue(self.recover())
+        rows = self.effects()
+        successor, = (r for i, r in rows.items() if i != identifier)
+        self.assertEqual(rows[identifier], original)
+        facts = f.conductor.journal.effect_prior(identifier, f.guard)
+        self.assertEqual((facts["stop"], facts["effect"]), ("STOPPED", "ABSENT"))
+        self.assertEqual(successor["effect"]["predecessor"], original["effect"]["permit"]["token"])
+        self.assertEqual(successor["status"], "OBSERVED")
+        f.conductor.handoff(authorized=True)
+        f.memory.claim("new-ticket-owner")
+        caller.adopt_generation(authorized=True)
+        self.assertTrue(self.recover())
+        self.assertEqual(self.effects(), rows)
+        assignments = f.memory.observation()["tasks"][key(f.admission.task_id)]["assignments"]
+        self.assertEqual(assignments[original["assignment"]]["status"], "incomplete")
+        self.assertEqual(assignments[successor["assignment"]]["status"], "accepted")
+        self.assertEqual(self.writes(), ["PATCH"])
