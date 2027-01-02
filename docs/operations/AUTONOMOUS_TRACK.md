@@ -331,6 +331,13 @@ repository scope is not edit authority. `GitHubTicketHTTPTransport` requires a
 verified one-repository installation token restricted to issues:write and
 metadata:read; no credentials enter argv, portable state or product reports.
 
+The private TicketArchive saves the exact proposal as `ticket-effect:<digest>`
+and each observation as `ticket-observation:<digest>`. The observation binds
+the effect, the complete observed track and the transport stop fact. Each save
+uses the existing 1 MiB record bound, exclusive writer lock and byte-identical
+reuse. The archive lock ends before any provider request. Neither reference
+grants permission to dispatch or run code.
+
 Multi-effect bundles are not atomic transactions. Each canonical effect retains
 its exact reconstructible private proposal and generation-fenced intent before
 submission. A stopped/lost response is reobserved, never blindly retried. Durable
@@ -341,6 +348,16 @@ transport liveness blocks all further effects/handoff. Actual M2 preparation
 stops remain binding on later ticket writes **and product admission**. A complete
 fresh independently approved DAG/packet is still required after a partial or
 complete edit bundle; no rollback or atomic-bundle guarantee is invented.
+
+If publication stops between the native edit and its M1 observation, reopen
+the original intent. Confirm the native stop and read back the actual issue.
+An unresolved stop fences the track even if the transport marker has cleared
+or the observation reached M1 before Guard settlement.
+Reconcile submitted units before using the shared preparation Guard to decide
+whether work may proceed. An accepted earlier unit can sort before an active
+one in memory. A proven nonlaunch still consumes an attempt. After handoff its
+incomplete assignment stays historical only with a verified successful linked
+successor, and grants no new attempt.
 
 ## Native GitHub and qualification limits
 

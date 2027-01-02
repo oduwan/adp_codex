@@ -12,6 +12,21 @@ from adp.enrollment import Plan, apply_plan
 
 
 class CurrentSignedTests(CurrentOperatorFixture):
+    def test_only_explicit_observed_version_assent_builds_a_ticket_publisher(self):
+        from adp.ticket_publication import TicketPublisher
+        delegation = self.body["delegation"]
+        delegation["operations"].append("TICKET_EDIT")
+        with self.assertRaisesRegex(ADPError, "Explicit project assent"):
+            self.refresh_profile()
+        delegation["ticket_envelope"] = "OBSERVED_VERSION"
+        self.refresh_profile()
+        setup(self.profile, authorized=True)
+        controller = self.installed(mutating=True).build()
+        spec, = controller.track.tasks
+        self.assertIsInstance(spec.ticket_publisher, TicketPublisher)
+        self.assertIs(spec.ticket_publisher.c, controller.conductor)
+        self.assertEqual(controller.conductor.journal.inspect()["state"]["execution"]["ticket_effects"], {})
+
     def test_signed_current_setup_status_and_repeat_preserve_authority(self):
         before=snapshot(self.base)
         observed=status(self.profile)
@@ -35,6 +50,7 @@ class CurrentSignedTests(CurrentOperatorFixture):
         controller=InstalledProject(self.profile,mutating=True).build()
         self.assertEqual(controller.conductor.memory.store,self.profile.memory().store)
         self.assertIs(controller.track.c,controller.conductor)
+        self.assertIsNone(controller.track.tasks[0].ticket_publisher)
         self.assertFalse(hasattr(controller.conductor,'backup_export'))
         # Version1 is a genuinely unsupported previous guided intent. The
         # production entry point must reject it before touching setup paths.

@@ -787,11 +787,32 @@ class TicketPublicationTests(Cases):
         self.assertEqual(f.conductor._task(f.admission)["stage"], "DEVELOP")
         g = self.fixture()
         publisher, inputs, track = self.publication(g)
+        # Late UTC accounting alone is not a transport overrun or a safety stop.
         g.server.before_write = lambda: setattr(g.guard, "clock", lambda: g.now + 301)
-        self.assertEqual(publisher.publish(inputs, track=track, preparer=g.scope.preparer), "BLOCKED")
+        self.assertEqual(publisher.publish(inputs, track=track, preparer=g.scope.preparer), "PREPARING")
         effects = g.conductor.journal.inspect()["state"]["execution"]["ticket_effects"]
-        effect = next(iter(effects.values()))
+        effect, = effects.values()
         self.assertEqual(effect["status"], "OBSERVED")
+        task, rid = g.admission.task_id, effect["requirement"]
+        item = g.memory.observation()["state"]["progress_guard"]["requirements"][rid]
+        settlement = item["last"]["settlement"]
+        self.assertTrue(settlement["accounting_after_reservation_utc"])
+        self.assertEqual(settlement["facts"]["stop"], "STOPPED")
+        self.assertEqual(settlement["facts"]["effect"], "PRESENT")
+        self.assertFalse(settlement["accepted"])
+        self.assertEqual(g.guard.inspect(task, rid).kind, DecisionKind.ALLOW)
+
+        # An actual safety stop on the preparation requirement still fences
+        # both replay of the retained observation and new code admission.
+        from adp.guard_types import Action, ActionKind, Observation
+        check = Action("fixture:assessor", ActionKind.CHECK, "Check preparation safety")
+        step = digest(check)
+        proof = g.authority.grant(purpose="logical-stage", subject=g.guard.logical_stage_subject(task, rid, step, check))
+        permit = g.guard.begin(task, rid, check, logical_step=step, stage_evidence=proof)
+        g.guard.observe(task, rid, permit, Observation(Outcome.UNKNOWN, ("fixture:safety",),
+            tuple(item["unresolved"]), risk="safety"))
+        self.assertEqual(publisher.publish(inputs, track=track, preparer=g.scope.preparer), "BLOCKED")
+        self.assertEqual(sum(m == "PATCH" for m, _, _ in g.server.calls), 1)
         self.assertEqual(g.guard.inspect(g.admission.task_id, effect["requirement"]).kind, DecisionKind.STOP_UNSAFE)
         with self.assertRaisesRegex(ADPError, "preparation guard"):
             g.conductor._admit(g.admission, g.readiness.observe(), g.generation)
@@ -814,10 +835,16 @@ class TicketPublicationTests(Cases):
         self.assertEqual(publisher.publish(inputs, track=track, preparer=f.scope.preparer), "UNKNOWN")
         self.assertEqual(publisher.publish(inputs, track=track, preparer=f.scope.preparer), "UNKNOWN")
         self.assertEqual(sum(method == "PATCH" for method, _, _ in f.server.calls), 1)
-        with self.assertRaises(ADPError):
+        state = f.memory.observation()
+        effect, = state["state"]["execution"]["ticket_effects"].values()
+        self.assertFalse(f.guard.settled_action(effect))
+        self.assertEqual(state["tasks"][key(f.admission.task_id)]["assignments"][effect["assignment"]]["status"], "pending")
+        with self.assertRaisesRegex(ADPError, "Unreconciled ticket effect"):
             f.conductor.handoff(authorized=True)
-        with self.assertRaisesRegex(ADPError, "ticket effects"):
+        # M1 checks clock quiescence before inspecting the ticket collection.
+        with self.assertRaisesRegex(ADPError, "Active or uncertain assignments"):
             f.memory.handoff()
+        self.assertEqual(f.memory.observation(), state)
         g = self.fixture()
         publisher, inputs, track = self.publication(g)
         spec = replace(g.spec, ticket_publisher=publisher)

@@ -111,7 +111,7 @@ class CurrentOperatorFixture(unittest.TestCase):
         self.install_assessment()
         self.casp=patch('adp.network_git.GitHubCAS.refs',return_value=self.refs);self.casmock=self.casp.start();self.addCleanup(self.casp.stop)
         # Native GET-only discovery remains actual adapter code; fake HTTP only.
-        self.discp=patch('adp.operator_controller.DiscoveryHTTP',return_value=self.transport);self.discp.start();self.addCleanup(self.discp.stop)
+        self.discp=patch('adp.operator_controller.DiscoveryHTTP.get',side_effect=self.transport.get);self.discp.start();self.addCleanup(self.discp.stop)
 
     def write(self,path,body):
         path.write_bytes(encode(body,1048576));path.chmod(0o600)
