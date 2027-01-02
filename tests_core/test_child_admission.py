@@ -156,7 +156,7 @@ class ChildAdmissionTests(unittest.TestCase):
 
     def test_only_marked_admission_supplies_one_scope_observation(self):
         """Refuse the two prior writer shapes even without a NEXT digest to catch drift."""
-        from adp.personal_track_preparation import semantic_bundle
+        from adp.personal_track_preparation import admit_scope, semantic_bundle
         f, reviewed = self.registered()
         x = self.cli
         token = x.preview()
@@ -191,6 +191,37 @@ class ChildAdmissionTests(unittest.TestCase):
         self.assertEqual(bundle['readiness_reviews'], [])
         self.assertEqual(bundle['readiness_review_version'], 1)
         self.assertEqual(x.preview(), token)
+
+        # A ROOT registration has no NEXT seal. Both preview and Worker
+        # admission still need the complete policy inputs to the judgment.
+        archive = snapshot(x.archive)
+        incomplete = deepcopy(bundle)
+        del incomplete['scope']['goal']
+        with self.assertRaisesRegex(ADPError, 'Invalid closed discovery fields'):
+            admit_scope(f.track, incomplete, write=True)
+        for field in ('index_digest', 'reference'):
+            with self.subTest(field=field):
+                token = x.preview()
+                before = f.c.memory.inspect()
+                bad = json.loads(saved)
+                source = bad['policy_snapshot'] if field == 'index_digest' else bad['policy_sources'][0]
+                del source[field]
+                atomic(path, encode(bad))
+                try:
+                    reason = 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED'
+                    x.blocked(x.command('preview', '--for-operation', 'run'), reason)
+                    self.assertEqual(f.c.memory.inspect(), before)
+                    x.blocked(x.apply(token), reason, stage='SCOPE')
+                    current = f.c.memory.inspect()
+                    self.assertEqual(current['state']['assignment_sequence'], 0)
+                    self.assertEqual(current['tasks'][key(f.c.task_id)]['assignments'], {})
+                    self.assertFalse(f.requests or f.c.workers.records() or any(f.c.workers.role_usage().values()))
+                    self.assertEqual(snapshot(x.archive), archive)
+                finally:
+                    atomic(path, saved)
+        result, code = x.apply(x.preview())
+        self.assertEqual((code, result['status']), (0, 'LOCAL_DRAFT_CODE_REVIEWED'), result)
+        self.assertEqual(f.c.workers.role_usage()['scope_reviewers'], 1)
 
     def test_retired_selector_and_registration_refuse_original_approval(self):
         """Keep valid raw witnesses. Obsolete consent or a frozen index cannot resume."""
@@ -481,10 +512,22 @@ class ChildAdmissionTests(unittest.TestCase):
         receipt = json.loads(next((self.owner.track.root / 'accepted').glob('*.json')).read_bytes())
         self.assertEqual((completion['identity'], completion['source'], completion['merge']),
             (receipt['identity'], receipt['source'], receipt['merge']))
-        atomic(admission, encode({**row, 'completions': []}))
-        self.refuse(None, 'TRACK_ADMISSION_CHANGED')
-        atomic(admission, original)
-        token = self.cli.preview()
+        # Losing either binding must stop consent and use of an earlier
+        # healthy preview, independently of unrelated ticket history.
+        from test_ticket_capacity import fill_archive
+        for large in (False, True):
+            if large:
+                fill_archive(t.f.c.track, 75)
+            self.missing_link()
+            atomic(admission, encode({**row, 'completions': []}))
+            self.refuse(None, 'TRACK_ADMISSION_CHANGED')
+            atomic(admission, original)
+            token = self.cli.preview()
+            self.missing_link(token)
+            atomic(admission, encode({**row, 'completions': []}))
+            self.refuse(token, 'TRACK_ADMISSION_CHANGED')
+            atomic(admission, original)
+            self.assertEqual(self.cli.preview(), token)
         for removed in (('readiness_review_version',), ('readiness_review_version', 'readiness_reviews')):
             atomic(admission, encode({k: v for k, v in row.items() if k not in removed}))
             self.refuse(token, 'TRACK_ADMISSION_CHANGED')
@@ -502,6 +545,26 @@ class ChildAdmissionTests(unittest.TestCase):
             self.assertEqual(blocked.exception.reason, 'TRACK_ADMISSION_CHANGED')
             self.assertEqual(admission.read_bytes(), changed)
             atomic(admission, original)
+        # Even with a complete context already built, neither preview nor
+        # delivery may skip the indexed copy or the direct completion inputs.
+        from adp.personal_track_preparation import admit_scope, semantic_bundle
+        child = self.owner.track
+        bundle = semantic_bundle(child, _scope_observed_at=f.now + 1)
+        selected = child.archive.frozen_reference(self.owner.contract_issue().identity)
+        self.assertIn(selected, child.index['originals'])
+        self.assertNotEqual(bundle['scope']['original_reference'], selected)
+        packet = child.archive.packet(completion['packet'])
+        before = self.evidence()
+        for reference in (selected, completion['packet'], packet.original_reference):
+            path = self.cli.archive / (reference.removeprefix('ticket-').replace(':', '-') + '.json')
+            path.chmod(0o400)
+            try:
+                for write in (False, True):
+                    with self.assertRaisesRegex(ADPError, 'Unsafe private ticket artifact'):
+                        admit_scope(child, bundle, write=write)
+            finally:
+                path.chmod(0o600)
+            self.assertEqual(self.evidence(), before)
         packet, visible = self.finish(token, family)
         self.assertEqual([vars(i) for i in packet.dependencies], [receipt['identity']])
         self.assertEqual(visible['issues'], [receipt['original']['issue']])

@@ -52,23 +52,15 @@ def local_comment_number(issue, reference):
     return None
 
 
-def decision_closure(direct, body_for):
-    """Walk each declared URL once, in declaration traversal order."""
-    pending, visited = list(direct), {}
+def referenced_decisions(issue):
+    """Resolve each governing URL once, including links inside decisions."""
+    pending, visited, decisions = list(governing_references(issue.body)), set(), []
     while pending:
         reference = pending.pop(0)
         if reference in visited:
             continue
-        visited[reference] = None
+        visited.add(reference)
         require(len(visited) <= 16, "Required governing reference closure exceeds bounds")
-        pending.extend(governing_references(body_for(reference)))
-    return tuple(visited)
-
-
-def referenced_decisions(issue):
-    decisions = []
-
-    def resolve(reference):
         number = local_comment_number(issue, reference)
         matches = [c for c in issue.comments if c.source == reference or
             number is not None and (c.id == number or c.source.endswith('#' + number))]
@@ -76,9 +68,7 @@ def referenced_decisions(issue):
         value = matches[0]
         require(value.author != "UNKNOWN", "Required referenced decision author is unavailable: " + reference)
         decisions.append((reference, value.author, value.body))
-        return value.body
-
-    decision_closure(governing_references(issue.body), resolve)
+        pending.extend(governing_references(value.body))
     return sorted(decisions)
 
 

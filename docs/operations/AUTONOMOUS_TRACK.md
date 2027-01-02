@@ -109,11 +109,14 @@ the scope interpretation, full proposed changes, specific operator approvals,
 independent preparation review and current track observations; a hash alone is
 not used as a replacement for this evidence.
 
-Artifacts are at most 1 MiB each; an archive holds at most 64 artifact files
-(plus its lock) and 16 MiB. Freeze preflights both original copies together before
-writing either; repeat calls account only for missing files.
-Capacity or unsafe paths/links cause refusal, never truncation or deletion of the
-authority baseline. Protect and retain the private archive across handoff when its
+Each artifact is limited to 1 MiB. There is no aggregate file or byte
+quota. The exclusive writer validates the actual destinations for the
+baseline and original together, and for the preparation and packet together.
+It reuses exact copies and checks the temporary path needed by each
+missing file. Conflicting bytes or unsafe paths block both writes.
+A later storage failure can leave a partial pair. Preserve the first witness, reconcile storage and recover
+the exact missing evidence. The archive performs no automatic cleanup.
+Protect and retain the private archive across handoff when its
 references are needed. No raw ticket body, credential or diagnostic evidence is
 written to product Git or canonical portable memory by this service.
 
@@ -159,18 +162,17 @@ internal harness, retries, agent handoffs and debug evidence remain private.
 
 ## Qualification
 
-The focused committed `AUTONOMOUS_TRACK_TEST_INVENTORY.json` covers the original
-Issue #22 preparation positives and adversarial cases with two disposable Git
-projects and explicitly synthetic GitHub/policy authorities. It is exercised by
-the existing M7 runner; no new CI workflow or integration campaign is added.
-Accepted 210 M1–M6 tests and 48 #14/M7 accounting tests retain their inventories.
+The historical `AUTONOMOUS_TRACK_TEST_INVENTORY.json` and
+`AUTONOMOUS_LIFECYCLE_TEST_INVENTORY.json` retain the original Issue #22
+controls and their source pins. The former 400-method workflow covered 210
+M1–M6 and 146 M7 methods plus 44 lifecycle methods, with six installation
+cases. Synthetic ports cannot prove genuine Codex or live GitHub writes.
 
-The additional frozen `AUTONOMOUS_LIFECYCLE_TEST_INVENTORY.json` contains 44
-focused methods for the remaining lifecycle. The original 356 methods and their
-inventories are retained unchanged: 210 M1–M6 and 146 accepted M7 methods. The
-existing Python 3.11/3.12 workflow runs the combined 400-method denominator and
-six installation cases. Actual results and independent review belong to the
-exact PR HEAD; synthetic ports do not prove genuine Codex or live GitHub writes.
+The [current D2 qualifier](SINGLE_CANONICAL_M1_D2.md) accepts only the
+current core inventory. Run `tests_m7/test_ticket_preparation.py` separately
+when changing this owner. Its former freeze capacity control now verifies
+both real destinations and exact reuse. Keep historical results on their
+original revisions.
 
 ## Explicit controller and state machine
 

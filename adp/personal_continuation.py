@@ -428,7 +428,7 @@ def _clock_apply(c, *, reviewed, seconds=None, github_ci=None, _lease=None):
     try:
         # A new grant also proposes an ordinary resume. Check its fresh Scope
         # before entering the joint grant and waiting-decision transaction.
-        c.preview_scope(seconds=choice["seconds"])
+        c.preview_scope()
         attempt_remaining(bound)
         with c.memory.transaction():
             head, state, tasks = c.memory._start()
@@ -771,7 +771,7 @@ def next_run_preview(c, *, seconds=None, github_ci=None, _before_recovery=None):
         task = initial[0]['tasks'].get(key(c.task_id))
         if task is not None and 'execution_clock' in task:
             c.preparation_ms(task['execution_clock'])
-        c.preview_scope(seconds=view["seconds"])
+        c.preview_scope()
         return view, token
 
 

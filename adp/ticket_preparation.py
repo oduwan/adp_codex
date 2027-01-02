@@ -9,7 +9,6 @@ import os
 import stat
 import time
 from dataclasses import replace
-from itertools import islice
 from pathlib import Path
 
 from .config import safe_path
@@ -21,15 +20,12 @@ from .execution_privacy import credential_shaped
 from .guard_types import Attestation, data
 from .policy import PolicyProvider
 from .policy_schema import product_path
-from .runtime_limits import causal_require
 from .schema import KEY, encode, integer, require, string
-from .storage import atomic, locked, mkdir_private, observing, setup_lock_info
+from .storage import atomic, locked, mkdir_private, observing, setup_lock_info, temporary_slot
 from .ticket_types import (ChangeKind, Clause, CodexPacket, OriginalScope, OriginalTicket,
     PreparationResult, PreparationReview, Proposal, ScopeAdditionApproval)
 
 MAX_ARTIFACT = 1024 * 1024
-MAX_ARTIFACTS = 64
-MAX_ARCHIVE = 16 * 1024 * 1024
 MAX_REVIEW_SECONDS = 3600
 ORIGINAL = "ticket-original:"
 PACKET = "ticket-packet:"
@@ -97,16 +93,11 @@ def preparation_subject(original, scope, proposal, review, track) -> str:
         "review": data(replace(review, evidence=None)), "track": data(track)})
 
 
-def preparation_fields(scope, proposal, review, additions, track, subject):
-    """The wire envelope shared by admission sizing and exact preparation."""
-    return {"schema_version": 1, "original_reference": scope["original_reference"],
-        "scope": scope, "proposal": proposal, "review": review, "additions": additions,
-        "track": track, "subject": subject}
-
-
 def preparation_value(original, scope, proposal, review, additions, track):
-    return preparation_fields(data(scope), data(proposal), data(review), [data(a) for a in additions],
-        data(track), preparation_subject(original, scope, proposal, review, track))
+    return {"schema_version": 1, "original_reference": scope.original_reference,
+        "scope": data(scope), "proposal": data(proposal), "review": data(review),
+        "additions": [data(a) for a in additions], "track": data(track),
+        "subject": preparation_subject(original, scope, proposal, review, track)}
 
 
 def preparation_reference(value):
@@ -162,31 +153,30 @@ class TicketArchive:
             os.close(fd)
 
     @staticmethod
-    def _capacity(count, size):
-        causal_require(count <= MAX_ARTIFACTS, "Ticket evidence file capacity exhausted",
-            reason="TICKET_FILE_CAPACITY_EXHAUSTED", phase="ADMISSION", invariant="RESOURCE_BINDING")
-        causal_require(size <= MAX_ARCHIVE, "Ticket evidence byte capacity exhausted",
-            reason="TICKET_BYTE_CAPACITY_EXHAUSTED", phase="ADMISSION", invariant="RESOURCE_BINDING")
-
-    def _paths(self):
-        with os.scandir(self.directory) as entries:
-            files = (self.directory / entry.name for entry in entries if entry.name != "lock")
-            return tuple(islice(files, MAX_ARTIFACTS + 1))
+    def _present(path):
+        # A dangling symlink or an inaccessible destination is never a free slot.
+        try:
+            safe_path(path).lstat()
+        except FileNotFoundError:
+            return False
+        return True
 
     def _preflight(self, additions):
-        """Bound the scan even for an overfull archive. Charge only missing records."""
-        existing = self._paths()
-        missing = {path: raw for path, raw in additions.items() if path not in existing}
-        count = len(existing) + len(missing)
-        size = sum(map(len, missing.values()))
-        self._capacity(count, size)
-        for path in existing:
-            raw = self._read(path)
-            if path in additions:
-                require(raw == additions[path], "Immutable ticket evidence differs")
-            size += len(raw)
-            self._capacity(count, size)
-        return missing, count, size
+        """Check every actual destination before delivering any missing member."""
+        self._directory()
+        setup_lock_info(self.directory)
+        missing = {}
+        for path, raw in additions.items():
+            if self._present(path):
+                require(self._read(path) == raw, "Immutable ticket evidence differs")
+            else:
+                # atomic() needs this exact scratch path for a missing member.
+                # Observe any interrupted file without clearing it.
+                slot = temporary_slot(path)
+                if self._present(slot):
+                    self._read(slot)
+                missing[path] = raw
+        return missing
 
     @staticmethod
     def _put(missing):
@@ -195,15 +185,13 @@ class TicketArchive:
             atomic(path, raw, replace=False)
 
     def require_freezable(self, snapshot, identity: Identity, *, first_witness=False):
-        """Observe the complete freeze without creating a lock or reserving capacity."""
+        """Observe the complete freeze without creating a lock or writing evidence."""
         with observing(self.directory) as available:
             require(available, "Ticket evidence archive is busy")
             _, additions = self._freeze_inputs(snapshot, identity, first_witness=first_witness)
             self._preflight(additions)
 
     def _freeze_inputs(self, snapshot, identity: Identity, *, first_witness):
-        self._directory()
-        setup_lock_info(self.directory)
         validate_snapshot(snapshot)
         validate_identity(identity)
         matches = tuple(i for i in snapshot.issues if i.identity == identity)
@@ -215,7 +203,7 @@ class TicketArchive:
         identity = original.issue.identity
         value = data(original)
         baseline = self.directory / ("baseline-" + key(identity) + ".json")
-        present = baseline.exists()
+        present = self._present(baseline)
         if present:
             saved = json_value(self._read(baseline), MAX_ARTIFACT)
             require(saved["issue"]["identity"] == value["issue"]["identity"]
@@ -233,28 +221,17 @@ class TicketArchive:
     def freeze(self, snapshot, identity: Identity, *, first_witness=False) -> str:
         with locked(self.directory):
             reference, additions = self._freeze_inputs(snapshot, identity, first_witness=first_witness)
-            missing, _, _ = self._preflight(additions)
-            self._put(missing)
+            self._put(self._preflight(additions))
         return reference
 
-    @staticmethod
-    def smallest(options, fields):
-        """Compare only the varying wire fields, before taking the archive lock."""
-        return min(options, key=lambda option: len(encode(fields(option), MAX_ARCHIVE)))
-
-    def admit_scope(self, originals, outputs, *, write=False):
-        """A fresh request's attestation and its dependent packet cannot preexist."""
-        minimum = sum(len(encode(fields, MAX_ARTIFACT)) for fields in outputs)
-
+    def admit_scope(self, originals, *, check_retained, write=False):
+        """Check retained inputs under the same lock as the actual Scope destinations."""
         def check():
-            self._directory()
-            setup_lock_info(self.directory)
+            check_retained()
             additions = {}
             for original in originals:
                 additions.update(self._witnesses(original))
-            missing, count, size = self._preflight(additions)
-            self._capacity(count + len(outputs), size + minimum)
-            return missing
+            return self._preflight(additions)
 
         with observing(self.directory) as available:
             require(available, "Ticket evidence archive is busy")
@@ -294,7 +271,7 @@ class TicketArchive:
         """Read the first observation without replacing it on refresh."""
         validate_identity(identity)
         baseline = self.directory / ("baseline-" + key(identity) + ".json")
-        if not baseline.exists():
+        if not self._present(baseline):
             return None
         value = json_value(self._read(baseline), MAX_ARTIFACT)
         reference = ORIGINAL + _hash(value)
@@ -317,8 +294,7 @@ class TicketArchive:
         fingerprint = _hash(value)
         additions[self.directory / (prefix + fingerprint + ".json")] = encode(value, MAX_ARTIFACT)
         with locked(self.directory):
-            missing, _, _ = self._preflight(additions)
-            self._put(missing)
+            self._put(self._preflight(additions))
         return fingerprint
 
     def packet(self, reference):
@@ -342,11 +318,12 @@ class TicketArchive:
         found = None
         with observing(self.directory) as available:
             require(available, "Ticket evidence archive is busy")
-            paths = self._paths()
-            self._capacity(len(paths), 0)
-            for path in paths:
-                if path.name.startswith("preparation-") and path.suffix == ".json":
-                    reference = PREPARATION + path.stem.removeprefix("preparation-")
+            self._directory()
+            with os.scandir(self.directory) as entries:
+                for entry in entries:
+                    if not (entry.name.startswith("preparation-") and entry.name.endswith(".json")):
+                        continue
+                    reference = PREPARATION + entry.name.removeprefix("preparation-").removesuffix(".json")
                     value = self.preparation(reference)
                     review = typed(PreparationReview, value["review"])
                     if review.evidence is not None and review.evidence.reviewer == reviewer:

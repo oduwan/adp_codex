@@ -355,74 +355,66 @@ also has to match the local policy observation the writer will consume,
 including the index digest. Fully attached readback uses the original
 admission without inspecting the current checkout for policy.
 
-For a pending successor, NEXT checks ticket archive capacity before
-offering the transfer and again before releasing the parent. The first
-witness and its content copy must fit together within 64 records and
-16 MiB. Only missing records need space. A busy archive or insufficient
-capacity blocks transfer. The read creates no lock file and reserves no
-space. The writer checks again under its exclusive lock. If capacity
-changes after release, keep the parent released and the original intent
-intact. Reconcile the archive before retrying manually. Never discard
-ticket evidence to make room. Reconnecting an attached child needs no
-new archive space.
+For a pending successor, NEXT checks the selected ticket witness and
+its exact content destination before offering the transfer and again
+before releasing the parent. At release, Track also reopens each
+original named by the approved registration index and the first
+witness for each member admitted later through NEXT. The child needs
+these copies even when the new observation has a different timestamp
+or revision. A baseline alone cannot supply an indexed copy. If a
+required copy is missing or disputed, keep the parent and its intent,
+restore the exact protected evidence and resume with the same approvals.
 
-The child's first RUN needs separate consent. NEXT can use the last
-record without reserving any space for RUN. A fresh Scope preview checks
-the known selected observation and missing direct prerequisites locally.
-The archive sums canonical bytes for the missing originals and a lower
-bound for both new records. The packet has fixed size for the admitted
-work. The preparation uses the same envelope as the writer, including
-the proposal, selected task, review fields, empty additions and all
-fixed-width request and digest references. Size markers confer no approval.
-The estimate includes governing Issue content, native blocker sources,
-recurring discovery records and the decision reads required by the
-current contract. It includes the diagnostic when discussion is skipped.
+A busy archive, unsafe destination or conflicting evidence blocks
+transfer. Observation creates no lock file. The writer checks again
+under its exclusive lock after release.
+If this fails, retain the original intent and the released parent.
+Reconcile the storage or evidence problem before manually resuming
+that transfer. An attached child needs no new freeze on reconnect.
 
-Repeated links to the same decision count once. Distinct governing URLs
-still need evidence in both the snapshot and candidate, even with identical
-authors and text. A local link can resolve by comment ID or source suffix.
-One stored comment has one ID and one source, so it can resolve at most
-two distinct local numbers. Native discovery follows the links it reads
-before resolving aliases. The final native source needs a URL. If its body
-links to a further decision, following that link or displacing the source
-requires another read. If a replacement can change which discussion,
-document or inferred relation survives, admission prices the least material
-those possibilities require. This comparison uses only local task facts.
-It does not change the work contract or request additional observations.
+The child's first RUN requires separate consent. Scope preview and
+Worker admission check the structure of the original scope, policy
+snapshot and source claims, including for the first registered task.
+Preview checks the selected observation and missing direct originals
+without writing them. Apply checks and freezes those inputs before a fresh
+Reviewer attempt, including an eligible physical successor. A later
+observation can need its own copy even if the contract is unchanged.
+Both checks reopen the indexed and later-linked originals needed to
+open the Track, plus the packet and original for each direct completion
+used by Scope. A later observation cannot repair a missing admitted copy.
+If this check fails during apply, the task, grant and elapsed time may
+already be recorded. No new input is delivered or Reviewer allocated.
+An unreadable Track can leave the task clock open. Restore the exact
+protected evidence and follow the normal consent prompt to resume.
 
-Readiness and preparation both record the plan expiry. A fixed window
-supplies its actual expiry. For a prospective grant the approved duration
-is a lower bound because issuance is nonnegative. Apply uses the admitted
-window even after a change of grant. The observation time can change.
-The one-hour freshness rule places it no earlier than expiry minus 3,600
-seconds, floored at zero, in the snapshot and both reviews.
-Later observations, metadata,
-discussion, diagnostics and other inventory can add bytes.
-Equality at the lower bound allows dispatch but cannot
-guarantee a successful write.
+Discovery still follows governing links through Issues and comments,
+resolves aliases and retains native dependencies and inferred relations.
+Readiness and preparation both use the real review expiry and freshness
+checks. A historical judgment grants no new execution permission.
 
-Apply repeats the check with the actual Scope inputs before creating
-a Worker request. A later observation time can require another original
-even when the Issue text is unchanged.
-The same check applies to a physical successor. A stopped or accounted
-judgment keeps its existing settlement path.
+The archive has no total file or byte quota. Each record must fit
+within 1 MiB. No space is reserved and future evidence sizes are not
+predicted. Old results can still contain `TICKET_FILE_CAPACITY_EXHAUSTED`
+or `TICKET_BYTE_CAPACITY_EXHAUSTED`. Retain the archive and accounting.
+There is no automatic cleanup.
 
-On `TICKET_FILE_CAPACITY_EXHAUSTED` or `TICKET_BYTE_CAPACITY_EXHAUSTED`
-(exit 4), keep the child and its evidence. Check the original task's
-status and remaining consent before any retry. An approved attempt can
-have consumed preparation time even when it launched no Worker. A later
-shortage can leave an accounted Scope Reviewer. Once both outputs are
-known, the archive checks both immutable destinations and their combined
-missing bytes and records under one writer lock before writing either.
-The two writes can still be interrupted. On an authorized resume the
-accounted request identifies the original preparation. The coordinator
-authenticates its reviewed material, reuses exact bytes, completes a
-missing packet and only then records `prepared-track.json`. Both normal
-readback and recovery require the canonical preparation with integer
-version 1 and an empty additions list. A matching filename and Reviewer
-alone cannot authenticate a preparation. Conflicting evidence requires
-operator reconciliation. Preserve the archive and original accounting
-throughout.
+Once both preparation and packet are known, the writer checks both
+destinations before writing either missing member. A conflict at this
+point leaves both untouched. A later storage failure can interrupt
+delivery between writes. Check the original task's status, permissions,
+storage and remaining consent. A stopped request can still need
+settlement. An accounted Scope judgment at FEATURE can have neither
+output, a preparation alone, or both outputs without the task pointer.
+
+After resolving the storage problem, resume through the original
+task under current authority. With no pointer, recovery searches the
+archive for the exact Reviewer request. Ambiguous or invalid evidence
+requires reconciliation. The coordinator authenticates the reviewed
+material and rechecks current authority after the search. It reuses
+exact bytes, completes a missing packet and only then
+records `prepared-track.json`. Both readback and recovery require the
+canonical preparation with integer version 1 and an empty additions
+list. Never choose by date, discard evidence or repeat the judgment.
 
 Remote reads, local path checks and release cannot be atomic. Each fact
 can change after its own last observation. The post-release base check or

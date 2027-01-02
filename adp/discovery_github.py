@@ -169,62 +169,6 @@ def decision_route(reference):
     return name, issue_number, comment_number, route
 
 
-def minimum_decision_texts(issue, decisions, *, terminal=None):
-    """Price only bindings that survive a different native representation."""
-    from .discovery_schema import local_comment_number
-    groups = {}
-    for ref, author, body in decisions:
-        sources, numbers = groups.setdefault((author, body), ([], []))
-        number = local_comment_number(issue, ref)
-        if number is None or ref == terminal:
-            sources.append(ref)
-        else:
-            numbers.append(number)
-    for (author, body), (sources, numbers) in groups.items():
-        # A Text has one source and one ID. Each exact URL can also
-        # match one local number by ID. Any further numbers need more
-        # Texts, even if a single Text matches both an ID and a #N suffix.
-        for ref in sources:
-            yield Text(numbers.pop() if numbers else "?", body, author, "?", ref)
-        while numbers:
-            identifier = numbers.pop()
-            suffix = "#" + numbers.pop() if numbers else "?"
-            yield Text(identifier, body, author, "?", suffix)
-
-
-def with_native_url(aliases):
-    """The last native binding survives, even if it is an additional Text."""
-    if any(c.source.startswith("https://") for c in aliases):
-        return aliases
-    target = next((c for c in aliases if c.source == "?"), aliases[0])
-    source = "https://github.com/?/?/issues/?"
-    if target.source != "?":
-        # Every ID is paired. A URL serving two numbers must carry a
-        # comment number, or another URL-bearing Text must be present.
-        source += "#issuecomment-" + target.source[1:]
-    return tuple(replace(c, source=source) if c is target else c for c in aliases)
-
-
-def native_decisions(issue, decisions):
-    """Native reads forced by the resolved contract, in discovery order.
-
-    An exact source is installed by _issue and its body was traversed.
-    An ID alias can bind different discussion text after replacement.
-    """
-    from .discovery_schema import decision_closure, governing_references, local_comment_number
-    values = {ref: body for ref, _, body in decisions}
-    local = {ref for ref in values if local_comment_number(issue, ref) is not None}
-    if not local:
-        return tuple(values), False, None, False
-    direct = governing_references(issue.body)
-    required = decision_closure(direct, lambda ref: "" if ref in local else values[ref])
-    terminal = required[-1] if len(direct) == len(required) else None
-    # Without a further native read the last direct source survives,
-    # so every link in its resolved body must already have been read.
-    further = bool(terminal and set(governing_references(values[terminal])).difference(required))
-    return required, True, terminal, further
-
-
 def _document_identity(item):
     target = _target(item)
     return {"id": target.issue_id, "url": item["url"].lower(), "number": target.number}
