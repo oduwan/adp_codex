@@ -90,11 +90,19 @@ class TicketPublisher:
         stops = self.service.unconfirmed_contexts()
         if stops:
             return stops
-        rows = self.c.journal.inspect()["state"]["execution"]["ticket_effects"]
-        for identifier, row in rows.items():
-            if (row["task_id"] == self.admission.task_id and "effect" in row
-                    and row["status"] in ("SUBMITTED", "UNKNOWN") and not self.c.guard.settled_action(row)
-                    and self.c.journal.effect_facts(identifier, self.service)["stop"] == "UNKNOWN"):
+        state = self.c.journal.inspect()["state"]
+        for identifier, row in state["execution"]["ticket_effects"].items():
+            if row["task_id"] != self.admission.task_id or "effect" not in row or row["status"] == "PREPARED":
+                continue
+            # OBSERVED may be durable while the original permit is still
+            # active. Do not reopen native ownership for accepted history.
+            active = state["progress_guard"]["requirements"][row["requirement"]]["active"]
+            if row["status"] == "OBSERVED":
+                if active is None or active["id"] != row["effect"]["permit"]["token"]:
+                    continue
+            elif self.c.guard.settled_action(row):
+                continue
+            if self.c.journal.effect_facts(identifier, self.service)["stop"] == "UNKNOWN":
                 return ("ticket:" + identifier,)
         return ()
 
@@ -217,9 +225,10 @@ class TicketPublisher:
                     self._finish(row, self._permit(row), rid, row["receipt"])
                     expected = row["observed_revision"]
                     continue
-                # The shared requirement may still be reserved by a later
-                # submitted unit. Reconcile it before gating any new dispatch.
-                if index and not self._allowed(rid):
+                # Check the shared Guard before declaring another unit. A
+                # retained seed may already own the active reservation, which
+                # reserve_effect authenticates against that exact seed.
+                if index and row is None and not self._allowed(rid):
                     return "BLOCKED"
                 if row is None:
                     require(current.issue.revision == expected, "Ticket version changed before effect")
@@ -412,9 +421,8 @@ class TicketPublisher:
                         continue
                 require(row["status"] == "OBSERVED" and assignment is not None and assignment["status"] == "accepted"
                         and assignment["result"]["evidence"] == [row["receipt"]], "Reconcile unfinished ticket effects before generation adoption")
-                require(self._allowed(row["requirement"]),
-                        "Historical preparation guard stop remains binding")
                 self._retained_observation(preparer.archive, effect_id, row)
+                requirements.add(row["requirement"])
                 continue
             if 'effect' in row and row['effect']['permit'] is not None:
                 if row['status'] == 'OBSERVED':self._retained_observation(preparer.archive,effect_id,row)

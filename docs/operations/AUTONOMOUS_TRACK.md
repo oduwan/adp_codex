@@ -351,7 +351,8 @@ complete edit bundle; no rollback or atomic-bundle guarantee is invented.
 
 If publication stops between the native edit and its M1 observation, reopen
 the original intent. Confirm the native stop and read back the actual issue.
-An unresolved stop fences the track even if the transport marker has cleared.
+An unresolved stop fences the track even if the transport marker has cleared
+or the observation reached M1 before Guard settlement.
 Reconcile submitted units before using the shared preparation Guard to decide
 whether work may proceed. An accepted earlier unit can sort before an active
 one in memory. A proven nonlaunch still consumes an attempt. After handoff its
