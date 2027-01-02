@@ -289,6 +289,18 @@ class PersonalTrack:
         require(data(original.issue) == admitted, "Setup witness differs from admitted original")
         return original
 
+    def require_admitted_originals(self):
+        """Under archive observation or the writer, reopen the originals needed on a cold start."""
+        index = read_private(self.root / "index.json")
+        require(digest(index) == self.link["index"], "Original finite track identity changed")
+        registered = {self.archive.original(r).issue.identity for r in index["originals"]}
+        for identity in self.originals.keys() - registered:
+            # Only the owning task can have replaced its first witness
+            # in self.originals with a later prepared version.
+            admitted = (self.personal.intent["original"] if data(identity) == self.link["identity"]
+                        else data(self.originals[identity].issue))
+            self._linked_original(identity, admitted)
+
     @staticmethod
     @read_operation("track.registration", transport=lambda c, numbers, **k: c.transport)
     def registration(c, numbers, *, selector=None):
@@ -1559,19 +1571,9 @@ class PersonalTrack:
         existing, observed = require_private_destination(view["plan"]["effects"], retained["setup"], track_link=expected)
         require(not self._successor_attached(view, expected, existing, observed),
                 "Reconnect the already attached successor without another handoff")
-        # Opening the child still needs the indexed copies, even when NEXT
-        # will freeze a different observation of an already registered Issue.
-        index = read_private(self.root / "index.json")
-        require(digest(index) == view["index"], "Original finite track identity changed")
         with observing(self.archive.directory) as available:
             require(available, "Ticket evidence archive is busy")
-            registered = {self.archive.original(r).issue.identity for r in index["originals"]}
-            for identity in self.originals.keys() - registered:
-                # Only the owning task can have replaced its first witness
-                # in self.originals with a later prepared version.
-                admitted = (self.personal.intent["original"] if data(identity) == self.link["identity"]
-                            else data(self.originals[identity].issue))
-                self._linked_original(identity, admitted)
+            self.require_admitted_originals()
         self._check_setup_window(retained["setup"], admitted=True)
         current_budget().check()
 

@@ -379,6 +379,14 @@ Preview checks the selected observation and missing direct originals
 without writing them. Apply checks and freezes those inputs before a fresh
 Reviewer attempt, including an eligible physical successor. A later
 observation can need its own copy even if the contract is unchanged.
+Both checks reopen the indexed and later-linked originals needed to
+open the Track, plus the packet and original for each direct completion
+used by Scope. A later observation cannot repair a missing admitted copy.
+If this check fails during apply, the task, grant and elapsed time may
+already be recorded. No new input is delivered or Reviewer allocated.
+An unreadable Track can leave the task clock open. Restore the exact
+protected evidence and follow the normal consent prompt to resume.
+
 Discovery still follows governing links through Issues and comments,
 resolves aliases and retains native dependencies and inferred relations.
 Readiness and preparation both use the real review expiry and freshness

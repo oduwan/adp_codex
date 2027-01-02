@@ -545,6 +545,26 @@ class ChildAdmissionTests(unittest.TestCase):
             self.assertEqual(blocked.exception.reason, 'TRACK_ADMISSION_CHANGED')
             self.assertEqual(admission.read_bytes(), changed)
             atomic(admission, original)
+        # Even with a complete context already built, neither preview nor
+        # delivery may skip the indexed copy or the direct completion inputs.
+        from adp.personal_track_preparation import admit_scope, semantic_bundle
+        child = self.owner.track
+        bundle = semantic_bundle(child, _scope_observed_at=f.now + 1)
+        selected = child.archive.frozen_reference(self.owner.contract_issue().identity)
+        self.assertIn(selected, child.index['originals'])
+        self.assertNotEqual(bundle['scope']['original_reference'], selected)
+        packet = child.archive.packet(completion['packet'])
+        before = self.evidence()
+        for reference in (selected, completion['packet'], packet.original_reference):
+            path = self.cli.archive / (reference.removeprefix('ticket-').replace(':', '-') + '.json')
+            path.chmod(0o400)
+            try:
+                for write in (False, True):
+                    with self.assertRaisesRegex(ADPError, 'Unsafe private ticket artifact'):
+                        admit_scope(child, bundle, write=write)
+            finally:
+                path.chmod(0o600)
+            self.assertEqual(self.evidence(), before)
         packet, visible = self.finish(token, family)
         self.assertEqual([vars(i) for i in packet.dependencies], [receipt['identity']])
         self.assertEqual(visible['issues'], [receipt['original']['issue']])

@@ -224,9 +224,10 @@ class TicketArchive:
             self._put(self._preflight(additions))
         return reference
 
-    def admit_scope(self, originals, *, write=False):
-        """Observe or freeze the actual originals for a fresh Scope request."""
+    def admit_scope(self, originals, *, check_retained, write=False):
+        """Check retained inputs under the same lock as the actual Scope destinations."""
         def check():
+            check_retained()
             additions = {}
             for original in originals:
                 additions.update(self._witnesses(original))

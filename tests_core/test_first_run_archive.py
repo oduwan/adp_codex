@@ -190,6 +190,44 @@ class FirstRunArchiveTests(unittest.TestCase):
         c = self.reopen()
         scope = c.original_approval()['context']['track_preparation']['scope']
         self.assertEqual(c.track.archive.original(scope['original_reference']).observed_at, f.now)
+        self.doCleanups()
+
+        # A separate child still needs its first, post-registration witness
+        # when this RUN would write only the later observation.
+        f = self.enroll(10)
+        c = self.reopen()
+        selected = c.contract_issue().identity
+        first = c.track.archive.frozen_reference(selected)
+        self.assertNotIn(first, c.track.index['originals'])
+        admitted = self.archive / ('original-' + first.removeprefix(tickets.ORIGINAL) + '.json')
+        evidence = snapshot(self.archive)
+        token = self.preview()
+        f.now += 1
+        context = PersonalCoordinator.scope_context
+        reached = []
+
+        def dispute(owner):
+            material = context(owner)
+            newer = material['track_preparation']['scope']['original_reference']
+            self.assertNotEqual(first, newer)
+            destination = self.archive / ('original-' + newer.removeprefix(tickets.ORIGINAL) + '.json')
+            self.assertFalse(destination.exists())
+            self.assertEqual(owner.workers.records(), [])
+            self.assertEqual(admitted.stat().st_mode & 0o777, 0o600)
+            admitted.chmod(0o400)
+            reached.append(True)
+            return material
+
+        try:
+            with patch.object(PersonalCoordinator, 'scope_context', dispute):
+                self.blocked(self.apply(token), 'PERSONAL_STATE_OR_AUTHORITY_UNVERIFIED', stage='SCOPE')
+            self.assertEqual(reached, [True])
+            with self.assertRaisesRegex(ADPError, 'Unsafe private ticket artifact'):
+                self.reopen()
+        finally:
+            admitted.chmod(0o600)
+        self.unstarted(evidence, approved=True)
+        self.completed(self.resume(), (self.reopen().original_approval(), None, None), records=15)
 
     def resume(self, seconds=1800):
         terms = ('--seconds', str(seconds), '--no-github-ci') if self.reopen().recoverable() else ()

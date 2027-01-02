@@ -98,6 +98,14 @@ def admitted_policy(view, saved, *, pending=None):
     return snapshot, PersonalCoordinator.plan_claims(plan, snapshot, PersonalCoordinator.plan_rules(plan))
 
 
+def _completion_original(track, completion, identity):
+    packet = track.archive.packet(completion["packet"])
+    original = track.archive.original(packet.original_reference)
+    require(original.issue.identity == identity and digest(original) == completion["original"],
+        "Admitted completion context differs from its accepted original")
+    return original
+
+
 def semantic_bundle(track, *, _plan=None, _scope_observed_at=None, _current=None):
     c, p = track.c, (track.personal.admission_plan if not track.c.episode else track.personal.plan)
     row = c.record()
@@ -142,10 +150,7 @@ def semantic_bundle(track, *, _plan=None, _scope_observed_at=None, _current=None
     for completion in lineage["completions"]:
         identity = typed(Identity, completion["identity"])
         if identity in needed:
-            packet = track.archive.packet(completion["packet"])
-            original = track.archive.original(packet.original_reference)
-            require(original.issue.identity == identity and digest(original) == completion["original"],
-                "Admitted completion context differs from its accepted original")
+            original = _completion_original(track, completion, identity)
             originals[identity], issues[identity] = original, original.issue
     for edge in current.relations:
         if edge.kind == "BLOCKED_BY" and edge.confidence == "NATIVE":
@@ -204,15 +209,24 @@ def admit_scope(track, bundle, *, write=False):
     """Only the selected observation and missing direct originals need freezing."""
     _require_scope_bundle(bundle)
     # Validate the actual Reviewer inputs before freezing or spending an attempt.
-    typed(OriginalScope, bundle["scope"])
+    scope = typed(OriginalScope, bundle["scope"])
     typed(RepositorySnapshot, bundle["policy_snapshot"])
     for claim in bundle["policy_sources"]:
         typed(SourceClaim, claim)
     selected = typed(Identity, bundle["selected"])
     originals = [typed(OriginalTicket, row) for row in bundle["originals"]]
     require(sum(o.issue.identity == selected for o in originals) == 1, "Expected one selected original")
+
+    def check_retained():
+        # A newer selected observation cannot replace the admitted copy.
+        track.require_admitted_originals()
+        for completion in bundle["completion_observations"]:
+            identity = typed(Identity, completion["identity"])
+            if identity in scope.dependencies:
+                _completion_original(track, completion, identity)
+
     track.archive.admit_scope([o for o in originals if o.issue.identity == selected
-        or o.issue.identity not in track.originals], write=write)
+        or o.issue.identity not in track.originals], check_retained=check_retained, write=write)
 
 
 def _require_scope_bundle(bundle):
