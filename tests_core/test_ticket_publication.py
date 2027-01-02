@@ -12,7 +12,7 @@ from unittest.mock import patch
 from adp.autonomous_track import AutonomousTrack
 from adp.conductor import Conductor
 from adp.discovery_schema import digest
-from adp.discovery_types import Relation, Target
+from adp.discovery_types import Relation, Status, Target
 from adp.errors import ADPError, AuthorityError
 from adp.guard import ProgressGuard
 from adp.guard_types import DecisionKind, data
@@ -63,7 +63,8 @@ class TicketEvidenceTests(fixtures.Cases):
         return [m for m, _, _ in self.f.server.calls if m != "GET"]
 
     def proposal(self):
-        fields = {"title": self.inputs.proposal.changes[0].after}
+        change, = self.inputs.proposal.changes
+        fields = {change.field.lower(): change.after}
         return {"original": self.inputs.scope.original_reference, "inputs": data(self.inputs), "edges": [],
             "operations": [["PATCH", "/repos/demo/project/issues/1", fields, {"fields": fields}]],
             "envelope": "OBSERVED_VERSION", "track": data(self.track)}
@@ -421,7 +422,11 @@ class TicketEvidenceTests(fixtures.Cases):
                     self.start_publication()
                 self.partial_removal(patch_first, direct)
 
-    def partial_removal(self, patch_first, direct):
+    def test_reserved_second_unit_recovers_before_permit_projection(self):
+        """Rebind the original active reservation with no second grant or delivery."""
+        self.partial_removal(True, False, before_binding=True)
+
+    def partial_removal(self, patch_first, direct, *, before_binding=False):
         f = self.f
         original, other = f.discovery.snapshot.issues
         edge = Relation("BLOCKED_BY", Target("demo/project", other.number, other.identity.issue_id),
@@ -454,20 +459,41 @@ class TicketEvidenceTests(fixtures.Cases):
                 raise OSError("second readback")
             return link(source, destination, **kwargs)
 
-        with patch("os.link", side_effect=interrupt), self.assertRaisesRegex(OSError, "second readback"):
+        checkpoint = f.memory._checkpoint
+
+        def interrupt_binding(head, state, tasks, **kwargs):
+            row = state["execution"]["ticket_effects"].get(ids[1])
+            if row and row["effect"]["permit"] is not None:
+                raise OSError("second permit")
+            return checkpoint(head, state, tasks, **kwargs)
+
+        fault = patch.object(f.memory, "_checkpoint", side_effect=interrupt_binding) if before_binding else patch(
+            "os.link", side_effect=interrupt)
+        with fault, self.assertRaisesRegex(OSError, "second permit" if before_binding else "second readback"):
             self.publish()
         rows = self.effects()
         self.assertEqual(list(rows), sorted(ids))
         first, = (r for r in rows.values() if r["status"] == "OBSERVED")
-        second, = (r for r in rows.values() if r["status"] == "SUBMITTED")
+        second = rows[ids[1]]
+        if before_binding:
+            self.assertEqual(second["status"], "PREPARED")
+            self.assertIsNone(second["effect"]["permit"])
+            item = f.memory.observation()["state"]["progress_guard"]["requirements"][second["requirement"]]
+            active = item["active"]["id"]
+            self.assertEqual(self.writes(), ["PATCH"])
+        else:
+            self.assertEqual(second["status"], "SUBMITTED")
+            self.assertEqual(f.discovery.snapshot.issues[0].relations, ())
         self.assertEqual(second["request"]["issue_revision"], first["observed_revision"])
         self.assertEqual(second["reference"], first["reference"])
-        self.assertEqual(f.discovery.snapshot.issues[0].relations, ())
         self.reopen()
         if direct:
             self.assertEqual(self.publish(), "PREPARING")
         else:
             self.assertTrue(self.recover())
+        if before_binding:
+            self.assertEqual(self.effects()[ids[1]]["effect"]["permit"]["token"], active)
+        self.assertEqual(f.discovery.snapshot.issues[0].relations, ())
         self.assertIn(first, self.effects().values())
         self.assertEqual(self.publish(), "PREPARING")
         self.assertEqual(len(self.effects()), 2)
@@ -589,6 +615,7 @@ class TicketEvidenceTests(fixtures.Cases):
 
         initial = observe()
         self.assertIn(other.identity, initial.order)
+        self.assertEqual(next(c.status for c in initial.candidates if c.identity == other.identity), Status.READY)
         with patch.object(f.readiness, "observe", side_effect=withhold):
             result = caller.run(authorized=True)
         self.assertTrue(missing.exists())
@@ -640,3 +667,87 @@ class TicketEvidenceTests(fixtures.Cases):
         self.assertEqual(assignments[original["assignment"]]["status"], "incomplete")
         self.assertEqual(assignments[successor["assignment"]]["status"], "accepted")
         self.assertEqual(self.writes(), ["PATCH"])
+
+    def test_track_fences_observed_checkpoint_without_original_stop(self):
+        """The observed journal row can precede Guard settlement and acceptance."""
+        f = self.f
+        two, other = f.dependent_track(dependent=False)
+        spec = replace(f.spec, ticket_publisher=self.publisher)
+        caller = AutonomousTrack(f.conductor, two.window, (spec, two.tasks[1]))
+        caller._window(create=True)
+        checkpoint = f.memory._checkpoint
+
+        def interrupt(head, state, tasks, **kwargs):
+            for row in state["execution"]["ticket_effects"].values():
+                item = state["progress_guard"]["requirements"][row["requirement"]]
+                if row["status"] == "OBSERVED" and item["active"] is None:
+                    raise OSError("before Guard settlement")
+            return checkpoint(head, state, tasks, **kwargs)
+
+        with patch.object(f.memory, "_checkpoint", side_effect=interrupt), self.assertRaisesRegex(OSError, "before Guard"):
+            self.publish()
+        (identifier, row), = self.effects().items()
+        self.assertEqual(row["status"], "OBSERVED")
+        owner = f.service.effect_path(identifier) / "owner.json"
+        missing = owner.rename(f.base / "withheld")
+        self.assertFalse(self.recover())
+        self.assertEqual(f.conductor.journal.effect_prior(identifier, f.guard)["stop"], "UNKNOWN")
+        self.assertEqual(next(c.status for c in f.readiness.observe().candidates if c.identity == other.identity), Status.READY)
+        result = caller.run(authorized=True)
+        self.assertEqual((result["status"], result["background_work"]), ("UNKNOWN", "UNKNOWN"))
+        self.assertTrue(result["unconfirmed_contexts"])
+        self.assertEqual(f.runtime.dispatch_count, 0)
+        missing.rename(owner)
+        self.assertTrue(self.recover())
+        self.assert_observed(identifier, self.effects()[identifier])
+        self.assertEqual(self.writes(), ["PATCH"])
+
+    def test_adopted_observation_before_interrupted_new_generation(self):
+        """An accepted historical row cannot block settlement of today's active permit."""
+        f = self.f
+        caller = AutonomousTrack(f.conductor, f.window, (replace(f.spec, ticket_publisher=self.publisher),))
+        caller._window(create=True)
+        original = self.preparer.archive.original(self.inputs.scope.original_reference)
+
+        def ordered(field, before, earlier):
+            self.track = f.readiness.observe()
+            inputs = f.assess(original, self.track, f.spec.policy_factory().inspect_repository())
+            for n in range(64):
+                change = replace(self.inputs.proposal.changes[0], field=field, before=before, after=f"{before} clarified {n}")
+                proposal = replace(inputs.proposal, changes=(change,))
+                subject = preparation_subject(original, inputs.scope, proposal, inputs.review, self.track)
+                review = replace(inputs.review, evidence=f.authority.grant(purpose="ticket/preparation", subject=subject))
+                self.inputs = replace(inputs, proposal=proposal, review=review)
+                identifier = digest({"bundle": digest(self.proposal()), "index": 0, "repository": f.config.identity})
+                if (identifier < "8") == earlier:
+                    return identifier
+            self.fail("Did not construct requested M1 order")
+
+        old = ordered("BODY", original.issue.body, True)
+        self.assertEqual(self.publish(), "PREPARING")
+        accepted = self.effects()[old]
+        f.conductor.handoff(authorized=True)
+        f.memory.claim("new-ticket-owner")
+        caller.adopt_generation(authorized=True)
+        self.assertTrue(self.recover())
+        f.generation = f.memory.inspect()["state"]["generation"]
+        new = ordered("TITLE", original.issue.title, False)
+        link = os.link
+
+        def interrupt(source, destination, **kwargs):
+            if destination.name.startswith("effect-observation-"):
+                raise OSError("new owner observation")
+            return link(source, destination, **kwargs)
+
+        with patch("os.link", side_effect=interrupt), self.assertRaisesRegex(OSError, "new owner observation"):
+            self.publish()
+        rows = self.effects()
+        self.assertEqual(list(rows), [old, new])
+        self.assertEqual(rows[new]["status"], "SUBMITTED")
+        self.assertNotEqual(rows[new]["generation"], accepted["generation"])
+        self.assertEqual(rows[new]["requirement"], accepted["requirement"])
+        self.reopen()
+        self.assertTrue(self.recover())
+        self.assertEqual(self.effects()[old], accepted)
+        self.assert_observed(new, self.effects()[new])
+        self.assertEqual(self.writes(), ["PATCH", "PATCH"])
