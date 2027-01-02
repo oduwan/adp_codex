@@ -186,7 +186,7 @@ class TicketPublisher:
                     if present and c.guard.retryable(original_facts):
                         self._settle(effect_id,row)
                         return 'CONFLICT'  # The observed version changed after proven original nonexecution.
-                    if present and not self.service.unconfirmed_contexts():
+                    if present and original_facts["stop"] == "STOPPED" and not self.service.unconfirmed_contexts():
                         receipt = self._observation(preparer.archive,effect_id,current_track)
                         c.journal.change(lambda e,s,t:e['ticket_effects'][effect_id].update(status='OBSERVED',
                             observed_revision=current.issue.revision,receipt=receipt))
@@ -284,6 +284,13 @@ class TicketPublisher:
                               if relation.kind == "BLOCKED_BY" and relation.confidence == "NATIVE"]
                     present = any(relation.target.issue_id == edge.dependency.issue_id for relation in native) == edge.add
                 status = "OBSERVED" if present and not self.service.unconfirmed_contexts() else "UNKNOWN"
+                if status == "OBSERVED" and "effect" in row:
+                    # A matching live issue and a cleared hazard cannot replace
+                    # the original request's stop proof or contradict nonlaunch.
+                    facts = c.journal.effect_facts(effect_id, self.service)
+                    if facts["stop"] != "STOPPED" or c.guard.retryable(facts):
+                        self._settle(effect_id, row)
+                        return "BLOCKED" if c.guard.retryable(facts) else "UNKNOWN"
                 receipt = self._observation(preparer.archive, effect_id, fresh_track)
                 c.journal.change(lambda execution, state, tasks: execution["ticket_effects"][effect_id].update(
                     status=status, observed_revision=fresh.issue.revision if present else None, receipt=receipt))
@@ -381,7 +388,9 @@ class TicketPublisher:
                 continue
             if 'effect' in row and row['effect']['permit'] is not None:
                 if row['status'] == 'OBSERVED':self._retained_observation(preparer.archive,effect_id,row)
-                self._settle(effect_id,row)
+                facts = self._settle(effect_id, row)
+                if facts["stop"] == "UNKNOWN":
+                    return False
             reference = row["reference"]
             require(reference.startswith("ticket-effect:"), "Invalid private ticket effect reference")
             fingerprint = reference.split(":", 1)[1]
