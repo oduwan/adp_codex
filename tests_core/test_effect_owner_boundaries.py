@@ -40,6 +40,13 @@ class TicketBoundaryTests(ticket_fixtures.Cases):
                 self.assertEqual(len([v for v in rows.values() if v['effect']['permit'] is not None]),ordinal)
                 for identifier,row in saved:self.assertEqual(rows[identifier],row)
                 identifier,row=next((i,r) for i,r in rows.items() if i not in {i for i,_ in saved})
+                previous = saved[-1][1]["effect"]["permit"]["token"] if saved else None
+                facts = f.conductor.journal.effect_prior(identifier, f.guard)
+                self.assertEqual(facts["predecessor"], previous)
+                self.assertEqual(facts["attempt"], row["effect"]["permit"]["token"])
+                self.assertEqual((facts["stop"], facts["effect"]), ("STOPPED", "ABSENT"))
+                item = f.memory.observation()["state"]["progress_guard"]["requirements"][row["requirement"]]
+                self.assertEqual(item["last"]["settlement"]["lineage"]["ordinal"], ordinal)
                 saved.append((identifier,deepcopy(row)))
             with self.assertRaisesRegex(ADPError,'Three physical attempts exhausted'):
                 publisher.publish(inputs,track=track,preparer=f.scope.preparer)
