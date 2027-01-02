@@ -155,8 +155,7 @@ class TicketPublisher:
         require(operations and len(operations) <= 16 and not credential_shaped(data(inputs)), "Bounded non-sensitive exact ticket proposal required")
         bundle = {"original": inputs.scope.original_reference, "inputs": data(inputs), "edges": [data(edge) for edge in dependency_edits],
                   "operations": operations, "envelope": self.envelope, "track": data(track)}
-        with locked(preparer.archive.directory):
-            reference = "ticket-effect:" + preparer.archive._put("effect-", bundle)
+        reference = preparer.archive.save_effect(bundle)
         subject = digest({"repository": admission.identity.repository_id, "issue": data(admission.identity), "bundle": bundle})
         c._grant("ticket/edit", subject, context=bundle)
         c._grant("ticket/observed-version", subject, context={"bundle": bundle, "limitation": "GET/compare/write is not atomic"})
@@ -330,9 +329,8 @@ class TicketPublisher:
         return c.guard.inspect(task_id, rid).kind == DecisionKind.ALLOW
 
     def _observation(self, archive, effect_id, track):
-        with locked(archive.directory):
-            return "ticket-observation:" + archive._put("effect-observation-", {"effect": effect_id,
-                "track": data(track), "transport_stopped": not self.service.unconfirmed_contexts()})
+        return archive.save_observation({"effect": effect_id, "track": data(track),
+            "transport_stopped": not self.service.unconfirmed_contexts()})
 
     def _retained_observation(self, archive, effect_id, row):
         from .discovery_schema import json_value, validate_track

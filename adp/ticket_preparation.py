@@ -281,6 +281,12 @@ class TicketArchive:
     def save_packet(self, packet: CodexPacket) -> str:
         return PACKET + self._save("packet-", data(packet))
 
+    def save_effect(self, bundle: dict) -> str:
+        return "ticket-effect:" + self._save("effect-", bundle)
+
+    def save_observation(self, observation: dict) -> str:
+        return "ticket-observation:" + self._save("effect-observation-", observation)
+
     def save_prepared(self, value, packet: CodexPacket) -> str:
         self._require_preparation(value)
         return PACKET + self._save("packet-", data(packet), preparation=value)

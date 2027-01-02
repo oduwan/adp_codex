@@ -331,6 +331,13 @@ repository scope is not edit authority. `GitHubTicketHTTPTransport` requires a
 verified one-repository installation token restricted to issues:write and
 metadata:read; no credentials enter argv, portable state or product reports.
 
+The private TicketArchive saves the exact proposal as `ticket-effect:<digest>`
+and each observation as `ticket-observation:<digest>`. The observation binds
+the effect, the complete observed track and the transport stop fact. Each save
+uses the existing 1 MiB record bound, exclusive writer lock and byte-identical
+reuse. The archive lock ends before any provider request. Neither reference
+grants permission to dispatch or run code.
+
 Multi-effect bundles are not atomic transactions. Each canonical effect retains
 its exact reconstructible private proposal and generation-fenced intent before
 submission. A stopped/lost response is reobserved, never blindly retried. Durable
