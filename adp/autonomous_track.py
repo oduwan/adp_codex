@@ -117,7 +117,7 @@ class AutonomousTrack:
         for spec in self.tasks:
             if spec.ticket_publisher is not None:
                 try:
-                    unconfirmed.update(spec.ticket_publisher.service.unconfirmed_contexts())
+                    unconfirmed.update(spec.ticket_publisher.unconfirmed_contexts())
                 except Exception:
                     unconfirmed.add("ticket:" + digest(spec.identity))
         return unconfirmed
@@ -286,9 +286,13 @@ class AutonomousTrack:
                                 continue
                         else:
                             admission = self._prepare(spec, track)
+                            if admission is None and spec.ticket_publisher is not None:
+                                unconfirmed = self._ticket_stops()
+                                if unconfirmed:
+                                    break
                         if admission is not None:
                             selected.append(admission)
-                    if not selected:
+                    if unconfirmed or not selected:
                         break
                     admissions = selected
                     result = c._run(tuple(selected), maximum_parallel=parallel, rounds=1)

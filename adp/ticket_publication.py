@@ -15,7 +15,7 @@ from .execution_policy import ReservedSafety, policy_task
 from .execution_privacy import credential_shaped
 from .errors import Conflict
 from .guard_schema import requirement_id
-from .guard_types import Action, ActionKind, Observation, Outcome, Permit, Requirement, data
+from .guard_types import Action, ActionKind, DecisionKind, Observation, Outcome, Permit, Requirement, data
 from .network_git import GitHubCAS
 from .network_http import GitHubHTTPTransport
 from .policy import PolicyProvider
@@ -84,6 +84,19 @@ class TicketPublisher:
         if self.c.guard.retryable(facts):
             self.c.journal.ticket_assignment(identifier)
         return facts
+
+    def unconfirmed_contexts(self):
+        """A cleared transport hazard alone cannot prove a submitted unit stopped."""
+        stops = self.service.unconfirmed_contexts()
+        if stops:
+            return stops
+        rows = self.c.journal.inspect()["state"]["execution"]["ticket_effects"]
+        for identifier, row in rows.items():
+            if (row["task_id"] == self.admission.task_id and "effect" in row
+                    and row["status"] in ("SUBMITTED", "UNKNOWN") and not self.c.guard.settled_action(row)
+                    and self.c.journal.effect_facts(identifier, self.service)["stop"] == "UNKNOWN"):
+                return ("ticket:" + identifier,)
+        return ()
 
     def _policy(self, permit, request):
         c, admission = self.c, self.admission
@@ -175,6 +188,9 @@ class TicketPublisher:
             with self.service.bounded(name='ticket.unit'):
                 logical = digest({"bundle": digest(bundle), "index": index, "repository": admission.identity.repository_id})
                 effect_id,row = self._leaf(logical)
+                if row is not None:
+                    require(row["generation"] == generation and row["task_id"] == admission.task_id
+                            and row["reference"] == reference, "Stale ticket effect generation or binding")
                 current_track, current = self._current(preparer)
                 predecessor = None
                 if row is not None and 'effect' in row and row['status'] != 'OBSERVED' and row['effect']['permit'] is not None:
@@ -197,12 +213,14 @@ class TicketPublisher:
                         predecessor = row['effect']['permit']['token']
                         effect_id = digest(dict(logical_step=logical,predecessor=predecessor));row = None
                 if row is not None and row["status"] == "OBSERVED":
-                    require(row["generation"] == generation, "Stale observed ticket generation")
                     self._retained_observation(preparer.archive, effect_id, row)
-                    if not self._finish(row, self._permit(row), rid, row["receipt"]):
-                        return "BLOCKED"
+                    self._finish(row, self._permit(row), rid, row["receipt"])
                     expected = row["observed_revision"]
                     continue
+                # The shared requirement may still be reserved by a later
+                # submitted unit. Reconcile it before gating any new dispatch.
+                if index and not self._allowed(rid):
+                    return "BLOCKED"
                 if row is None:
                     require(current.issue.revision == expected, "Ticket version changed before effect")
                     c._active_clock(admission)
@@ -283,14 +301,16 @@ class TicketPublisher:
                     native = [relation for relation in fresh.issue.relations
                               if relation.kind == "BLOCKED_BY" and relation.confidence == "NATIVE"]
                     present = any(relation.target.issue_id == edge.dependency.issue_id for relation in native) == edge.add
-                status = "OBSERVED" if present and not self.service.unconfirmed_contexts() else "UNKNOWN"
-                if status == "OBSERVED" and "effect" in row:
+                stopped = not self.service.unconfirmed_contexts()
+                if stopped and "effect" in row:
                     # A matching live issue and a cleared hazard cannot replace
                     # the original request's stop proof or contradict nonlaunch.
                     facts = c.journal.effect_facts(effect_id, self.service)
-                    if facts["stop"] != "STOPPED" or c.guard.retryable(facts):
+                    conflict = present and c.guard.retryable(facts)
+                    if facts["stop"] == "UNKNOWN" or conflict:
                         self._settle(effect_id, row)
-                        return "BLOCKED" if c.guard.retryable(facts) else "UNKNOWN"
+                        return "BLOCKED" if conflict else "UNKNOWN"
+                status = "OBSERVED" if present and stopped else "UNKNOWN"
                 receipt = self._observation(preparer.archive, effect_id, fresh_track)
                 c.journal.change(lambda execution, state, tasks: execution["ticket_effects"][effect_id].update(
                     status=status, observed_revision=fresh.issue.revision if present else None, receipt=receipt))
@@ -298,10 +318,12 @@ class TicketPublisher:
                     if 'effect' in row:self._settle(effect_id,row)
                     return "UNKNOWN"
                 # Retained canonical result makes a stopped reply/restart idempotent.
-                if not self._finish(row, permit, rid, receipt):
-                    return "BLOCKED"
+                self._finish(row, permit, rid, receipt)
                 expected = fresh.issue.revision
-        return "PREPARING"  # fresh complete DAG + independently reviewed packet required
+        return "PREPARING" if self._allowed(rid) else "BLOCKED"
+
+    def _allowed(self, rid):
+        return self.c.guard.inspect(self.admission.task_id, rid).kind == DecisionKind.ALLOW
 
     def _finish(self, row, permit, rid, receipt):
         c, task_id = self.c, self.admission.task_id
@@ -332,8 +354,6 @@ class TicketPublisher:
                     c.memory._start()
                     require(load_json(inbox) == envelope, "Ticket inbox changed")
                     inbox.unlink(); sync_directory(inbox.parent)
-        from .guard_types import DecisionKind
-        return c.guard.inspect(task_id, rid).kind == DecisionKind.ALLOW
 
     def _observation(self, archive, effect_id, track):
         return archive.save_observation({"effect": effect_id, "track": data(track),
@@ -373,16 +393,26 @@ class TicketPublisher:
         observed = c.journal.inspect()
         require(observed["local_owner"], "Current M1 owner required for ticket recovery")
         rows = observed["state"]["execution"]["ticket_effects"]
+        requirements = set()
         for effect_id, row in rows.items():
             if row["task_id"] != self.admission.task_id and row["request"]["issue_id"] != self.admission.identity.issue_id:
                 continue
             require(row["task_id"] == self.admission.task_id, "Ticket identity already has a different canonical task binding")
             if row["generation"] != observed["state"]["generation"]:
                 assignment = c.memory.inspect()["tasks"][key(self.admission.task_id)]["assignments"].get(row["assignment"])
+                if (assignment is not None and assignment["status"] == "incomplete" and "effect" in row
+                        and row["status"] != "OBSERVED" and c.guard.settled_action(row)):
+                    # A spent negative predecessor remains incomplete. The
+                    # successful leaf must independently pass adoption below.
+                    _, leaf = self._leaf(row["effect"]["logical_step"])
+                    if (leaf["status"] == "OBSERVED" and leaf["generation"] == row["generation"]
+                            and leaf["requirement"] == row["requirement"]
+                            and leaf["task_id"] == row["task_id"] and leaf["reference"] == row["reference"]
+                            and c.guard.retryable(c.journal.effect_prior(effect_id, c.guard))):
+                        continue
                 require(row["status"] == "OBSERVED" and assignment is not None and assignment["status"] == "accepted"
                         and assignment["result"]["evidence"] == [row["receipt"]], "Reconcile unfinished ticket effects before generation adoption")
-                from .guard_types import DecisionKind
-                require(c.guard.inspect(self.admission.task_id, row["requirement"]).kind == DecisionKind.ALLOW,
+                require(self._allowed(row["requirement"]),
                         "Historical preparation guard stop remains binding")
                 self._retained_observation(preparer.archive, effect_id, row)
                 continue
@@ -419,8 +449,8 @@ class TicketPublisher:
                 if (self.service.effect_path(effect_id)/'owner.json').exists():self.service.recover_request(effect_id)
             if row["status"] == "OBSERVED":
                 self._retained_observation(preparer.archive, effect_id, row)
-                if not self._finish(row, self._permit(row), row["requirement"], row["receipt"]):
-                    return False
+                self._finish(row, self._permit(row), row["requirement"], row["receipt"])
+                requirements.add(row["requirement"])
                 continue
             claim = c.memory.control / ("ticket-intent-" + effect_id + ".json")
             if row["status"] == "PREPARED" and not claim.exists():
@@ -442,6 +472,8 @@ class TicketPublisher:
             receipt = self._observation(preparer.archive, effect_id, track)
             c.journal.change(lambda execution, state, tasks: execution["ticket_effects"][effect_id].update(
                 status="OBSERVED", observed_revision=current.issue.revision, receipt=receipt))
-            if not self._finish(row, self._permit(row), row["requirement"], receipt):
-                return False
-        return True
+            self._finish(row, self._permit(row), row["requirement"], receipt)
+            requirements.add(row["requirement"])
+        # M1 maps are ordered by digest. An earlier accepted observation can
+        # appear before the active permit which still needs factual settlement.
+        return all(self._allowed(rid) for rid in requirements)

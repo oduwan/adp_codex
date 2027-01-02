@@ -349,6 +349,15 @@ stops remain binding on later ticket writes **and product admission**. A complet
 fresh independently approved DAG/packet is still required after a partial or
 complete edit bundle; no rollback or atomic-bundle guarantee is invented.
 
+If publication stops between the native edit and its M1 observation, reopen
+the original intent. Confirm the native stop and read back the actual issue.
+An unresolved stop fences the track even if the transport marker has cleared.
+Reconcile submitted units before using the shared preparation Guard to decide
+whether work may proceed. An accepted earlier unit can sort before an active
+one in memory. A proven nonlaunch still consumes an attempt. After handoff its
+incomplete assignment stays historical only with a verified successful linked
+successor, and grants no new attempt.
+
 ## Native GitHub and qualification limits
 
 All PR/check/merge/report effects go through accepted #16. Its supported native
